@@ -69,6 +69,7 @@ pub const FEATURES: &[Feature] = &[
             "tehas-plugin.service",
             "tehas-plugin.timer",
             "tehas-plugin-gate.service",
+            "tehas-plugin-calls.service",
         ],
     },
     // The adapter of 2.1: the upstream it speaks to, its pinning and its
@@ -772,7 +773,8 @@ mod tests {
                 "tehas-plugin-hook@.service",
                 "tehas-plugin.service",
                 "tehas-plugin.timer",
-                "tehas-plugin-gate.service"
+                "tehas-plugin-gate.service",
+                "tehas-plugin-calls.service"
             ]
         );
     }
@@ -782,10 +784,13 @@ mod tests {
         let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
         let (programs, units) = installs_in(&on);
         assert_eq!(programs, ["tehas-plugin", "tehas-plugin-gate"]);
-        assert_eq!(units.len(), 5);
+        assert_eq!(units.len(), 6);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));
         assert!(!template("tehas-plugin-gate.service"));
+        // The broker of plugin calls is its own service, enabled by hand.
+        assert!(!timed("tehas-plugin-calls.service", &units));
+        assert!(!template("tehas-plugin-calls.service"));
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).0.len(), 0);
         // The timer's service is the timer's; the runs are templates.
         assert!(timed("tehas-plugin.service", &units));

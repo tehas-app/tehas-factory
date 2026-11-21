@@ -35,9 +35,10 @@
 # are on (TEHAS_PLUGIN) it compiles the runner (console/plugin,
 # libexec/tehas-plugin) and installs its units: the templates of a run,
 # tehas-plugin@.service and tehas-plugin-hook@.service, and tehas-plugin.timer
-# with its service; off, none of them. The timer of a feature that is off,
-# which an earlier release left enabled, is stopped and disabled, its files
-# kept. A real
+# with its service, and the broker of plugin tools for the MCP server,
+# tehas-plugin-calls.service; off, none of them. The timer of a feature that
+# is off, which an earlier release left enabled, is stopped and disabled, its
+# files kept. A real
 # run builds each with cargo in this checkout (console/target, which git
 # ignores) and installs them as libexec/console, libexec/analytics,
 # libexec/tehas-mcp, libexec/store, libexec/attach, libexec/tehas-dispatch and

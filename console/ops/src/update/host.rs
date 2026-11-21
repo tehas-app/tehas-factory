@@ -401,7 +401,7 @@ mod tests {
         let on = [("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")];
         assert_eq!(
             units(&on),
-            format!("{base} tehas-plugin.timer tehas-plugin-gate.service")
+            format!("{base} tehas-plugin.timer tehas-plugin-gate.service tehas-plugin-calls.service")
         );
     }
 
