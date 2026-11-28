@@ -53,15 +53,16 @@ development step and are not recommended for anyone to run.
   in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller.
 - `console pins` reads the pinned tools' releases anonymously. The
   workflows are now checked with zizmor on every pull request.
-- Lanes closed on this beta: B08, B09, B12a, B13, B27, B28, B31, B32,
-  B40, B55 (queue and poll reads on ports, with the closers fix), B56a,
-  B59 (preview verdict, notices, releases as the account), B74, and the
-  B52 rows 4, 7a, 8, 11, 12 and 17 split A, with the queue's 403 retry.
 
 ### Adopter action
 
-None. This is a development step toward 2.0.0 and is not recommended for
-anyone to run; stay on a 1.4.x release until the release candidates.
+A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS`
+to approve makes it the millwright or takes it off the list. If
+`tehas update` stops because a bare pair holds another id and that pair
+was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+This is a development step toward 2.0.0 and is not recommended for
+anyone to run; stay on a 1.4.x release until 2.0.0.
 
 ## Unreleased
 
