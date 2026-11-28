@@ -17,7 +17,7 @@ pub struct Row {
 /// release, one manifest"). `tehas plugin review` prints from it, and the
 /// manual's page `host/docs/plugins.md` holds it as [`markdown`] writes it.
 /// A new capability is a new row here.
-pub const TABLE: [Row; 11] = [
+pub const TABLE: [Row; 12] = [
     Row { word: "view", does: "its /out is served behind the sign-in, and a view in the plugins menu that opens in the dock: everyone the sign-in lets in sees it" },
     Row { word: "view:<id>", does: "one of its views, the part of its /out at that view's path, is served behind the sign-in and opens from the plugins menu: everyone the sign-in lets in sees it" },
     Row { word: "menu", does: "its granted views are listed in the plugins menu of the front page, by its name and their labels, each in the dock or a new tab: names and labels are public, as live/ is" },
@@ -29,6 +29,7 @@ pub const TABLE: [Row; 11] = [
     Row { word: "skill:<id>", does: "its text from the pinned commit goes into the chats' instructions" },
     Row { word: "needs:<name>", does: "runs only while the named plugin is ready, and its chat gets the skills that plugin grants to a plugin's chat; it grants the other plugin nothing" },
     Row { word: "tool:<id>", does: "the chats it names may call it: each call is a run with the caller's arguments and the plugin's /state read only, and its answer goes to the model" },
+    Row { word: "mcp:<id>", does: "the tool is called on the MCP server by every holder of a full MCP key, outside the sign-in and with no login, and its answer goes to an agent the factory does not run" },
 ];
 
 /// The row of a capability.
@@ -45,6 +46,7 @@ pub fn row(cap: &Cap) -> &'static Row {
         Cap::Skill(_) => 8,
         Cap::Needs(_) => 9,
         Cap::Tool(_) => 10,
+        Cap::Mcp(_) => 11,
     };
     &TABLE[at]
 }
@@ -203,6 +205,7 @@ mod tests {
             Cap::Skill("grill".into()),
             Cap::Needs("specs".into()),
             Cap::Tool("find-doc".into()),
+            Cap::Mcp("find-doc".into()),
         ];
         let words: Vec<&str> = caps.iter().map(|c| row(c).word).collect();
         assert_eq!(words, TABLE.iter().map(|r| r.word).collect::<Vec<_>>());
