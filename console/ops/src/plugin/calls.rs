@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tehas_core::home::{Home, Socket};
 use tehas_core::plugin::{self, Cap};
 
 const HEAD_MAX: usize = 8192;
@@ -41,7 +42,7 @@ pub struct Served {
     pub id: String,
     pub label: String,
     pub about: String,
-    pub params: Value,
+    params: Value,
 }
 
 /// What the broker serves and how a call is made: the plugin settings and
@@ -146,18 +147,11 @@ impl Rate {
 #[derive(Debug, PartialEq)]
 pub struct Answer {
     pub status: u16,
-    pub body: Option<Value>,
+    body: Option<Value>,
 }
 
 fn status(status: u16) -> Answer {
     Answer { status, body: None }
-}
-
-fn ok(body: Value) -> Answer {
-    Answer {
-        status: 200,
-        body: Some(body),
-    }
 }
 
 /// The answer to one request. `line` takes a line for the journal, naming
@@ -181,7 +175,10 @@ pub fn answer(
                            "about": t.about, "params": t.params})
                 })
                 .collect();
-            ok(json!({ "tools": tools }))
+            Answer {
+                status: 200,
+                body: Some(json!({ "tools": tools })),
+            }
         }
         ("POST", "/call") => call(calls, rate, now, body, line),
         _ => status(404),
@@ -222,8 +219,14 @@ fn call(
     }
     let args = v.get("args").cloned().unwrap_or(json!({}));
     match calls.call(&t.plugin, &t.id, &args, key) {
-        Ok(answer) => ok(json!({ "answer": answer })),
-        Err(Failed::Args(why)) | Err(Failed::Tool(why)) => ok(json!({ "reason": why })),
+        Ok(answer) => Answer {
+                status: 200,
+                body: Some(json!({ "answer": answer })),
+            },
+        Err(Failed::Args(why)) | Err(Failed::Tool(why)) => Answer {
+                status: 200,
+                body: Some(json!({ "reason": why })),
+            },
         Err(Failed::Refused(why)) if why == "busy" => status(429),
         Err(Failed::Refused(why)) => {
             line(format!("{}/{}: refused: {why}", t.plugin, t.id));
@@ -232,18 +235,18 @@ fn call(
     }
 }
 
-/// The broker's directory under the home, which `tehasbot mcp serve` mounts.
-pub const DIR: &str = "run/plugin-calls";
-
-/// The socket the broker serves.
+/// The socket the broker serves, in `Home`'s directory for it, which
+/// `tehasbot mcp serve` mounts.
 pub fn socket(home: &Path) -> PathBuf {
-    home.join(DIR).join("calls.sock")
+    Home::new(home)
+        .socket_dir(Socket::PluginCalls)
+        .join("calls.sock")
 }
 
 /// The socket, bound in a directory of mode 700, a socket left by a broker
 /// that stopped taken away first.
 pub fn listen(home: &Path) -> Result<UnixListener, String> {
-    let dir = home.join(DIR);
+    let dir = Home::new(home).socket_dir(Socket::PluginCalls);
     fs::create_dir_all(&dir)
         .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
         .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
@@ -492,7 +495,7 @@ mod tests {
             "/call",
             a_call("docs", "find-doc"),
         );
-        assert_eq!(a, ok(json!({"answer": {"doc": "a.md"}})));
+        assert_eq!(a, Answer { status: 200, body: Some(json!({"answer": {"doc": "a.md"}})) });
         assert_eq!(
             s.asked.lock().unwrap()[0],
             (
@@ -541,10 +544,10 @@ mod tests {
         let rate = Mutex::default();
         let tool = stub(|| Err(Failed::Tool("past the timeout".to_string())));
         let (a, _) = ask(&tool, &rate, "POST", "/call", a_call("docs", "find-doc"));
-        assert_eq!(a, ok(json!({"reason": "past the timeout"})));
+        assert_eq!(a, Answer { status: 200, body: Some(json!({"reason": "past the timeout"})) });
         let args = stub(|| Err(Failed::Args("q is over 200".to_string())));
         let (a, _) = ask(&args, &rate, "POST", "/call", a_call("docs", "find-doc"));
-        assert_eq!(a, ok(json!({"reason": "q is over 200"})));
+        assert_eq!(a, Answer { status: 200, body: Some(json!({"reason": "q is over 200"})) });
         let busy = stub(|| Err(Failed::Refused("busy".to_string())));
         assert_eq!(
             ask(&busy, &rate, "POST", "/call", a_call("docs", "find-doc"))
@@ -624,10 +627,13 @@ mod tests {
         let home = tehas_core::testdir::TestDir::new("plugin-calls-serve");
         // A socket left behind is taken away, and the directory is the
         // factory's user's alone.
-        fs::create_dir_all(home.join(DIR)).unwrap();
+        fs::create_dir_all(Home::new(&*home).socket_dir(Socket::PluginCalls)).unwrap();
         fs::write(socket(&home), "").unwrap();
         let listener = listen(&home).unwrap();
-        let mode = fs::metadata(home.join(DIR)).unwrap().permissions().mode();
+        let mode = fs::metadata(Home::new(&*home).socket_dir(Socket::PluginCalls))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o700);
         let sock = socket(&home);
         let calls: Arc<dyn Calls> = Arc::new(stub(|| Ok(json!({"n": 1}))));
