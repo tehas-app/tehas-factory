@@ -224,25 +224,17 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
         json!({"at": field("at"), "by": field("by"), "how": field("how")}).to_string()
     } else {
         let unread = "the issue could not be read for its images";
-        let read;
-        let data = if data.is_empty() {
-            let repo = env("TEHAS_REPO");
-            let args = ["api".to_string(), format!("repos/{repo}/issues/{issue}")];
-            let out = call::run("gh", &args, call::GH_BOUND);
-            if !out.ok() {
+        let words = if data.is_empty() {
+            read_words(issue).ok_or(unread.to_string())?
+        } else {
+            let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
+            let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
+            if !v.is_object() || !body_ok {
                 return Err(unread.to_string());
             }
-            read = out.out;
-            read.as_str()
-        } else {
-            data
+            data.to_string()
         };
-        let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
-        let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
-        if !v.is_object() || !body_ok {
-            return Err(unread.to_string());
-        }
-        if may_link(data) {
+        if may_link(&words) {
             return Err(NO_ATTACH.to_string());
         }
         "null".to_string()
@@ -256,6 +248,21 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
     fs::write(&manifest, text).map_err(|_| unmade)?;
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).map_err(|_| unmade)?;
     Ok(())
+}
+
+/// The issue's own words, title and text, asked of the blueprints port with
+/// no note read: what a start with no program and no answer of its own
+/// looks at for links. None when GitHub does not answer, or does not answer
+/// an issue.
+fn read_words(issue: u64) -> Option<String> {
+    use tehas_ports::{Actor, BlueprintNo, Caller, Depth, Scope};
+    let no = BlueprintNo::new(issue)?;
+    let mut blueprints = crate::start::site(&env("TEHAS_REPO"), call::GH_BOUND)
+        .ok()?
+        .blueprints(&Actor::Ours(Scope::Full), Caller::new("work"))
+        .ok()?;
+    let bp = blueprints.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
+    Some(format!("{}\n{}", bp.title, bp.body))
 }
 
 /// Remake <dir> from the issue's text, with a manifest.json; Err is why

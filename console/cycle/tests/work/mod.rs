@@ -317,14 +317,27 @@ progress() { printf "%s\n" "$1" >&2; }
 
 /// The answers of the stub gh (stub_github). `fx/issue.json` is issue #7,
 /// `fx/events.json` its events (none is an issue nobody labelled),
-/// `fx/events-fail` a failed read of them, `fx/comment-fails` a comment GitHub
-/// refuses.
+/// `fx/events-fail` a failed read of them, `fx/comment-fails` a comment
+/// GitHub refuses. A comment is posted the way the tickets port posts one:
+/// a `POST` of the body, whose answer is the comment as GitHub keeps it;
+/// the question of the repository's name before a write is the fixture
+/// project's.
 const GH: &str = r#"case "$1 $2" in
+  "api graphql")
+    case "$*" in
+      *nameWithOwner*)
+        echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}' ;;
+    esac ;;
+  "api -X")
+    case "$3 $4" in
+      "POST repos/acme/widget/issues/7/comments")
+        [ ! -e "$T/fx/comment-fails" ] || exit 1
+        echo '{"id":4002,"html_url":"https://github.com/acme/widget/issues/7#issuecomment-4002"}' ;;
+    esac ;;
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
   "api repos/acme/widget/issues/7/events?per_page=100")
     [ ! -e "$T/fx/events-fail" ] || exit 1
     cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
-  "issue comment") [ ! -e "$T/fx/comment-fails" ] || exit 1 ;;
 esac"#;
 
 /// The stub curl (stub_github): it hands out `fx/net/<address, with _ for
@@ -1311,13 +1324,25 @@ impl World {
 
     /// The answer for issue 7 as REST gives it: open, with `body`, the
     /// author's association (OWNER for "") and a title when one is given.
+    /// The fields the ports hold a read to, too: a write reads the issue
+    /// first, and a blueprint wants its times and its comment count.
     pub fn issue_is(&self, body: &str, association: &str, title: &str) {
         let who = if association.is_empty() {
             "OWNER"
         } else {
             association
         };
-        let mut v = json!({"number": 7, "state": "open", "body": body, "author_association": who});
+        let mut v = json!({
+            "number": 7,
+            "state": "open",
+            "body": body,
+            "author_association": who,
+            "labels": [],
+            "comments": 0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "html_url": "https://github.com/acme/widget/issues/7"
+        });
         if !title.is_empty() {
             v["title"] = json!(title);
         }

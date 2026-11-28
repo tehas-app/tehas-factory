@@ -248,7 +248,7 @@ fn the_issue_is_told_how_many_images_the_cycle_was_given_and_what_was_left_out()
     let w = many("images-told");
     has(
         &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 4 images from the issue text.",
+        "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas gave this cycle 4 images from the issue text.",
     );
     has(
         &w.gh(),
@@ -321,7 +321,7 @@ fn a_sandbox_image_that_reads_them_is_said_to_have_given_them() {
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 1 image from the issue text.",
+        "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas gave this cycle 1 image from the issue text.",
     );
 }
 
@@ -362,7 +362,7 @@ fn an_issue_with_no_image_still_gets_the_mount_with_an_empty_list_and_no_comment
         r#""The text links no file of GitHub's storage.""#
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
-    lacks(&w.gh(), "issue comment");
+    lacks(&w.gh(), "comments");
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     assert_eq!(w.calls("curl"), "");
     has(
         &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the issue's label events could not be read",
+        "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: the issue's label events could not be read",
     );
 }
 
@@ -494,7 +494,7 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
         has(
             &w.gh(),
             &format!(
-                "issue comment 7 --repo acme/widget --body Tehas started no cycle: {A}/2222 could not be fetched"
+                "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: {A}/2222 could not be fetched"
             ),
         );
     }

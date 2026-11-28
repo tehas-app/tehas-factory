@@ -19,8 +19,12 @@ const GH: &str = r##"#!/usr/bin/env bash
 # The question of the repository's name, asked before a write: answered by
 # answers/name.json when the case has one, so its id agrees with the case's
 # own answers; the fixture project otherwise. Recorded but kept out of the
-# answers' count.
-case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;; esac
+# answers' count. The parent's question holds the same words inside it, so a
+# query that names an issue is left to the answers of the questions below.
+case "$*" in
+  *"issue(number:"*) ;;
+  *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;;
+esac
 call="$*"
 body=""
 case " $* " in
@@ -72,7 +76,7 @@ taken() {
   jq -n --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "[{id: 4002, body: \$b, created_at: \$t}]" >"$T/fx/comments.json"
 }
-not_found() { echo "message: Not Found" >&2; exit 1; }
+not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 # api_rest <verb> <path-glob>: whether this is gh api -X <verb> on that path
 # of the issues endpoint.
 api_rest() {
@@ -97,6 +101,11 @@ case "$1 $2" in
       fails unmark-fails unmark-fails-times
     elif api_rest PATCH 7; then
       fails patch-fails
+    elif api_rest POST "*/comments"; then
+      # The note of the tickets port: read first, then POST of the body.
+      # comment-fails holds what gh says when it fails.
+      [ ! -e "$T/fx/comment-fails" ] || exit 1
+      echo '{"id":4002,"html_url":"https://github.com/acme/widget/issues/7#issuecomment-4002"}'
     else
       exit 1
     fi ;;
@@ -128,26 +137,57 @@ case "$1 $2" in
   "api repos/acme/widget/issues/"*"/comments") [ ! -e "$T/fx/post-fails" ] || { taken post-taken; cat "$T/fx/post-fails" >&2; exit 1; }; echo 4002 ;;
   # The comments of the issue. No comments.json fails the read.
   "api repos/acme/widget/issues/"*"/comments?per_page=100") cat "$T/fx/comments.json" 2>/dev/null || exit 1 ;;
-  # A comment on the issue. comment-fails-times counts down, saying
-  # comment-says; comment-fails holds what gh says, and comment-taken makes the
-  # failed comment one all the same.
-  "issue comment")
-    if [ -s "$T/fx/comment-fails-times" ]; then
-      left=$(cat "$T/fx/comment-fails-times")
-      if [ "$left" -gt 0 ]; then
-        echo $((left - 1)) >"$T/fx/comment-fails-times"
-        cat "$T/fx/comment-says" >&2 2>/dev/null
-        exit 1
-      fi
-    fi
-    [ ! -e "$T/fx/comment-fails" ] || { taken comment-taken; cat "$T/fx/comment-fails" >&2; exit 1; } ;;
   # What the number is: an open issue unless issue-<n>.json says otherwise.
+  # The tickets port reads this answer whole, so a case's object is put over
+  # the fields a digest needs: an answer with no state of its own is sent as
+  # it is, unreadable, as GitHub's own failures are.
   "api repos/acme/widget/issues/"[0-9]*)
     n=${2#repos/acme/widget/issues/}
     case "$n" in *[!0-9]*) exit 1 ;; esac
     countdown issue-fails-times
     [ ! -e "$T/fx/issue-fails" ] || exit 1
-    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else echo "{\"number\":$n,\"state\":\"open\"}"; fi ;;
+    f="$T/fx/issue-$n.json"
+    if [ -e "$f" ] && jq -e 'type=="object" and has("state")' "$f" >/dev/null 2>&1; then
+      jq -c --argjson n "$n" --arg u "https://github.com/acme/widget/issues/$n" \
+        '{number: $n, state: "open", title: "", body: null, labels: [],
+          comments: 0, created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z", html_url: $u}
+         + . | .state = (.state|tostring|ascii_downcase)' "$f"
+    elif [ -e "$f" ]; then cat "$f"
+    else
+      printf '{"number":%s,"state":"open","title":"","body":null,"labels":[],"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/%s"}\n' "$n" "$n"
+    fi ;;
+  # The questions of aliased nodes: what each number is, and the ticket each
+  # issue is a part of. Each number answers its own alias: a number whose
+  # issue carries a pull_request is one, an issue otherwise; no issue is a
+  # part of another here.
+  "api graphql")
+    q=""
+    for a in "$@"; do case "$a" in query=*) q="${a#query=}" ;; esac; done
+    reps=""
+    put() { [ -z "$reps" ] && reps="\"$1\":$2" || reps="$reps,\"$1\":$2"; }
+    case "$q" in
+      *issueOrPullRequest*)
+        while read -r a num; do
+          [ -n "$a" ] || continue
+          t=Issue
+          if [ -e "$T/fx/issue-$num.json" ] \
+            && jq -e '.pull_request != null' "$T/fx/issue-$num.json" >/dev/null 2>&1; then
+            t=PullRequest
+          fi
+          put "$a" "{\"__typename\":\"$t\",\"number\":$num}"
+        done < <(grep -oE 'n[0-9]+: issueOrPullRequest\(number: [0-9]+\)' <<<"$q" \
+          | sed -E 's/(n[0-9]+): issueOrPullRequest\(number: ([0-9]+)\)/\1 \2/')
+        echo "{\"data\":{\"repository\":{$reps}}}" ;;
+      *issue\(number:*)
+        while read -r a num; do
+          [ -n "$a" ] || continue
+          put "$a" "{\"number\":$num,\"parent\":null}"
+        done < <(grep -oE 'n[0-9]+: issue\(number: [0-9]+\)' <<<"$q" \
+          | sed -E 's/(n[0-9]+): issue\(number: ([0-9]+)\)/\1 \2/')
+        echo "{\"data\":{\"repository\":{$reps}}}" ;;
+      *) exit 1 ;;
+    esac ;;
   # Any other api call carries its question as a word starting query=: the
   # one question of a change's numbers, which answers the site's time of a
   # merge. The cases answer it on the ports' fake instead (R7), so the stub

@@ -21,10 +21,11 @@ use crate::host;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tehas_core::approval::{self, Refusal};
 use tehas_core::driver::Driver;
 use tehas_core::text::disarm;
@@ -299,15 +300,52 @@ fn no_cycle_body(why: &str) -> String {
 /// A comment that says why no cycle started. Its path stays on the host.
 pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
     let body = no_cycle_body(why);
-    let done = Command::new("timeout")
-        .args(["-k", "10", &wait.to_string(), "gh", "issue", "comment"])
-        .args([&issue.to_string(), "--repo", repo, "--body", &body])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !done.is_ok_and(|s| s.success()) {
+    post_note(issue, repo, wait, &body);
+}
+
+/// A note on the ticket, through the tickets port, as the factory's account.
+/// Its failure is said, never a stop, as the direct `gh issue comment`
+/// call's was; `wait` bounds the calls it makes, with KILL 10 s after TERM
+/// as that call's timeout gave.
+pub(crate) fn post_note(issue: u64, repo: &str, wait: u64, body: &str) {
+    if note(issue, repo, wait, body).is_err() {
         eprintln!("tehas work: the comment on #{issue} failed");
+    }
+}
+
+fn note(issue: u64, repo: &str, wait: u64, body: &str) -> tehas_ports::Got<()> {
+    use tehas_ports::{Actor, Caller, Refusal, Scope, TicketKey};
+    let no = NonZeroU64::new(issue).ok_or(tehas_ports::Outcome::Refused(Refusal::Invalid))?;
+    let mut writes = site(repo, Duration::from_secs(wait))?
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("work"))?;
+    writes.note(&TicketKey::Number(no), body, &[]).map(|_| ())
+}
+
+/// A site on `repo` under `bound`, for the words this unit posts or asks of
+/// its own, for the steps that hold no handles: the same site the wiring
+/// hands the report's handles, its gh the host's own under `bound` and the
+/// usual grace. The wiring installs it with [`wire_site`], so no module of
+/// this library names the adapter: only its main.rs does.
+pub type SiteOf =
+    Box<dyn Fn(&str, Duration) -> tehas_ports::Got<Box<dyn tehas_ports::Site>> + Send + Sync>;
+
+static SITE: std::sync::OnceLock<SiteOf> = std::sync::OnceLock::new();
+
+/// Install the answer of [`site`], once, before any verb runs: a second
+/// install keeps the first.
+pub fn wire_site(site: SiteOf) {
+    let _ = SITE.set(site);
+}
+
+/// The site the words of a start go through: the one [`wire_site`] installed.
+/// Asked of an unwired unit, it fails as a site that serves no port does,
+/// never stops: a comment that cannot be made is said, not fatal.
+pub(crate) fn site(repo: &str, bound: Duration) -> tehas_ports::Got<Box<dyn tehas_ports::Site>> {
+    match SITE.get() {
+        Some(make) => make(repo, bound),
+        None => Err(tehas_ports::Outcome::Refused(
+            tehas_ports::Refusal::Unsupported,
+        )),
     }
 }
 

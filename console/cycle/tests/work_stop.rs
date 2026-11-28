@@ -516,6 +516,8 @@ fn refused(name: &str, store_rc: i32, line: &str, push_rc: &str) -> World {
 fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fault_and_posts_no_retry_boxes(
 ) {
     let w = refused("stop-push-fault", 0, "", "1");
+    // The note of the tickets port reads the issue before it writes.
+    w.issue_is("Words only.", "NONE", "");
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert!(w.cycle_args().is_empty());
@@ -543,7 +545,7 @@ fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fau
     let gh = w.gh();
     has(
         &gh,
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
+        "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
     );
     assert_eq!(gh.lines().filter(|l| l.contains("issue edit")).count(), 0);
     lacks(&gh, "Retry with the issue");
@@ -559,6 +561,8 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
         "store: busy #7: the database is locked",
         "1",
     );
+    // The note of the tickets port reads the issue before it writes.
+    w.issue_is("Words only.", "NONE", "");
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));

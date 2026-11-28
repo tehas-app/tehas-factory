@@ -97,7 +97,7 @@ fn with_nothing_given_a_body_changed_after_the_approval_starts_no_cycle_exit_4_n
     assert_eq!(containers(&w), 0);
     assert!(!w.imgs.exists());
     has(&r.out, "tehas work: the issue's text is not the text that was approved: it changed after the approval, not starting a cycle");
-    has(&gh(&w), "issue comment 7 --repo acme/widget --body Tehas started no cycle: the issue's text is not the text that was approved: it changed after the approval. To retry, apply `tehas:ready`.");
+    has(&gh(&w), "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: the issue's text is not the text that was approved: it changed after the approval. To retry, apply `tehas:ready`.");
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn with_nothing_given_a_title_renamed_after_the_approval_starts_no_cycle_exit_4_
     assert_eq!(containers(&w), 0);
     has(&r.out, "tehas work: the issue's title is not the title that was approved: it changed after the approval, not starting a cycle");
     lacks(&r.out, "the issue's text is not the text");
-    has(&gh(&w), "issue comment 7 --repo acme/widget --body Tehas started no cycle: the issue's title is not the title that was approved: it changed after the approval. To retry, apply `tehas:ready`.");
+    has(&gh(&w), "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: the issue's title is not the title that was approved: it changed after the approval. To retry, apply `tehas:ready`.");
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn with_nothing_given_approvals_the_store_cannot_read_start_no_cycle_exit_4_and_
         let calls = gh(&w);
         lacks(&calls, "events");
         lacks(&calls, &w.t().join("home").to_string_lossy());
-        has(&calls, "Tehas started no cycle: the approval of this issue could not be read. To retry, apply `tehas:ready`.");
+        has(&calls, "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: the approval of this issue could not be read. To retry, apply `tehas:ready`.");
     }
 }
 
@@ -216,7 +216,11 @@ fn with_nothing_given_an_issue_that_cannot_be_read_starts_no_cycle_exit_4_and_it
     assert_eq!(containers(&w), 0);
     has(&r.out, "tehas work: the issue could not be read for its text: GitHub refused the read, not starting a cycle");
     lacks(&r.out, "changed after the approval");
-    has(&gh(&w), "Tehas started no cycle: the issue could not be read for its text: GitHub refused the read. To retry, apply `tehas:ready`.");
+    // The comment goes through the tickets port, which reads the issue
+    // before it writes: with the read refused no note is sent, and the
+    // failure is said rather than a comment posted blind.
+    has(&r.out, "tehas work: the comment on #7 failed");
+    lacks(&gh(&w), "comments");
 }
 
 #[test]
@@ -342,7 +346,9 @@ fn with_a_record_the_links_are_the_record_s_one_the_body_gained_since_is_not_fet
     );
     lacks(&curl(&w), &format!("{A}/2222"));
     lacks(&gh(&w), "events");
-    assert_eq!(w.issue_reads(), 1);
+    // The start's read, and the one of the blueprints port for the words
+    // of a start that gives nothing.
+    assert_eq!(w.issue_reads(), 2);
 }
 
 #[test]
@@ -391,7 +397,7 @@ fn a_link_that_gives_other_bytes_for_the_same_approval_starts_no_cycle_exit_4_sa
     has(
         &gh(&w),
         &format!(
-            "issue comment 7 --repo acme/widget --body Tehas started no cycle: {A}/1111 gave other bytes"
+            "api -X POST repos/acme/widget/issues/7/comments -f body=Tehas started no cycle: {A}/1111 gave other bytes"
         ),
     );
     assert!(same(&w.kept, &kept_first(&w)));
@@ -440,7 +446,9 @@ fn line_ends_do_not_count_in_the_hash() {
     );
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    assert_eq!(w.issue_reads(), 1);
+    // The start's read, and the one of the blueprints port for the words
+    // of a start that gives nothing.
+    assert_eq!(w.issue_reads(), 2);
 }
 
 #[test]

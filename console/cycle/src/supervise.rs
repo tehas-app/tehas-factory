@@ -32,18 +32,22 @@ use crate::host::{self, Start};
 use crate::start::attempt_shaped;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
+use std::num::NonZeroU64;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tehas_core::call::{gh_why, run_full, GRACE};
+use tehas_core::call::{run_full, GRACE};
 use tehas_core::home::Home;
 use tehas_core::raise::{EndAnswer, StartRow, Writer};
 use tehas_core::verb::{End, Verb};
 use tehas_core::{cycle_notes, time};
 use tehas_ports::events::Dispatcher;
+use tehas_ports::{
+    Item, Mark, NoBlobs, Outcome, State, TicketKey, TicketState, Tickets, Write, Writes,
+};
 
 /// What tehasbot cycle gives this.
 pub struct Given {
@@ -60,53 +64,91 @@ pub struct Given {
     pub merge_at: crate::apply::MergeAtOf,
 }
 
-/// What a number is, as GitHub answers for it. The factory works on open issues
-/// only: a closed issue is never taken, and a pull request is never taken, open,
-/// merged or closed. A number is never taken on a guess.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Number {
-    Open,
-    Pr,
+/// What the number is, as the tickets port answers for it. The factory works
+/// on open issues only: a closed issue is never taken, and a pull request is
+/// never taken, open, merged or closed. A number is never taken on a guess.
+#[derive(Debug)]
+enum Asked {
+    /// Open, and whether a handoff left it for a person to answer.
+    Open {
+        restart: bool,
+    },
     Closed,
+    Pr,
     Unreadable,
+    /// GitHub did not answer in its three tries; the last outcome's words.
+    Failed(String),
 }
 
-pub fn number(answer: &str) -> Number {
-    let values = crate::loose::values::<Value>(answer).unwrap_or_default();
-    let [one] = values.as_slice() else {
-        return Number::Unreadable;
-    };
-    if !one.is_object() {
-        return Number::Unreadable;
-    }
-    if !matches!(one.get("pull_request"), None | Some(Value::Null)) {
-        return Number::Pr;
-    }
-    let state = match one.get("state") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => "",
-        Some(Value::String(s)) => s,
-        _ => return Number::Unreadable,
-    };
-    match state.to_ascii_lowercase().as_str() {
-        "open" => Number::Open,
-        "closed" => Number::Closed,
-        _ => Number::Unreadable,
-    }
+/// Three tries of one question of GitHub: a call that only failed is tried
+/// again rather than refusing a cycle that was already authorized. An answer
+/// that cannot be read, and a number the port names a change, are decided at
+/// once; a number GitHub has none of is asked again, as a failed call was.
+const ASK_TRIES: u32 = 3;
+
+/// The wait between the tries, TEHAS_CYCLE_RETRY_WAIT, 5 without it.
+fn retry_wait() -> Duration {
+    let wait: u64 = std::env::var("TEHAS_CYCLE_RETRY_WAIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    Duration::from_secs(wait)
 }
 
-/// An issue a handoff left with needs-human-attention starts again only on a
-/// person's answer: --restart tells the runner so, and the cycle takes the
-/// label off before the runner starts.
-fn wants_restart(answer: &str) -> bool {
-    let Some(v) = crate::loose::first_value::<Value>(answer) else {
-        return false;
-    };
-    let is_it = |l: &Value| l.get("name").and_then(Value::as_str) == Some("needs-human-attention");
-    match v.get("labels") {
-        Some(Value::Array(a)) => a.iter().any(is_it),
-        Some(Value::Object(o)) => o.values().any(is_it),
-        _ => false,
+/// What the number is: its digest through the tickets port. A number the
+/// port knows as no ticket is asked of `what_is`, which tells a change from
+/// a number GitHub has none of; the state of the issue and the mark a
+/// handoff left come from the digest, never from a guess.
+fn ask_number(tickets: &mut dyn Tickets, no: NonZeroU64, wait: Duration) -> Asked {
+    let key = TicketKey::Number(no);
+    let mut why = String::new();
+    for try_ in 1..=ASK_TRIES {
+        match tickets.several(std::slice::from_ref(&key)).remove(0).1 {
+            Ok(digest) => {
+                return match digest.state {
+                    TicketState::Open => Asked::Open {
+                        restart: digest.marks.contains(&Mark::State(State::NeedsPerson)),
+                    },
+                    TicketState::Closed(_) => Asked::Closed,
+                };
+            }
+            Err(Outcome::NotFound) => match tickets.what_is(no) {
+                Ok(Item::Change(_)) => return Asked::Pr,
+                Ok(Item::Ticket(_)) => return Asked::Unreadable,
+                Err(e) => why = e.line().to_string(),
+            },
+            Err(Outcome::Unread(_)) => return Asked::Unreadable,
+            Err(e) => why = e.line().to_string(),
+        }
+        if try_ < ASK_TRIES {
+            std::thread::sleep(wait);
+        }
     }
+    Asked::Failed(why)
+}
+
+/// The label a handoff left, taken off through the tickets port before the
+/// runner starts: an issue a handoff left with needs-human-attention starts
+/// again only on a person's answer, --restart tells the runner so, and the
+/// cycle takes the label off before the runner starts. GitHub's 404 is the
+/// label being off already, which the port answers as done; three tries, as
+/// the ask.
+fn clear_attention(writes: &mut dyn Writes, no: NonZeroU64, wait: Duration) -> Result<(), String> {
+    let write = Write::Unmark {
+        ticket: TicketKey::Number(no),
+        mark: Mark::State(State::NeedsPerson),
+    };
+    let mut why = String::new();
+    for try_ in 1..=ASK_TRIES {
+        match writes.send(&write, &NoBlobs) {
+            Ok(_) => return Ok(()),
+            Err(e) => why = e.line().to_string(),
+        }
+        if try_ < ASK_TRIES {
+            std::thread::sleep(wait);
+        }
+    }
+    Err(why)
 }
 
 /// The attempt of a start the store took after it timed out: one on record since
@@ -280,68 +322,11 @@ fn end_refused(home: &Path, issue: u64, attempt: &str, rc: u8, events: &Dispatch
     }
 }
 
-/// One try at the issue's answer, then TERM and a kill after GRACE: a gh that
-/// never answers ends the try. Three tries and two waits end within minutes,
-/// not at the unit's RuntimeMaxSec with the issue's lock held.
+/// One try at the question of the number, then TERM and a kill after GRACE:
+/// a gh that never answers ends the try. Three tries and two waits end
+/// within minutes, not at the unit's RuntimeMaxSec with the issue's lock
+/// held.
 const ASK_BOUND: Duration = Duration::from_secs(60);
-
-/// The answer for the number, or why there is none. A call that only failed
-/// is tried again rather than refusing a cycle that was already authorized.
-fn ask_github(repo: &str, n: &str) -> Result<String, String> {
-    let wait: u64 = std::env::var("TEHAS_CYCLE_RETRY_WAIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5);
-    let args = ["api".to_string(), format!("repos/{repo}/issues/{n}")];
-    ask("gh", &args, ASK_BOUND, Duration::from_secs(wait), None)
-}
-
-/// A 404 says the label is off already, which is what this wants.
-fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
-    let wait: u64 = std::env::var("TEHAS_CYCLE_RETRY_WAIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5);
-    let args = [
-        "api".to_string(),
-        "-X".to_string(),
-        "DELETE".to_string(),
-        format!("repos/{repo}/issues/{n}/labels/needs-human-attention"),
-    ];
-    ask(
-        "gh",
-        &args,
-        ASK_BOUND,
-        Duration::from_secs(wait),
-        Some("Not Found"),
-    )
-}
-
-/// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream says `done_if` is taken as done.
-fn ask(
-    program: &str,
-    args: &[String],
-    bound: Duration,
-    wait: Duration,
-    done_if: Option<&str>,
-) -> Result<String, String> {
-    let mut why = String::new();
-    for attempt in 1..=3 {
-        let r = run_full(program, args, None, bound, GRACE, &[]);
-        if r.ok() || done_if.is_some_and(|w| r.status.is_some() && r.err.contains(w)) {
-            return Ok(r.out);
-        }
-        why = match r.status {
-            None | Some(137) => format!("no answer within {}s", bound.as_secs()),
-            Some(c) => format!("exit {c}{}", gh_why(&r.err)),
-        };
-        if attempt < 3 {
-            std::thread::sleep(wait);
-        }
-    }
-    Err(why)
-}
 
 fn exit_code(s: ExitStatus) -> i32 {
     s.code()
@@ -443,32 +428,43 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         _ => String::new(),
     };
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
-    let issue = match ask_github(&repo, &n) {
-        Ok(issue) => issue,
-        Err(why) => {
+    let mut handles = match (g.handles)(home, &repo, ASK_BOUND, GRACE) {
+        Ok(h) => h,
+        Err(e) => {
             log(&format!(
-                "refuse #{n}: GitHub could not be asked what the number is (3 tries, the last: {why})"
+                "refuse #{n}: GitHub could not be asked what the number is: {}",
+                e.line()
             ));
             end_refused(home, g.issue, &attempt, 65, events);
             return 65;
         }
     };
-    match number(&issue) {
-        Number::Open => {}
+    let Some(no) = NonZeroU64::new(g.issue) else {
+        log(&format!(
+            "refuse #{n}: GitHub's answer for it could not be read"
+        ));
+        end_refused(home, g.issue, &attempt, 65, events);
+        return 65;
+    };
+    let restart = match ask_number(&mut *handles.tickets, no, retry_wait()) {
+        Asked::Open { restart } => restart,
         kind => {
             log(&match kind {
-                Number::Pr => {
+                Asked::Pr => {
                     format!("refuse #{n}: it is a pull request, not an issue the factory works on")
                 }
-                Number::Closed => format!("refuse #{n}: the issue is closed"),
-                _ => format!("refuse #{n}: GitHub's answer for it could not be read"),
+                Asked::Closed => format!("refuse #{n}: the issue is closed"),
+                Asked::Unreadable => format!("refuse #{n}: GitHub's answer for it could not be read"),
+                Asked::Failed(why) => format!(
+                    "refuse #{n}: GitHub could not be asked what the number is (3 tries, the last: {why})"
+                ),
+                Asked::Open { .. } => unreachable!("open returns above"),
             });
             end_refused(home, g.issue, &attempt, 65, events);
             return 65;
         }
-    }
+    };
     let started = time::now();
-    let restart = wants_restart(&issue);
     let at = Home::new(home);
     // The notes of an earlier cycle, killed outright before it could report. A
     // freeze left by one would pause this cycle the moment it starts.
@@ -498,7 +494,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // change. Left on, the report would park a pull request that waits only
     // for a merge.
     if restart {
-        if let Err(why) = clear_attention(&repo, &n) {
+        if let Err(why) = clear_attention(&mut *handles.writes, no, retry_wait()) {
             log(&format!(
                 "WARN: #{n}: needs-human-attention could not be taken off before its restart (3 tries, the last: {why})"
             ));
@@ -535,99 +531,119 @@ mod tests {
     use serde_json::json;
     use std::time::Instant;
     use tehas_core::testdir::TestDir;
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+    use tehas_ports::{Actor, Caller, CloseReason, Scope, Site, Writer};
 
-    fn sh(script: &str) -> Vec<String> {
-        vec!["-c".to_string(), script.to_string()]
+    /// The tickets handle of a fake world, as the wiring hands it to the ask.
+    fn tickets(world: &World) -> Box<dyn Tickets> {
+        FakeSite::new(world)
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+    }
+
+    fn writer(site: &impl Site) -> Box<dyn Writes> {
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        Box::new(Writer {
+            tickets: site.ticket_writes(&by, c).unwrap(),
+            blueprints: site.blueprint_writes(&by, c).unwrap(),
+            code_host: site.code_host_writes(&by, c).unwrap(),
+        })
+    }
+
+    fn seven_open() -> World {
+        World::new().ticket(7, |t| t.title("an issue"))
     }
 
     #[test]
-    fn a_call_that_never_answers_ends_at_its_bound() {
-        let began = std::time::Instant::now();
-        let got = ask(
-            "sh",
-            &sh("exec sleep 30"),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(15),
-            "{:?}",
-            began.elapsed()
-        );
+    fn an_open_issue_is_open_and_a_closed_one_is_closed() {
+        let no = NonZeroU64::new(7).unwrap();
+        assert!(matches!(
+            ask_number(&mut *tickets(&seven_open()), no, Duration::ZERO),
+            Asked::Open { restart: false }
+        ));
+        let closed = World::new().ticket(7, |t| t.title("an issue").closed(CloseReason::Done));
+        assert!(matches!(
+            ask_number(&mut *tickets(&closed), no, Duration::ZERO),
+            Asked::Closed
+        ));
     }
 
     #[test]
-    fn a_failed_call_says_how_it_failed() {
-        let got = ask(
-            "sh",
-            &sh("echo 'HTTP 502: Bad Gateway' >&2; exit 1"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("exit 1: HTTP 502".to_string()));
-        let got = ask(
-            "sh",
-            &sh("printf '{}'"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Ok("{}".to_string()));
+    fn the_mark_a_handoff_leaves_is_the_restart() {
+        let no = NonZeroU64::new(7).unwrap();
+        let world = World::new().ticket(7, |t| {
+            t.title("an issue").mark(Mark::State(State::NeedsPerson))
+        });
+        assert!(matches!(
+            ask_number(&mut *tickets(&world), no, Duration::ZERO),
+            Asked::Open { restart: true }
+        ));
     }
 
     #[test]
-    fn a_failure_that_says_it_is_done_is_done_at_the_first_try() {
-        let d = TestDir::new("supervise-ask-gone");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
-                calls.display()
-            ),
-        );
-        let args = strings(&["sh", &script], &["api"]);
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
-        assert!(got.is_ok(), "{got:?}");
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
-        assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
+    fn a_change_is_refused_as_a_change_at_the_first_try() {
+        let no = NonZeroU64::new(9).unwrap();
+        let world = World::new().change(9, "feature/x", |c| c);
+        assert!(matches!(
+            ask_number(&mut *tickets(&world), no, Duration::ZERO),
+            Asked::Pr
+        ));
     }
 
     #[test]
-    fn a_number_is_what_github_answers_for_it() {
-        for (answer, want) in [
-            (r#"{"number":7,"state":"open"}"#, Number::Open),
-            (r#"{"number":7,"state":"OPEN"}"#, Number::Open),
-            (r#"{"number":7,"state":"closed"}"#, Number::Closed),
-            (r#"{"number":7,"state":"CLOSED"}"#, Number::Closed),
-            (r#"{"state":"open","pull_request":{"url":"x"}}"#, Number::Pr),
-            (r#"{"state":"closed","pull_request":{}}"#, Number::Pr),
-            (r#"{"state":"open","pull_request":null}"#, Number::Open),
-            (r#"{"state":"merged"}"#, Number::Unreadable),
-            (r#"{"state":7}"#, Number::Unreadable),
-            (r#"{}"#, Number::Unreadable),
-            ("[]", Number::Unreadable),
-            ("", Number::Unreadable),
-            ("not json", Number::Unreadable),
-            (r#"{"state":"open"}{"state":"open"}"#, Number::Unreadable),
-        ] {
-            assert_eq!(number(answer), want, "{answer}");
+    fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
+        let no = NonZeroU64::new(7).unwrap();
+        let site = Faulty::new(FakeSite::new(&seven_open()))
+            .on(Op::Tickets(TicketsOp::Several), Fault::Malformed);
+        let mut tickets = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        assert!(matches!(
+            ask_number(&mut *tickets, no, Duration::ZERO),
+            Asked::Unreadable
+        ));
+    }
+
+    #[test]
+    fn a_site_that_does_not_answer_is_three_tries_saying_the_last() {
+        let no = NonZeroU64::new(7).unwrap();
+        let site = Faulty::new(FakeSite::new(&seven_open()))
+            .on(Op::Tickets(TicketsOp::Several), Fault::Unreachable);
+        let mut tickets = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        match ask_number(&mut *tickets, no, Duration::ZERO) {
+            Asked::Failed(why) => assert_eq!(why, "the site could not be reached"),
+            other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn a_restart_is_a_label_of_the_issue() {
-        assert!(wants_restart(
-            r#"{"labels":[{"name":"x"},{"name":"needs-human-attention"}]}"#
-        ));
-        assert!(!wants_restart(r#"{"labels":[{"name":"x"}]}"#));
-        assert!(!wants_restart(r#"{"labels":null}"#));
-        assert!(!wants_restart(r#"{}"#));
-        assert!(!wants_restart("not json"));
+    fn a_number_the_site_has_none_of_is_asked_again_as_a_failed_call_was() {
+        let no = NonZeroU64::new(7).unwrap();
+        match ask_number(&mut *tickets(&World::new()), no, Duration::ZERO) {
+            Asked::Failed(why) => {
+                assert_eq!(why, "not found, or not visible to this actor")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_label_off_of_a_restart_goes_through_the_port() {
+        let no = NonZeroU64::new(7).unwrap();
+        assert!(clear_attention(
+            &mut *writer(&FakeSite::new(&seven_open())),
+            no,
+            Duration::ZERO
+        )
+        .is_ok());
+        let site = Faulty::new(FakeSite::new(&seven_open()))
+            .on(Op::Tickets(TicketsOp::Unmark), Fault::Unreachable);
+        assert_eq!(
+            clear_attention(&mut *writer(&site), no, Duration::ZERO).unwrap_err(),
+            "the site could not be reached"
+        );
     }
 
     /// A stand-in for docker or gh: `sh <script>`, so no test runs a file it
@@ -665,55 +681,6 @@ mod tests {
         );
         let script = stand_in(&d, "echo 'not-a-commit|x'\n");
         assert_eq!(commit_of(&["sh", &script], "img", READ_BOUND), None);
-    }
-
-    #[test]
-    fn a_github_that_does_not_answer_is_three_bounded_tries() {
-        let d = TestDir::new("supervise-ask-hangs");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!("echo \"$*\" >>'{}'\nexec sleep 30\n", calls.display()),
-        );
-        let began = Instant::now();
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(
-            fs::read_to_string(&calls).unwrap(),
-            "api repos/acme/widget/issues/7\n".repeat(3)
-        );
-    }
-
-    #[test]
-    fn a_github_that_answers_late_in_its_tries_is_heard() {
-        let d = TestDir::new("supervise-ask");
-        let count = d.join("count");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{c}'\n[ \"$(wc -l <'{c}')\" -ge 3 ] || exit 1\necho '{{\"state\":\"open\"}}'\n",
-                c = count.display()
-            ),
-        );
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            ASK_BOUND,
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(number(&got.unwrap()), Number::Open);
     }
 
     #[test]

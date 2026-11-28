@@ -113,7 +113,7 @@ fn a_closed_issue_is_asked_for_and_refused_no_cycle_no_label_no_comment() {
         has(&w.gh(), "api repos/acme/widget/issues/7");
         assert_eq!(work_calls(&w), "");
         lacks(&w.gh(), "issue edit");
-        lacks(&w.gh(), "issue comment");
+        lacks(&w.gh(), "comments");
         // It still said it came up, and its record is ended as a refusal.
         let c = cycle(&w, "7");
         assert_eq!(
@@ -199,7 +199,7 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: exit 1)",
+        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: the site failed; it may have been sent)",
     );
     lacks(&r.out, "could not be read");
     let asks = |gh: &str| {
@@ -258,7 +258,12 @@ fn a_cycle_restarts_only_an_issue_that_carries_needs_human_attention() {
     w.run7();
     assert_eq!(work_calls(&w), "7 --restart");
     assert_eq!(deletes(&w), 1);
-    assert_eq!(w.gh().lines().nth(1).unwrap(), DELETE);
+    // The ask reads the issue and the ticket it is a part of; the write
+    // confirms the repository before it takes the label off.
+    let gh = w.gh();
+    let calls: Vec<&str> = gh.lines().collect();
+    assert_eq!(calls[0], "api repos/acme/widget/issues/7");
+    assert_eq!(calls[3], DELETE);
 }
 
 #[test]

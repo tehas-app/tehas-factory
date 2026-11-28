@@ -286,6 +286,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let home = PathBuf::from(std::env::var("TEHAS_HOME").unwrap_or_default());
+    wire_site(&home);
     match a.as_slice() {
         ["-h" | "--help"] => tehas_core::outln!("{}", usage()),
         ["report", file] => print_report(file),
@@ -562,6 +563,17 @@ fn host_site(
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
     tehas_github::GitHubSite::new(repo, &login, id, make)
+}
+
+/// The site the start's own comments and words ask through: the wiring's
+/// `host_site`, the way the report's handles come by it, so no module of the
+/// library names the GitHub adapter.
+fn wire_site(home: &Path) {
+    let home = home.to_path_buf();
+    tehas_cycle::start::wire_site(Box::new(move |repo: &str, bound: Duration| {
+        let site = host_site(&home, repo, bound, tehas_core::call::GRACE);
+        Ok(Box::new(site) as Box<dyn tehas_ports::Site>)
+    }));
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its

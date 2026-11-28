@@ -551,5 +551,7 @@ fn the_handoff_of_the_binary_writes_through_the_adapter() {
     let r = w.run7();
     assert_eq!(r.rc, 0);
     assert!(!w.history0().is_null(), "the end is on record");
-    assert_eq!(write_methods(&w), ["DELETE", "POST"]);
+    // The marks and the handoff's note: the port reads the issue before it
+    // writes, so the stub now takes the note's POST too.
+    assert_eq!(write_methods(&w), ["DELETE", "POST", "POST"]);
 }

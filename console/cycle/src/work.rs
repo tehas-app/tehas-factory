@@ -593,24 +593,10 @@ fn comments_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply `tehas:ready`.", disarm(why))
 }
 
-/// A comment on the issue, bounded. Its failure is said, never a stop.
+/// A comment on the issue, through the tickets port. Its failure is said,
+/// never a stop.
 fn comment(issue: u64, wait: u64, body: &str) {
-    let done = Command::new("timeout")
-        .args(["-k", "10", &wait.to_string(), "gh", "issue", "comment"])
-        .args([
-            &issue.to_string(),
-            "--repo",
-            &env("TEHAS_REPO"),
-            "--body",
-            body,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !done.is_ok_and(|s| s.success()) {
-        eprintln!("tehas work: the comment on #{issue} failed");
-    }
+    crate::start::post_note(issue, &env("TEHAS_REPO"), wait, body);
 }
 
 /// Whether an allowed account approved the text the start works on: yes,

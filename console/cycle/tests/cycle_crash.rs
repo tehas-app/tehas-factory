@@ -469,5 +469,7 @@ fn the_report_of_the_binary_writes_through_the_adapter() {
     let r = w.run7();
     assert_eq!(r.rc, 0);
     assert!(!w.history0().is_null(), "the end is on record");
-    assert_eq!(write_methods(&w), ["DELETE", "POST"]);
+    // The relabel and the note the report posts: the stub takes the note's
+    // POST now that the tickets port reads the issue before it writes.
+    assert_eq!(write_methods(&w), ["DELETE", "POST", "POST"]);
 }

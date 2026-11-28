@@ -8,8 +8,8 @@
 
 home=$T/home/tehas
 cycle=$home/libexec/cycle
-# An open issue, and nothing else of GitHub.
-t_stub gh 'case "$1 $2" in "api repos/acme/widget/issues/7") echo "{\"number\":7,\"state\":\"open\"}" ;; esac'
+# An open issue with the fields the digest needs, no parent, and nothing else of GitHub.
+t_stub gh 'case "$1 $2" in "api repos/acme/widget/issues/7") echo "{\"number\":7,\"state\":\"open\",\"title\":\"\",\"body\":null,\"labels\":[],\"comments\":0,\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/7\"}" ;; "api graphql") case "$*" in *"issue(number:"*) echo "{\"data\":{\"repository\":{\"n7\":{\"number\":7,\"parent\":null}}}}" ;; *nameWithOwner*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"nameWithOwner\":\"acme/widget\"}}}" ;; esac ;; esac'
 t_stub fake-work
 t_stub fake-status
 t_stub systemctl
