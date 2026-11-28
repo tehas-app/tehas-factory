@@ -7,17 +7,20 @@ mod common;
 use common::*;
 use tehas_core::home::Live;
 
-/// The answers of gh for these cases: the search and the closed tickets from
-/// the fixtures, nothing else open, the epics read empty.
+/// The answers of gh for these cases: the search of the open issues and the
+/// closed tickets from the fixtures, the control issue unlabelled, the
+/// epics read empty, and the count saying none.
 const GH: &str = r####"case "$*" in
-  "issue list"*--search*) cat "$T/issues.json" ;;
-  "issue list"*) echo "[]" ;;
-  "issue view"*) echo "" ;;
   "api -X POST repos/"*"/labels "*) ;;
-  "api repos/"*) echo "[]" ;;
+  "api repos/"*"/events"*) echo "[]" ;;
+  "api repos/acme/widget/issues/"[0-9]*)
+    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
   "api graphql"*"filterBy: {states: [CLOSED], since: "*) cat "$T/shipped.json" ;;
   "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*) cat "$T/shipped.json" ;;
+  "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
+  "api graphql"*"number parent { number repository"*)
+    echo '{"data":{"repository":{"databaseId":7001,"n1":{"number":1,"parent":null}}}}' ;;
+  "api graphql"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
 esac"####;
 
 /// The analytics of every run: the sessions and the outcomes answered, every
@@ -45,11 +48,11 @@ impl Ev {
 
     fn reset(&self) {
         self.w.reset();
-        self.issues(&[
+        self.open(&[
             self.issue(3, "tehas:ready"),
             self.issue(5, "tehas:awaiting-merge"),
         ]);
-        self.w.shipped(&[]);
+        self.done(&[]);
         self.w.stub_analytics(ANALYTICS);
     }
 
@@ -61,28 +64,31 @@ impl Ev {
         self.now - s
     }
 
+    /// An open issue of the search, with one label.
     fn issue(&self, n: u64, label: &str) -> String {
-        self.issue_in(n, label, "OPEN", None)
+        common::issue(n, label, "OPEN")
     }
 
+    /// A closed issue of the port's read of the closed tickets, closed
+    /// `ago` seconds back, with one label and no closer.
     fn closed(&self, n: u64, label: &str, ago: i64) -> String {
-        self.issue_in(n, label, "CLOSED", Some(ago))
+        common::closed(n, &self.ago(ago), "null", label)
     }
 
-    fn issue_in(&self, n: u64, label: &str, state: &str, closed: Option<i64>) -> String {
-        let closed = closed.map_or("null".to_string(), |s| format!("\"{}\"", self.ago(s)));
-        format!(
-            r#"{{"number":{n},"title":"t","url":"u","state":"{state}","labels":[{{"name":"{label}"}}],"updatedAt":"2026-01-01T00:00:00Z","closedAt":{closed}}}"#
-        )
+    /// The open issues the search of the queue answers.
+    fn open(&self, list: &[String]) {
+        self.w.fx("issues-page.json", &search_page(list));
     }
 
-    fn issues(&self, list: &[String]) {
-        self.w.fx("issues.json", &format!("[{}]\n", list.join(",")));
+    /// The closed tickets the port's read answers: the events' candidates
+    /// and the shipped ones, one page.
+    fn done(&self, list: &[String]) {
+        self.w.shipped(list);
     }
 
     /// An issue a merged pull request closed `ago` seconds ago.
     fn merged(&self, n: u64, ago: i64) -> String {
-        closed(n, &self.ago(ago), r#"{"merged":true}"#, "tehas:shipped")
+        common::closed(n, &self.ago(ago), r#"{"merged":true}"#, "tehas:shipped")
     }
 
     /// The calls that record events: every run also asks for the sessions and
@@ -119,7 +125,7 @@ impl Ev {
 #[test]
 fn a_first_run_with_no_snapshot_before_it_records_no_awaiting_or_stopped() {
     let e = Ev::new("first");
-    e.issues(&[
+    e.open(&[
         e.issue(5, "tehas:awaiting-merge"),
         e.issue(6, "needs-human-attention"),
     ]);
@@ -132,7 +138,7 @@ fn a_first_run_with_no_snapshot_before_it_records_no_awaiting_or_stopped() {
 /// The run of the newly awaiting case: #3 newly awaiting, #6 newly stopped.
 fn newly(e: &Ev) -> Run {
     e.w.status();
-    e.issues(&[
+    e.open(&[
         e.issue(3, "tehas:awaiting-merge"),
         e.issue(5, "tehas:awaiting-merge"),
         e.issue(6, "needs-human-attention"),
@@ -162,10 +168,10 @@ fn a_merge_is_recorded_at_the_time_the_issue_was_closed_the_first_time_it_is_com
     let e = Ev::new("merge");
     e.w.status();
     // Closed after the run before, within the hour each read goes back.
-    e.w.shipped(&[e.merged(20, 600)]);
+    e.done(&[e.merged(20, 600)]);
     e.again();
     assert_eq!(e.events(), format!("event 20 merged --at {}", e.at(600)));
-    e.w.shipped(&[e.merged(21, 60), e.merged(20, 600)]);
+    e.done(&[e.merged(21, 60), e.merged(20, 600)]);
     e.again();
     assert_eq!(e.events(), format!("event 21 merged --at {}", e.at(60)));
 }
@@ -173,7 +179,7 @@ fn a_merge_is_recorded_at_the_time_the_issue_was_closed_the_first_time_it_is_com
 #[test]
 fn a_first_run_records_the_merges_of_the_last_ten_days_with_their_times_and_none_older() {
     let e = Ev::new("ten-days");
-    e.w.shipped(&[e.merged(20, 3600), e.merged(19, 11 * 86400)]);
+    e.done(&[e.merged(20, 3600), e.merged(19, 11 * 86400)]);
     e.w.status();
     assert_eq!(e.events(), format!("event 20 merged --at {}", e.at(3600)));
 }
@@ -182,19 +188,20 @@ fn a_first_run_records_the_merges_of_the_last_ten_days_with_their_times_and_none
 fn an_issue_of_the_snapshot_before_that_is_closed_and_not_merged_is_recorded_as_closed_at_its_time()
 {
     let e = Ev::new("closed");
-    e.issues(&[
+    e.open(&[
         e.issue(3, "tehas:ready"),
         e.issue(6, "needs-human-attention"),
         e.issue(8, "tehas:running"),
     ]);
     e.w.status();
-    e.issues(&[
+    e.open(&[e.issue(8, "tehas:running")]);
+    // 6 closed by a merged change, still needing a person: the shipped
+    // read answers for it once, as both reads ask the one page.
+    e.done(&[
         e.closed(3, "tehas:ready", 120),
-        e.closed(6, "needs-human-attention", 60),
-        e.issue(8, "tehas:running"),
         e.closed(9, "tehas:ready", 30),
+        common::closed(6, &e.ago(60), r#"{"merged":true}"#, "needs-human-attention"),
     ]);
-    e.w.shipped(&[e.merged(6, 60)]);
     e.again();
     assert_eq!(
         e.events_sorted(),
@@ -212,25 +219,25 @@ fn an_issue_of_the_snapshot_before_that_is_closed_and_not_merged_is_recorded_as_
 #[test]
 fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_recorded_as_closed() {
     let e = Ev::new("awaiting-closed");
-    e.issues(&[
+    e.open(&[
         e.issue(5, "tehas:awaiting-merge"),
         e.issue(6, "needs-human-attention"),
     ]);
     e.w.status();
     // 6 is awaiting and stopped at once, as a handoff with a pull request can be.
-    e.issues(&[
+    e.open(&[
         e.issue(5, "tehas:awaiting-merge"),
         e.issue(6, "needs-human-attention"),
         e.issue(6, "tehas:awaiting-merge"),
     ]);
     e.again();
-    e.issues(&[
+    e.done(&[
         e.closed(5, "tehas:awaiting-merge", 60),
         e.closed(6, "needs-human-attention", 60),
     ]);
     e.again();
     assert_eq!(e.events(), "");
-    e.w.shipped(&[e.merged(5, 60), e.merged(6, 60)]);
+    e.done(&[e.merged(5, 60), e.merged(6, 60)]);
     e.again();
     assert_eq!(
         e.events_sorted(),
@@ -245,7 +252,8 @@ fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_rec
 #[test]
 fn a_first_run_records_the_closed_issues_it_is_shown_with_their_times() {
     let e = Ev::new("first-closed");
-    e.issues(&[
+    e.open(&[]);
+    e.done(&[
         e.closed(3, "tehas:ready", 120),
         e.closed(1, "tehas:ready", 60),
         e.closed(4, "tehas:ready", 11 * 86400),
@@ -261,7 +269,7 @@ fn a_snapshot_before_more_than_an_hour_old_counts_as_none() {
     let mut v = e.w.live_json("status.json");
     v["generatedAt"] = e.ago(3601).into();
     std::fs::write(e.w.live_file("status.json"), v.to_string()).unwrap();
-    e.issues(&[
+    e.open(&[
         e.issue(3, "tehas:awaiting-merge"),
         e.issue(5, "tehas:awaiting-merge"),
     ]);
@@ -273,7 +281,7 @@ fn a_snapshot_before_more_than_an_hour_old_counts_as_none() {
 fn a_snapshot_before_that_is_not_one_counts_as_none() {
     let e = Ev::new("not-one");
     e.w.home_file(e.w.at().live(Live::Status), "not json\n");
-    e.issues(&[e.issue(3, "tehas:awaiting-merge")]);
+    e.open(&[e.issue(3, "tehas:awaiting-merge")]);
     let r = e.w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(e.awaiting(), 1);
@@ -284,7 +292,7 @@ fn a_snapshot_before_that_is_not_one_counts_as_none() {
 fn the_control_issue_is_never_recorded() {
     let e = Ev::new("control");
     e.w.status();
-    e.issues(&[
+    e.open(&[
         e.issue(1, "tehas:awaiting-merge"),
         e.issue(1, "needs-human-attention"),
     ]);
@@ -297,8 +305,8 @@ fn with_tehas_analytics_off_nothing_is_recorded() {
     let e = Ev::new("off");
     e.w.minimal(&["TEHAS_ANALYTICS=off"]);
     e.w.status();
-    e.issues(&[e.issue(3, "tehas:awaiting-merge")]);
-    e.w.shipped(&[e.merged(20, 60)]);
+    e.open(&[e.issue(3, "tehas:awaiting-merge")]);
+    e.done(&[e.merged(20, 60)]);
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(e.awaiting(), 1);
@@ -308,9 +316,9 @@ fn with_tehas_analytics_off_nothing_is_recorded() {
 #[test]
 fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     let e = Ev::new("kept");
-    e.issues(&[e.issue(3, "tehas:ready")]);
+    e.open(&[e.issue(3, "tehas:ready")]);
     e.w.status();
-    e.issues(&[e.issue(3, "tehas:awaiting-merge")]);
+    e.open(&[e.issue(3, "tehas:awaiting-merge")]);
     e.w.fx(
         "shipped.json",
         r#"{"errors": [{"message": "rate limited"}]}"#,
@@ -330,7 +338,7 @@ fn a_failing_analytics_is_a_warning_on_standard_error_and_the_snapshot_is_writte
     let e = Ev::new("failing");
     e.w.status();
     e.w.stub_analytics("exit 70");
-    e.issues(&[e.issue(3, "tehas:awaiting-merge")]);
+    e.open(&[e.issue(3, "tehas:awaiting-merge")]);
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "WARN analytics event: exit 70");
@@ -342,7 +350,7 @@ fn a_failing_analytics_is_a_warning_on_standard_error_and_the_snapshot_is_writte
 fn an_analytics_that_hangs_costs_at_most_three_calls_time_said_once() {
     let e = Ev::new("hangs");
     let nodes: Vec<_> = (20..30).map(|n| e.merged(n, 60)).collect();
-    e.w.shipped(&nodes);
+    e.done(&nodes);
     e.w.stub_analytics("exec sleep 30");
     e.w.set_env(&["TEHAS_ANALYTICS_WAIT=1"]);
     let r = e.w.status();

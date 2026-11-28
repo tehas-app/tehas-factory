@@ -13,12 +13,15 @@ use std::time::{Duration, SystemTime};
 /// A gh with nothing to say: no issues, no labels, no releases.
 const GH_QUIET: &str = r#"[ ! -e "$T/github-down" ] || exit 1
 case "$*" in
-  "issue list"*) echo "[]" ;;
-  "issue view"*) echo "" ;;
+  "api repos/"*"/events"*) echo "[]" ;;
+  "api repos/acme/widget/issues/"[0-9]*)
+    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
   "api repos/"*) echo "[]" ;;
   "api graphql"*"filterBy: {states: [CLOSED], since: "*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"issues\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}" ;;
   "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*) echo "{\"data\":{\"search\":{\"nodes\":[]}}}" ;;
+  "api graphql"*"number parent { number repository"*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}" ;;
+  "api graphql"*"first: 0) { issueCount }"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
+  "api graphql"*) echo "{\"data\":{\"search\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}}}" ;;
 esac"#;
 
 const SESSIONS: &str = "{\"api\":1,\"days\":30,\"generatedAt\":\"2026-10-21T00:00:00Z\",\"sessions\":1}\n{\"id\":\"a\"}\n";
@@ -112,18 +115,21 @@ fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
     let w = world("events");
     w.status();
     w.fx(
-        "issues.json",
-        r#"[{"number":5,"title":"t","url":"u","state":"OPEN","labels":[{"name":"tehas:awaiting-merge"}],"updatedAt":"2026-01-01T00:00:00Z","closedAt":null}]"#,
+        "issues-page.json",
+        &search_page(&[common::issue(5, "tehas:awaiting-merge", "OPEN")]),
     );
     w.gh_stub(
         r#"case "$*" in
-  "issue list"*--search*) cat "$T/issues.json" ;;
-  "issue list"*) echo "[]" ;;
-  "issue view"*) echo "" ;;
+  "api repos/"*"/events"*) echo "[]" ;;
+  "api repos/acme/widget/issues/"[0-9]*)
+    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
   "api repos/"*) echo "[]" ;;
   "api graphql"*"filterBy: {states: [CLOSED], since: "*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"issues\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}" ;;
   "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*) echo "{\"data\":{\"search\":{\"nodes\":[]}}}" ;;
+  "api graphql"*"number parent { number repository"*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}" ;;
+  "api graphql"*"first: 0) { issueCount }"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
+  "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
+  "api graphql"*) echo "{\"data\":{\"search\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}}}" ;;
 esac"#,
     );
     let _ = fs::remove_file(w.t().join("calls/analytics"));
