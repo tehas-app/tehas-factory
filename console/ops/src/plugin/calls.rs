@@ -75,8 +75,11 @@ impl Calls for Host {
     fn call(&self, plugin: &str, tool: &str, args: &Value, key: &str) -> Result<Value, Failed> {
         let get = self.get;
         let caller = Caller::Mcp(key.to_string());
+        // The MCP caller never asks GitHub: with no client a call that
+        // wants a login is refused, as in call.rs.
         one::call(
             &mut exec::Host,
+            None,
             &self.home,
             &get,
             plugin,

@@ -436,7 +436,8 @@ mod tests {
                 "unit tehas-plugin-hook@.service",
                 "unit tehas-plugin.service",
                 "unit tehas-plugin.timer",
-                "unit tehas-plugin-gate.service"
+                "unit tehas-plugin-gate.service",
+                "unit tehas-plugin-calls.service"
             ]
         );
         assert_eq!(featured_verb(&["x".to_string()]), 64);
