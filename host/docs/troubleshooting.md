@@ -388,22 +388,25 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `systemctl --user status tehas-dispatch.service`; the unit stops a poll
   after an hour by itself. `~/tehas/state/dispatch.taken`
   holds when the lock was taken, in seconds since 1970.
-- `ERROR: gh ... failed`: a GitHub call did not answer, or the control issue
-  does not exist. The poll ends there on purpose: the pause switch, the limit
-  and the labeller check are never decided on an answer that did not come.
-  After `failed`, the line names gh's own error when it is one of a fixed
-  list (`HTTP 502`, `rate limit`, `timed out`, `connection reset`, `no such
-  host`, `unexpected EOF`): `ERROR: gh api graphql failed: HTTP 502`. Nothing
-  else of gh's error is logged, since an agent can write it. A 5xx was tried
-  once more already, and the line ends `(tried 2 times)`. When it repeats,
-  `tehas status` shows a `github` line with the count of the last ten
-  minutes; GitHub's status page is often green through these.
+- `ERROR: the label events of #7 could not be read`, `ERROR: the issues
+  marked as running could not be read`, `ERROR: the name of the repository
+  could not be read` and the like: a read the poll needs did not answer, or
+  the control issue does not exist. The line names what tehas was doing, not
+  the gh command behind it. The poll ends there on purpose: the pause switch,
+  the limit and the labeller check are never decided on an answer that did
+  not come. When it repeats, `tehas status` shows a `github` line with the
+  count of the last ten minutes; GitHub's status page is often green through
+  these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
   of #N`, `pull request #N`): the poll holds no usable answer for that read
   and ends there, for the same reason. When a gh call is what failed, its
   line follows: `ERROR: unreadable comments of #7: gh api graphql failed:
-  HTTP 502`. With nothing after the read, no gh call failed: the answer came
-  without that issue or that field.
+  HTTP 502`. There gh's own error is named when it is one of a fixed list
+  (`HTTP 502`, `rate limit`, `timed out`, `connection reset`, `no such host`,
+  `unexpected EOF`); nothing else of gh's error is logged, since an agent can
+  write it. A 5xx was tried once more already, and the line ends
+  `(tried 2 times)`. With nothing after the read, no gh call failed: the
+  answer came without that issue or that field.
 - `ERROR: <repo> is now <other> on GitHub`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
@@ -476,7 +479,7 @@ later where that is set. What a failed poll cost is the
 work it did not do, not the queue. Read `~/tehas/logs/dispatch.log` for the
 error and `systemctl --user status tehas-dispatch.service` for its exit status.
 
-## Every poll fails with `ERROR: gh repo view failed`
+## Every poll fails with `ERROR: the name of the repository could not be read`
 
 The dispatcher cannot reach the repository at all. Ask GitHub as the factory
 does: `. ~/tehas/env.sh; gh api repos/<owner>/<name> --jq .full_name`.

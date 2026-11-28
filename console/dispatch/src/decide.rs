@@ -538,23 +538,20 @@ impl<'a> Poll<'a> {
             .unwrap_or(Events::Failed);
         match e {
             Events::Read(v) => Ok(v),
-            Events::Failed => {
-                let repo = self.c.repo.clone();
-                Err(self.fail(
-                    format!("ERROR: gh api repos/{repo}/issues/{n}/events?per_page=100 failed"),
-                    1,
-                ))
-            }
+            Events::Failed => Err(self.fail(
+                format!("ERROR: the label events of #{n} could not be read"),
+                1,
+            )),
             Events::Unreadable => {
                 Err(self.fail(format!("ERROR: unreadable label events of #{n}"), 1))
             }
         }
     }
 
-    fn list(&mut self, l: &Issues) -> Step<Vec<Listed>> {
+    fn list(&mut self, l: &Issues, what: &str) -> Step<Vec<Listed>> {
         match &l.0 {
             Some(v) => Ok(v.clone()),
-            None => Err(self.fail("ERROR: gh issue list failed", 1)),
+            None => Err(self.fail(format!("ERROR: the list of {what} could not be read"), 1)),
         }
     }
 
@@ -563,7 +560,7 @@ impl<'a> Poll<'a> {
         let s = self.s;
         let c = self.c;
         let Some(actual) = s.repo.clone() else {
-            return Err(self.fail("ERROR: gh repo view failed", 1));
+            return Err(self.fail("ERROR: the name of the repository could not be read", 1));
         };
         if actual.to_lowercase() != c.repo.to_lowercase() {
             let actual = or_unknown(&actual).to_string();
@@ -685,7 +682,10 @@ impl<'a> Poll<'a> {
     fn pause_label(&mut self) -> Step<(Option<String>, bool)> {
         let control = self.c.control;
         let Some(labels) = self.s.control_labels.clone() else {
-            return Err(self.fail("ERROR: gh issue view failed", 1));
+            return Err(self.fail(
+                format!("ERROR: the labels of the control issue #{control} could not be read"),
+                1,
+            ));
         };
         if has(&labels, "tehas:pause") {
             return Ok((Some(format!("issue #{control} carries tehas:pause")), false));
@@ -693,11 +693,8 @@ impl<'a> Poll<'a> {
         let events = match self.s.control_events.clone().unwrap_or(Events::Failed) {
             Events::Read(v) => v,
             Events::Failed => {
-                let repo = self.c.repo.clone();
                 return Err(self.fail(
-                    format!(
-                        "ERROR: gh api repos/{repo}/issues/{control}/events?per_page=100 failed"
-                    ),
+                    format!("ERROR: the label events of #{control} could not be read"),
                     1,
                 ));
             }
@@ -976,8 +973,8 @@ impl<'a> Poll<'a> {
     /// The ready list, read once a poll: the open issues labelled tehas:ready,
     /// and those labelled tehas:blocked in no other flow, by number.
     fn ready(&mut self) -> Step<Vec<Listed>> {
-        let ready = self.list(&self.s.ready.clone())?;
-        let blocked = self.list(&self.s.blocked.clone())?;
+        let ready = self.list(&self.s.ready.clone(), "issues marked as ready")?;
+        let blocked = self.list(&self.s.blocked.clone(), "issues marked as blocked")?;
         let mut all: Vec<Listed> = ready;
         all.extend(blocked.into_iter().filter(|i| !in_flow(&i.labels)));
         match &self.s.host_starts {
@@ -1246,7 +1243,7 @@ impl<'a> Poll<'a> {
                     limit_plan_ok,
                 });
             };
-            awaiting = self.list(&list)?.len() as i64;
+            awaiting = self.list(&list, "issues awaiting merge")?.len() as i64;
             let room = c.max_awaiting - awaiting - count;
             await_room = Some(room);
             if room <= 0 {
@@ -2020,8 +2017,10 @@ impl<'a> Poll<'a> {
             return Ok(false);
         }
         let Some(w) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-            let repo = self.c.repo.clone();
-            return Err(self.fail(format!("ERROR: gh api repos/{repo}/issues/{n} failed"), 1));
+            return Err(self.fail(
+                format!("ERROR: whether #{n} is still open could not be read"),
+                1,
+            ));
         };
         let kind = match w {
             Work::Unreadable => "unreadable",
