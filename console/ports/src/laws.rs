@@ -73,7 +73,7 @@ pub mod tickets {
 
     use crate::{
         AccountId, At, Bound, CloseReason, Depth, Filter, Mark, MarkHeld, Outcome, Ref, Refusal,
-        TicketDigest, TicketKey, TicketState, TicketWrites, Tickets, Took, WithCloser,
+        TicketDigest, TicketKey, TicketState, TicketWrites, Tickets, Took, WithCloser, Within,
     };
 
     /// A newest-first page against the whole list it is cut from: each
@@ -416,6 +416,110 @@ pub mod tickets {
         Ok(())
     }
 
+    /// Every read that builds a ticket's digest names its `parent` as
+    /// `parts` does, or refuses: `ticket` at every depth, `several`,
+    /// `several_with_closers`, `list` with the default filter within
+    /// `bound`, `recent` and `recently_closed` of `bound`'s size,
+    /// `closed_since(since)`, `delta` from the start within `bound`,
+    /// `search` of each ticket's title and `members` of each target a
+    /// ticket names. A read answered
+    /// `Refused(_)` holds nothing to check; any other failure breaks the
+    /// law. The fixture's `keys` hold the parent of every ticket among
+    /// them; a digest of a ticket outside them is not checked.
+    pub fn every_digest_answers_parent_or_refuses(
+        h: &mut dyn Tickets,
+        keys: &[TicketKey],
+        since: At,
+        bound: Bound,
+    ) -> Law {
+        const LAW: &str = "tickets::every_digest_answers_parent_or_refuses";
+        let first = NonZeroU32::new(bound.get()).unwrap_or(NonZeroU32::MIN);
+        let mut parts_of = Vec::new();
+        for k in keys {
+            parts_of.push((k.clone(), got(LAW, "parts", h.parts(k))?.into_items()));
+        }
+        let mut digests: Vec<(&str, TicketDigest)> = Vec::new();
+        for k in keys {
+            for depth in [Depth::Cut { notes: 0 }, Depth::All] {
+                if let Some(t) = answered(LAW, "ticket", h.ticket(k, depth, None))? {
+                    digests.push(("ticket", t.digest));
+                }
+            }
+        }
+        for (_, a) in h.several(keys) {
+            if let Some(d) = answered(LAW, "several", a)? {
+                digests.push(("several", d));
+            }
+        }
+        for (_, a) in h.several_with_closers(keys) {
+            if let Some(w) = answered(LAW, "several_with_closers", a)? {
+                digests.push(("several_with_closers", w.digest));
+            }
+        }
+        if let Some(l) = answered(LAW, "list", h.list(&Filter::default(), bound))? {
+            digests.extend(l.into_items().into_iter().map(|d| ("list", d)));
+        }
+        if let Some(t) = answered(LAW, "recent", h.recent(&Filter::default(), first))? {
+            digests.extend(t.items.into_iter().map(|d| ("recent", d)));
+        }
+        if let Some(t) = answered(LAW, "recently_closed", h.recently_closed(first))? {
+            digests.extend(t.items.into_iter().map(|c| ("recently_closed", c.digest)));
+        }
+        if let Some(w) = answered(LAW, "closed_since", h.closed_since(since, bound))? {
+            digests.extend(
+                w.into_items()
+                    .into_iter()
+                    .map(|c| ("closed_since", c.digest)),
+            );
+        }
+        if let Some(d) = answered(LAW, "delta", h.delta(None, bound))? {
+            digests.extend(d.tickets.into_iter().map(|c| ("delta", c.digest)));
+        }
+        let mut titles = Vec::new();
+        let mut targets = Vec::new();
+        for (_, d) in &digests {
+            if keys.contains(&d.key) && !titles.contains(&d.title) {
+                titles.push(d.title.clone());
+            }
+            if let Some(t) = d.target.as_ref().filter(|t| !targets.contains(&t.id)) {
+                targets.push(t.id.clone());
+            }
+        }
+        for title in titles {
+            let hits = h.search(&title, Within::Titles, None, first);
+            if let Some(t) = answered(LAW, "search", hits)? {
+                digests.extend(t.items.into_iter().map(|d| ("search", d)));
+            }
+        }
+        for id in targets {
+            if let Some(w) = answered(LAW, "members", h.members(&id, bound))? {
+                digests.extend(w.into_items().into_iter().map(|d| ("members", d)));
+            }
+        }
+        for (read, d) in digests.iter().filter(|(_, d)| keys.contains(&d.key)) {
+            let want = parts_of
+                .iter()
+                .find(|(_, parts)| parts.iter().any(|p| p.key == Ref::Here(d.key.clone())))
+                .map(|(p, _)| Ref::Here(p.clone()));
+            hold(d.parent == want, LAW, || {
+                format!(
+                    "{read} gave {:?} the parent {:?}, the parts say {want:?}",
+                    d.key, d.parent
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The value of an answer, None where it was refused, or the law
+    /// broken by any other outcome.
+    fn answered<T>(law: &str, what: &str, answer: crate::Got<T>) -> Result<Option<T>, Broken> {
+        match answer {
+            Err(Outcome::Refused(_)) => Ok(None),
+            other => got(law, what, other).map(Some),
+        }
+    }
+
     /// `labels` holds every label the site holds on a ticket, by the
     /// site's own name and in the site's order, a name no mark can have
     /// among them, and nothing else: in the digest `several` gives, and in
@@ -496,6 +600,35 @@ pub mod tickets {
             let want = if t.closed.is_some() { t.closer } else { None };
             hold(closer == want, LAW, || {
                 format!("{k:?}'s closer is {closer:?}, the ticket says {want:?}")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// `several_with_closers` lists a closed ticket's merged changes as
+    /// `closed_since` lists them, and none of an open one. The fixture
+    /// holds `keys`, closed and open, every closed ticket within `bound`.
+    pub fn several_lists_merged_as_closed_since(
+        h: &mut dyn Tickets,
+        keys: &[TicketKey],
+        bound: Bound,
+    ) -> Law {
+        const LAW: &str = "tickets::several_lists_merged_as_closed_since";
+        let since = got(LAW, "closed_since", h.closed_since(At::new(0), bound))?.into_items();
+        for (k, answer) in h.several_with_closers(keys) {
+            let with = got(LAW, "several_with_closers", answer)?;
+            let listed = since.iter().find(|c| c.digest.key == k);
+            hold(
+                listed.is_some() || with.digest.state == TicketState::Open,
+                LAW,
+                || format!("{k:?} is closed and closed_since does not list it"),
+            )?;
+            let want = listed.map(|c| c.merged.clone()).unwrap_or_default();
+            hold(with.merged == want, LAW, || {
+                format!(
+                    "{k:?}'s merged changes are {:?}, closed_since lists {want:?}",
+                    with.merged
+                )
             })?;
         }
         Ok(())
@@ -931,6 +1064,137 @@ pub mod code_host {
         })?;
         hold(all.overall == crate::Overall::Fail, LAW, || {
             format!("overall is {:?} for {:?}", all.overall, all.runs)
+        })
+    }
+
+    /// `branch_checks` answers what `branch` then `checks` answer: the
+    /// head of `branch` and its checks of `name`, and None for `missing`,
+    /// a branch the fixture does not hold. `branch` has a head.
+    pub fn branch_checks_are_the_branch_then_its_checks(
+        h: &mut dyn crate::CodeHost,
+        branch: &crate::Branch,
+        missing: &crate::Branch,
+        name: &str,
+    ) -> Law {
+        const LAW: &str = "code_host::branch_checks_are_the_branch_then_its_checks";
+        let Some(head) = got(LAW, "the branch", h.branch(branch))? else {
+            return broken(LAW, "the fixture's branch has no head");
+        };
+        let checks = got(LAW, "the checks", h.checks(&head, Some(name)))?;
+        let both = got(
+            LAW,
+            "the branch's checks",
+            h.branch_checks(branch, Some(name)),
+        )?;
+        hold(both == Some((head, checks)), LAW, || {
+            format!("the one read answered {both:?}")
+        })?;
+        let none = got(
+            LAW,
+            "a missing branch's checks",
+            h.branch_checks(missing, Some(name)),
+        )?;
+        hold(none.is_none(), LAW, || {
+            format!("a missing branch answered {none:?}")
+        })
+    }
+
+    /// `reviews` gives the change's reviews and `review_comments` its
+    /// notes on files, whole and in the order the site holds them, each
+    /// with the number, author, time, text, path and line the site gives
+    /// it. The fixture's change `no` holds exactly `reviews` and `notes`.
+    pub fn a_change_gives_its_reviews_and_notes(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+        reviews: &[(u64, &str, crate::At, &str)],
+        notes: &[(u64, &str, crate::At, &str, &str, u32)],
+    ) -> Law {
+        const LAW: &str = "code_host::a_change_gives_its_reviews_and_notes";
+        let have = got(LAW, "the reviews", h.reviews(no, ALL_MAX))?.into_items();
+        hold(have.len() == reviews.len(), LAW, || {
+            format!("{} reviews, not {}", have.len(), reviews.len())
+        })?;
+        for (have, (id, login, at, body)) in have.iter().zip(reviews) {
+            hold(
+                have.id == *id
+                    && have.at == *at
+                    && have.body == *body
+                    && have.by.as_ref().is_some_and(|a| a.login.as_str() == *login),
+                LAW,
+                || format!("{have:?} is not review {id} by {login}"),
+            )?;
+        }
+        let have = got(LAW, "the notes", h.review_comments(no, ALL_MAX))?.into_items();
+        hold(have.len() == notes.len(), LAW, || {
+            format!("{} notes, not {}", have.len(), notes.len())
+        })?;
+        for (have, (id, login, at, body, path, line)) in have.iter().zip(notes) {
+            hold(
+                have.id == *id
+                    && have.at == *at
+                    && have.body == *body
+                    && have.line == Some(*line)
+                    && have.path.as_ref().is_some_and(|p| p.as_str() == *path)
+                    && have.by.as_ref().is_some_and(|a| a.login.as_str() == *login),
+                LAW,
+                || format!("{have:?} is not the note {id} on {path}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A change with no reviews and no notes answers both whole and empty,
+    /// not a failure: there is nothing to give, which is an answer.
+    pub fn a_change_without_reviews_gives_none(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::a_change_without_reviews_gives_none";
+        hold(
+            got(LAW, "the reviews", h.reviews(no, ALL_MAX))?
+                .into_items()
+                .is_empty(),
+            LAW,
+            || "a change with no reviews gave some".to_string(),
+        )?;
+        hold(
+            got(LAW, "the notes", h.review_comments(no, ALL_MAX))?
+                .into_items()
+                .is_empty(),
+            LAW,
+            || "a change with no notes gave some".to_string(),
+        )
+    }
+
+    /// `conversation` gives the change's conversation comments, whole, the
+    /// same list `change` gives for them. The fixture's change `no` has
+    /// comments.
+    pub fn conversation_is_the_changes_conversation(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::conversation_is_the_changes_conversation";
+        let whole = got(LAW, "the conversation", h.conversation(no, ALL_MAX))?.into_items();
+        let change = got(LAW, "the change", h.change(no, ALL_MAX))?;
+        hold(whole == change.comments, LAW, || {
+            "the conversation and the change's comments disagree".to_string()
+        })
+    }
+
+    /// `may_write` answers a name the site knows, true or false; a name
+    /// it does not know is a failure, never false: not knowing is not
+    /// saying no. The fixture knows `known` and holds no account named
+    /// `unknown`.
+    pub fn may_write_never_guesses_a_name_it_does_not_know(
+        h: &mut dyn crate::CodeHost,
+        known: &crate::Login,
+        unknown: &crate::Login,
+    ) -> Law {
+        const LAW: &str = "code_host::may_write_never_guesses_a_name_it_does_not_know";
+        got(LAW, "the write answer", h.may_write(known))?;
+        let answer = h.may_write(unknown);
+        hold(answer != Ok(false), LAW, || {
+            format!("a name the site does not hold answered {answer:?}")
         })
     }
 
@@ -1651,7 +1915,8 @@ pub mod blueprints {
     /// `body_edits_of` and `comment_edits_of` give, in the order asked,
     /// what `body_edits` and `comment_edits` give for each at `bound`, so a
     /// number or an id the site does not know fails alone and the bound
-    /// holds for each item, not for the read. The fixture's `nos` and `ids`
+    /// holds for each item, not for the read; `body_edits_together` gives
+    /// the same, as `Ok`. The fixture's `nos` and `ids`
     /// hold edited, unknown and repeated ones; run it at a bound some item
     /// passes too.
     pub fn several_edits_are_each_ones(
@@ -1665,6 +1930,10 @@ pub mod blueprints {
         let several = h.body_edits_of(nos, bound);
         hold(several == each, LAW, || {
             format!("body_edits_of gave {several:?}, one by one {each:?}")
+        })?;
+        let together = h.body_edits_together(nos, bound);
+        hold(together.as_ref().is_ok_and(|t| *t == each), LAW, || {
+            format!("body_edits_together gave {together:?}, one by one {each:?}")
         })?;
         let each: Vec<_> = ids
             .iter()
@@ -2567,9 +2836,9 @@ pub mod markers {
 pub mod scopes {
     use super::{got, hold, Law};
     use crate::{
-        Access, Blobs, ChangeNo, ChangeState, CloseReason, CodeHostWrites, CommitId, Depth,
-        FileName, Filter, Mark, MergeHow, NewRelease, NewTicket, Outcome, Proposal, Status, Sum,
-        TagName, TicketKey, TicketWrites, ALL_MAX,
+        Access, Actor, Blobs, Caller, ChangeNo, ChangeState, CloseReason, CodeHostWrites, CommitId,
+        Depth, FileName, Filter, Mark, MergeHow, NewRelease, NewTicket, Outcome, Proposal, Scope,
+        Site, Status, Sum, TagName, TicketKey, TicketWrites, ALL_MAX,
     };
 
     /// What a scope's refused writes on a change and a release are asked
@@ -2817,6 +3086,40 @@ pub mod scopes {
         hold(now == tickets, LAW, || {
             format!("the refused filing left {now} tickets, not {tickets}")
         })
+    }
+
+    /// The factory's account at read scope reads and writes nothing: a
+    /// code host read handle answers `releases`, its remote fetches and a
+    /// push is `Forbidden`, the tickets, blueprints and board read handles
+    /// are made, and a write handle of every port is `Forbidden`.
+    pub fn read_scope_fetches_and_writes_nothing(site: &dyn Site, caller: Caller) -> Law {
+        const LAW: &str = "scopes::read_scope_fetches_and_writes_nothing";
+        let by = Actor::Ours(Scope::Read);
+        let mut h = got(LAW, "a code host read handle", site.code_host(&by, caller))?;
+        got(LAW, "releases", h.releases(ALL_MAX))?;
+        got(LAW, "a remote to fetch", h.remote(Access::Fetch))?;
+        let push = h.remote(Access::Push).map(drop);
+        hold(push == Err(Outcome::Forbidden), LAW, || {
+            format!("a push remote at read scope answered {push:?}")
+        })?;
+        got(LAW, "a tickets read handle", site.tickets(&by, caller))?;
+        got(
+            LAW,
+            "a blueprints read handle",
+            site.blueprints(&by, caller),
+        )?;
+        got(LAW, "a board read handle", site.board(&by, caller))?;
+        let writes = [
+            ("tickets", site.ticket_writes(&by, caller).map(drop)),
+            ("blueprints", site.blueprint_writes(&by, caller).map(drop)),
+            ("code host", site.code_host_writes(&by, caller).map(drop)),
+        ];
+        for (port, answer) in writes {
+            hold(answer == Err(Outcome::Forbidden), LAW, || {
+                format!("a {port} write handle at read scope answered {answer:?}")
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -3092,8 +3395,8 @@ pub mod identity {
 pub mod health {
     use super::{broken, hold, Law, Told};
     use crate::{
-        Actor, At, Caller, Depth, Health, HealthState, Holder, HostId, Identity, Ledger, Outcome,
-        Passing, Pool, ProjectName, Scope, Sent, Site, TicketKey, Tickets, Whose,
+        Actor, At, Caller, CodeHost, Depth, Health, HealthState, Holder, HostId, Identity, Ledger,
+        Outcome, Passing, Pool, ProjectName, Scope, Sent, Site, TicketKey, Tickets, Whose, ALL_MAX,
     };
 
     /// What the handle's site was wired with: the ledger, the sink and the
@@ -3134,6 +3437,32 @@ pub mod health {
             format!("a held call answered {answer:?}")
         })?;
         still_failing(wired, LAW, told, &failing, "a held call")
+    }
+
+    /// The same law for a code-host read: during an outage, a read of a
+    /// holder whose pool is held spent answers `Spent` with no request,
+    /// and raises no `Recovered`: the host stays failing. It runs on any
+    /// handle that reads the code host through the site, the fake's and
+    /// an adapter's alike. `pool` is the one the read draws on, `holder`
+    /// the handle's.
+    pub fn a_held_read_raises_no_recovered(
+        h: &mut dyn CodeHost,
+        wired: Wiring<'_>,
+        holder: &Holder,
+        pool: Pool,
+        now: At,
+    ) -> Law {
+        const LAW: &str = "health::a_held_read_raises_no_recovered";
+        let until = At::new(now.secs() + 3600);
+        let spent = HealthState::Spent { pool, until };
+        let failing = outage(wired, LAW, now)?;
+        set(wired, LAW, &Whose::Pool(holder.clone(), pool), &spent)?;
+        let told = (wired.sink.told().len(), (wired.requests)());
+        let answer = h.releases(ALL_MAX).map(|_| ());
+        hold(answer == Err(Outcome::Spent { pool, until }), LAW, || {
+            format!("a held read answered {answer:?}")
+        })?;
+        still_failing(wired, LAW, told, &failing, "a held read")
     }
 
     /// Put `state` under `whose` in the wired ledger.
