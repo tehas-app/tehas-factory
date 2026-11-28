@@ -16,6 +16,11 @@ use tehas_core::testing::{link_exe, write_exe};
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
 const GH: &str = r##"#!/usr/bin/env bash
+# The question of the repository's name, asked before a write: answered by
+# answers/name.json when the case has one, so its id agrees with the case's
+# own answers; the fixture project otherwise. Recorded but kept out of the
+# answers' count.
+case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;; esac
 call="$*"
 body=""
 case " $* " in
@@ -104,8 +109,9 @@ case "$1 $2" in
     if [ -e "$T/fx/pr.json" ]; then cat "$T/fx/pr.json"
     elif [ -e "$T/fx/pr.txt" ]; then
       head=$(printf "%s\n" "$@" | sed -n "/^--head$/{n;p;}")
+      state="$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)"
       jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
-        --arg state "$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)" \
+        --arg state "$state" \
         --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
         --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
@@ -142,6 +148,14 @@ case "$1 $2" in
     countdown issue-fails-times
     [ ! -e "$T/fx/issue-fails" ] || exit 1
     if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else echo "{\"number\":$n,\"state\":\"open\"}"; fi ;;
+  # Any other api call carries its question as a word starting query=: the
+  # one question of a change's numbers, which answers the site's time of a
+  # merge. The cases answer it on the ports' fake instead (R7), so the stub
+  # fails it here and the raise falls back to the line's end.
+  "api "*)
+    for a in "$@"; do
+      case "$a" in query=*) exit 1 ;; esac
+    done ;;
 esac
 "##;
 
@@ -511,7 +525,10 @@ impl World {
         self.fx("progress.json", &v.to_string());
     }
 
-    /// The bot's pull request on the branch, merged.
+    /// The bot's pull request on the branch, merged. The one question of
+    /// its number is answered by no case here: the stub fails it, the
+    /// raise falls back to the line's end, and the merge time itself is
+    /// tested on the ports' fake (R7).
     pub fn merged_pr(&self) {
         self.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
         self.fx("pr-state", "MERGED\n");
@@ -797,6 +814,7 @@ impl World {
                 ids,
             }),
             code_host: fake.code_host(&by, c).unwrap(),
+            board: fake.board(&by, c).unwrap(),
         };
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
@@ -816,13 +834,18 @@ impl World {
         let sent = sent.borrow().clone();
         // The end as tehas-cycle records it after the writes: the report's
         // words, the files it keeps named at their place.
-        let mut end = vec!["cycle-end".to_string()];
-        end.extend_from_slice(&r.end[..r.files_at]);
-        for k in &r.files {
-            end.push(format!("--{k}"));
-            end.push(cycles.join(format!("7.{k}.json")).display().to_string());
+        let mut end_call = r.end.clone().expect("the report's end");
+        if let tehas_core::verb::Verb::CycleEndByReport(e) = &mut end_call {
+            for k in &r.files {
+                let path = cycles.join(format!("7.{k}.json")).display().to_string();
+                match k.as_str() {
+                    "result" => e.result = Some(path),
+                    "progress" => e.progress = Some(path),
+                    _ => {}
+                }
+            }
         }
-        end.extend_from_slice(&r.end[r.files_at..]);
+        let end = end_call.args();
         Tried {
             applied: site.wrote().into_iter().map(|w| w.what).collect(),
             sent,

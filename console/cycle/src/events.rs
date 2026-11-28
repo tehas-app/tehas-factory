@@ -16,20 +16,21 @@ use crate::host;
 use std::path::Path;
 use std::sync::Arc;
 use tehas_core::raise::{self, Ended, Writer};
+use tehas_core::verb::Verb;
 use tehas_ports::events::{Dispatcher, Payload};
 
 /// The settings the listeners read, as the cycle's environment has them.
 pub type Get = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The dispatcher of a cycle: the log, and the plugins' bridge while the
-/// feature `plugins` is on.
-pub fn wiring(home: &Path, get: Get) -> Dispatcher {
+/// feature `plugins` is on, reading the change through `code_host`.
+pub fn wiring(home: &Path, get: Get, code_host: crate::hook::CodeHostOf) -> Dispatcher {
     let mut b = raise::logged(log);
     if tehas_core::features::on_in("plugins", &*get) {
         b.on_any(
             crate::hook::BRIDGE,
             0,
-            crate::hook::bridge(home.to_path_buf(), get),
+            crate::hook::bridge(home.to_path_buf(), get, code_host),
         );
     }
     b.build()
@@ -42,14 +43,22 @@ pub fn raise<P: Payload>(d: &Dispatcher, p: P) {
 
 /// The events of the end of cycle `attempt` of `issue` that `by` raises,
 /// read from the store after its record. A read that fails raises nothing,
-/// and says so.
-pub fn read_ended(home: &Path, issue: u64, attempt: u32, by: Writer) -> Ended {
-    let mut ask = |args: &[&str]| {
-        host::store_try(home, 3, args)
+/// and says so. `site_at` answers the site's time of a merged change from
+/// the code-host port, once for a merged line; the short writers pass a
+/// reader that answers nothing.
+pub fn read_ended(
+    home: &Path,
+    issue: u64,
+    attempt: u32,
+    by: Writer,
+    site_at: &mut dyn FnMut(tehas_ports::ChangeNo) -> Option<tehas_ports::At>,
+) -> Ended {
+    let mut ask = |v: &Verb| {
+        host::store_try(home, 3, v)
             .map(|v| v.to_string())
             .map_err(|r| r.word)
     };
-    match raise::read_ended(&mut ask, issue, attempt, by) {
+    match raise::read_ended(&mut ask, issue, attempt, by, site_at) {
         Ok(e) => e,
         Err(why) => {
             log(&format!(
@@ -61,8 +70,15 @@ pub fn read_ended(home: &Path, issue: u64, attempt: u32, by: Writer) -> Ended {
 }
 
 /// Raises the end of cycle `attempt` of `issue` that `by` wrote.
-pub fn raise_ended(d: &Dispatcher, home: &Path, issue: u64, attempt: u32, by: Writer) {
-    let e = read_ended(home, issue, attempt, by);
+pub fn raise_ended(
+    d: &Dispatcher,
+    home: &Path,
+    issue: u64,
+    attempt: u32,
+    by: Writer,
+    site_at: &mut dyn FnMut(tehas_ports::ChangeNo) -> Option<tehas_ports::At>,
+) {
+    let e = read_ended(home, issue, attempt, by, site_at);
     if by == Writer::Report && e.ended.is_none() {
         log(&format!(
             "#{issue}: no line of attempt {attempt} that its report wrote is in the history, so its end raises no event here"
@@ -106,7 +122,9 @@ mod tests {
     #[test]
     fn a_cycle_wires_the_log_alone_while_plugins_are_off() {
         let off: Get = Arc::new(|_| String::new());
-        let d = wiring(Path::new("/nonexistent"), off);
+        let unmade: crate::hook::CodeHostOf =
+            Arc::new(|_| panic!("no code host handle is made while plugins are off"));
+        let d = wiring(Path::new("/nonexistent"), off, unmade);
         let line = HistoryRow {
             kind: "cycle".into(),
             issue: 12,
@@ -119,7 +137,7 @@ mod tests {
             reported: true,
             ..HistoryRow::default()
         };
-        let e = ended(12, 3, &[line], None, Writer::Report);
+        let e = ended(12, 3, &[line], None, Writer::Report, &mut |_| None);
         // The bridge would read GitHub; with plugins off nothing but the
         // log hears the offer.
         let r = d.raise(e.offered.unwrap());

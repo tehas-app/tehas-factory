@@ -22,7 +22,8 @@ use tehas_core::testing::{copy_exe, write_exe};
 /// The answers of the stub gh. One answer per search: the count is the only
 /// call that asks for a total and no nodes, so that shape tells the two apart.
 /// A file `<x>-down` makes its read fail; GH_MARK_FAILS fails a mark put on an issue and
-/// GH_AUTH is what `gh auth status` exits with.
+/// GH_AUTH makes `gh auth status` fail and the release reads exit 4, as a gh
+/// with no credential does.
 const GH: &str = r####"gh_graphql() {
   case "$1" in
     *"filterBy: {states: [CLOSED], since: "*) [ ! -e "$T/shipped-down" ] || exit 1
@@ -37,7 +38,6 @@ const GH: &str = r####"gh_graphql() {
 [ ! -e "$T/gh-down" ] || exit 1
 case "$*" in
   "issue list"*--search*) cat "$T/issues.json" ;;
-  "issue list"*) [ ! -e "$T/all-down" ] || exit 1; cat "$T/all.json" ;;
   # The names of the labels of the control issue, as --jq joins them.
   "issue view"*) [ ! -e "$T/control-down" ] || exit 1
     { [ "$(cat "$T/paused")" != true ] || echo tehas:pause; } | paste -sd " " ;;
@@ -45,18 +45,16 @@ case "$*" in
   "auth status") exit "${GH_AUTH:-0}" ;;
   "api repos/acme/widget/issues/"*"/events"*) cat "$T/events.json" 2>/dev/null || exit 1 ;;
   "api graphql"*) [ ! -e "$T/shipped-down" ] || exit 1; gh_graphql "$*" ;;
-  # The published releases of the platform; nothing until rel.json is there.
-  "api repos/"*"/releases"*) [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
+  # The published releases of the platform, read through the code host port;
+  # nothing until rel.json is there. GH_AUTH says the gh has no credential:
+  # the read then exits 4 as gh does, and the reader falls to curl.
+  "api repos/"*"/releases"*)
+    [ "${GH_AUTH:-0}" = 0 ] || { echo "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token." >&2; exit 4; }
+    [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
 esac"####;
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
-    // A release host reads the releases with curl when gh is not signed in;
-    // CURL_RC is what curl answers with, and 22 is no answer at all.
-    (
-        "curl",
-        r#"[ ! -e "${CURL_RC:-}" ] && exit "${CURL_RC:-0}"; exit 0"#,
-    ),
     // No sandbox image: the label of the one cycles run is not found.
     ("docker", "exit 1"),
     // The failed tehas units: $T/failed-units, and SYSTEMCTL_RC.
@@ -98,7 +96,6 @@ const LOGINS: &[&str] = &[
 /// What reset() takes away, under `$T`.
 const RESET: &[&str] = &[
     "gh-down",
-    "all-down",
     "shipped-down",
     "count-down",
     "control-down",
@@ -219,6 +216,10 @@ impl World {
             fs::create_dir_all(t.join(d)).unwrap();
         }
         fs::create_dir_all(home.join("libexec")).unwrap();
+        // A host has a logs/: the event lines of `tehas limit`, `tehas
+        // drain`, `tehas stop` and the poll go there, and their absence
+        // would print the line to a command's output instead.
+        fs::create_dir_all(home.join("logs")).unwrap();
         copy_exe(store_binary(), t.join("store-bin")).unwrap();
         let console = t.join("console-bin");
         place(Path::new(env!("CARGO_BIN_EXE_console")), &console);
@@ -252,6 +253,29 @@ impl World {
         for (name, body) in STUBS {
             w.stub(name, body);
         }
+        // A release host reads the releases with curl when gh is not signed
+        // in. The code host adapter runs curl with an environment of its own
+        // and reads its HTTP answer, so this stub names $T itself and
+        // answers as GitHub's API does: the list from curl-rel.json when a
+        // test places it (the anonymous reader's per_page call), 404 when it
+        // does not, and CURL_RC alone when a test wants curl itself to
+        // fail (22 is no answer at all). Each call is kept in $T/calls/curl.
+        w.stub(
+            "curl",
+            &format!(
+                "#!{bash}\nT='{t}'\nprintf '%s\\n' \"$*\" >>\"$T/calls/curl\"\n\
+                 if [ -n \"${{CURL_RC:-}}\" ]; then exit \"$CURL_RC\"; fi\n\
+                 if [ -e \"$T/curl-rel.json\" ]; then\n\
+                 \x20 printf 'HTTP/2 200 \\r\\ncontent-type: application/json\\r\\n\\r\\n'\n\
+                 \x20 cat \"$T/curl-rel.json\"\n\
+                 else\n\
+                 \x20 printf 'HTTP/2 404 \\r\\n\\r\\n{{\"message\":\"Not Found\"}}'\n\
+                 fi\n\
+                 exit 0\n",
+                bash = w.bash,
+                t = w.t.display(),
+            ),
+        );
         w.fx("gh-n.lock", "");
         fs::set_permissions(w.t.join("gh-n.lock"), fs::Permissions::from_mode(0o600)).unwrap();
         w.env_always("TEHAS_CONSOLE", &w.console.to_string_lossy());
@@ -272,7 +296,6 @@ impl World {
                 let _ = fs::remove_file(&p);
             }
         }
-        self.fx("all.json", "[]\n");
         self.epics_page(&[]);
         self.shipped(&[]);
         self.shipped_count(0);
@@ -429,13 +452,24 @@ impl World {
     }
 
     /// A stub program on the PATH of a run that records its arguments, then
-    /// runs `body`. A body that starts with `#!` is the whole program.
+    /// runs `body`. A body that starts with `#!` is the whole program. The
+    /// body's exit status and standard error go to `$T/stub.log` too, in one
+    /// write, which a failing case prints; a call with no line there did not
+    /// finish. A body killed by signal `n` makes the stub exit 128+n. After the
+    /// body only builtins and one `rm` run, as a starved runner is the case
+    /// for it. The `rm` is what tells a stub that finished from one that was
+    /// killed: only the killed one leaves its `stub-err.` file.
     pub fn stub(&self, name: &str, body: &str) {
         let text = if body.starts_with("#!") {
             body.to_string()
         } else {
             format!(
-                "#!{}\nprintf '%s\\n' \"$*\" >>\"$T/calls/{name}\"\n{body}\n",
+                "#!{}\nprintf '%s\\n' \"$*\" >>\"$T/calls/{name}\"\n\
+                 err=\"$T/stub-err.{name}.$$\"\n(\n{body}\n) 2>\"$err\"\nrc=$?\n\
+                 e=\nIFS= read -r -d '' e <\"$err\"\n\
+                 printf '%s' \"$e\" >&2\n\
+                 printf '%s rc=%s\\n%s' {name} \"$rc\" \"$e\" >>\"$T/stub.log\"\n\
+                 rm -f \"$err\"\nexit \"$rc\"\n",
                 self.bash
             )
         };
@@ -1016,7 +1050,7 @@ pub fn label_of(word: &str) -> String {
         .lines()
         .find_map(|l| {
             let cols: Vec<&str> = l.split('\t').collect();
-            (cols.get(3) == Some(&word)).then(|| cols[0].to_string())
+            (cols.last() == Some(&word)).then(|| cols[0].to_string())
         })
         .unwrap_or_else(|| panic!("no label for {word} in host/labels.tsv"))
 }
@@ -1024,6 +1058,7 @@ pub fn label_of(word: &str) -> String {
 impl Drop for World {
     fn drop(&mut self) {
         if std::thread::panicking() {
+            self.print_stub_log();
             return;
         }
         let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
@@ -1031,9 +1066,42 @@ impl Drop for World {
     }
 }
 
+impl World {
+    /// What the stubs of a failed case ended with, and the standard error of
+    /// any that did not finish.
+    fn print_stub_log(&self) {
+        let log = fs::read_to_string(self.t.join("stub.log")).unwrap_or_default();
+        eprintln!("--- stub.log ---\n{log}");
+        for (stub, err) in self.unfinished() {
+            eprintln!("{stub} did not finish:\n{err}");
+        }
+    }
+
+    /// Each stub that did not finish, as `<name>.<pid>`, with its standard
+    /// error so far.
+    pub fn unfinished(&self) -> Vec<(String, String)> {
+        let Ok(dir) = fs::read_dir(self.t.path()) else {
+            return vec![];
+        };
+        let mut out: Vec<_> = dir
+            .flatten()
+            .filter_map(|e| {
+                let file = e.file_name().to_string_lossy().into_owned();
+                let stub = file.strip_prefix("stub-err.")?.to_string();
+                Some((stub, fs::read_to_string(e.path()).unwrap_or_default()))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+}
+
 /// The start of the stub gh: the call numbered and recorded, and the answer
 /// gh_fail() named for it.
-const GH_HEAD: &str = r####"exec 6>>"$T/gh-n.lock" || exit 64
+const GH_HEAD: &str = r####"# The question of the repository's name, asked before a write: the
+# fixture project's, recorded but kept out of the count gh_fail() numbers.
+case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; exit 0 ;; esac
+exec 6>>"$T/gh-n.lock" || exit 64
 command -p flock 6
 raw=$(command -p cat "$T/gh-n" 2>/dev/null)
 case $raw in '' | *[!0-9]*) raw=0 ;; esac

@@ -20,10 +20,13 @@ mod attachments;
 mod curl;
 mod forge;
 pub mod gh;
+pub mod gh_shim;
+pub mod gh_writes;
 mod graphql;
 mod items;
 pub mod markers;
 mod port;
+mod rate;
 pub mod table;
 mod ticket;
 mod tickets;
@@ -34,4 +37,6 @@ pub use curl::{
     Authorised as AuthorisedCurl, Curl, DOWNLOAD_LIMIT, ENV as CURL_ENV, HOSTS as DOWNLOAD_HOSTS,
 };
 pub use forge::{read_events, Approval, ForgeError, GitHub, LabelEvent};
-pub use port::{project_of, GitHubSite, MakeRunner, PeopleClient, WORKFLOW_RUNS_FORBIDDEN};
+pub use port::{
+    project_of, GitHubSite, MakeRunner, PeopleClient, Person, Trade, WORKFLOW_RUNS_FORBIDDEN,
+};
