@@ -1670,7 +1670,7 @@ fn a_lean_run_lean_declined_and_its_classic_start_are_two_runs() {
     let started = secs("2026-10-18T10:16:39Z");
     let lean = json!({"at": "2026-10-18T10:20:00Z", "started": started, "rc": 10,
                       "status": "parked", "failure_kind": "setup", "parked": true});
-    history(&home, 7, &[lean.clone()]);
+    history(&home, 7, std::slice::from_ref(&lean));
     fact(
         &home,
         7,
@@ -1688,7 +1688,8 @@ fn a_lean_run_lean_declined_and_its_classic_start_are_two_runs() {
             "SELECT attempt, driver, how, failure_kind FROM runs WHERE issue = 7 ORDER BY attempt",
         )
         .unwrap();
-    let runs: Vec<(i64, Option<String>, Option<String>, Option<String>)> = q
+    type Run = (i64, Option<String>, Option<String>, Option<String>);
+    let runs: Vec<Run> = q
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .unwrap()
         .collect::<Result<_, _>>()
