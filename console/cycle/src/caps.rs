@@ -286,9 +286,9 @@ pub fn unsupported(
         }
         match pi_rukas(&caps) {
             Some(have) if reached(LEAN_FLOOR, have) => {}
-            Some(have) => lines.push(format!("pi-rukas {LEAN_FLOOR} or later, not {have}")),
+            Some(have) => lines.push(format!("pi-rukas {have}, older than {LEAN_FLOOR}")),
             None => lines.push(format!(
-                "pi-rukas {LEAN_FLOOR} or later, and its version could not be read"
+                "a pi-rukas version that cannot be read, not known to be {LEAN_FLOOR} or later"
             )),
         }
     }
@@ -599,12 +599,12 @@ mod tests {
         }
         assert_eq!(
             said("work-lean", r#""version":"0.15.13","#),
-            "pi-rukas 0.16.0 or later, not 0.15.13\n"
+            "pi-rukas 0.15.13, older than 0.16.0\n"
         );
         for unread in ["", r#""version":null,"#, r#""version":"0.16; x","#] {
             assert_eq!(
                 said("work-lean", unread),
-                "pi-rukas 0.16.0 or later, and its version could not be read\n",
+                "a pi-rukas version that cannot be read, not known to be 0.16.0 or later\n",
                 "{unread}"
             );
         }

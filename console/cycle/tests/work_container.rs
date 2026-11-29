@@ -1492,9 +1492,12 @@ fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
     lean_record(&w);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "pi-rukas 0.16.0 or later, not 0.15.13");
+    has(&r.out, "pi-rukas 0.15.13, older than 0.16.0");
     assert!(cycle_exists(&w, "7.lean-refused"));
-    has(&cycle_file(&w, "7.refused"), "pi-rukas 0.16.0 or later");
+    has(
+        &cycle_file(&w, "7.refused"),
+        "pi-rukas 0.15.13, older than 0.16.0",
+    );
     assert!(w.cycle_args().is_empty());
 }
 

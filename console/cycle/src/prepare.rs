@@ -1954,8 +1954,8 @@ mod tests {
         );
         // The lean floor reaches the park.
         for l in [
-            "pi-rukas 0.16.0 or later, not 0.15.13",
-            "pi-rukas 0.16.0 or later, and its version could not be read",
+            "pi-rukas 0.15.13, older than 0.16.0",
+            "a pi-rukas version that cannot be read, not known to be 0.16.0 or later",
         ] {
             assert!(
                 said(&format!("caps-lacking\n{l}\n")).contains(&format!("`{l}`")),
