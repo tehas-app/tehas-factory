@@ -10,8 +10,9 @@
 # gets nothing.
 #
 # The go job runs on a labeled event and binds the go to that event's head.
-# The merge-train job reads everything again, waits while checks run, and
-# posts success, or failure when the go was taken back. A newer event of the
+# The post job reads everything again, waits while checks run, and posts
+# success, or failure when the go was taken back or a success no longer
+# holds. A success is read again only when a run starts. A newer event of the
 # same pull request cancels the older wait. To look again after a re-run of a
 # check, dispatch this workflow from refactor/coding-standard-v2 with the pull
 # request's number. GitHub dispatches only a workflow that is on the default

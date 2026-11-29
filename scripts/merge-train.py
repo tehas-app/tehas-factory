@@ -25,9 +25,16 @@ when, on the pull request's exact head:
    when the event's sender is that same allowed account. A new head has
    no go until the label is applied again.
 
-When the label comes off, or is applied again by an account not allowed,
-a merge-train status this job posted on the head becomes `failure`.
-A status a person posted is never changed.
+A success is not final. Each later run reads everything again. When the
+label comes off, or is applied again by an account not allowed, or when
+the head no longer contains the tip or a check fails on a re-run, a
+merge-train status this job posted on the head becomes `failure`. When a
+check runs again on a head that has success, the go goes back to
+`pending` until it finishes. Just before posting success the run reads
+the label events again and posts nothing when the go is gone. A status a
+person posted is never changed. A push to the branch starts no run: the
+ruleset's strict status policy makes a moved tip need the branch brought
+up to date, which is a new head.
 
 Any answer that cannot be read, or that does not have the shape read,
 stops the run with nothing posted. Nothing here runs or checks out the
@@ -330,29 +337,32 @@ def check_verdict(source, repo, head, config):
 
 
 def evaluate(source, repo, number, config):
-    """One reading: (verdict, head, reasons). The verdict is "success",
-    "withdraw", "pending", "done" or "no"."""
+    """One reading: (verdict, head, reasons, who). The verdict is "success",
+    "withdraw", "pending", "regress" (success on the head while a check
+    runs again), "done" (success on the head, and it still holds) or "no"."""
     pr, head, labels, base = read_pr(source, repo, number)
     fails = shape_fails(pr, base, repo, config["branch"])
     if fails:
-        return "no", head, fails
+        return "no", head, fails, None
     newest = newest_status(source, repo, head)
     who, why = label_go(source, repo, number, labels, config)
     if who is None:
         if mine(newest) and newest.get("state") in ("pending", "success"):
-            return "withdraw", head, [why]
-        return "no", head, [why]
-    if mine(newest) and newest.get("state") == "success":
-        return "done", head, ["merge-train is already success on this head"]
-    if not (mine(newest) and newest.get("state") == "pending"
-            and str(newest.get("description", "")).startswith(GO_PREFIX)):
+            return "withdraw", head, [why], None
+        return "no", head, [why], None
+    succeeded = mine(newest) and newest.get("state") == "success"
+    if not succeeded and not (mine(newest) and newest.get("state") == "pending"
+                              and str(newest.get("description", "")).startswith(GO_PREFIX)):
         return "no", head, ["no go on this head: the label was applied on an earlier head;"
-                            " remove it and apply it again"]
+                            " remove it and apply it again"], who
     fails = tip_fails(source, repo, head, config["branch"])
     if fails:
-        return "no", head, fails
+        return "withdraw" if succeeded else "no", head, fails, who
     verdict, reasons = check_verdict(source, repo, head, config)
-    return {"hold": "success", "pending": "pending", "fail": "no"}[verdict], head, reasons
+    if succeeded:
+        return {"hold": "done", "pending": "regress", "fail": "withdraw"}[verdict], head, \
+            reasons or ["merge-train is already success on this head, and it still holds"], who
+    return {"hold": "success", "pending": "pending", "fail": "no"}[verdict], head, reasons, who
 
 
 def post(source, repo, head, state, description, run_url):
@@ -364,12 +374,26 @@ def post(source, repo, head, state, description, run_url):
     print(f"{where} {state} on {head}: {body['description']}")
 
 
+def go_gone(source, repo, number, config, head):
+    """Why the go no longer holds on head, read again, or None."""
+    _, now, labels, _ = read_pr(source, repo, number)
+    if now != head:
+        return f"the head moved to {now[:7]} just before posting"
+    who, why = label_go(source, repo, number, labels, config)
+    return None if who else f"{why}, read again just before posting"
+
+
 def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=time.monotonic, run_url=None):
     """Evaluate, waiting while checks run, then post what holds."""
     deadline = clock() + wait
     try:
         while True:
-            verdict, head, reasons = evaluate(source, repo, number, config)
+            verdict, head, reasons, who = evaluate(source, repo, number, config)
+            if verdict == "regress":
+                # Back to the go, so success waits for the check that runs again.
+                post(source, repo, head, "pending", f"{GO_PREFIX}{who[0]} on {head[:7]}; a check runs again",
+                     run_url)
+                verdict = "pending"
             if verdict != "pending" or clock() + interval > deadline:
                 break
             print(f"wait  {head[:7]}: {'; '.join(reasons)}")
@@ -377,7 +401,13 @@ def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=ti
         for line in reasons:
             print(f"note  {line}")
         if verdict == "success":
-            post(source, repo, head, "success", "every check passed, the tip is in, and a person said go", run_url)
+            gone = go_gone(source, repo, number, config, head)
+            if gone:
+                print(f"note  {gone}")
+                print(f"skip  nothing posted on {head}")
+            else:
+                post(source, repo, head, "success", "every check passed, the tip is in, and a person said go",
+                     run_url)
         elif verdict == "withdraw":
             post(source, repo, head, "failure", f"go withdrawn: {reasons[0]}", run_url)
         else:

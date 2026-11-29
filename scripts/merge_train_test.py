@@ -99,6 +99,7 @@ class World:
                      "parameters": {"strict_required_status_checks_policy": False,
                                     "required_status_checks": [{"context": "merge-train"}]}}])
         self.config = config()
+        self.on_events = None
 
     def write(self, path, obj):
         with open(os.path.join(self.dir, path.replace("/", "_") + ".json"), "w", encoding="utf-8") as f:
@@ -126,7 +127,18 @@ class World:
         self.write(f"repos/{REPO}/commits/{head}/statuses", statuses)
 
     def source(self):
-        return mt.Source("unused", self.dir, None)
+        src = mt.Source("unused", self.dir, None)
+        if self.on_events:
+            read, hook = src.get_list, self.on_events
+            calls = []
+
+            def get_list(path):
+                if path.endswith("/events"):
+                    calls.append(path)
+                    hook(len(calls))
+                return read(path)
+            src.get_list = get_list
+        return src
 
     def evaluate(self):
         return mt.evaluate(self.source(), REPO, 5, self.config)
@@ -408,6 +420,53 @@ class MergeTrain(unittest.TestCase):
     def test_a_success_already_posted_is_not_posted_again(self):
         self.w.set_statuses([go_status(state="success"), go_status()])
         self.assertNotPosted(self.w.run(), "already")
+
+    # A success is not final.
+
+    def test_a_check_that_fails_on_a_re_run_withdraws_a_success(self):
+        self.w.set_statuses([go_status(state="success"), go_status()])
+        self.w.set_runs([run_of("verify", conclusion="failure"), run_of("zizmor")])
+        self.assertWithdrawn(self.w.run(), "did not pass")
+
+    def test_a_tip_no_longer_contained_withdraws_a_success(self):
+        self.w.set_statuses([go_status(state="success"), go_status()])
+        self.w.set_compare("diverged", 1)
+        self.assertWithdrawn(self.w.run(), "tip")
+
+    def test_a_check_that_runs_again_puts_a_success_back_to_the_go(self):
+        self.w.set_statuses([go_status(state="success"), go_status()])
+        self.w.set_runs([run_of("verify", "in_progress", None), run_of("zizmor")])
+        code, posted, out = self.w.run()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(p, b["state"]) for p, b in posted], [(f"/repos/{REPO}/statuses/{HEAD}", "pending")], out)
+        self.assertTrue(posted[0][1]["description"].startswith("go from @octo"), out)
+
+    def test_after_a_check_runs_again_the_wait_posts_success(self):
+        self.w.set_statuses([go_status(state="success"), go_status()])
+        self.w.set_runs([run_of("verify", "in_progress", None), run_of("zizmor")])
+
+        def between():
+            self.w.set_statuses([go_status(), go_status(state="success")])
+            self.w.set_runs([run_of("verify"), run_of("zizmor")])
+
+        code, posted, out = self.w.run(wait=600, between=between)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([b["state"] for _, b in posted], ["pending", "success"], out)
+
+    def test_a_go_taken_back_just_before_posting_posts_nothing(self):
+        def hook(n):
+            if n == 2:
+                self.w.write(f"repos/{REPO}/issues/5/events",
+                             [label_event(), label_event("unlabeled", at="2026-11-29T11:00:00Z")])
+        self.w.on_events = hook
+        self.assertNotPosted(self.w.run(), "just before posting")
+
+    def test_a_head_that_moved_just_before_posting_posts_nothing(self):
+        def hook(n):
+            if n == 1:
+                self.w.set_pr(pr(head={"sha": OLD_HEAD, "ref": "fix/thing", "repo": {"full_name": REPO}}))
+        self.w.on_events = hook
+        self.assertNotPosted(self.w.run(), "moved")
 
     # Recording the go, from the labeled event.
 
