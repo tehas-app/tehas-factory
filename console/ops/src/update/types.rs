@@ -11,6 +11,10 @@
 //! as the manual says and passes. Each `misuse-*.js` makes one mistake, on
 //! the line marked `// rejected: TS<code>`, and tsc must reject it there with
 //! that code and nowhere else.
+//!
+//! The plugins' types are checked the same way: `api/tehas.d.ts`, written by
+//! `cargo xtask plugin-types`, with the drivers of
+//! `test/fixtures/plugin-types/`, `uses.ts` and each `misuse-*.ts`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -40,6 +44,10 @@ const KIT: &str = "host/fun/kit";
 
 /// The code that uses the kit, relative to the repository.
 const FIXTURES: &str = "test/fixtures/kit-types";
+
+/// The plugins' types and the drivers typed against them.
+const PLUGIN_TYPES: &str = "api/tehas.d.ts";
+const PLUGIN_FIXTURES: &str = "test/fixtures/plugin-types";
 
 /// The workflows that run the gate and so install the pinned `tsc`.
 const WORKFLOWS: [&str; 2] = [
@@ -88,9 +96,28 @@ fn modules(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// How `tsc` reads a plugin's driver: strict TypeScript, with the language
+/// of the engine and no DOM. jco's resources are `Disposable`.
+const PLUGIN_OPTIONS: [&str; 14] = [
+    "--noEmit",
+    "--strict",
+    "--target",
+    "es2022",
+    "--module",
+    "esnext",
+    "--moduleResolution",
+    "bundler",
+    "--moduleDetection",
+    "force",
+    "--lib",
+    "es2023,esnext.disposable",
+    "--pretty",
+    "false",
+];
+
 /// The arguments that check `files`.
-fn args(files: &[PathBuf]) -> Vec<OsString> {
-    let mut out: Vec<OsString> = OPTIONS.iter().map(OsString::from).collect();
+fn args(options: &[&str], files: &[PathBuf]) -> Vec<OsString> {
+    let mut out: Vec<OsString> = options.iter().map(OsString::from).collect();
     out.extend(files.iter().map(|p| p.clone().into_os_string()));
     out
 }
@@ -189,9 +216,9 @@ fn find_tsc() -> Result<Option<PathBuf>, String> {
 
 /// Checks `files`, relative to `root`, with the `tsc` at `tsc`. What it
 /// reports is the error.
-fn check(tsc: &Path, root: &Path, files: &[PathBuf]) -> Result<(), String> {
+fn check(tsc: &Path, root: &Path, options: &[&str], files: &[PathBuf]) -> Result<(), String> {
     let out = Command::new(tsc)
-        .args(args(files))
+        .args(args(options, files))
         .current_dir(root)
         .output()
         .map_err(|e| format!("{}: {e}", tsc.display()))?;
@@ -291,38 +318,35 @@ mod tests {
     }
 
     fn misuses(root: &Path) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = fs::read_dir(root.join(FIXTURES))
+        misuses_in(root, FIXTURES, ".js")
+    }
+
+    fn misuses_in(root: &Path, fixtures: &str, ext: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = fs::read_dir(root.join(fixtures))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("misuse-") && n.ends_with(".js"))
-            .map(|n| Path::new(FIXTURES).join(n))
+            .filter(|n| n.starts_with("misuse-") && n.ends_with(ext))
+            .map(|n| Path::new(fixtures).join(n))
             .collect();
         out.sort();
         out
     }
 
-    #[test]
-    fn the_kit_checks_strict_clean_with_code_that_uses_it() {
-        let Some(tsc) = tsc_or_skip("the_kit_checks_strict_clean_with_code_that_uses_it") else {
-            return;
-        };
-        let mut files = modules(&root()).unwrap();
-        files.push(Path::new(FIXTURES).join("uses.js"));
-        if let Err(e) = check(&tsc, &root(), &files) {
-            panic!("the kit's type check:\n{e}");
-        }
-    }
-
-    #[test]
-    fn each_misuse_is_rejected_on_its_line_and_nowhere_else() {
-        let Some(tsc) = tsc_or_skip("each_misuse_is_rejected_on_its_line_and_nowhere_else") else {
-            return;
-        };
-        for file in misuses(&root()) {
+    /// Each of `misuses`, checked with `given`, is rejected on its marked
+    /// line with its code, and nowhere else.
+    fn rejected_on_their_lines(
+        tsc: &Path,
+        options: &[&str],
+        given: &[PathBuf],
+        misuses: &[PathBuf],
+    ) {
+        for file in misuses {
             let name = file.to_string_lossy().into_owned();
-            let text = fs::read_to_string(root().join(&file)).unwrap();
+            let text = fs::read_to_string(root().join(file)).unwrap();
             let (line, code) = marked(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let report = match check(&tsc, &root(), std::slice::from_ref(&file)) {
+            let mut files = given.to_vec();
+            files.push(file.clone());
+            let report = match check(tsc, &root(), options, &files) {
                 Ok(()) => panic!("{name}: tsc took the misuse on line {line}"),
                 Err(report) => report,
             };
@@ -336,6 +360,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_kit_checks_strict_clean_with_code_that_uses_it() {
+        let Some(tsc) = tsc_or_skip("the_kit_checks_strict_clean_with_code_that_uses_it") else {
+            return;
+        };
+        let mut files = modules(&root()).unwrap();
+        files.push(Path::new(FIXTURES).join("uses.js"));
+        if let Err(e) = check(&tsc, &root(), &OPTIONS, &files) {
+            panic!("the kit's type check:\n{e}");
+        }
+    }
+
+    #[test]
+    fn the_plugin_types_check_strict_clean_with_a_driver_that_uses_them() {
+        let test = "the_plugin_types_check_strict_clean_with_a_driver_that_uses_them";
+        let Some(tsc) = tsc_or_skip(test) else {
+            return;
+        };
+        let files = [
+            PathBuf::from(PLUGIN_TYPES),
+            Path::new(PLUGIN_FIXTURES).join("uses.ts"),
+        ];
+        if let Err(e) = check(&tsc, &root(), &PLUGIN_OPTIONS, &files) {
+            panic!("the plugins' type check:\n{e}");
+        }
+    }
+
+    #[test]
+    fn each_plugin_misuse_is_rejected_on_its_line_and_nowhere_else() {
+        let test = "each_plugin_misuse_is_rejected_on_its_line_and_nowhere_else";
+        let Some(tsc) = tsc_or_skip(test) else {
+            return;
+        };
+        let misuses = misuses_in(&root(), PLUGIN_FIXTURES, ".ts");
+        let given = [PathBuf::from(PLUGIN_TYPES)];
+        rejected_on_their_lines(&tsc, &PLUGIN_OPTIONS, &given, &misuses);
+    }
+
+    #[test]
+    fn the_plugin_fixtures_hold_their_eight_misuses() {
+        let misuses = misuses_in(&root(), PLUGIN_FIXTURES, ".ts");
+        assert_eq!(
+            names(&misuses),
+            [
+                "misuse-bigint.ts",
+                "misuse-chat.ts",
+                "misuse-driver.ts",
+                "misuse-error-case.ts",
+                "misuse-excluded.ts",
+                "misuse-log.ts",
+                "misuse-markdown.ts",
+                "misuse-wasm-args.ts",
+            ]
+        );
+        for file in misuses {
+            let text = fs::read_to_string(root().join(&file)).unwrap();
+            marked(&text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+
+    #[test]
+    fn each_misuse_is_rejected_on_its_line_and_nowhere_else() {
+        let Some(tsc) = tsc_or_skip("each_misuse_is_rejected_on_its_line_and_nowhere_else") else {
+            return;
+        };
+        rejected_on_their_lines(&tsc, &OPTIONS, &[], &misuses(&root()));
     }
 
     #[test]
@@ -389,7 +481,7 @@ mod tests {
     #[test]
     fn the_arguments_are_strict_and_each_file_is_a_module() {
         let files = [PathBuf::from("a.js"), PathBuf::from("b.js")];
-        let args = args(&files);
+        let args = args(&OPTIONS, &files);
         let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(&args[..OPTIONS.len()], OPTIONS);
         assert_eq!(&args[OPTIONS.len()..], ["a.js", "b.js"]);
@@ -400,6 +492,17 @@ mod tests {
         );
         let force = OPTIONS.iter().position(|o| *o == "--moduleDetection");
         assert_eq!(force.map(|i| OPTIONS[i + 1]), Some("force"));
+    }
+
+    #[test]
+    fn a_driver_is_strict_typescript_with_no_dom() {
+        assert!(PLUGIN_OPTIONS.contains(&"--strict"));
+        assert!(!PLUGIN_OPTIONS.contains(&"--allowJs"));
+        let lib = PLUGIN_OPTIONS.iter().position(|o| *o == "--lib").unwrap();
+        assert!(
+            !PLUGIN_OPTIONS[lib + 1].contains("dom"),
+            "an engine has no DOM"
+        );
     }
 
     #[test]
@@ -490,12 +593,12 @@ mod tests {
             "tsc",
             "echo 'a.js(1,1): error TS2304: Cannot find name x.'\nexit 2",
         );
-        let err = check(&tsc, d.0.path(), &[]).unwrap_err();
+        let err = check(&tsc, d.0.path(), &OPTIONS, &[]).unwrap_err();
         assert_eq!(err, "a.js(1,1): error TS2304: Cannot find name x.");
         let quiet = exe("quiet", "exit 1");
-        let err = check(&quiet, d.0.path(), &[]).unwrap_err();
+        let err = check(&quiet, d.0.path(), &OPTIONS, &[]).unwrap_err();
         assert!(err.contains("said nothing"), "{err}");
-        check(&exe("fine", "exit 0"), d.0.path(), &[]).unwrap();
+        check(&exe("fine", "exit 0"), d.0.path(), &OPTIONS, &[]).unwrap();
 
         let old = exe("old", "echo 'Version 5.9.3'");
         assert_eq!(version_of(&old).unwrap(), "5.9.3");
