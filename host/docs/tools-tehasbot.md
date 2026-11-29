@@ -180,7 +180,11 @@ without picking one, who approved the start and
 when from the approval its start used, and where the run log is, naming no
 status, step, duration or token usage as that cycle's. The approval of such a
 start is taken off the record with the report: the millwright, a refresh and a later
-start never rest on an approval that started nothing.
+start never rest on an approval that started nothing. One cause has its own
+park reason: when a plugin's filed files are not the ones its record pins,
+`tehas work` leaves the note `state/cycles/<issue>.plugin-files-changed`, and
+the park's reason is `plugin-files-changed` rather than the one of any other
+exit 4.
 A retry moves a stopped workspace to
 `<name>-<issue>.before-retry`, which goes when that retry ends. A retry that
 ends before its container runs puts it back at `<name>-<issue>` first.
