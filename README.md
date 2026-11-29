@@ -176,7 +176,7 @@ scripts/tag-release.sh              # tag the head of main as the next patch and
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-The first command checks that no ruleset on main names a bypass actor. CI's
+The first command checks that no branch ruleset names a bypass actor. CI's
 token cannot read that list, so the repo-settings check in CI leaves it out,
 and the owner runs this with their own gh login before a release. The token
 goes in the environment, not on the command line.

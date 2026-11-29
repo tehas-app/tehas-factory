@@ -2,9 +2,10 @@
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
 """Tests of scripts/check-repo-settings.py, on fixture answers. No network.
-Run: python3 -I -m unittest discover -s scripts -p '*_test.py'"""
+Run: python3 -I -m unittest discover -s scripts -p 'check_repo_settings_test.py'"""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -15,8 +16,6 @@ import types
 import unittest
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import importlib.util
 
 _spec = importlib.util.spec_from_file_location(
     "check_repo_settings",
@@ -60,7 +59,7 @@ def main_ruleset(**over):
 class World:
     """A fixture directory and a CODEOWNERS root, built once per case."""
 
-    def __init__(self, tmp, main=None, codeowners=None, account=None):
+    def __init__(self, tmp, main=None, codeowners=None, account=None, files=()):
         tmp = tempfile.mkdtemp(prefix="case-", dir=tmp)
         self.fixtures = os.path.join(tmp, "api")
         self.root = os.path.join(tmp, "checkout")
@@ -78,6 +77,11 @@ class World:
         if account:
             with open(os.path.join(self.root, "api", "plugins-review-account"), "w", encoding="utf-8") as f:
                 json.dump(account, f)
+        for name in files:
+            path = os.path.join(self.root, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("x\n")
 
     def write(self, name, obj):
         with open(os.path.join(self.fixtures, name), "w", encoding="utf-8") as f:
@@ -262,6 +266,51 @@ class CheckRepoSettings(unittest.TestCase):
     def test_an_earlier_broader_line_does_not_take_a_gate_path(self):
         lines = [".github/ @someone", "* @octo"] + [f"{p} @octo" for p in GATE]
         self.assertEqual(self.world(codeowners=lines).fails(), [])
+
+    def test_a_later_line_for_another_file_of_a_gate_glob_takes_it(self):
+        # The glob covers files beside the stem and stem.json: each one in
+        # the checkout is asked about. A line for a file that is not there
+        # changes nothing on GitHub.
+        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        files = ["api/plugins-blessed.sig", "api/plugins-default-v2.json"]
+        fails = self.world(codeowners=gate + ["api/plugins-blessed.sig"], files=files).fails()
+        self.assertTrue(any("api/plugins-blessed*" in f for f in fails), fails)
+        fails = self.world(codeowners=gate + ["api/plugins-default-v2.json @mallory"], files=files).fails()
+        self.assertTrue(any("api/plugins-default*" in f for f in fails), fails)
+        self.assertEqual(self.world(codeowners=gate + ["api/plugins-blessed.sig"]).fails(), [])
+
+    def test_a_file_under_a_directory_the_gate_glob_names_is_asked_about(self):
+        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        fails = self.world(codeowners=gate + ["*.pub @other"], files=["api/plugins-signers.d/key.pub"]).fails()
+        self.assertTrue(any("api/plugins-signers*" in f for f in fails), fails)
+
+    def test_an_owner_is_a_name_or_an_email(self):
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != "api/plugins-blessed*"]
+        fails = self.world(codeowners=lines + ["api/plugins-blessed* octo"]).fails()
+        self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), fails)
+        self.assertEqual(self.world(codeowners=lines + ["api/plugins-blessed* dev@example.com"]).fails(), [])
+
+    def test_a_dir_star_line_does_not_reach_nested_paths(self):
+        # GitHub: docs/* owns docs/a.md but not docs/x/b.md.
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/* @someone"]
+        fails = self.world(codeowners=lines).fails()
+        self.assertTrue(any("'.github/CODEOWNERS'" in f for f in fails), fails)
+        self.assertFalse(any(".github/workflows/" in f for f in fails), fails)
+
+    def test_double_star_question_mark_and_anchors(self):
+        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        fails = self.world(codeowners=gate + ["**/verify.yml @x"]).fails()
+        self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), fails)
+        fails = self.world(codeowners=gate + ["?cripts/ @x"]).fails()
+        self.assertTrue(any("scripts/check-repo-settings.py" in f for f in fails), fails)
+        self.assertTrue(any("scripts/check_repo_settings_test.py" in f for f in fails), fails)
+        self.assertEqual(self.world(codeowners=gate + ["x/.github/ @x"]).fails(), [])
+
+    def test_a_ruleset_with_malformed_rules_or_conditions_cannot_be_read(self):
+        for over in ({"rules": ["x"]}, {"rules": "x"}, {"conditions": "x"},
+                     {"conditions": {"ref_name": "x"}}):
+            fails = self.world(main=main_ruleset(**over)).fails()
+            self.assertTrue(any("cannot be read" in f for f in fails), (over, fails))
 
     def test_the_repository_codeowners_holds(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

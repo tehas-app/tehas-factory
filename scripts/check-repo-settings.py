@@ -18,8 +18,8 @@ It checks:
   never demands a code-owner or approving-review ruleset, and says nothing
   when one is disabled, so a relaxed rule reads as relaxed, not as broken;
 - every gate path has a code owner in .github/CODEOWNERS: its own line,
-  with an owner, is the last line that matches it, as GitHub reads the
-  file. Once
+  with an owner, is the last line that matches it and every file of the
+  checkout it covers, as GitHub reads the file. Once
   api/plugins-review-account names the reviewing account, that account is
   among them;
 - api/plugins-review-account, when it exists, holds a login and an
@@ -41,6 +41,7 @@ not been shown to hold.
 """
 
 import argparse
+import fnmatch
 import http.client
 import json
 import os
@@ -153,10 +154,14 @@ def rule_of(ruleset, kind):
     return None
 
 
+OWNER = re.compile(r"@[^@\s]+|[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
 def codeowners_entries(path):
     """The CODEOWNERS lines as (pattern, owners) pairs, in file order.
 
-    A pattern with no owner is kept: GitHub reads it as "no owner"."""
+    A pattern with no owner is kept: GitHub reads it as "no owner". Only
+    an @name or an email counts as an owner; GitHub ignores anything else."""
     entries = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -165,7 +170,7 @@ def codeowners_entries(path):
                 if not line:
                     continue
                 parts = line.split()
-                entries.append((parts[0], parts[1:]))
+                entries.append((parts[0], [o for o in parts[1:] if OWNER.fullmatch(o)]))
     except OSError as e:
         raise Unreadable(f"{path}: {e}") from e
     return entries
@@ -176,9 +181,11 @@ def pattern_regex(pattern):
 
     The gitignore rules GitHub uses: a slash at the start or in the middle
     ties the pattern to the top, `*` stays within one directory, `**`
-    crosses them, and a match of a directory covers what is under it."""
+    crosses them, and a match of a directory covers what is under it,
+    except that `dir/*` covers only the files directly in dir."""
     anchored = pattern.startswith("/") or "/" in pattern.strip("/")
     p = pattern.strip("/")
+    tail = "" if p.endswith("/*") else "(?:/.*)?"
     out, i = "", 0
     while i < len(p):
         if p.startswith("**/", i):
@@ -191,18 +198,35 @@ def pattern_regex(pattern):
             out, i = out + "[^/]", i + 1
         else:
             out, i = out + re.escape(p[i]), i + 1
-    return re.compile("^" + ("" if anchored else "(?:.*/)?") + out + "(?:/.*)?$")
+    return re.compile("^" + ("" if anchored else "(?:.*/)?") + out + tail + "$")
 
 
-def gate_samples(gate):
-    """Paths a gate pattern stands for, to ask CODEOWNERS about."""
-    if gate.endswith("*"):
-        stem = gate.rstrip("*")
-        return [stem, stem + ".json"]
-    return [gate]
+def gate_samples(gate, root):
+    """Paths a gate pattern stands for, to ask CODEOWNERS about: for a glob,
+    its stem, stem.json and every file of the checkout it covers."""
+    if not gate.endswith("*"):
+        return [gate]
+    stem = gate.rstrip("*")
+    samples = [stem, stem + ".json"]
+    folder, base = os.path.split(gate)
+    try:
+        names = sorted(os.listdir(os.path.join(root, folder)))
+    except OSError:
+        names = []
+    for name in names:
+        if not fnmatch.fnmatchcase(name, base):
+            continue
+        path = os.path.join(root, folder, name)
+        if os.path.isdir(path):
+            for top, _, files in os.walk(path):
+                rel = os.path.relpath(top, root).replace(os.sep, "/")
+                samples += [f"{rel}/{f}" for f in sorted(files)]
+        else:
+            samples.append(f"{folder}/{name}")
+    return samples
 
 
-def gate_owner_fails(entries):
+def gate_owner_fails(entries, root):
     """Every gate path whose last matching line is not its own owned line."""
     fails = []
     compiled = [(pat, own, pattern_regex(pat)) for pat, own in entries]
@@ -210,7 +234,7 @@ def gate_owner_fails(entries):
         if not gate_owners(entries, gate):
             fails.append(f"the gate path {gate!r} has no code owner in CODEOWNERS")
             continue
-        for sample in gate_samples(gate):
+        for sample in gate_samples(gate, root):
             last = None
             for pat, own, rx in compiled:
                 if rx.match(sample):
@@ -231,6 +255,16 @@ def gate_owners(entries, gate):
         if pat == gate:
             owners = own
     return owners
+
+
+def well_formed(ruleset, rid):
+    """Refuse a ruleset whose rules or conditions are not the shapes read."""
+    rules = ruleset.get("rules", [])
+    if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+        raise Unreadable(f"ruleset {rid}: its rules are not a list of objects")
+    cond = ruleset.get("conditions") or {}
+    if not isinstance(cond, dict) or not isinstance(cond.get("ref_name") or {}, dict):
+        raise Unreadable(f"ruleset {rid}: its conditions are not an object")
 
 
 def check(settings, source, root, checked=None):
@@ -258,6 +292,7 @@ def check(settings, source, root, checked=None):
             full = source.get(f"/repos/{repo}/rulesets/{item['id']}")
             if not isinstance(full, dict):
                 raise Unreadable(f"ruleset {item['id']} is not an object")
+            well_formed(full, item["id"])
             full.setdefault("name", item.get("name"))
             rulesets.append(full)
     except (Unreadable, KeyError, TypeError, AttributeError) as e:
@@ -317,7 +352,7 @@ def check(settings, source, root, checked=None):
     except Unreadable as e:
         return fails + [str(e)]
 
-    fails.extend(gate_owner_fails(entries))
+    fails.extend(gate_owner_fails(entries, root))
 
     account_file = os.path.join(root, "api", "plugins-review-account")
     if os.path.exists(account_file):
