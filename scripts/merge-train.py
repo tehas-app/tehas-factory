@@ -34,19 +34,19 @@ when, on the pull request's exact head:
 A success is not final. On a push, this job's success on the head the
 push replaced becomes `failure`, so no success outlives its head; when
 that head cannot be read from the event the run says so and goes on.
-Each later run reads everything again. When the
-label comes off, or is applied again by an account not allowed, or when
-the head no longer contains the tip or a check fails on a re-run, a
-merge-train status this job posted on the head becomes `failure`. So does
-its success when the label was applied again after it, or when the pull
-request is closed, made a draft or moved to another base. A fork's head
-is never written to. When a check runs again on a head that has success,
-the go goes back to `pending` until it finishes. Just before posting
-success the run reads the label events again and posts nothing when the
-go is gone. A status a person posted is never changed. A push to the
-branch starts no run. The ruleset's strict status policy is off today,
-to be turned on once this job is in place; until then a success can
-outlive a moved tip, since condition 2 is read only when a run happens.
+Each later run reads everything again. When the label comes off, or is
+applied again by an account not allowed, or when the head no longer
+contains the tip or a check fails on a re-run, a merge-train status this
+job posted on the head becomes `failure`. So does its success when the
+label was applied again after it, or when the pull request is closed,
+made a draft or moved to another base. A fork's head is never written
+to. When a check runs again on a head that has success, the go goes back
+to `pending` until it finishes. Just before posting success the run
+reads the label events again and posts nothing when the go is gone. A
+status a person posted is never changed. A push to the base branch
+starts no run. The ruleset's strict status policy is off today, to be
+turned on once this job is in place; until then a success can outlive a
+moved tip, since condition 2 is read only when a run happens.
 
 Any answer that cannot be read, or that does not have the shape read,
 stops the run, and success is never posted on it. Withdrawal fails
