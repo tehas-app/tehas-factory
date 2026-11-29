@@ -10,14 +10,16 @@ It checks:
 - the default branch has an active ruleset that blocks deletion and
   force-push, requires a pull request, and requires the checks it must
   wait for;
-- with --bypass, and only then, that no ruleset on the default branch
-  names a bypass actor. CI's own token cannot read that list, so the
+- with --bypass, and only then, that no branch ruleset names a bypass
+  actor. CI's own token cannot read that list, so the
   owner runs this with their own login before a release; the default run
   says it did not check it;
 - what review a merge needs is the owner's and the PM's call: this check
   never demands a code-owner or approving-review ruleset, and says nothing
   when one is disabled, so a relaxed rule reads as relaxed, not as broken;
-- every gate path has a code owner in .github/CODEOWNERS, and once
+- every gate path has a code owner in .github/CODEOWNERS: its own line,
+  with an owner, is the last line that matches it, as GitHub reads the
+  file. Once
   api/plugins-review-account names the reviewing account, that account is
   among them;
 - api/plugins-review-account, when it exists, holds a login and an
@@ -39,8 +41,10 @@ not been shown to hold.
 """
 
 import argparse
+import http.client
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -55,6 +59,7 @@ GATE_PATHS = [
     ".github/workflows/repo-settings.yml",
     ".github/workflows/verify.yml",
     "scripts/check-repo-settings.py",
+    "scripts/check_repo_settings_test.py",
 ]
 
 # The checks a pull request into the default branch must wait for.
@@ -78,6 +83,17 @@ class Source:
         self.fixtures = fixtures
         self.token = token
 
+    def request(self, path, params):
+        url = self.base_url + path
+        if params:
+            url += "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+        req = urllib.request.Request(url)
+        req.add_header("Accept", "application/vnd.github+json")
+        if self.token:
+            # Not copied onto a redirect: with --bypass this is the owner's token.
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        return req
+
     def get(self, path, params=None):
         if self.fixtures:
             name = path.strip("/").replace("/", "_") + ".json"
@@ -86,26 +102,20 @@ class Source:
                     return json.load(f)
             except (OSError, ValueError) as e:
                 raise Unreadable(f"{name}: {e}") from e
-        url = self.base_url + path
-        if params:
-            url += "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
-        req = urllib.request.Request(url)
-        req.add_header("Accept", "application/vnd.github+json")
-        if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
+        req = self.request(path, params)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.load(r)
-        except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError) as e:
-            raise Unreadable(f"{url}: {e}") from e
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+            raise Unreadable(f"{req.full_url}: {e}") from e
 
 
 def paths_include(ruleset):
     """The path patterns a ruleset limits itself to, as a list or None.
 
     None means the ruleset is whole-branch: it says nothing about paths.
-    Anything else — a non-empty include with no exclude, or a condition
-    that cannot be read as plainly whole-branch — is a list, so the
+    Anything else (a non-empty include with no exclude, or a condition
+    that cannot be read as plainly whole-branch) is a list, so the
     ruleset never counts as whole-branch protection. A vacuous condition
     (an exclude that matches everything, or empty lists where an include
     should be) would make the ruleset apply to nothing while reading as
@@ -144,7 +154,9 @@ def rule_of(ruleset, kind):
 
 
 def codeowners_entries(path):
-    """The CODEOWNERS lines as (pattern, owners) pairs, in file order."""
+    """The CODEOWNERS lines as (pattern, owners) pairs, in file order.
+
+    A pattern with no owner is kept: GitHub reads it as "no owner"."""
     entries = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -153,15 +165,78 @@ def codeowners_entries(path):
                 if not line:
                     continue
                 parts = line.split()
-                if len(parts) >= 2:
-                    entries.append((parts[0], parts[1:]))
+                entries.append((parts[0], parts[1:]))
     except OSError as e:
         raise Unreadable(f"{path}: {e}") from e
     return entries
 
 
-def check(settings, source, root):
-    """Return every failed check as one line of text."""
+def pattern_regex(pattern):
+    """A CODEOWNERS pattern as a regular expression over a path.
+
+    The gitignore rules GitHub uses: a slash at the start or in the middle
+    ties the pattern to the top, `*` stays within one directory, `**`
+    crosses them, and a match of a directory covers what is under it."""
+    anchored = pattern.startswith("/") or "/" in pattern.strip("/")
+    p = pattern.strip("/")
+    out, i = "", 0
+    while i < len(p):
+        if p.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif p.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif p[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif p[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(p[i]), i + 1
+    return re.compile("^" + ("" if anchored else "(?:.*/)?") + out + "(?:/.*)?$")
+
+
+def gate_samples(gate):
+    """Paths a gate pattern stands for, to ask CODEOWNERS about."""
+    if gate.endswith("*"):
+        stem = gate.rstrip("*")
+        return [stem, stem + ".json"]
+    return [gate]
+
+
+def gate_owner_fails(entries):
+    """Every gate path whose last matching line is not its own owned line."""
+    fails = []
+    compiled = [(pat, own, pattern_regex(pat)) for pat, own in entries]
+    for gate in GATE_PATHS:
+        if not gate_owners(entries, gate):
+            fails.append(f"the gate path {gate!r} has no code owner in CODEOWNERS")
+            continue
+        for sample in gate_samples(gate):
+            last = None
+            for pat, own, rx in compiled:
+                if rx.match(sample):
+                    last = (pat, own)
+            if last is None or not last[1]:
+                fails.append(f"the gate path {gate!r} has no code owner in CODEOWNERS")
+                break
+            if last[0] != gate:
+                fails.append(f"the gate path {gate!r} is taken over by the later CODEOWNERS line {last[0]!r}")
+                break
+    return fails
+
+
+def gate_owners(entries, gate):
+    """The owners of a gate path's own line, the last one if repeated."""
+    owners = []
+    for pat, own in entries:
+        if pat == gate:
+            owners = own
+    return owners
+
+
+def check(settings, source, root, checked=None):
+    """Return every failed check as one line of text.
+
+    With --bypass, the names of the rulesets checked go into `checked`."""
     fails = []
     repo = settings.repo
     try:
@@ -176,12 +251,16 @@ def check(settings, source, root):
             raise Unreadable("a full page of rulesets: the page beyond is unread, so the rules are not shown to hold")
         rulesets = []
         for item in listed:
+            if not isinstance(item, dict):
+                raise Unreadable(f"a ruleset entry is not an object: {item!r}")
             if item.get("target") != "branch":
                 continue
             full = source.get(f"/repos/{repo}/rulesets/{item['id']}")
+            if not isinstance(full, dict):
+                raise Unreadable(f"ruleset {item['id']} is not an object")
             full.setdefault("name", item.get("name"))
             rulesets.append(full)
-    except (Unreadable, KeyError, TypeError) as e:
+    except (Unreadable, KeyError, TypeError, AttributeError) as e:
         return [f"the rules cannot be read: {e}"]
 
     mine = [r for r in rulesets if any(ref in branch_refs for ref in refs_include(r))]
@@ -199,8 +278,12 @@ def check(settings, source, root):
             fails.append(f"{who}: bypass actors: {actors}")
 
     if settings.bypass:
-        for r in mine:
+        # Every branch ruleset, not only those that name main by ref: one
+        # that reaches it by ~ALL or a glob with an exclude is checked too.
+        for r in rulesets:
             bypass_free(r, f"ruleset {r.get('name')!r}")
+            if checked is not None:
+                checked.append(r.get("name"))
         return fails
 
     active = [r for r in mine if r.get("enforcement") == "active"]
@@ -216,8 +299,10 @@ def check(settings, source, root):
         checks_seen = set()
         for r in wide:
             union.update(x.get("type") for x in r.get("rules") or [])
-            for c in (rule_of(r, "required_status_checks") or {}).get("parameters", {}).get("required_status_checks", []) or []:
-                checks_seen.add(c.get("context"))
+            params = (rule_of(r, "required_status_checks") or {}).get("parameters") or {}
+            for c in params.get("required_status_checks") or []:
+                if isinstance(c, dict):
+                    checks_seen.add(c.get("context"))
         for kind, why in [("deletion", "branch deletion is not blocked"),
                           ("non_fast_forward", "force-push is not blocked"),
                           ("pull_request", "a pull request is not required before a merge")]:
@@ -232,13 +317,7 @@ def check(settings, source, root):
     except Unreadable as e:
         return fails + [str(e)]
 
-    for pattern in GATE_PATHS:
-        owners = None
-        for pat, own in entries:
-            if pat == pattern:
-                owners = own
-        if not owners:
-            fails.append(f"the gate path {pattern!r} has no code owner in CODEOWNERS")
+    fails.extend(gate_owner_fails(entries))
 
     account_file = os.path.join(root, "api", "plugins-review-account")
     if os.path.exists(account_file):
@@ -252,10 +331,7 @@ def check(settings, source, root):
             if not isinstance(acc_id, int):
                 fails.append("api/plugins-review-account: the id is not a number")
             for pattern in GATE_PATHS:
-                owners = None
-                for pat, own in entries:
-                    if pat == pattern:
-                        owners = own
+                owners = gate_owners(entries, pattern)
                 if owners and f"@{login}" not in owners:
                     fails.append(f"the gate path {pattern!r} lacks the reviewing account @{login}")
     return fails
@@ -272,13 +348,14 @@ def main(argv=None):
         print("fail  no repository named: pass --repo owner/name or set GITHUB_REPOSITORY")
         return 1
     source = Source(args.base_url, args.fixtures, os.environ.get("GITHUB_TOKEN"))
-    fails = check(args, source, ".")
+    checked = []
+    fails = check(args, source, ".", checked)
     for line in fails:
         print(f"fail  {line}")
     if fails:
         return 1
     if args.bypass:
-        print("ok    repo-settings --bypass: no ruleset on the default branch names a bypass actor")
+        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets names a bypass actor: {checked}")
         return 0
     print("note  bypass actors: not checked here; the owner checks them before a release (--bypass)")
     print(f"ok    repo-settings: the default branch and {len(GATE_PATHS)} gate paths hold their rules")

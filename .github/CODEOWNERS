@@ -18,3 +18,4 @@ api/plugins-review-account* @janit
 .github/workflows/repo-settings.yml @janit
 .github/workflows/verify.yml @janit
 scripts/check-repo-settings.py @janit
+scripts/check_repo_settings_test.py @janit

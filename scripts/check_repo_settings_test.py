@@ -238,6 +238,106 @@ class CheckRepoSettings(unittest.TestCase):
         w = self.world(codeowners=lines)
         self.assertTrue(any(GATE[-1] in f and "no code owner" in f for f in w.fails()), w.fails())
 
+    def test_a_later_ownerless_line_takes_a_gate_path_from_its_owner(self):
+        # GitHub reads the last matching line, and a line with no owner
+        # leaves the file unowned.
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/workflows/verify.yml"]
+        fails = self.world(codeowners=lines).fails()
+        self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), fails)
+
+    def test_a_later_broader_line_takes_gate_paths_from_their_owner(self):
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/ @someone"]
+        fails = self.world(codeowners=lines).fails()
+        for p in GATE:
+            if p.startswith(".github/"):
+                self.assertTrue(any(repr(p) in f and ".github/" in f for f in fails), (p, fails))
+        self.assertFalse(any("'api/" in f for f in fails), fails)
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + ["/api/ @other"]
+        fails = self.world(codeowners=lines).fails()
+        self.assertTrue(any("api/plugins-blessed*" in f for f in fails), fails)
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + ["*.py @other"]
+        fails = self.world(codeowners=lines).fails()
+        self.assertTrue(any("scripts/check-repo-settings.py" in f for f in fails), fails)
+
+    def test_an_earlier_broader_line_does_not_take_a_gate_path(self):
+        lines = [".github/ @someone", "* @octo"] + [f"{p} @octo" for p in GATE]
+        self.assertEqual(self.world(codeowners=lines).fails(), [])
+
+    def test_the_repository_codeowners_holds(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, ".github", "CODEOWNERS"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(self.world(codeowners=lines).fails(), [])
+
+    def test_the_check_and_its_tests_are_gate_paths(self):
+        self.assertIn("scripts/check-repo-settings.py", GATE)
+        self.assertIn("scripts/check_repo_settings_test.py", GATE)
+
+    def test_the_workflow_keeps_no_credentials_in_the_checkout(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, ".github", "workflows", "repo-settings.yml"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("persist-credentials: false", text)
+
+    def test_a_full_page_of_rulesets_is_unreadable(self):
+        w = self.world()
+        listed = [{"id": 1, "name": "main", "target": "branch"}]
+        listed += [{"id": 1000 + i, "name": f"t{i}", "target": "tag"} for i in range(settings_mod.PAGE_SIZE - 1)]
+        w.write("repos_octo_widgets_rulesets.json", listed)
+        self.assertTrue(any("cannot be read" in f and "full page" in f for f in w.fails()), w.fails())
+        self.assertTrue(any("cannot be read" in f for f in w.fails(bypass=True)), w.fails(bypass=True))
+
+    def test_a_ruleset_list_that_is_not_a_list_is_unreadable(self):
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", {"message": "Not Found"})
+        self.assertTrue(any("cannot be read" in f for f in w.fails()), w.fails())
+
+    def test_a_tag_ruleset_is_not_read(self):
+        # Its detail is never asked for: no fixture exists for it.
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
+                                                     {"id": 9, "name": "tags", "target": "tag"}])
+        self.assertEqual(w.fails(), [])
+        self.assertEqual(w.fails(bypass=True), [])
+
+    def test_malformed_answers_say_they_cannot_be_read(self):
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", ["not a ruleset"])
+        self.assertTrue(any("cannot be read" in f for f in w.fails()), w.fails())
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets_1.json", ["not a ruleset"])
+        self.assertTrue(any("cannot be read" in f for f in w.fails()), w.fails())
+        r = main_ruleset()
+        for x in r["rules"]:
+            if x["type"] == "required_status_checks":
+                x["parameters"] = None
+        r["rules"].append({"type": "deletion", "parameters": None})
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("'verify' is not required" in f for f in fails), fails)
+
+    def test_bypass_run_checks_every_branch_ruleset(self):
+        # A ruleset that reaches main by ~ALL with an exclude, or one on
+        # another branch: --bypass checks them all, the simpler closed side.
+        w = self.world()
+        other = main_ruleset(name="all", conditions={"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/gh-pages"]}},
+                             bypass_actors=[{"actor_id": 1, "actor_type": "Team"}])
+        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
+                                                     {"id": 2, "name": "all", "target": "branch"}])
+        w.write("repos_octo_widgets_rulesets_2.json", other)
+        fails = w.fails(bypass=True)
+        self.assertTrue(any("'all'" in f and "bypass actors" in f for f in fails), fails)
+        other["bypass_actors"] = []
+        w.write("repos_octo_widgets_rulesets_2.json", other)
+        status, lines = w.run_main("--bypass")
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(any(l.startswith("ok") and "2 branch rulesets" in l for l in lines), lines)
+
+    def test_the_token_is_not_sent_on_a_redirect(self):
+        src = settings_mod.Source("https://api.example", None, "secret-value")
+        req = src.request("/repos/octo/widgets", None)
+        self.assertNotIn("Authorization", req.headers)
+        self.assertEqual(req.unredirected_hdrs.get("Authorization"), "Bearer secret-value")
+
     def test_unreadable_fails_closed(self):
         w = self.world()
         os.remove(os.path.join(w.fixtures, "repos_octo_widgets_rulesets.json"))
