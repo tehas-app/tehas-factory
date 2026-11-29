@@ -147,11 +147,12 @@ class World:
                           sleep=sleep, clock=lambda: clock[0], run_url=None)
         return code, src.posted, out.getvalue()
 
-    def record_go(self, label=LABEL, head=HEAD):
+    def record_go(self, label=LABEL, head=HEAD, sender=OWNER):
         src = self.source()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mt.record_go(src, REPO, 5, self.config, label, head, run_url=None)
+            code = mt.record_go(src, REPO, 5, self.config, label, head, (sender["login"], sender["id"]),
+                                run_url=None)
         return code, src.posted, out.getvalue()
 
 
@@ -436,7 +437,49 @@ class MergeTrain(unittest.TestCase):
 
     def test_no_go_from_an_account_not_allowed(self):
         self.w.write(f"repos/{REPO}/issues/5/events", [label_event(actor={"login": "mallory", "id": 66})])
-        self.assertNotPosted(self.w.record_go(), "mallory")
+        self.assertNotPosted(self.w.record_go(sender={"login": "mallory", "id": 66}), "mallory")
+
+    def test_no_go_when_the_sender_is_not_allowed_and_the_events_lag(self):
+        # mallory took the label off and put it back; the list still ends with octo's event.
+        self.w.set_statuses([])
+        self.assertNotPosted(self.w.record_go(sender={"login": "mallory", "id": 66}), "mallory")
+
+    def test_no_go_when_the_sender_is_allowed_but_not_the_newest_labeler(self):
+        other = {"login": "hubot", "id": 12}
+        self.w.config = config(allowed=[dict(OWNER), dict(other)])
+        self.w.set_statuses([])
+        self.assertNotPosted(self.w.record_go(sender=other), "caught up")
+
+    def test_no_go_from_an_allowed_login_sent_with_another_id(self):
+        self.w.set_statuses([])
+        self.assertNotPosted(self.w.record_go(sender={"login": "octo", "id": 8}), "not allowed")
+
+    def test_main_needs_the_sender_to_record_a_go(self):
+        path = os.path.join(self.tmp, "settings.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(config(), f)
+        self.w.set_statuses([])
+        base = ["--repo", REPO, "--pr", "5", "--fixtures", self.w.dir, "--config", path,
+                "--record-go", f"--event-label={LABEL}", f"--event-head={HEAD}"]
+        for extra in [[], ["--event-sender-login=octo"], ["--event-sender-login=octo", "--event-sender-id=x"]]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = mt.main(base + extra)
+            self.assertEqual(code, 1, (extra, out.getvalue()))
+            self.assertNotIn("would post", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = mt.main(base + ["--event-sender-login=octo", "--event-sender-id=7"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("would post pending", out.getvalue())
+
+    def test_the_workflow_passes_the_sender_and_each_value_after_an_equals_sign(self):
+        text = " ".join(self.workflow().split())
+        self.assertIn("SENDER_LOGIN: ${{ github.event.sender.login }}", text)
+        self.assertIn("SENDER_ID: ${{ github.event.sender.id }}", text)
+        for flag, var in [("event-label", "LABEL"), ("event-head", "HEAD_SHA"),
+                          ("event-sender-login", "SENDER_LOGIN"), ("event-sender-id", "SENDER_ID")]:
+            self.assertIn(f'--{flag}="${var}"', text)
 
     def test_no_go_on_a_draft_a_fork_or_another_base(self):
         for p, why in [(pr(draft=True), "draft"),

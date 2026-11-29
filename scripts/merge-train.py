@@ -21,8 +21,9 @@ when, on the pull request's exact head:
    list (login and id) applied the settings' label, read from the label
    events, and the label is still on. The go is bound to the head it was
    given on: --record-go, run on the labeled event, posts merge-train as
-   `pending` with "go from @login" on the head of that event. A new head
-   has no go until the label is applied again.
+   `pending` with "go from @login" on the head of that event, and only
+   when the event's sender is that same allowed account. A new head has
+   no go until the label is applied again.
 
 When the label comes off, or is applied again by an account not allowed,
 a merge-train status this job posted on the head becomes `failure`.
@@ -34,13 +35,15 @@ pull request's code: everything is read through the API.
 
 Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
                       [--wait SECONDS] [--interval SECONDS]
-                      [--record-go --event-label NAME --event-head SHA]
+                      [--record-go --event-label NAME --event-head SHA
+                       --event-sender-login LOGIN --event-sender-id ID]
                       [--run-url URL] [--base-url URL] [--fixtures DIR]
   --repo        default: the GITHUB_REPOSITORY environment.
   --config      default: .github/merge-train.json.
   --wait        how long to wait for checks still running, default 0.
   --interval    how often to read them again while waiting, default 60.
   --record-go   record the go of a labeled event instead of evaluating.
+  --event-*     the labeled event's label, head and sender.
   --run-url     the link a posted status carries.
   --base-url    the code host's API, default https://api.github.com.
   --fixtures    read each answer from DIR/<path with / as _>.json, and
@@ -218,6 +221,10 @@ def shape_fails(pr, base, repo, branch):
     return fails
 
 
+def allowed(who, config):
+    return who is not None and [who[0], who[1]] in [[a["login"], a["id"]] for a in config["allowed"]]
+
+
 def label_go(source, repo, number, labels, config):
     """Who said go, or why nobody did: (account, None) or (None, reason)."""
     label = config["label"]
@@ -231,7 +238,7 @@ def label_go(source, repo, number, labels, config):
     if label not in labels or last is None or last.get("event") != "labeled":
         return None, f"the label {label!r} is not on the pull request"
     who = account(last.get("actor"))
-    if who is None or [who[0], who[1]] not in [[a["login"], a["id"]] for a in config["allowed"]]:
+    if not allowed(who, config):
         return None, f"the label {label!r} was applied by {who}, which is not allowed to say go"
     return who, None
 
@@ -381,8 +388,9 @@ def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=ti
     return 0
 
 
-def record_go(source, repo, number, config, event_label, event_head, run_url=None):
-    """On a labeled event: bind the go to the head the label was applied on."""
+def record_go(source, repo, number, config, event_label, event_head, sender, run_url=None):
+    """On a labeled event: bind the go to the head the label was applied on.
+    sender is the event's (login, id): the label events can lag behind it."""
     if event_label != config["label"]:
         print(f"skip  the label {event_label!r} is not the go label")
         return 0
@@ -395,6 +403,11 @@ def record_go(source, repo, number, config, event_label, event_head, run_url=Non
             who, why = label_go(source, repo, number, labels, config)
             if who is None:
                 fails.append(why)
+            elif not allowed(sender, config):
+                fails.append(f"the event was sent by {sender}, which is not allowed to say go")
+            elif sender != who:
+                fails.append(f"the event was sent by {sender}, but the newest label event is by {who}:"
+                             " the events have not caught up")
         if fails:
             for line in fails:
                 print(f"note  {line}")
@@ -417,6 +430,8 @@ def main(argv=None):
     ap.add_argument("--record-go", action="store_true")
     ap.add_argument("--event-label", default="")
     ap.add_argument("--event-head", default="")
+    ap.add_argument("--event-sender-login", default="")
+    ap.add_argument("--event-sender-id", default="")
     ap.add_argument("--run-url")
     ap.add_argument("--base-url", default="https://api.github.com")
     ap.add_argument("--fixtures")
@@ -444,7 +459,12 @@ def main(argv=None):
         if not SHA.fullmatch(args.event_head):
             print(f"fail  {args.event_head!r} is not a commit id")
             return 1
-        return record_go(source, args.repo, int(args.pr), config, args.event_label, args.event_head, args.run_url)
+        if not args.event_sender_login or not re.fullmatch(r"[1-9][0-9]*", args.event_sender_id):
+            print("fail  the event's sender needs a login and an id")
+            return 1
+        sender = (args.event_sender_login, int(args.event_sender_id))
+        return record_go(source, args.repo, int(args.pr), config, args.event_label, args.event_head, sender,
+                         args.run_url)
     return run(source, args.repo, int(args.pr), config, args.wait, args.interval, run_url=args.run_url)
 
 

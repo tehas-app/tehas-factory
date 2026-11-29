@@ -52,9 +52,12 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           LABEL: ${{ github.event.label.name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SENDER_LOGIN: ${{ github.event.sender.login }}
+          SENDER_ID: ${{ github.event.sender.id }}
         run: >-
           python3 -I scripts/merge-train.py --pr "$PR" --record-go
-          --event-label "$LABEL" --event-head "$HEAD_SHA"
+          --event-label="$LABEL" --event-head="$HEAD_SHA"
+          --event-sender-login="$SENDER_LOGIN" --event-sender-id="$SENDER_ID"
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   post:
     name: "merge-train: post"
