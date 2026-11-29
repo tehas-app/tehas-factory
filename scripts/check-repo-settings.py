@@ -59,11 +59,15 @@ GATE_PATHS = [
     "api/plugins-default*",
     "api/plugins-review-account*",
     ".github/CODEOWNERS",
+    ".github/merge-train.json",
+    ".github/workflows/merge-train.yml",
     ".github/workflows/release.yml",
     ".github/workflows/repo-settings.yml",
     ".github/workflows/verify.yml",
     "scripts/check-repo-settings.py",
     "scripts/check_repo_settings_test.py",
+    "scripts/merge-train.py",
+    "scripts/merge_train_test.py",
 ]
 
 # The checks a pull request into the default branch must wait for.
