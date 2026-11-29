@@ -67,9 +67,11 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. On a public
-   repository every GitHub account has `read`, so the gate lets no one in
-   with `read` or `triage` while the repository is public.
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
+   role counts as `read` at most, whatever it allows, as it does for the
+   dispatcher. On a public repository every GitHub account has `read`, so
+   the gate lets no one in with `read` or `triage` while the repository is
+   public.
 5. **Bound it.** `TEHAS_PLUGIN_LIMITS` is the most one run may have, by
    default `memory=2 cpus=2 disk=4` (GiB, cpus, GiB). `model:<tokens>` is
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all

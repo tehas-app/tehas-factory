@@ -3,7 +3,7 @@
 
 use super::catalog::Facts;
 use super::github::{AccountId, Permission};
-use tehas_ports::{Got, Outcome, Passing, Sent};
+use tehas_ports::{Got, Outcome, Passing, Sent, Standing};
 
 fn down() -> Outcome {
     Outcome::Unavailable {
@@ -24,8 +24,8 @@ const T0: u64 = 1_000_000;
 
 #[derive(Default)]
 struct Hub {
-    // The level GitHub answers, None for 404; Err for an error.
-    level: Option<Got<Option<Level>>>,
+    // The standing GitHub answers, None for 404; Err for an error.
+    level: Option<Got<Option<Standing>>>,
     public: bool,
     // The id the permission answer is about, when not the person's.
     other_id: Option<&'static str>,
@@ -65,10 +65,10 @@ impl GitHub for Stub {
         let mut h = lock(&self.0);
         h.permission_calls += 1;
         let id = AccountId::new(h.other_id.unwrap_or("7"));
-        match h.level.clone().unwrap_or(Ok(Some(Level::Write))) {
+        match h.level.clone().unwrap_or(Ok(Some(Standing::Write))) {
             Err(e) => Err(e),
             Ok(None) => Ok(Permission::None),
-            Ok(Some(l)) => Ok(Permission::Of(id, Some(l), "write".into())),
+            Ok(Some(l)) => Ok(Permission::Of(id, l, "write".into())),
         }
     }
     fn public(&self) -> Got<bool> {
@@ -1001,7 +1001,7 @@ fn the_persons_token_comes_from_the_flows_code() {
     assert!(set(&cb, auth::SESSION).is_none());
 }
 
-fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
+fn level_lets_in(access: Level, has: Got<Option<Standing>>, public: bool) -> u16 {
     let f = fixture_with(access, DOMAIN, false);
     f.hub.set(|h| {
         h.level = Some(has);
@@ -1026,18 +1026,22 @@ fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
 #[test]
 fn a_person_gets_in_with_at_least_the_access_asked() {
     use Level::*;
-    assert_eq!(level_lets_in(Write, Ok(Some(Read)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Triage)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), false), 303);
-    assert_eq!(level_lets_in(Write, Ok(Some(Admin)), false), 303);
-    assert_eq!(level_lets_in(Admin, Ok(Some(Maintain)), false), 403);
-    assert_eq!(level_lets_in(Read, Ok(Some(Read)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Read)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Triage)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Admin)), false), 303);
+    assert_eq!(
+        level_lets_in(Admin, Ok(Some(Standing::Maintain)), false),
+        403
+    );
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Read)), false), 303);
     assert_eq!(level_lets_in(Write, Ok(None), false), 403);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::None)), false), 403);
     assert_eq!(level_lets_in(Write, Err(down()), false), 503);
     // A public repository gives every account read.
-    assert_eq!(level_lets_in(Read, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Triage, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), true), 303);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Triage, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), true), 303);
 }
 
 #[test]
@@ -1231,7 +1235,7 @@ fn a_press_asks_for_a_refresh_and_answers_by_the_spec() {
     );
     // No access on the press: 403, and signed out.
     let d = sign_in(&f, Q, T0);
-    f.hub.set(|h| h.level = Some(Ok(Some(Level::Read))));
+    f.hub.set(|h| h.level = Some(Ok(Some(Standing::Read))));
     assert_eq!(
         f.gate.answer(&post(Q, "/_actions/refresh", &d), T0).status,
         403
