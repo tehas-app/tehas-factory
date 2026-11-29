@@ -167,6 +167,27 @@ repository, reaches the network only for the pinned tools it downloads and the
 advisory queries, and uses no secret. A newer push to a pull request
 cancels the older run; runs on main are not cancelled.
 
+On a pull request into `refactor/coding-standard-v2`, the `merge-train`
+workflow posts the required `merge-train` status once an allowed account
+([`.github/merge-train.json`](.github/merge-train.json)) labels the current
+head `merge-train: go`, the head contains the branch's tip and every other
+check has passed. It never runs the pull request's code. A later event of
+the pull request reads it all again and turns its success into failure when
+a check failed on a re-run, the tip is no longer in the head, the label
+came off or was applied again on another head, or the pull request was
+closed, made a draft or moved to another base. A push turns its success
+on the head the push replaced into failure, so no success outlives its
+head. When an answer cannot be read it posts no success, and a run that
+would take a success back posts failure instead. Its limits: nothing runs
+when the branch moves or a check is run again, so with the ruleset's
+strict status policy on, a moved tip also needs the branch brought up to
+date; and a dispatch, to look again, works only once the workflow is on
+the default branch. Until then, remove the label and apply it again. The
+label events the API lists can lag a few seconds behind, so a quick
+re-application by an account not allowed may be seen only on the next
+event. The status is trusted by its context and its poster, so another
+workflow of the repository could post it too (#3559).
+
 To release and deploy:
 
 ```
