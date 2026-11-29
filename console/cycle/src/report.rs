@@ -14,7 +14,7 @@ use crate::last_attempt;
 use crate::loose::Node;
 use crate::runner::{self, cut, kept, names_issue};
 use serde_json::{json, Map, Value};
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, BY_DEFAULT, LEAN_DECLINED};
 use tehas_core::question::{q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
@@ -669,6 +669,9 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
 
 /// Where the manual explains `.pi/work.json`, for a comment on a product's
 /// issue, which a relative link would not reach.
+/// What a park that hands a lean run to classic says once it is on record.
+const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
+
 const LEAN_SETTINGS_DOC: &str =
     "https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings";
 
@@ -693,6 +696,17 @@ impl LeanKind {
             "setup" => Some(Self::Setup),
             "red-test-gap" => Some(Self::RedTestGap),
             _ => None,
+        }
+    }
+
+    /// Why lean, chosen by the host's default, declined the issue before any
+    /// model call, for a park that hands it to classic. None for an end that
+    /// classic does not take in its place.
+    fn declined(self) -> Option<String> {
+        match self {
+            Self::Setup => Some(format!("this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings]({LEAN_SETTINGS_DOC}).")),
+            Self::NoSpec => Some("it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block.".into()),
+            Self::RedTestGap => None,
         }
     }
 
@@ -1137,6 +1151,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let lean_kind = (lean && failure_from == "result")
         .then(|| LeanKind::of(&failure_kind))
         .flatten();
+    // Classic runs in its place only when the host's default chose lean.
+    let declined = lean_kind
+        .filter(|_| matches!(approved_driver(f), Some((Driver::Lean, true))))
+        .and_then(LeanKind::declined);
     // A stop of tehas's own is its own cap.
     let mut own = "";
     let mut stop_why = String::new();
@@ -1757,6 +1775,18 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             )
         }));
         status = "handoff".into();
+    } else if let Some(said) = declined {
+        r.arm = "lean-fallback";
+        parked_now = true;
+        let mut a = park(
+            park_args(LEAN_DECLINED, &cap, &status, &step, &pr),
+            format!("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ({summary}, runner exit {runner_rc}): {said} {kept_said}; {log_where}.{killed}"),
+            CLASSIC_NEXT.into(),
+        );
+        if let Action::Park(p) = &mut a {
+            p.no_retry = true;
+        }
+        r.actions.push(a);
     } else if lean_kind == Some(LeanKind::Setup) {
         r.arm = "not-ready";
         parked_now = true;
@@ -1815,7 +1845,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         // status or step of the runner exists, so the park says which step
         // failed, as far as tehas work left word of it, and the driver.
         let stopped_how = if before_runner && f.rc == 78 {
-            let driver = approved_driver(f).unwrap_or(f.driver_default).word();
+            let driver = approved_driver(f)
+                .map_or(f.driver_default, |(d, _)| d)
+                .word();
             let what = refused.as_ref().map_or(
                 "a step of `tehas work` failed, and the run log on the host says which",
                 |r| r.short.as_str(),
@@ -1847,7 +1879,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                     by = base_by.clone();
                     epoch = base_at.clone();
                 }
-                "outage-retry" => epoch.clear(),
+                "outage-retry" | tehas_core::driver::LEAN_FALLBACK => epoch.clear(),
                 _ => {}
             }
             if !re(r"^[A-Za-z0-9-]{1,39}$", &by) {
@@ -2109,18 +2141,20 @@ pub fn to_json(r: &Report, issue: u64) -> Value {
 
 /// Whether the approval this start used chose the lean driver.
 fn lean_start(f: &Facts) -> bool {
-    approved_driver(f) == Some(Driver::Lean)
+    matches!(approved_driver(f), Some((Driver::Lean, _)))
 }
 
-/// The driver the approval this start used chose, None when it is not read.
-fn approved_driver(f: &Facts) -> Option<Driver> {
+/// The driver the approval this start used chose, and whether the host's
+/// default chose it rather than a label; None when it is not read.
+fn approved_driver(f: &Facts) -> Option<(Driver, bool)> {
     let Ok(a) = &f.approval else {
         return None;
     };
-    a.get("current")
-        .filter(|c| c.get("used_by").and_then(Value::as_u64) == Some(f.attempt))
-        .and_then(|c| c.get("input"))
-        .and_then(Driver::of_record)
+    let input = a
+        .get("current")
+        .filter(|c| c["used_by"] == f.attempt)
+        .and_then(|c| c.get("input"))?;
+    Some((Driver::of_record(input)?, input["driver_by"] == BY_DEFAULT))
 }
 
 /// The caps of a handoff whose open pull request waits only for a merge.

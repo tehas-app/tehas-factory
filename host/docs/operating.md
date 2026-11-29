@@ -503,6 +503,11 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   (exit 10, kind `red-test-gap`): lean could not write a failing test for a
   criterion; restate it, close the issue if it already holds, or retry. Its
   handback, which names the criterion, follows once.
+- When the host's default chose lean, not `tehas:lean`, no spec and setup
+  park as `lean-declined` with fixed words that say why and that classic runs
+  next, and the park asks no question. The next poll starts the issue once on
+  classic (see [Choosing the driver](#choosing-the-driver)). A red test gap,
+  a cap, a red verify or a provider fault parks as above, whoever chose lean.
 - Lean merges only when `.pi/work.json` at the run's base commit says
   `"autoMerge": true`. The repository decides, not tehas. Without it a green run
   is handed back with its pull request `ready`, and it waits for a person's
