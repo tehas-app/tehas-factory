@@ -273,6 +273,10 @@ fn sign_in_full(f: &Fix, host: &str, now: u64) -> (String, String) {
     )
 }
 
+/// The list the web part names; every answer carries it, a page or not.
+const PERMISSIONS: &str =
+    "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
+
 const BASE: [(&str, &str); 5] = [
     ("Cache-Control", "private, no-store"),
     ("Vary", "Cookie"),
@@ -285,10 +289,10 @@ fn assert_base(r: &Response, what: &str) {
     for (k, v) in BASE {
         assert_eq!(r.header(k), Some(v), "{k} on {what}");
     }
-    let pp = r.header("Permissions-Policy").unwrap_or("");
-    assert!(
-        pp.starts_with(csp::PERMISSIONS),
-        "Permissions-Policy on {what}: {pp}"
+    assert_eq!(
+        r.header("Permissions-Policy"),
+        Some(PERMISSIONS),
+        "Permissions-Policy on {what}"
     );
     assert!(
         r.header("Content-Security-Policy").is_some(),
@@ -375,11 +379,11 @@ fn every_answer_carries_the_gates_headers_errors_included() {
 }
 
 #[test]
-fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
+fn a_page_carries_the_browsers_policy_and_the_same_permissions_as_a_file() {
     let f = fixture();
     let c = sign_in(&f, P, T0);
     let r = f.gate.answer(&nav(P, "/", &c), T0);
-    assert_eq!(r.header("Permissions-Policy"), Some(csp::PAGE_PERMISSIONS));
+    assert_eq!(r.header("Permissions-Policy"), Some(PERMISSIONS));
     assert_eq!(
         r.header("Cross-Origin-Opener-Policy"),
         Some("same-origin-allow-popups")
@@ -394,7 +398,19 @@ fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
         js.header("Content-Type"),
         Some("text/javascript; charset=utf-8")
     );
-    assert_eq!(js.header("Permissions-Policy"), Some(csp::PERMISSIONS));
+    assert_eq!(
+        js.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
+    let kept = f.dir.join("plugins/floorplan/keep/p-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("v2.html"), "<p>v2</p>").unwrap();
+    let framed = f.gate.answer(&fetch(P, "/_frame/p-1/v2.html", &c), T0);
+    assert_eq!(framed.status, 200);
+    assert_eq!(
+        framed.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
 }
 
 #[test]

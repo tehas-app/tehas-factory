@@ -204,7 +204,9 @@ when it starts, so `tehas update` restarts a running gate: a changed
 again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page that names
+inline blocks tehas saw when the view was swapped in. Every answer of the
+gate, a page, a file, an error or a redirect, denies the camera, the
+microphone, geolocation, USB, payment and reading the clipboard. A page that names
 another site loads nothing from it. No address carries a secret: the one
 value in an address is the sign-in's code, which lives 60 seconds and works
 once. A request from a preview or another site cannot press an action.
