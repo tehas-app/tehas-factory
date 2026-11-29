@@ -425,7 +425,7 @@ class MergeTrain(unittest.TestCase):
         self.w.set_statuses([go_status()])
         self.assertNotPosted(self.w.run(), "no go on this head")
         self.w.set_statuses([go_status(state="success", at="2026-11-29T10:05:00Z"), go_status()])
-        self.assertWithdrawn(self.w.run(), "applied again")
+        self.assertWithdrawn(self.w.run(), "remove it and apply it again on this head")
 
     def test_a_go_counts_only_when_newer_than_the_label(self):
         self.w.set_statuses([go_status(at="2026-11-29T10:00:00Z")])
@@ -765,6 +765,12 @@ class MergeTrain(unittest.TestCase):
         doc = " ".join(mt.__doc__.split())
         self.assertNotIn("strict status policy makes a moved tip", doc)
         self.assertIn("strict status policy is off", doc)
+
+    def test_the_docstring_says_a_go_belongs_to_the_commit(self):
+        doc = " ".join(mt.__doc__.split())
+        self.assertIn("statuses belong to the commit", doc)
+        for line in mt.__doc__.splitlines():
+            self.assertLessEqual(len(line), 79, line)
 
     def test_source_names_its_twin(self):
         with open(os.path.join(HERE, "merge-train.py"), encoding="utf-8") as f:

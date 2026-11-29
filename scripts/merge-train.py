@@ -23,10 +23,13 @@ when, on the pull request's exact head:
    given on: --record-go, run on the labeled event, posts merge-train as
    `pending` with "go from @login" on the head of that event, and only
    when the event's sender is that same allowed account and the label
-   was not applied again after the event. A new head has
-   no go until the label is applied again. A go counts only when its
-   status is newer than the newest application of the label, so a go
-   left on an earlier head does not come back when the head returns to it.
+   was not applied again after the event. A new head has no go until the
+   label is applied again. A go counts only when its status is newer than
+   the newest application of the label, so a go left on an earlier head
+   does not come back when the head returns to it. The statuses belong to
+   the commit, so a go recorded through one pull request counts for
+   another on the same head into the same base: the same content the
+   person approved.
 
 A success is not final. Each later run reads everything again. When the
 label comes off, or is applied again by an account not allowed, or when
@@ -37,10 +40,10 @@ request is closed, made a draft or moved to another base. A fork's head
 is never written to. When a check runs again on a head that has success,
 the go goes back to `pending` until it finishes. Just before posting
 success the run reads the label events again and posts nothing when the
-go is gone. A status a person posted is never changed. A push to the branch starts no run. The
-ruleset's strict status policy is off today, to be turned on once this
-job is in place; until then a success can outlive a moved tip, since
-condition 2 is read only when a run happens.
+go is gone. A status a person posted is never changed. A push to the
+branch starts no run. The ruleset's strict status policy is off today,
+to be turned on once this job is in place; until then a success can
+outlive a moved tip, since condition 2 is read only when a run happens.
 
 Any answer that cannot be read, or that does not have the shape read,
 stops the run with nothing posted. Nothing here runs or checks out the
@@ -398,7 +401,8 @@ def evaluate(source, repo, number, config):
         return "no", head, [why], None
     succeeded = mine(newest) and newest.get("state") == "success"
     if succeeded and not newer(newest, labeled_at):
-        return "withdraw", head, ["the label was applied again after this success: apply it again on this head"], who
+        return "withdraw", head, ["the label was applied again after this success:"
+                                  " remove it and apply it again on this head"], who
     if not succeeded and not (mine(newest) and newest.get("state") == "pending" and newer(newest, labeled_at)
                               and str(newest.get("description", "")).startswith(GO_PREFIX)):
         return "no", head, ["no go on this head: the label was applied on an earlier head;"
