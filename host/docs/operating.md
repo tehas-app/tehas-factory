@@ -403,7 +403,10 @@ them off. Each approval record binds the driver its start ran.
 
 A lean start runs `pi-rukas-headless work-lean` in the same container classic
 `work` gets, which needs a sandbox image of pi-rukas v0.16.0 or later; an
-image whose pi-rukas version cannot be read counts as older. On an
+image whose pi-rukas version cannot be read counts as older. `versions.env`
+follows `release:0.15`, so a lab host that runs lean sets
+`PI_RUKAS_FOLLOW=release:0.16` in its `instance.env` and runs `tehas update`,
+which rebuilds the sandbox image on the newest 0.16 release. On an
 image that cannot run it, the start is refused and
 [parked](/troubleshooting#the-cycle-parked-needs-human-attention), and classic
 does not run in its place. Whether lean merges is the product's
