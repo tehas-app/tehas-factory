@@ -303,11 +303,25 @@ fn a_lean_run_stopped_on_the_repository_s_setup_says_the_issue_is_fine() {
 
 #[test]
 fn the_setup_park_is_keyed_on_the_failure_kind() {
-    let other = doc("setup").replace("\"kind\": \"setup\"", "\"kind\": \"process\"");
-    assert!(other.contains("\"kind\": \"process\""));
-    let r = read("setup-process", &other, 10, json!([]), "lean");
-    let (_, comment) = said(&r);
-    assert!(!comment.contains("The issue's text is fine"), "{comment}");
+    // The rule text of the setup refusal, on a run of another kind: neither
+    // the body nor the exit status makes it a setup park.
+    let old_rule = "no test runner configured (.pi/work.json verify.test)";
+    let process =
+        with_message("setup", old_rule).replace("\"kind\":\"setup\"", "\"kind\":\"process\"");
+    assert!(process.contains("\"kind\":\"process\""), "{process}");
+    let declined = with_message("declined", old_rule);
+    for (case, result, rc) in [
+        ("setup-process", process, 10),
+        ("setup-declined", declined, 11),
+    ] {
+        let r = read(case, &result, rc, json!([]), "lean");
+        let (_, comment) = said(&r);
+        assert!(
+            !comment.contains("The issue's text is fine"),
+            "{case}: {comment}"
+        );
+        assert!(!comment.contains("repository's setup"), "{case}: {comment}");
+    }
 }
 
 #[test]
