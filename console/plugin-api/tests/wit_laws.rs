@@ -34,6 +34,15 @@ fn world() -> World {
     World { resolve, package }
 }
 
+/// A world from text, to show what the laws see.
+fn world_of(wit: &str) -> World {
+    let mut resolve = Resolve::new();
+    let package = resolve
+        .push_str("test.wit", wit)
+        .unwrap_or_else(|e| panic!("the WIT does not resolve: {e:?}"));
+    World { resolve, package }
+}
+
 impl World {
     fn plugin(&self) -> WorldId {
         self.resolve
@@ -41,15 +50,18 @@ impl World {
             .expect("api/wit has no world plugin")
     }
 
-    fn interfaces(&self, export: bool) -> Vec<InterfaceId> {
+    fn items(&self, export: bool) -> impl Iterator<Item = &WorldItem> {
         let world = &self.resolve.worlds[self.plugin()];
         let items = if export {
             &world.exports
         } else {
             &world.imports
         };
-        items
-            .values()
+        items.values()
+    }
+
+    fn interfaces(&self, export: bool) -> Vec<InterfaceId> {
+        self.items(export)
             .filter_map(|item| match item {
                 WorldItem::Interface { id, .. } => Some(*id),
                 _ => None,
@@ -57,10 +69,19 @@ impl World {
             .collect()
     }
 
-    /// `<interface>.<function>`, or `<interface>.<resource>.<method>`.
+    /// `<interface>.<function>`, `<interface>.<resource>.<method>`, or
+    /// `<function>` for one the world itself imports or exports.
     fn functions(&self, export: bool) -> Vec<(String, &Function)> {
         let mut out = Vec::new();
-        for id in self.interfaces(export) {
+        for item in self.items(export) {
+            let id = match item {
+                WorldItem::Interface { id, .. } => *id,
+                WorldItem::Function(f) => {
+                    out.push((f.name.clone(), f));
+                    continue;
+                }
+                WorldItem::Type { .. } => continue,
+            };
             let iface = &self.resolve.interfaces[id];
             let name = iface.name.clone().expect("a named interface");
             for f in iface.functions.values() {
@@ -89,6 +110,23 @@ impl World {
         assert_eq!(types.len(), 1, "the imports name one `error`: {types:?}");
         types.into_iter().next().unwrap()
     }
+}
+
+fn names(found: Vec<(String, &Function)>) -> Vec<String> {
+    found.into_iter().map(|(n, _)| n).collect()
+}
+
+#[test]
+fn the_laws_see_the_world_s_own_functions() {
+    let w = world_of(
+        "package tehas:plugin@2.0.0;
+         world plugin {
+           import now: func() -> u32;
+           export run: func(ctx: string) -> string;
+         }",
+    );
+    assert_eq!(names(w.functions(false)), ["now"]);
+    assert_eq!(names(w.functions(true)), ["run"]);
 }
 
 #[test]
