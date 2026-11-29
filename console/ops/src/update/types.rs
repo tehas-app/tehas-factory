@@ -13,7 +13,7 @@
 //! that code and nowhere else.
 //!
 //! The plugins' types are checked the same way: `api/tehas.d.ts`, written by
-//! `cargo xtask plugin-types`, with the drivers of
+//! `cargo xtask plugin-types --root .`, with the drivers of
 //! `test/fixtures/plugin-types/`, `uses.ts` and each `misuse-*.ts`.
 
 use std::ffi::OsString;

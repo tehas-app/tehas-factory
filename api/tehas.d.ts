@@ -1,5 +1,5 @@
-// The types of tehas plugins, written by `cargo xtask plugin-types` from
-// api/wit. Do not edit: change the WIT and run it again.
+// The types of tehas plugins, written by `cargo xtask plugin-types --root .`
+// from api/wit. Do not edit: change the WIT and run it again.
 
 declare module 'tehas' {
   export * as types from 'tehas:plugin/types@2.0.0';

@@ -13,7 +13,7 @@
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
-//!   xtask plugin-types
+//!   xtask plugin-types --root <dir>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
-        Some("plugin-types") if args.len() == 1 => plugin_types(),
+        Some("plugin-types") => plugin_types(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -83,7 +83,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
-            eprintln!("       xtask plugin-types");
+            eprintln!("       xtask plugin-types --root <dir>");
             ExitCode::from(64)
         }
     }
@@ -143,10 +143,17 @@ fn config_check(args: &[String]) -> ExitCode {
     ExitCode::from(if pass { 0 } else { 78 })
 }
 
-/// `plugin-types`: api/tehas.d.ts from api/wit, in this checkout.
-fn plugin_types() -> ExitCode {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    match plugin_types::write(&root) {
+/// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
+fn plugin_types(args: &[String]) -> ExitCode {
+    let [flag, root] = args else {
+        eprintln!("xtask: usage: xtask plugin-types --root <dir>");
+        return ExitCode::from(64);
+    };
+    if flag != "--root" {
+        eprintln!("xtask: usage: xtask plugin-types --root <dir>");
+        return ExitCode::from(64);
+    }
+    match plugin_types::write(std::path::Path::new(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: plugin-types: {e}");

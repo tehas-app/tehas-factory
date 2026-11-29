@@ -22,8 +22,9 @@ const OUT: &str = "api/tehas.d.ts";
 /// The world a plugin is built against.
 const WORLD: &str = "plugin";
 
-const HEADER: &str = "// The types of tehas plugins, written by `cargo xtask plugin-types` from\n\
-                      // api/wit. Do not edit: change the WIT and run it again.\n";
+const HEADER: &str =
+    "// The types of tehas plugins, written by `cargo xtask plugin-types --root .`\n\
+     // from api/wit. Do not edit: change the WIT and run it again.\n";
 
 /// The text of `api/tehas.d.ts` for the WIT under `root`.
 fn generate(root: &Path) -> Result<Vec<u8>, String> {
@@ -99,7 +100,7 @@ fn join(alias: &str, mut files: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, Strin
     Ok(out.into_bytes())
 }
 
-/// `cargo xtask plugin-types`: writes `api/tehas.d.ts` under `root`.
+/// `cargo xtask plugin-types --root <dir>`: writes `api/tehas.d.ts` under `<dir>`.
 pub fn write(root: &Path) -> Result<(), String> {
     let text = generate(root)?;
     let out = root.join(OUT);
@@ -121,7 +122,7 @@ mod tests {
         let have = std::fs::read(root().join(OUT)).unwrap_or_default();
         assert!(
             have == want,
-            "{OUT} is not what api/wit makes: run `cargo xtask plugin-types` and commit it"
+            "{OUT} is not what api/wit makes: run `cargo xtask plugin-types --root .` and commit it"
         );
     }
 
