@@ -1586,11 +1586,12 @@ impl<'a> Poll<'a> {
             }
             // No start on record to follow: this one is the first.
             Some(Ok(None)) => Ok(chosen),
-            // Only a record that names lean runs lean, chosen as that record
-            // says; any other runs classic.
+            // Only a record that names lean runs lean; any other runs
+            // classic. A standing `tehas:lean` chose it; under `tehas:classic`
+            // it is chosen as the record says.
             Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(
                 Driver::Lean,
-                if r.driver_by_default {
+                if r.driver_by_default && matches!(chosen, Choice::Run(Driver::Classic, _)) {
                     By::Default
                 } else {
                     By::Label
