@@ -62,6 +62,7 @@ fn record_ok(r: &Value) -> bool {
                     | "host"
                     | "answer"
                     | "reply"
+                    | crate::driver::LEAN_FALLBACK
             )
         )
         && hex64(r.get("body_sha256"))
@@ -223,6 +224,13 @@ mod tests {
             r["comment_links"] = held;
             assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_classic_start_after_lean_declined_is_a_shape_it_reads() {
+        let mut r = approved("Words.", None);
+        r["how"] = json!(crate::driver::LEAN_FALLBACK);
+        assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
     }
 
     #[test]

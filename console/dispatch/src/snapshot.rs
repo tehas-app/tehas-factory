@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, LEAN_FALLBACK};
 use tehas_core::events::{EditRecord, Events};
 use tehas_core::grammar::MILLWRIGHT;
 
@@ -1040,7 +1040,10 @@ impl Base {
                 .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'Z' | b'-'))
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && matches!(how, "approved" | "outage-retry" | HOST | "answer" | "reply")
+            && matches!(
+                how,
+                "approved" | "outage-retry" | HOST | "answer" | "reply" | LEAN_FALLBACK
+            )
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         ok.then(|| Base {

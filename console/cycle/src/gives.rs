@@ -673,7 +673,15 @@ fn base(r: &Value, allowed: &str) -> Option<Value> {
     }) && shaped(base, "by", |s| {
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }) && shaped(base, "how", |s| {
-        matches!(s, "approved" | "outage-retry" | "host" | "answer" | "reply")
+        matches!(
+            s,
+            "approved"
+                | "outage-retry"
+                | "host"
+                | "answer"
+                | "reply"
+                | tehas_core::driver::LEAN_FALLBACK
+        )
     }) && shaped(base, "body_sha256", |s| {
         s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
@@ -941,6 +949,16 @@ mod tests {
             assert_eq!(got["how"], "host");
         }
         assert!(base(&person("host"), "alice").is_none());
+    }
+
+    /// A classic start after lean declined rests on the account of the start
+    /// before it, as an outage's retry does.
+    #[test]
+    fn a_classic_start_after_lean_declined_is_a_base() {
+        let mut shape = person("alice");
+        shape["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
+        let got = base(&shape, "alice").expect("an approval");
+        assert_eq!(got["how"], tehas_core::driver::LEAN_FALLBACK);
     }
 
     #[test]

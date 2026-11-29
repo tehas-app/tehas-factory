@@ -3039,6 +3039,14 @@ mod millwright_tests {
     }
 
     #[test]
+    fn a_classic_start_after_lean_declined_is_a_base() {
+        let mut own = person("alice");
+        own["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
+        let base = record_base(&by_millwright(own)).expect("a base");
+        assert_eq!(base["how"], tehas_core::driver::LEAN_FALLBACK);
+    }
+
+    #[test]
     fn a_millwrights_record_that_rests_on_no_person_is_no_base() {
         assert_eq!(record_base(&by_millwright(Value::Null)), None);
         let twice = by_millwright(by_millwright(person("alice")));

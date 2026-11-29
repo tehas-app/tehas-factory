@@ -25,7 +25,7 @@ pub const KINDS: [&str; 2] = ["work", "plan"];
 // schema enum and its filter both read this list, and nothing else in the
 // crate names it; the test of the filter reads it here, so it pins the tool to
 // what it says rather than to a list written twice.
-pub const HOWS: [&str; 9] = [
+pub const HOWS: [&str; 10] = [
     "approved",
     "refresh",
     "outage-retry",
@@ -35,6 +35,7 @@ pub const HOWS: [&str; 9] = [
     "reply",
     "refine",
     "hand",
+    tehas_core::driver::LEAN_FALLBACK,
 ];
 const DEFAULT_LIMIT: u64 = 50;
 const MAX_LIMIT: u64 = 200;

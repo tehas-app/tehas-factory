@@ -136,6 +136,17 @@ fn a_record_of_another_shape_is_an_error_and_no_link_is_nothing() {
 }
 
 #[test]
+fn a_classic_start_after_lean_declined_is_a_record_of_the_shape() {
+    let mut rec = record();
+    rec["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
+    rec["links"] = json!([]);
+    assert_eq!(
+        left_out_manifest(&json!(7), &rec, "r", "g", None).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn an_earlier_manifest_of_the_approval_keeps_its_entries_in_its_order() {
     let dir = TestDir::new("attach-given");
     let file = dir.join("7.manifest.json");

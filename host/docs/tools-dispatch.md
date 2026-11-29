@@ -473,7 +473,8 @@ state store (`~/tehas/state/tehas.db`, through `libexec/store`
 `approval-record`): `at` and `by`, when and by whom it was approved, `how`
 (`approved` for a label an allowed account applied, `reply` for a retry a person's reply answered, `answer` for one
 `tehas answer` gave, `millwright`, `refresh`, `outage-retry` for the one start
-after a provider outage, or `host` for an approval of `tehas start`, whose `by`
+after a provider outage, `lean-fallback` for the one classic start after lean,
+chosen by the host's default, stopped before any model call, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
 was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
