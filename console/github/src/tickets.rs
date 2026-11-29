@@ -2,6 +2,10 @@
 //! reads in the ports' types. The traits are answered in `port/`; the rest
 //! of the tickets port comes with the moves that need it.
 
+use std::collections::BTreeMap;
+
+use crate::rate;
+use crate::ticket::INCONSISTENT;
 use crate::{gh, table, ForgeError, GitHub};
 use serde_json::Value;
 use tehas_ports::{
@@ -21,20 +25,45 @@ impl GitHub {
         Ok(self.read_marks(&labels).into_iter().flatten().collect())
     }
 
-    /// A ticket's digest, from the issue's REST read and one question for
-    /// the ticket it is a part of (`GitHub::parent`): the answer of
-    /// `Tickets::several` for one key. GitHub has no priority: every ticket
-    /// is `Normal`. The revision is the sum of the title and the body as
+    /// Several tickets' digests, in the order asked: `Tickets::several`.
+    /// Each is the issue's REST read, and the ticket it is a part of
+    /// (`GitHub::parents`) is asked of every issue read, a repeated number
+    /// once, a question a hundred. GitHub has no priority: every ticket is
+    /// `Normal`. The revision is the sum of the title and the body as
     /// GitHub holds them, markers in (`gh::text_revision`), the one rule of
     /// both ports' revisions; `updated` is the time it last changed. An
     /// accepted edge: the title's sum drops its CRs and LFs, so a title
     /// changed by those alone keeps its revision.
-    pub(crate) fn digest(&mut self, key: &TicketKey) -> Got<TicketDigest> {
+    pub(crate) fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        let mut read: Vec<(TicketKey, Got<TicketDigest>)> = keys
+            .iter()
+            .map(|k| (k.clone(), self.rest_digest(k)))
+            .collect();
+        let mut asked: Vec<u64> = read
+            .iter()
+            .filter(|(_, d)| d.is_ok())
+            .filter_map(|(k, _)| number(k).ok())
+            .collect();
+        asked.sort_unstable();
+        asked.dedup();
+        let parents: BTreeMap<u64, _> = asked.iter().copied().zip(self.parents(&asked)).collect();
+        for (k, got) in &mut read {
+            let Ok(digest) = got else { continue };
+            let parent = number(k).map(|n| parents.get(&n).cloned().unwrap_or(Err(INCONSISTENT)));
+            match parent.and_then(|p| p) {
+                Ok(p) => digest.parent = p,
+                Err(e) => *got = Err(e),
+            }
+        }
+        read
+    }
+
+    /// A ticket's digest from the issue's REST read alone, its parent not
+    /// yet asked.
+    fn rest_digest(&mut self, key: &TicketKey) -> Got<TicketDigest> {
         let issue = number(key)?;
         let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
-        let mut digest = self.digest_of(key, &out)?;
-        digest.parent = self.parent(key)?;
-        Ok(digest)
+        self.digest_of(key, &out)
     }
 
     /// The digest of an issue's REST read. A pull request answers that read
@@ -143,8 +172,8 @@ impl GitHub {
 
     /// The named outcome of a call that failed, read from the runner's
     /// reason. gh's reason holds no time a spent budget resets at, so
-    /// `Spent` is until now, by the adapter's clock, and the caller waits by
-    /// its own rule.
+    /// `Spent` holds for the floor past now, by the adapter's clock, as a
+    /// GraphQL `RATE_LIMITED` does (`rate`).
     pub(crate) fn outcome(&self, e: &ForgeError) -> Outcome {
         outcome(e, (self.now)())
     }
@@ -338,18 +367,12 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
     match status {
         Some("401") => Outcome::SignedOut,
         Some("410") => Outcome::NotFound,
-        Some("429") => Outcome::Spent {
-            pool: Pool::Calls,
-            until: At::new(now),
-        },
+        Some("429") => rate::spent(Pool::Calls, now, None),
         Some("403") => Outcome::Forbidden,
         // GitHub refusing the input: nothing was made.
         Some("422") => Outcome::Refused(Refusal::Invalid),
         Some(s) if s.starts_with('5') => maybe(Passing::Server),
-        _ if why.contains("rate limit") => Outcome::Spent {
-            pool: Pool::Calls,
-            until: At::new(now),
-        },
+        _ if why.contains("rate limit") => rate::spent(Pool::Calls, now, None),
         _ if why.contains("timed out")
             || why.contains("timeout")
             || why.contains("bound")
@@ -388,6 +411,21 @@ mod tests {
         // auth login" and asks nothing: both runners' forms of it.
         assert_eq!(of(": gh exited 4"), Outcome::SignedOut);
         assert_eq!(of("gh exited 4"), Outcome::SignedOut);
+    }
+
+    /// A limit gh reports, by its words or a 429, holds the budget out for
+    /// the floor past now, as a GraphQL `RATE_LIMITED` does: "until now"
+    /// would hold nothing.
+    #[test]
+    fn a_limit_gh_reports_holds_the_budget_out_for_the_floor() {
+        let spent = Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(1_000 + 60),
+        };
+        for why in [": rate limit", ": secondary rate limit", ": HTTP 429"] {
+            let got = outcome(&ForgeError::new("gh api", why), 1_000);
+            assert_eq!(got, spent, "{why}");
+        }
     }
 
     #[test]

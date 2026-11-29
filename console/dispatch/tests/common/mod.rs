@@ -343,9 +343,13 @@ case "$1 $2" in
       *closedByPullRequestsReferences*)
         [ ! -e "$T/fx/prs-fails" ] || exit 1
         cat "$T/fx/prs-$n.json" 2>/dev/null || cat "$T/fx/prs.json" || exit 1 ;;
-      # The ticket an issue is a part of, as the GitHub adapter asks it
-      # beside an issue's REST read: none.
-      *"parent { number repository"*) echo "{\"data\":{\"repository\":{\"issue\":{\"number\":$n,\"parent\":null}}}}" ;;
+      # The ticket each issue is a part of, as the GitHub adapter asks it
+      # beside the issues' REST reads, one alias n<n> an issue: none.
+      *") { number parent { number repository"*) acc=""
+        for k in $(printf "%s\n" "$*" | grep -o " n[0-9][0-9]*: issue(number:" | sed "s/^ n\([0-9]*\):.*/\1/"); do
+          acc="$acc,\"n$k\":{\"number\":$k,\"parent\":null}"
+        done
+        echo "{\"data\":{\"repository\":{${acc#,}}}}" ;;
       *) cat "$T/fx/edit-$n.json" 2>/dev/null || cat "$T/fx/edit.json" || exit 1 ;;
     esac ;;
   "issue edit")
@@ -2554,7 +2558,10 @@ impl Drop for World {
 
 /// The start of the stub gh: the call numbered and recorded, and the answer
 /// gh_fail() named for it.
-const GH_HEAD: &str = r####"exec 6>>"$T/gh-n.lock" || exit 64
+const GH_HEAD: &str = r####"# The question of the repository's name, asked before a write: the
+# fixture project's, recorded but kept out of the count gh_fail() numbers.
+case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; exit 0 ;; esac
+exec 6>>"$T/gh-n.lock" || exit 64
 command -p flock 6
 raw=$(command -p cat "$T/gh-n" 2>/dev/null)
 case $raw in '' | *[!0-9]*) raw=0 ;; esac
