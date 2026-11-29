@@ -175,6 +175,20 @@ class CheckRepoSettings(unittest.TestCase):
         fails = self.world(main=r).fails()
         self.assertTrue(any("whole-branch" in f for f in fails), fails)
 
+    def test_hidden_bypass_actors_fail_closed(self):
+        r = main_ruleset()
+        del r["bypass_actors"]
+        self.assertTrue(any("bypass actors cannot be read" in f for f in self.world(main=r).fails()))
+        w = self.world(main=main_ruleset(bypass_actors=None))
+        self.assertTrue(any("bypass actors cannot be read" in f for f in w.fails()), w.fails())
+
+    def test_later_codeowners_line_overrides_a_gate_path(self):
+        gates = [f"{p} @octo" for p in GATE]
+        for later in ("* @other", "api/ @other", "api/", GATE[0]):
+            w = self.world(codeowners=["* @octo"] + gates + [later])
+            self.assertTrue(any("may override" in f or "no code owner" in f for f in w.fails()),
+                            (later, w.fails()))
+
     def test_gate_path_without_owner(self):
         lines = ["* @octo"] + [f"{p} @octo" for p in GATE[:-1]]
         w = self.world(codeowners=lines)

@@ -146,8 +146,8 @@ def codeowners_entries(path):
                 if not line:
                     continue
                 parts = line.split()
-                if len(parts) >= 2:
-                    entries.append((parts[0], parts[1:]))
+                # A line with no owner is kept: it takes the owner away.
+                entries.append((parts[0], parts[1:]))
     except OSError as e:
         raise Unreadable(f"{path}: {e}") from e
     return entries
@@ -182,7 +182,11 @@ def check(settings, source, root):
         fails.append(f"no branch ruleset covers the default branch {branch!r}")
 
     def bypass_free(r, who):
-        if r.get("bypass_actors"):
+        # The code host leaves this field out for a caller that may not
+        # write the ruleset, so a missing list is unread, not empty.
+        if not isinstance(r.get("bypass_actors"), list):
+            fails.append(f"{who}: the bypass actors cannot be read with this token")
+        elif r["bypass_actors"]:
             fails.append(f"{who}: bypass actors: {r['bypass_actors']}")
 
     active = [r for r in mine if r.get("enforcement") == "active"]
@@ -215,6 +219,13 @@ def check(settings, source, root):
         entries = codeowners_entries(os.path.join(root, ".github", "CODEOWNERS"))
     except Unreadable as e:
         return fails + [str(e)]
+
+    # The last matching line wins, so after the first gate path only gate
+    # paths may follow: any other line may override one.
+    first = next((i for i, (pat, _) in enumerate(entries) if pat in GATE_PATHS), len(entries))
+    for pat, _ in entries[first:]:
+        if pat not in GATE_PATHS:
+            fails.append(f"CODEOWNERS: {pat!r} comes after a gate path and may override it")
 
     for pattern in GATE_PATHS:
         owners = None
