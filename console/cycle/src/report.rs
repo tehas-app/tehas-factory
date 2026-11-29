@@ -1549,8 +1549,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     };
     let mut rc = f.rc;
     // The word the end of a start that never ran carries. The park's reason and
-    // the summary keep the status below: the dispatcher's hold reads a non-run
-    // by the park's reason, which stays the word it is today.
+    // the summary keep the status below, unless tehas has its own word for the
+    // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
     let mut end_status = String::new();
     // tehas work refused the start: with 4, or with 78 and its note on lean.
     let lean_refused = rc == 78 && matches!(f.file("lean-refused"), File::Text(_));
@@ -1816,7 +1816,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // stopped with nothing to say for it. It goes to the end, the line
             // of history and analytics, so each names
             // the same thing. The park's reason and the comment's summary keep
-            // the status below: the poll holds a non-run by its reason.
+            // the status below, unless tehas has its own word for the refusal,
+            // which wins. The poll holds a non-run by its reason.
             end_status = "refused".into();
             let (mut by, mut epoch) = (f.start_by.clone(), f.approval_at.clone());
             match f.start_how.as_str() {

@@ -77,8 +77,10 @@
 //!                record. Where the instance gives a cycle the issue's
 //!                images: one could not be fetched, the issue could not
 //!                be read for them, or a file is not the one first fetched for
-//!                that approval. In both cases the issue is told which, with no
-//!                host path in what it is told.
+//!                that approval. Where an issue links a plugin's filed files:
+//!                they are not the ones their record pins, which leaves
+//!                state/cycles/<issue>.plugin-files-changed. In every case the
+//!                issue is told which, with no host path in what it is told.
 //!              5 a cycle for this issue is running already; nothing was
 //!                touched.
 //!
