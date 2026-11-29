@@ -182,8 +182,14 @@ def check(settings, source, root):
         fails.append(f"no branch ruleset covers the default branch {branch!r}")
 
     def bypass_free(r, who):
-        if r.get("bypass_actors"):
-            fails.append(f"{who}: bypass actors: {r['bypass_actors']}")
+        actors = r.get("bypass_actors")
+        if "bypass_actors" not in r or not isinstance(actors, list):
+            # The answer did not name the list at all: a check that
+            # treated that as empty would report no bypass actors it has
+            # never seen. Settings nobody can read are not shown to hold.
+            fails.append(f"{who}: the bypass actor list is not readable")
+        elif actors:
+            fails.append(f"{who}: bypass actors: {actors}")
 
     active = [r for r in mine if r.get("enforcement") == "active"]
     for r in mine:

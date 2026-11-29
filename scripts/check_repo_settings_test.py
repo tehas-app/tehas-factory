@@ -108,6 +108,16 @@ class CheckRepoSettings(unittest.TestCase):
         w = self.world(main=main_ruleset(rules=[]))
         self.assertTrue(any("deletion is not blocked" in f for f in w.fails()), w.fails())
 
+    def test_missing_bypass_list_is_unreadable(self):
+        # The workflow token may not see the list at all. Absent or null
+        # is not empty: it is an answer nobody can read, and fails.
+        r = main_ruleset()
+        del r["bypass_actors"]
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("bypass actor list is not readable" in f for f in fails), fails)
+        fails = self.world(main=main_ruleset(bypass_actors=None)).fails()
+        self.assertTrue(any("bypass actor list is not readable" in f for f in fails), fails)
+
     def test_bypass_actor(self):
         w = self.world(main=main_ruleset(bypass_actors=[{"actor_id": 1, "actor_type": "Team"}]))
         self.assertTrue(any("bypass actors" in f for f in w.fails()), w.fails())
