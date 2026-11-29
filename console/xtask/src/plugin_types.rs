@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_wit_that_does_not_parse_names_its_folder() {
-        let dir = std::env::temp_dir().join(format!("plugin-types-{}", std::process::id()));
+        let dir = tehas_core::testdir::TestDir::new("plugin-types-bad-wit");
         std::fs::create_dir_all(dir.join(WIT)).unwrap();
         std::fs::write(
             dir.join(WIT).join("a.wit"),
@@ -171,7 +171,6 @@ mod tests {
         )
         .unwrap();
         let err = generate(&dir).unwrap_err();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.contains("api/wit"), "{err}");
     }
 }
