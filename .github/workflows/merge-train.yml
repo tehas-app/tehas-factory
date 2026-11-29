@@ -20,10 +20,14 @@
 # Changed only with the PM's or owner's gate-file yes; a work cycle may not edit CI files.
 name: merge-train
 on:
+  # No branches filter: it matches the new base, so a pull request moved away
+  # from the branch would start no run. The script's base check decides, and
+  # into another base it posts nothing but the withdrawal of a success.
+  # closed withdraws a success; a merged head then gets failure, which does
+  # no harm: the merge is done and nothing reads that head's status again.
   # zizmor: ignore[dangerous-triggers] no checkout or run of the pull request's code: the base's copy reads the API
   pull_request_target:
-    branches: [refactor/coding-standard-v2]
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled, closed]
   workflow_dispatch:
     inputs:
       pr:

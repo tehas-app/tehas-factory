@@ -237,6 +237,17 @@ class MergeTrain(unittest.TestCase):
             self.w.set_statuses([go_status()])
             self.assertNotPosted(self.w.run(), why)
 
+    def test_a_pull_request_into_another_base_posts_nothing_but_the_withdrawal(self):
+        other = pr(base={"ref": "main", "repo": {"full_name": REPO}})
+        self.w.set_pr(other)
+        for statuses in [[], [go_status()], [status_of("merge-train", "success", {"login": "octo", "id": 7})],
+                         [status_of("merge-train", "failure", BOT, "go withdrawn"), go_status()]]:
+            self.w.set_statuses(statuses)
+            self.assertNotPosted(self.w.run(), "base")
+            self.assertNotPosted(self.w.record_go(), "base")
+        self.w.set_statuses([go_status(state="success"), go_status()])
+        self.assertWithdrawn(self.w.run(), "base")
+
     def test_a_fork_s_success_is_not_withdrawn(self):
         self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": {"full_name": "mallory/widgets"}}))
         self.w.set_statuses([go_status(state="success")])
@@ -786,7 +797,22 @@ class MergeTrain(unittest.TestCase):
         text = " ".join(self.workflow().split())
         self.assertIn(f"(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/{branch}') ||", text)
         self.assertEqual(text.count("workflow_dispatch'"), 1)
-        self.assertIn(f"pull_request_target: branches: [{branch}]", text)
+
+    def test_a_closed_or_retargeted_pull_request_starts_a_run(self):
+        # The branches filter matches the new base, so a pull request moved
+        # away would start nothing; the script's base check decides instead.
+        lines = self.workflow().splitlines()
+        at = lines.index("  pull_request_target:")
+        block = []
+        for line in lines[at + 1:]:
+            if not line.startswith("    "):
+                break
+            block.append(line.strip())
+        self.assertFalse([l for l in block if l.startswith("branches")], block)
+        types = [l for l in block if l.startswith("types:")]
+        self.assertEqual(len(types), 1, block)
+        for t in ["closed", "edited", "opened", "reopened", "synchronize", "labeled", "unlabeled"]:
+            self.assertIn(t, re.findall(r"[a-z_]+", types[0].split(":", 1)[1]))
 
     def test_the_workflow_writes_statuses_and_nothing_else(self):
         text = self.workflow()
