@@ -119,7 +119,7 @@ fn names(found: Vec<(String, &Function)>) -> Vec<String> {
 #[test]
 fn the_laws_see_the_world_s_own_functions() {
     let w = world_of(
-        "package tehas:plugin@2.0.0;
+        "package test:laws;
          world plugin {
            import now: func() -> u32;
            export run: func(ctx: string) -> string;
