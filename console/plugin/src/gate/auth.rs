@@ -30,6 +30,9 @@ pub const CODE: u64 = 60;
 /// so a flood cannot end a sign-in under way; a full table of codes or
 /// sessions, which need a session to fill, drops its oldest.
 pub const MOST: usize = 1024;
+/// The most flows of one ask, so a flood of the flow table takes as many
+/// asks as flows, near enough.
+pub const PER_ASK: usize = 4;
 /// The most sessions at once.
 pub const SESSIONS_MOST: usize = 8192;
 
@@ -78,7 +81,8 @@ pub struct Code {
 /// Why no ask or flow was made.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The table holds [`MOST`] live entries.
+    /// The table holds [`MOST`] live entries, or the ask its
+    /// [`PER_ASK`] flows.
     Full,
     /// No random bytes could be read.
     Random,
@@ -234,7 +238,9 @@ impl Memory {
     /// cookie.
     pub fn flow(&mut self, ask: &str, back: &str, now: u64) -> Result<(String, String), Refused> {
         self.flows.retain(|_, f| now.saturating_sub(f.at) <= FLOW);
-        if self.flows.len() >= MOST {
+        if self.flows.len() >= MOST
+            || self.flows.values().filter(|f| f.ask == ask).count() >= PER_ASK
+        {
             return Err(Refused::Full);
         }
         let state = random().ok_or(Refused::Random)?;

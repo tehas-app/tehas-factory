@@ -1564,6 +1564,34 @@ fn flows(f: &Fix, state: &str, n: usize, now: u64) -> Vec<String> {
         .collect()
 }
 
+/// `n` flows from fresh asks on `Q`, [`auth::PER_ASK`] for each ask.
+fn flood(f: &Fix, n: usize, now: u64) {
+    let states = asks(f, Q, n.div_ceil(auth::PER_ASK), now);
+    for (i, state) in states.iter().enumerate() {
+        flows(f, state, auth::PER_ASK.min(n - i * auth::PER_ASK), now);
+    }
+}
+
+#[test]
+fn an_ask_gets_a_few_flows_and_keeps_them() {
+    let f = fixture();
+    let state = asks(&f, P, 1, T0).remove(0);
+    let kept = flows(&f, &state, auth::PER_ASK, T0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::PER_ASK);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    // Another ask still gets its flows.
+    let other = asks(&f, P, 1, T0).remove(0);
+    assert_eq!(flows(&f, &other, 1, T0).len(), 1);
+}
+
 #[test]
 fn a_full_ask_table_refuses_a_new_ask_and_keeps_every_ask() {
     let f = fixture();
@@ -1586,24 +1614,21 @@ fn a_full_ask_table_refuses_a_new_ask_and_keeps_every_ask() {
 #[test]
 fn a_full_flow_table_refuses_a_new_flow_and_keeps_every_flow() {
     let f = fixture();
-    let state = asks(&f, P, 1, T0).remove(0);
-    let kept = flows(&f, &state, auth::MOST, T0);
+    flood(&f, auth::MOST, T0);
+    let kept: Vec<String> = lock(&f.gate.memory).flows.keys().cloned().collect();
+    let state = asks(&f, P, 1, T0 + 1).remove(0);
     let r = f.gate.answer(
         &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
         T0 + 1,
     );
     assert_eq!(r.status, 503);
     assert!(set(&r, auth::SIGNIN).is_none());
+    assert_base(&r, "a refused pass");
     let m = lock(&f.gate.memory);
     assert_eq!(m.flows.len(), auth::MOST);
     assert!(kept.iter().all(|s| m.flows.contains_key(s)));
     drop(m);
-    let r = f.gate.answer(
-        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
-        T0 + auth::FLOW + 1,
-    );
-    assert_eq!(r.status, 403, "the ask itself is too old by then");
-    let state = asks(&f, P, 1, T0 + auth::FLOW + 1).remove(0);
+    // Room again once the flood's flows are too old.
     assert_eq!(flows(&f, &state, 1, T0 + auth::FLOW + 1).len(), 1);
 }
 
@@ -1617,20 +1642,13 @@ fn a_sign_in_begun_before_the_tables_filled_still_completes() {
     let github_state = q(&location(&pass), "state");
 
     // Someone fills both tables while the person is on GitHub's page.
-    let flood = asks(&f, Q, auth::MOST - 1, T0 + 1);
-    flows(&f, &flood[0], auth::MOST - 1, T0 + 1);
+    flood(&f, auth::MOST - 1, T0 + 1);
+    let open = lock(&f.gate.memory).asks.len();
+    asks(&f, Q, auth::MOST - open, T0 + 1);
+    assert_eq!(lock(&f.gate.memory).flows.len(), auth::MOST);
     assert_eq!(
         f.gate
             .answer(&nav(Q, "/_auth/ask?back=/", ""), T0 + 1)
-            .status,
-        503
-    );
-    assert_eq!(
-        f.gate
-            .answer(
-                &nav(S, &format!("/_auth/pass?state={}&back=/", flood[1]), ""),
-                T0 + 1
-            )
             .status,
         503
     );
