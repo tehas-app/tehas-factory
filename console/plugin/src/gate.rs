@@ -225,6 +225,22 @@ impl Gate {
         }
     }
 
+    /// Whether the route of `req` takes a body: a press, and a sign-out on
+    /// any name. No other request's body is read.
+    pub fn takes_body(&self, req: &Request) -> bool {
+        let (Some(p), Ok(Some(host))) = (path::normalise(&req.target), req.one("Host")) else {
+            return false;
+        };
+        if req.method != "POST" {
+            return false;
+        }
+        match self.site(&host.to_ascii_lowercase()) {
+            Some(Site::SignIn) => p.0 == ["_signout"],
+            Some(Site::Plugin(_)) => matches!(path::route(&p), Route::Action(_) | Route::Signout),
+            None => false,
+        }
+    }
+
     /// The answer to `req` at `now`, in seconds.
     pub fn answer(&self, req: &Request, now: u64) -> Response {
         let dashboard = self.dashboard();
@@ -767,10 +783,18 @@ impl Gate {
 }
 
 /// Serves the gate on `listener` until the process ends, one thread a
-/// connection, at most `most` at once.
-pub fn serve(listener: std::net::TcpListener, gate: std::sync::Arc<Gate>, most: usize) {
+/// connection, at most `most` at once. At most `bodies` of them read a body;
+/// a body route past that is 503 before its body is read, so slow bodies
+/// leave the other connections to the other routes.
+pub fn serve(
+    listener: std::net::TcpListener,
+    gate: std::sync::Arc<Gate>,
+    most: usize,
+    bodies: usize,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let open = std::sync::Arc::new(AtomicUsize::new(0));
+    let reading = std::sync::Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
         if open.fetch_add(1, Ordering::SeqCst) >= most {
@@ -780,10 +804,26 @@ pub fn serve(listener: std::net::TcpListener, gate: std::sync::Arc<Gate>, most: 
             http::write(&mut stream, r, false);
             continue;
         }
-        let (g, o) = (std::sync::Arc::clone(&gate), std::sync::Arc::clone(&open));
+        let (g, o, b) = (
+            std::sync::Arc::clone(&gate),
+            std::sync::Arc::clone(&open),
+            std::sync::Arc::clone(&reading),
+        );
         std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + http::IO_TIMEOUT;
-            let (r, head) = match http::read(&mut stream, deadline) {
+            let read = http::read_head(&mut stream, deadline).and_then(|h| {
+                if h.length == 0 || !g.takes_body(&h.request) {
+                    return Ok(h.request);
+                }
+                if b.fetch_add(1, Ordering::SeqCst) >= bodies {
+                    b.fetch_sub(1, Ordering::SeqCst);
+                    return Err(503);
+                }
+                let read = http::read_body(&mut stream, h, deadline);
+                b.fetch_sub(1, Ordering::SeqCst);
+                read
+            });
+            let (r, head) = match read {
                 Ok(req) => (g.answer(&req, now()), req.method == "HEAD"),
                 Err(status) => {
                     let mut r = Response::empty(status);

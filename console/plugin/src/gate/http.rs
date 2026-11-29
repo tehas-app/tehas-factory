@@ -1,6 +1,6 @@
-//! One HTTP/1.1 request per connection, read with limits, as
-//! console/mcp/src/http.rs reads one: the head at most 8 KB, the whole request
-//! within 10 seconds, a body only with a Content-Length of at most 16 KiB, and
+//! One HTTP/1.1 request per connection, read with limits: the head at most
+//! 8 KB, the whole request within 10 seconds, a body only with a
+//! Content-Length of at most 16 KiB and only when the route takes one, and
 //! every answer closes the connection. The gate's answers are made in
 //! [`super::Gate::answer`]; this file only reads and writes them.
 
@@ -147,16 +147,24 @@ fn read_by(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> Option<
     }
 }
 
-/// Reads one request's head, and drains a body of at most [`MAX_BODY`].
-/// Err is the status to answer.
-pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
+/// A request's head as read, and the bytes of its body that came with it.
+pub struct Head {
+    pub request: Request,
+    /// The body's Content-Length, at most [`MAX_BODY`].
+    pub length: usize,
+    early: Vec<u8>,
+}
+
+/// Reads one request's head, and none of its body. Err is the status to
+/// answer.
+pub fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<Head, u16> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
-    let mut body = loop {
+    let early = loop {
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let body = buf.split_off(end + 4);
+            let early = buf.split_off(end + 4);
             buf.truncate(end);
-            break body;
+            break early;
         }
         if buf.len() > MAX_HEAD {
             return Err(431);
@@ -166,24 +174,36 @@ pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
             None => return Err(408),
         }
     };
-    let req = parse_head(&buf).ok_or(400u16)?;
-    if req.has("Transfer-Encoding") {
+    let request = parse_head(&buf).ok_or(400u16)?;
+    if request.has("Transfer-Encoding") {
         return Err(411);
     }
-    let len = match req.one("Content-Length").map_err(|Twice| 400u16)? {
+    let length = match request.one("Content-Length").map_err(|Twice| 400u16)? {
         None => 0,
         Some(v) => v.parse::<usize>().map_err(|_| 400u16)?,
     };
-    if len > MAX_BODY {
+    if length > MAX_BODY {
         return Err(413);
     }
-    while body.len() < len {
+    Ok(Head {
+        request,
+        length,
+        early,
+    })
+}
+
+/// Drains the body of `head` by `deadline`, one deadline for all of it.
+/// Err is the status to answer: 408 when it does not come in time.
+pub fn read_body(stream: &mut TcpStream, head: Head, deadline: Instant) -> Result<Request, u16> {
+    let mut got = head.early.len();
+    let mut chunk = [0u8; 2048];
+    while got < head.length {
         match read_by(stream, deadline, &mut chunk) {
-            Some(n) => body.extend_from_slice(&chunk[..n]),
+            Some(n) => got += n,
             None => return Err(408),
         }
     }
-    Ok(req)
+    Ok(head.request)
 }
 
 pub fn parse_head(head: &[u8]) -> Option<Request> {
