@@ -191,25 +191,24 @@ else:
 ### The view and the sign-in
 
 A view is served only by the gate, `tehas-plugin-gate`, at
-`plugin-<name>.<domain>`, and only to a person who signed in with GitHub
-and has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes
-through the factory's GitHub App at `plugins.<domain>`. The gate checks the
-person's permission again every 10 minutes and on every press, by user id,
-and keeps no GitHub token. A session ends after 2 hours unused or 12 hours
-after the GitHub sign-in. Signing in on a second plugin name from the same
-sign-in does not start the 12 hours again. A restart of the gate signs
-everyone out. The gate reads its settings
-when it starts, so `tehas update` restarts a running gate: a changed
-`TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in signs in
-again.
+`plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
+has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
+the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+permission again every 10 minutes and on every press, by user id, and keeps
+no GitHub token. A session ends after 2 hours unused or 12 hours after the
+GitHub sign-in. Signing in on a second plugin name from the same sign-in
+does not start the 12 hours again. A restart of the gate signs everyone out.
+The gate reads its settings when it starts, so `tehas update` restarts a
+running gate: a changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and
+everyone signed in signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. Every answer of the
 gate, a page, a file, an error or a redirect, denies the camera, the
-microphone, geolocation, USB, payment and reading the clipboard. A page that names
-another site loads nothing from it. No address carries a secret: the one
-value in an address is the sign-in's code, which lives 60 seconds and works
-once. A request from a preview or another site cannot press an action.
+microphone, geolocation, USB, payment and reading the clipboard. A page that
+names another site loads nothing from it. No address carries a secret: the
+one value in an address is the sign-in's code, which lives 60 seconds and
+works once. A request from a preview or another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
 and at most 4 trips to GitHub for one sign-in. When that many are open, a
