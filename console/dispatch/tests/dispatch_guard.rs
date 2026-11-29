@@ -294,31 +294,32 @@ fn a_poll_takes_the_repositorys_name_from_full_name_in_any_case() {
 #[test]
 fn a_repository_answer_that_does_not_name_this_repository_stops_the_poll() {
     let w = World::new("guard");
-    let failed = "ERROR: gh repo view failed";
+    let failed = "repo view failed";
     let unnamed = "ERROR: acme/widget is now unknown on GitHub: set TEHAS_REPO in ";
     let renamed = "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO in ";
     let mut wrong = vec![];
     for (named, line) in [
-        ("", failed),
-        (r#""full_name":null,"#, failed),
-        (r#""full_name":7,"#, failed),
-        (r#""full_name":["acme/widget"],"#, failed),
-        (r#""full_name":{"name":"acme/widget"},"#, failed),
-        (r#""full_name":true,"#, failed),
-        (r#""nameWithOwner":"acme/widget","#, failed),
-        (r#""full_name":"","#, unnamed),
+        (Some(""), failed),
+        (Some(r#""full_name":null,"#), failed),
+        (Some(r#""full_name":7,"#), failed),
+        (Some(r#""full_name":["acme/widget"],"#), failed),
+        (Some(r#""full_name":{"name":"acme/widget"},"#), failed),
+        (Some(r#""full_name":true,"#), failed),
+        (Some(r#""nameWithOwner":"acme/widget","#), failed),
+        (Some(r#""full_name":"","#), unnamed),
         (
-            r#""full_name":"acme/gadget","nameWithOwner":"acme/widget","#,
+            Some(r#""full_name":"acme/gadget","nameWithOwner":"acme/widget","#),
             renamed,
         ),
-        ("a failed call", failed),
+        // The call itself fails: there is no answer at all.
+        (None, failed),
     ] {
         w.reset();
         // The stub keeps the write log only where there is one.
         w.home_file(Home::new(&w.home).state(home::State::GithubWrites), "");
-        rest_repository(&w, named);
-        if named == "a failed call" {
-            w.rm_fx("repo.json");
+        match named {
+            Some(named) => rest_repository(&w, named),
+            None => w.rm_fx("repo.json"),
         }
         let r = w.poll();
         let nothing =
