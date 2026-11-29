@@ -2,6 +2,8 @@
 # line as <interface>.<function>, and a resource's method as
 # <interface>.<resource>.<method>. A test holds the WIT to this list
 # (console/plugin-api/tests/wit_laws.rs), so a function is added on purpose.
+# A line is one name, with no spaces and no trailing comment, and a name
+# appears once. The order means nothing.
 # It is the host API table of the plugin spec (floating file, part 5), with
 # WIT's kebab-case names. markdown.pages is not in 2.0.0: it comes as a
 # minor of its own.

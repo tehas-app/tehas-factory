@@ -216,11 +216,25 @@ fn no_type_is_a_64_bit_integer() {
 #[test]
 fn the_imported_functions_are_those_of_functions_txt() {
     let text = fs::read_to_string(api().join("wit/functions.txt")).unwrap();
-    let listed: BTreeSet<&str> = text
+    let lines: Vec<&str> = text
         .lines()
-        .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
+    let odd: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.contains(|c: char| c.is_whitespace() || c == '#'))
+        .collect();
+    assert!(
+        odd.is_empty(),
+        "a line of functions.txt is one name: {odd:?}"
+    );
+    let listed: BTreeSet<&str> = lines.iter().copied().collect();
+    assert_eq!(
+        listed.len(),
+        lines.len(),
+        "functions.txt names a function twice"
+    );
     let w = world();
     let found: BTreeSet<String> = w.functions(false).into_iter().map(|(n, _)| n).collect();
     let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
