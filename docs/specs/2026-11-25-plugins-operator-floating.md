@@ -13,7 +13,7 @@ rulings on five surface requests from the plugin ports (2.3, 5, 5.6, 6.6).
 It changes no 2.1 interface: nothing in the normative file moves, and every
 addition lands with the first plugin that needs it, in the next open minor.
 
-**Normative**: tehas-standard v3 at main 8257b66, as the normative file
+**Normative**: tehas-standard v3 at main PENDING-STANDARD-43, as the normative file
 says.
 
 ## Why
