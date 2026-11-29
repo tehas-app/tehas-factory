@@ -159,6 +159,7 @@ From `cargo metadata`. Tests' own dependencies are in the last column.
 | Crate | Depends on | Its tests also use |
 | --- | --- | --- |
 | tehas-ports | nothing of the workspace, serde alone | |
+| tehas-plugin-api | nothing of the workspace | |
 | tehas-core | nothing of the workspace | attach |
 | attach, tehas-front, tehas-mcp, tehas-xtask | tehas-core | |
 | store | tehas-core, tehas-ports | |
