@@ -10,8 +10,8 @@
 package tehas:plugin@2.0.0;
 
 /// The one error every host function fails with. Each case carries what was
-/// asked, in tehas's words. The set is closed, so a driver can catch a case
-/// by name.
+/// asked, in tehas's words, and says when it is returned. The set is closed,
+/// so a driver can catch a case by name.
 interface types {
   variant error {
     /// The run's grants do not cover the call. Nothing was done.
@@ -25,6 +25,13 @@ interface types {
     budget(string),
     /// An answer or a write over its cap.
     too-large(string),
+    /// The call ran past its own deadline (operator part 1, H2). The call
+    /// is abandoned, and the run goes on or ends on its own limits.
+    timeout(string),
+    /// The host could not serve the call for a reason of its own, not the
+    /// plugin's, such as a model service that is down. The plugin may
+    /// handle it, for example by going on without that answer.
+    unavailable(string),
   }
 }
 
