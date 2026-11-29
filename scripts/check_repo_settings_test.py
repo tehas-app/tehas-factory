@@ -122,25 +122,30 @@ class CheckRepoSettings(unittest.TestCase):
         r = main_ruleset()
         for x in r["rules"]:
             if x["type"] == "required_status_checks":
-                x["parameters"]["required_status_checks"] = [{"context": "verify"}]
+                x["parameters"]["required_status_checks"] = []
         w = self.world(main=r)
-        self.assertTrue(any("repo-settings" in f for f in w.fails()), w.fails())
+        self.assertTrue(any("verify" in f for f in w.fails()), w.fails())
 
-    def test_code_owner_not_required(self):
+    def test_relaxed_review_rules_are_silent(self):
+        # The owner's call, 2026-11-28: what review a merge needs is not
+        # this check's to demand. Off parameters and a wholly disabled
+        # code-owner ruleset must read as relaxed, not as broken.
         r = main_ruleset()
         for x in r["rules"]:
             if x["type"] == "pull_request":
-                x["parameters"]["require_code_owner_review"] = False
-        w = self.world(main=r)
-        self.assertTrue(any("code owner's review" in f for f in w.fails()), w.fails())
-
-    def test_no_approving_review(self):
-        r = main_ruleset()
-        for x in r["rules"]:
-            if x["type"] == "pull_request":
-                x["parameters"]["required_approving_review_count"] = 0
-        w = self.world(main=r)
-        self.assertTrue(any("approving review" in f for f in w.fails()), w.fails())
+                x["parameters"] = {"required_approving_review_count": 0,
+                                   "require_code_owner_review": False}
+        self.assertEqual(self.world(main=r).fails(), [])
+        second = dict(main_ruleset(), name="code owner", enforcement="disabled",
+                      rules=[{"type": "pull_request",
+                              "parameters": {"required_approving_review_count": 1,
+                                             "require_code_owner_review": True}}])
+        listed = [{"id": 1, "name": "main", "target": "branch"},
+                  {"id": 2, "name": "code owner", "target": "branch"}]
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", listed)
+        w.write("repos_octo_widgets_rulesets_2.json", second)
+        self.assertEqual(w.fails(), [])
 
     def test_gate_path_without_owner(self):
         lines = ["* @octo"] + [f"{p} @octo" for p in GATE[:-1]]

@@ -9,9 +9,10 @@ It checks:
 
 - the default branch has an active ruleset that blocks deletion and
   force-push, requires a pull request, names no bypass actor, and
-  requires the gate's checks;
-- an active ruleset gives every gate path its code-owner review, with no
-  bypass actor;
+  requires the checks it must wait for;
+- what review a merge needs is the owner's and the PM's call: this check
+  never demands a code-owner or approving-review ruleset, and says nothing
+  when one is disabled, so a relaxed rule reads as relaxed, not as broken;
 - every gate path has a code owner in .github/CODEOWNERS, and once
   api/plugins-review-account names the reviewing account, that account is
   among them;
@@ -49,7 +50,10 @@ GATE_PATHS = [
 ]
 
 # The checks a pull request into the default branch must wait for.
-REQUIRED_CHECKS = ["verify", "repo-settings"]
+# repo-settings itself joins this list only once its workflow is on the
+# default branch: requiring a check no branch can run would fail the gate
+# it guards, so the entry is a later, visible step, not a bootstrap trap.
+REQUIRED_CHECKS = ["verify"]
 
 PAGE_SIZE = 100
 
@@ -171,19 +175,10 @@ def check(settings, source, root):
     if wide:
         union = set()
         checks_seen = set()
-        pr_params = {}
         for r in wide:
             union.update(x.get("type") for x in r.get("rules") or [])
             for c in (rule_of(r, "required_status_checks") or {}).get("parameters", {}).get("required_status_checks", []) or []:
                 checks_seen.add(c.get("context"))
-            p = (rule_of(r, "pull_request") or {}).get("parameters") or {}
-            # Merge two rulesets' pull_request parameters as the code host
-            # does: what any one of them demands, the branch must hold.
-            for k, v in p.items():
-                if k == "required_approving_review_count":
-                    pr_params[k] = max(pr_params.get(k, 0), v)
-                elif v is True:
-                    pr_params[k] = True
         for kind, why in [("deletion", "branch deletion is not blocked"),
                           ("non_fast_forward", "force-push is not blocked"),
                           ("pull_request", "a pull request is not required before a merge")]:
@@ -192,10 +187,6 @@ def check(settings, source, root):
         for name in REQUIRED_CHECKS:
             if name not in checks_seen:
                 fails.append(f"the default branch: the check {name!r} is not required")
-        if not pr_params.get("require_code_owner_review"):
-            fails.append("the default branch: the code owner's review is not required")
-        if pr_params.get("required_approving_review_count", 0) < 1:
-            fails.append("the default branch: no approving review is required")
 
     try:
         entries = codeowners_entries(os.path.join(root, ".github", "CODEOWNERS"))
