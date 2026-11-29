@@ -14,6 +14,9 @@ pub const MAX_HEAD: usize = 8192;
 /// drains.
 pub const MAX_BODY: usize = 16 * 1024;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a closing connection waits for the rest of a request it did not
+/// read, so the close does not reset the answer away.
+pub const LINGER: Duration = Duration::from_secs(1);
 /// The slowest a client may read an answer: past [`IO_TIMEOUT`], one more
 /// second for each this many bytes.
 pub const WRITE_RATE: u64 = 128 * 1024;
@@ -204,6 +207,24 @@ pub fn read_body(stream: &mut TcpStream, head: Head, deadline: Instant) -> Resul
         }
     }
     Ok(head.request)
+}
+
+/// Ends the answer and reads what is left of the request, at most
+/// [`MAX_BODY`] bytes within [`LINGER`], and none of it kept. Closing with
+/// unread bytes would send a reset, which can lose the answer in flight.
+pub fn linger(stream: &mut TcpStream) {
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + LINGER;
+    let mut chunk = [0u8; 2048];
+    let mut left = MAX_BODY;
+    while left > 0 {
+        match read_by(stream, deadline, &mut chunk) {
+            Some(n) => left = left.saturating_sub(n),
+            None => return,
+        }
+    }
 }
 
 pub fn parse_head(head: &[u8]) -> Option<Request> {

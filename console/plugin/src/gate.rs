@@ -832,6 +832,7 @@ pub fn serve(
                 }
             };
             http::write(&mut stream, r, head);
+            http::linger(&mut stream);
             o.fetch_sub(1, Ordering::SeqCst);
         });
     }

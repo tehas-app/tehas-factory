@@ -1666,3 +1666,31 @@ fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
     assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
     drop(held);
 }
+
+#[test]
+fn an_answer_reaches_the_client_before_a_body_the_gate_did_not_read() {
+    use std::io::{Read, Write};
+    // A route that takes no body, and a press refused at the body limit:
+    // part of the body is sent with the head and never read. Closing on
+    // unread bytes would reset the connection and lose the answer.
+    let cases = [
+        ("/_session", listening(4, 1), "HTTP/1.1 "),
+        ("/_actions/refresh", listening(4, 0), "HTTP/1.1 503 "),
+    ];
+    for (target, addr, want) in cases {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = format!(
+            "POST {target} HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 8192));
+        s.write_all(&raw).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut out = String::new();
+        let read = s.read_to_string(&mut out);
+        assert!(read.is_ok(), "{target}: {read:?}");
+        assert!(out.starts_with(want), "{target}: {out}");
+    }
+}
