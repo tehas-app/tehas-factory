@@ -147,6 +147,34 @@ class CheckRepoSettings(unittest.TestCase):
         w.write("repos_octo_widgets_rulesets_2.json", second)
         self.assertEqual(w.fails(), [])
 
+    def test_ref_exclude_says_nothing_about_main(self):
+        # A decoy ruleset: it names the default branch and takes it back
+        # out again, so it protects nothing. It must not count as covering
+        # main, and its rules must not be credited as its protection.
+        r = main_ruleset(conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"],
+                                                  "exclude": ["refs/heads/main"]}})
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("covers the default branch" in f for f in fails), fails)
+
+    def test_vacuous_path_condition_is_not_whole_branch(self):
+        # A condition nobody can read as plainly whole-branch counts as
+        # path-limited, so a decoy that excludes everything cannot stand
+        # in for the whole-branch ruleset.
+        for paths in ({"exclude": ["*"]}, {"include": [], "exclude": []}, {}):
+            r = main_ruleset(conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"],
+                                                      "exclude": []},
+                                         "paths": paths})
+            fails = self.world(main=r).fails()
+            self.assertTrue(any("whole-branch" in f for f in fails), (paths, fails))
+
+    def test_path_limited_ruleset_is_not_whole_branch(self):
+        # A genuine path-scoped ruleset also may not carry the
+        # whole-branch checks; a wide one must sit beside it.
+        r = main_ruleset(conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []},
+                                     "paths": {"include": ["api/*"], "exclude": []}})
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("whole-branch" in f for f in fails), fails)
+
     def test_gate_path_without_owner(self):
         lines = ["* @octo"] + [f"{p} @octo" for p in GATE[:-1]]
         w = self.world(codeowners=lines)

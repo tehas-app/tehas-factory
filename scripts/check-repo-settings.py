@@ -46,6 +46,7 @@ GATE_PATHS = [
     ".github/CODEOWNERS",
     ".github/workflows/release.yml",
     ".github/workflows/repo-settings.yml",
+    ".github/workflows/verify.yml",
     "scripts/check-repo-settings.py",
 ]
 
@@ -93,17 +94,39 @@ class Source:
 
 
 def paths_include(ruleset):
-    """The path patterns a ruleset limits itself to, as a list or None."""
+    """The path patterns a ruleset limits itself to, as a list or None.
+
+    None means the ruleset is whole-branch: it says nothing about paths.
+    Anything else — a non-empty include with no exclude, or a condition
+    that cannot be read as plainly whole-branch — is a list, so the
+    ruleset never counts as whole-branch protection. A vacuous condition
+    (an exclude that matches everything, or empty lists where an include
+    should be) would make the ruleset apply to nothing while reading as
+    everything, so it is treated as limited, and the whole-branch checks
+    then fail. That is the fail-closed side: a condition nobody can read
+    is not shown to hold.
+    """
     paths = (ruleset.get("conditions") or {}).get("paths")
     if paths is None:
         return None
     if isinstance(paths, dict):
-        return paths.get("include") or None
-    return paths or None
+        include = paths.get("include") or []
+        if paths.get("exclude"):
+            return ["<untrusted path condition>"]
+        if not include:
+            return ["<untrusted path condition>"]
+        return include
+    return paths or ["<untrusted path condition>"]
 
 
 def refs_include(ruleset):
-    return ((ruleset.get("conditions") or {}).get("ref_name") or {}).get("include") or []
+    """The refs a ruleset names, or nothing when an exclude may take the
+    default branch back out: a ruleset that excludes what it includes
+    protects nothing, and must not count as the protection of main."""
+    cond = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    if cond.get("exclude"):
+        return []
+    return cond.get("include") or []
 
 
 def rule_of(ruleset, kind):
