@@ -207,6 +207,14 @@ another site loads nothing from it. No address carries a secret: the one
 value in an address is the sign-in's code, which lives 60 seconds and works
 once. A request from a preview or another site cannot press an action.
 
+The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
+and at most 4 trips to GitHub for one sign-in. When that many are open, a
+new one gets "Too many sign-ins under way" (503) and the ones already under
+way still finish, so a flood of requests cannot end a person's sign-in. A
+flood can hold off new sign-ins, though: about 1024 requests fill the gate
+for 10 minutes, and until they age out only people who already have a
+session get in.
+
 ### The model
 
 A plugin never holds the model's key and never reaches the endpoint. With
