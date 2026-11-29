@@ -125,13 +125,6 @@ struct User {
     login: String,
 }
 
-/// The role a permission answer names, for the log.
-#[derive(Deserialize)]
-struct Role {
-    #[serde(default)]
-    role_name: Option<String>,
-}
-
 #[derive(Deserialize)]
 struct Repository {
     private: bool,
@@ -196,12 +189,11 @@ impl GitHub for Access {
             return Err(answered(answer.status));
         }
         let body = std::str::from_utf8(&answer.body).map_err(|_| malformed())?;
-        let (id, standing) = read_grant(body, None)?;
-        let role: Role = serde_json::from_str(body).map_err(|_| malformed())?;
+        let (id, standing, role) = read_grant(body, None)?;
         Ok(Permission::Of(
             id_of(id),
             standing,
-            role.role_name.unwrap_or_default(),
+            role.unwrap_or_default(),
         ))
     }
 
