@@ -351,7 +351,8 @@ else changed the text since the lean cycle began. The log then says
 a person`, and the issue gets one line: `Tehas did not run this issue on
 classic: <why>. Apply tehas:ready to start it again.` An issue that carries
 `tehas:ready` is left to that label. The classic run is requeued, so a park of
-it is never owed another start.
+it is never owed another start, and a retry or refresh of it with no driver
+label runs classic too, not the default.
 
 A poll also reads the open issues marked `tehas:running`. One whose cycle
 does not hold its lock on this host, `~/tehas/state/cycles/<issue>.lock`, gets

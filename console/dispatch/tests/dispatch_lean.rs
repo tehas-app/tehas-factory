@@ -372,3 +372,71 @@ fn rule_4a_takes_no_park_lean_declined_and_rule_4b_no_outage() {
     assert_eq!(w.approval(".how", 7), "lean-fallback");
     lacks(&w.gh(), "provider outage");
 }
+
+// --- What a retry follows (#3551) --------------------------------------------
+
+/// Under TEHAS_DRIVER=lean, issue 7 parked with its Retry box ticked by
+/// alice. Its last start was `how` with the inputs `input`, on its text
+/// `SPEC_BODY`, and it carries the park's labels and `more`.
+fn parked_lean_default(w: &World, how: &str, input: &str, more: &[&str]) {
+    use sha2::{Digest, Sha256};
+    w.reset();
+    lean_on(w);
+    w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    w.fx("ready.json", "[]");
+    let labels: Vec<_> = [ATTENTION, "tehas:question"]
+        .into_iter()
+        .chain(more.iter().copied())
+        .map(|l| json!({"name": l}))
+        .collect();
+    w.fx_json("asking.json", &json!([{"number": 7, "labels": labels}]));
+    w.fx_json(
+        "issue-7.json",
+        &json!({"title": "Faster search", "body": SPEC_BODY}),
+    );
+    w.fs("lean-input.json", input);
+    let file = w.t().join("lean-input.json");
+    let sum = format!("{:x}", Sha256::digest(SPEC_BODY.as_bytes()));
+    w.t_approve(
+        7,
+        "alice",
+        how,
+        1_700_000_000,
+        &["--input-file", &file.to_string_lossy(), "--body-sha", &sum],
+    );
+    w.t_started(7, None, &[]);
+    let r = w.sh(
+        r#"flock -w 5 "$T_CYCLES/7.lock" "$T/store-bin" cycle-end 7 --attempt 1 --status failed --parked >/dev/null"#,
+    );
+    assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
+    w.t_park(7, "failed", "4001", &[]);
+    w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
+}
+
+#[test]
+fn a_retry_tick_on_the_park_of_a_classic_start_after_lean_declined_stays_classic() {
+    let w = World::new("lean");
+    parked_lean_default(&w, "lean-fallback", r#"{"links":[]}"#, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["reply",null]"#
+    );
+}
+
+#[test]
+fn a_retry_with_an_allowed_tehas_lean_on_a_default_s_lean_record_says_the_label_chose() {
+    let w = World::new("lean");
+    let lean = Driver::Lean.label();
+    parked_lean_default(&w, "approved", BY_DEFAULT, &[lean]);
+    w.label_events(7, &[&format!("{lean}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean",null]"#
+    );
+}

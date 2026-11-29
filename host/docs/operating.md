@@ -436,7 +436,9 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   what it carried. `tehas:lean` is a person's choice: a lean start it chose
   parks for a person instead. The classic start holds and says why in one line
   when a person chose since: `tehas:lean` applied, the text changed, or the
-  park's label taken off. See [tehas-dispatch](/tools-dispatch). Each issue
+  park's label taken off. See [tehas-dispatch](/tools-dispatch). A retry or
+  a refresh of that classic run with no driver label stays classic; a later
+  one goes by the default again. Each issue
   pays its own lean start: tehas keeps no memory of a repository that cannot
   run lean.
 - The park of a refused lean start asks for the label to come off first. A
