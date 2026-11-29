@@ -1324,6 +1324,7 @@ fn the_container_is_given_a_deadline_of_the_wall_clock_and_the_mark_is_the_cycle
 fn caps_lean(w: &World) {
     w.caps_good();
     w.caps_edit(|v| {
+        v["version"] = json!("0.16.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
@@ -1481,6 +1482,30 @@ fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_
     assert!(w.cycle_args().is_empty());
     assert!(w.preflight_args().is_empty());
     assert!(absent(&w.ws));
+}
+
+#[test]
+fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
+    let w = lean_on("lean-floor");
+    caps_lean(&w);
+    w.caps_edit(|v| v["version"] = json!("0.15.13"));
+    lean_record(&w);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "pi-rukas 0.16.0 or later, not 0.15.13");
+    assert!(cycle_exists(&w, "7.lean-refused"));
+    has(&cycle_file(&w, "7.refused"), "pi-rukas 0.16.0 or later");
+    assert!(w.cycle_args().is_empty());
+}
+
+#[test]
+fn a_classic_start_on_a_pi_rukas_before_the_lean_floor_runs_work() {
+    let w = lean_on("classic-floor");
+    caps_lean(&w);
+    w.caps_edit(|v| v["version"] = json!("0.15.13"));
+    let r = w.work(&["7", "--driver", "classic"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), classic(&w, ""));
 }
 
 #[test]
