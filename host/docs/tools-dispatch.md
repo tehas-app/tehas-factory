@@ -336,6 +336,21 @@ cycle is parked by an outage again, it waits for a person, and so does a cycle
 started by hand: its comment says so. A list of parks that cannot be read ends
 the poll, with exit 1 when the store is busy and 78 when it cannot be used.
 
+A park with the reason `lean-declined` starts once on classic the same way
+(#3551): a lean start the host's default chose, which lean declined before any
+model call. Its approval records `how` `lean-fallback` and no driver, and the
+start comment says it rests on the start of the lean cycle that lean declined.
+It holds, and the start is spent, when `tehas:lean` of an allowed account (or
+a driver label of another account) is on the issue, when the issue is closed,
+`needs-human-attention` came off or a planning session is open, when the
+account that started the lean cycle is no longer allowed, or when somebody
+else changed the text since the lean cycle began. The log then says
+`skip #N: its classic start after lean declined is not started; it waits for
+a person`, and the issue gets one line: `Tehas did not run this issue on
+classic: <why>. Apply tehas:ready to start it again.` An issue that carries
+`tehas:ready` is left to that label. The classic run is requeued, so a park of
+it is never owed another start.
+
 A poll also reads the open issues marked `tehas:running`. One whose cycle
 does not hold its lock on this host, `~/tehas/state/cycles/<issue>.lock`, gets
 `needs-human-attention` in place of `tehas:running` and a comment that says

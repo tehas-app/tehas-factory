@@ -22,6 +22,7 @@ use tehas_core::kinds::Kind;
 mod action;
 mod clean;
 mod epic;
+mod fallback;
 mod flow;
 mod note;
 mod plan;
@@ -105,7 +106,7 @@ impl Choice {
     /// `needs-human-attention` off with its other labels: classic's
     /// `--restart` clears it in the cycle, and work-lean has no restart. A
     /// lean start no label chose says so: a run of it that lean declines
-    /// before any model call is owed a classic start (rule 4b).
+    /// before any model call is owed a classic start (rule 4c).
     fn bind(&self, extra: &mut StartExtra, remove: &mut Vec<String>, labels: &[String]) {
         if let Choice::Run(Driver::Lean, by) = self {
             extra.driver = Some(Driver::Lean);
@@ -117,10 +118,10 @@ impl Choice {
 
 /// The label of a park, which a start that has no restart of its own takes
 /// off with its other labels.
-const ATTENTION: &str = "needs-human-attention";
+pub(super) const ATTENTION: &str = "needs-human-attention";
 
 /// `remove` takes the park's label off too, when the issue carries it.
-fn unpark(remove: &mut Vec<String>, labels: &[String]) {
+pub(super) fn unpark(remove: &mut Vec<String>, labels: &[String]) {
     if has(labels, ATTENTION) && !remove.iter().any(|l| l == ATTENTION) {
         remove.push(ATTENTION.into());
     }
@@ -679,6 +680,7 @@ impl<'a> Poll<'a> {
             }
         }
         self.outage(&room)?;
+        self.fallback(&room)?;
         self.candidates(room)
     }
 

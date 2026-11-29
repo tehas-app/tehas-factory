@@ -61,10 +61,15 @@ impl Writer {
                 return true;
             }
             "outage" => "the retry of #N after a provider outage",
+            "fallback" => "the classic start of #N after lean declined",
             "skipped" => "the refine of #N",
             _ => return false,
         };
-        let tries = if text(a, "how") == "outage" { 1 } else { 3 };
+        let tries = if matches!(text(a, "how"), "outage" | "fallback") {
+            1
+        } else {
+            3
+        };
         if let Err(f) = self.store_try(tries, &Verb::ParkRetry { issue: n }) {
             if word(&f) != "unparked" {
                 log.push(format!(

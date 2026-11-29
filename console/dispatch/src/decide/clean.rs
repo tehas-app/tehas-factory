@@ -14,7 +14,7 @@ use tehas_core::accounts::account;
 use tehas_core::events::label_actor;
 use tehas_core::units;
 
-const RUNNING: &str = "tehas:running";
+pub(super) const RUNNING: &str = "tehas:running";
 const PLANNING: &str = "tehas:planning";
 
 pub(crate) const QUIET_BOUND: u64 = 1200;

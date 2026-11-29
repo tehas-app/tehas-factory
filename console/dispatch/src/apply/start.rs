@@ -21,6 +21,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_core::cycle_notes::Note;
+use tehas_core::driver::LEAN_FALLBACK;
 use tehas_core::home::{Home, State};
 use tehas_core::issue_pull::names_change;
 use tehas_core::time::from_iso;
@@ -704,7 +705,7 @@ impl Writer {
             }
         };
         let accepted = match given.as_str() {
-            "refresh" | "outage-retry" => Some(recorded),
+            "refresh" | "outage-retry" | LEAN_FALLBACK => Some(recorded),
             _ if !text(a, "at").is_empty() => Some(recorded),
             _ => None,
         };
@@ -910,7 +911,7 @@ impl Writer {
         // A time the record borrows from the label event, when it has one:
         // an act is keyed on it, so a fall-back to now() names no act.
         let label_at = match given.as_str() {
-            "refresh" | "outage-retry" => None,
+            "refresh" | "outage-retry" | LEAN_FALLBACK => None,
             _ => from_iso(&given_at),
         }
         .filter(|t| (1..100_000_000_000).contains(t));

@@ -770,6 +770,8 @@ pub struct OwedPark {
     pub started_at: Option<u64>,
     pub started_said: String,
     pub started_by: ParkField,
+    /// The park's own reason, as `park` recorded it.
+    pub reason: ParkField,
     pub park_reason: ParkField,
     pub question: ParkField,
     pub body_sha256: ParkField,
@@ -1779,6 +1781,7 @@ impl Snapshot {
                             started_at: p.get("started_at").and_then(Value::as_u64),
                             started_said: said(p, "started_at"),
                             started_by: field(p, "started_by"),
+                            reason: field(p, "reason"),
                             park_reason: field(p, "park_reason"),
                             question: field(p, "question"),
                             body_sha256: field(p, "body_sha256"),

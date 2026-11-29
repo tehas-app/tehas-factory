@@ -1,26 +1,28 @@
 //! Rules 4, 4a and 4b: a cycle started by a retry ticked in a park's
 //! question, by the one retry a provider outage is owed, and by a refresh
 //! request. Each takes the room rules 2 and 3 left, as the bash dispatcher did.
+//! Rule 4c, the classic start a lean run lean declined is owed, is in
+//! `fallback`.
 
 use super::clean::iso;
 use super::{
     has, or_unknown, standing_actor, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick,
-    Room, Spend, Start, StartExtra, Step, CLASSIC, LEAN,
+    Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN,
 };
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked};
 #[cfg(test)]
 use crate::snapshot::refresh_count;
-use crate::snapshot::{CycleRow, Given, PullNode, PullRead, View};
+use crate::snapshot::{CycleRow, Given, OwedPark, PullNode, PullRead, View, ViewRead};
 use crate::text;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, LEAN_DECLINED};
 
-const ISSUE_MAX: u64 = 9_999_999_999;
-const TIME_MAX: u64 = 99_999_999_999;
+pub(super) const ISSUE_MAX: u64 = 9_999_999_999;
+pub(super) const TIME_MAX: u64 = 99_999_999_999;
 
 /// Why the labels `have` of an issue keep its refresh from starting, None
 /// when they do not.
@@ -620,30 +622,53 @@ impl Poll<'_> {
         Err(End(0))
     }
 
-    /// Rule 4a: a cycle a provider outage parked starts again once, on the
-    /// word of whoever started it.
-    pub(super) fn outage(&mut self, room: &Room) -> Step {
-        if room.want <= 0 {
-            return Ok(());
-        }
-        let owed = match self.s.owed.clone() {
+    /// The parks owed a start, None while the store has not been asked.
+    pub(super) fn owed_parks(&mut self) -> Step<Option<Vec<OwedPark>>> {
+        match self.s.owed.clone() {
             None => {
                 self.need("owed");
-                return Ok(());
+                Ok(None)
             }
             Some(Err(e)) => {
                 let rc = if e.rc == 1 { 1 } else { 78 };
-                return Err(self.fail(
+                Err(self.fail(
                     format!(
                         "ERROR: the state store could not list the parks owed a retry ({})",
                         e.word
                     ),
                     rc,
-                ));
+                ))
             }
-            Some(Ok(o)) => o,
+            Some(Ok(o)) => Ok(Some(o)),
+        }
+    }
+
+    /// The issue of an owed park as the poll viewed it, None while it was not
+    /// viewed.
+    pub(super) fn owed_view(&mut self, n: u64) -> Step<Option<ViewRead>> {
+        match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
+            None => {
+                self.need("view");
+                Ok(None)
+            }
+            Some(View::Failed) => Err(self.fail("ERROR: gh issue view failed", 1)),
+            Some(View::Read(v)) => Ok(Some(v)),
+        }
+    }
+
+    /// Rule 4a: a cycle a provider outage parked starts again once, on the
+    /// word of whoever started it. A park lean declined is rule 4c's.
+    pub(super) fn outage(&mut self, room: &Room) -> Step {
+        if room.want <= 0 {
+            return Ok(());
+        }
+        let Some(owed) = self.owed_parks()? else {
+            return Ok(());
         };
-        for p in owed {
+        for p in owed
+            .into_iter()
+            .filter(|p| p.reason.text_or_empty() != LEAN_DECLINED)
+        {
             // A row of a shape the store never writes is said: one with no
             // issue cannot be spent, one with no start is spent once.
             let Some(n) = p.issue.filter(|n| (1..=ISSUE_MAX).contains(n)) else {
@@ -670,13 +695,8 @@ impl Poll<'_> {
             if self.running(n) {
                 continue;
             }
-            let view = match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
-                None => {
-                    self.need("view");
-                    continue;
-                }
-                Some(View::Failed) => return Err(self.fail("ERROR: gh issue view failed", 1)),
-                Some(View::Read(v)) => v,
+            let Some(view) = self.owed_view(n)? else {
+                continue;
             };
             let have = view.labels;
             if has(&have, "tehas:ready") {
@@ -691,7 +711,7 @@ impl Poll<'_> {
             }
             let held = matches!(driver, Choice::Stranger(_))
                 || view.state.as_deref() != Some("OPEN")
-                || !has(&have, "needs-human-attention")
+                || !has(&have, ATTENTION)
                 || has(&have, "tehas:running")
                 || self.plan_open(n)
                 || !self.c.allowed(&by)

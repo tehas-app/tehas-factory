@@ -331,6 +331,32 @@ fn park_show_automatic_lists_only_owed_retries() {
     );
 }
 
+/// A lean run the default chose that stopped before any model call parks
+/// as `lean-declined` and is owed one classic start (#3551), spent by
+/// park-retry; the classic run, requeued, is owed nothing.
+#[test]
+fn park_show_automatic_lists_a_park_lean_declined_once() {
+    let home = home("park-lean-declined");
+    parked(&home, 31, "alice", "approved", "lean-declined");
+    parked(&home, 32, "alice", "approved", "lean-declined");
+    ok(&home, &["park-retry", "32"]);
+    parked(&home, 33, "alice", "lean-fallback", "lean-declined");
+    let v = ok(&home, &["park-show", "--automatic"]);
+    let owed: Vec<(i64, String)> = v["parks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["issue"].as_i64().unwrap(),
+                p["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(owed, [(31, "lean-declined".to_string())]);
+    assert_eq!(ok(&home, &["park-show", "33"])["park"]["automatic"], false);
+}
+
 /// A cycle started by `how` whose end was an intent park as `why`.
 fn intent_parked(home: &Path, issue: i64, how: &str, why: &str) {
     let (_l, a) = start_by(home, issue, "alice", how, NOW);

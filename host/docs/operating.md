@@ -427,6 +427,15 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   nothing until a person applies `tehas:ready` again. A person's `tehas:ready`
   that a park holds counts too: the answer then reads the label.
 - With the label off, the next start is classic, retry or not.
+- Under `TEHAS_DRIVER=lean`, a lean start no label chose that lean declines
+  before any model call (its repository's `.pi/work.json` cannot run lean, or
+  it read no `pi-spec v1` block) runs once on classic on the next poll, with
+  no second approval. `tehas:lean` is a person's choice: a lean start it chose
+  parks for a person instead. The classic start holds and says why in one line
+  when a person chose since: `tehas:lean` applied, the text changed, or the
+  park's label taken off. See [tehas-dispatch](/tools-dispatch). Each issue
+  pays its own lean start: tehas keeps no memory of a repository that cannot
+  run lean.
 - The park of a refused lean start asks for the label to come off first. A
   retry answered there while `tehas:lean` is on starts nothing: the poll logs
   that it waits for the label, and the answer stands. Once the label is off,
