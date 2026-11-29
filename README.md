@@ -170,12 +170,22 @@ cancels the older run; runs on main are not cancelled.
 To release and deploy:
 
 ```
+GITHUB_TOKEN="$(gh auth token)" python3 -I scripts/check-repo-settings.py --bypass \
+  --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 scripts/tag-release.sh              # tag the head of main as the next patch and push the tag
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-Both run unattended. Both fetch the remote's tags by force, so a tag the remote
-re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
+The first command checks that no branch ruleset names a bypass actor, and
+fails when no ruleset names the default branch. CI's token cannot read the
+bypass lists, so the repo-settings check in CI leaves them out, and the owner
+runs this with their own gh login before a release, from a clean checkout of
+main: the token goes to the checker in that tree, in the environment, not on
+the command line. Check that the ok line names this repository: in a fork, `gh repo view`
+may name the fork.
+
+`tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's
+tags by force, so a tag the remote re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
 it tags (a green `release-gate` run on that commit, on the speed lane, or `--local-gate` to run the gate here), does nothing when the head is already tagged, and prints the tag on
 stdout; `--minor`, `--major`, `--message`, `--no-verify` and `--dry-run` are
 there too. Before it tags, it removes the polyfills the newest pi-rukas no
