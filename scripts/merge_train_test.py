@@ -72,14 +72,14 @@ def run_of(name, status="completed", conclusion="success", app_id=15368):
             "app": {"id": app_id, "slug": "github-actions"}}
 
 
-def status_of(context, state="success", creator=None, description="ok"):
+def status_of(context, state="success", creator=None, description="ok", at="2026-11-29T10:01:00Z"):
     c = creator if creator is not None else {"login": "someone", "id": 9}
     return {"context": context, "state": state, "description": description,
-            "creator": c, "created_at": "2026-11-29T10:01:00Z"}
+            "creator": c, "created_at": at}
 
 
-def go_status(sha=HEAD, state="pending"):
-    return status_of("merge-train", state, BOT, f"go from @octo on {sha[:7]}; waiting for the checks")
+def go_status(sha=HEAD, state="pending", at="2026-11-29T10:01:00Z"):
+    return status_of("merge-train", state, BOT, f"go from @octo on {sha[:7]}; waiting for the checks", at)
 
 
 class World:
@@ -226,6 +226,20 @@ class MergeTrain(unittest.TestCase):
 
     def test_a_fork_never_gets_a_withdrawal_either(self):
         self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": {"full_name": "mallory/widgets"}}, labels=[]))
+        self.assertNotPosted(self.w.run(), "fork")
+
+    def test_a_closed_draft_or_retargeted_pull_request_withdraws_its_success(self):
+        for p, why in [(pr(state="closed"), "not open"), (pr(draft=True), "draft"),
+                       (pr(base={"ref": "main", "repo": {"full_name": REPO}}), "base")]:
+            self.w.set_pr(p)
+            self.w.set_statuses([go_status(state="success"), go_status()])
+            self.assertWithdrawn(self.w.run(), why)
+            self.w.set_statuses([go_status()])
+            self.assertNotPosted(self.w.run(), why)
+
+    def test_a_fork_s_success_is_not_withdrawn(self):
+        self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": {"full_name": "mallory/widgets"}}))
+        self.w.set_statuses([go_status(state="success")])
         self.assertNotPosted(self.w.run(), "fork")
 
     def test_a_draft_flag_that_is_not_false_is_a_draft(self):
@@ -389,6 +403,31 @@ class MergeTrain(unittest.TestCase):
         # The go was given on the head before; this head has none.
         self.w.set_statuses([])
         self.assertNotPosted(self.w.run(), "no go on this head")
+
+    def test_a_go_left_on_an_earlier_head_never_comes_back(self):
+        # Label on A, push B, label off, label on B, force-push back to A.
+        self.w.write(f"repos/{REPO}/issues/5/events", [
+            label_event(),
+            label_event("unlabeled", at="2026-11-29T11:00:00Z"),
+            label_event(at="2026-11-29T12:00:00Z"),
+        ])
+        self.w.set_statuses([go_status()])
+        self.assertNotPosted(self.w.run(), "no go on this head")
+        self.w.set_statuses([go_status(state="success", at="2026-11-29T10:05:00Z"), go_status()])
+        self.assertWithdrawn(self.w.run(), "applied again")
+
+    def test_a_go_counts_only_when_newer_than_the_label(self):
+        self.w.set_statuses([go_status(at="2026-11-29T10:00:00Z")])
+        self.assertNotPosted(self.w.run(), "no go on this head")
+        self.w.set_statuses([go_status(at="2026-11-29T12:00:00Z")])
+        self.assertPostedSuccess(self.w.run())
+
+    def test_a_time_that_cannot_be_read_is_no_go(self):
+        for go_at, label_at in [(None, "2026-11-29T10:00:00Z"), ("yesterday", "2026-11-29T10:00:00Z"),
+                                ("2026-11-29T10:01:00Z", None), ("2026-11-29T10:01:00Z", "2026-11-29")]:
+            self.w.set_statuses([go_status(at=go_at)])
+            self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at=label_at)])
+            self.assertNotPosted(self.w.run(), "no go on this head")
 
     def test_a_go_posted_by_a_person_or_another_app_is_not_this_job_s_go(self):
         self.w.set_statuses([status_of("merge-train", "pending", {"login": "octo", "id": 7},
@@ -573,11 +612,28 @@ class MergeTrain(unittest.TestCase):
             (f"repos/{REPO}/commits/{HEAD}/statuses", {"context": "merge-train"}),
             (f"repos/{REPO}/rules/branches/{BRANCH}", {"rules": []}),
         ]
+        odd_label = dict(label_event(), label="x")
+        cases += [
+            (f"repos/{REPO}/issues/5/events", [odd_label]),
+            (f"repos/{REPO}/pulls/5", pr(base={"ref": BRANCH, "repo": "x"})),
+            (f"repos/{REPO}/pulls/5", pr(base={"ref": BRANCH, "repo": [REPO]})),
+        ]
         for path, body in cases:
             w = World(self.tmp)
             w.write(path, body)
             code, posted, out = w.run()
             self.assertEqual((code, posted), (1, []), (path, body, out))
+            self.assertIn("cannot be read", out, (path, body))
+        w = World(self.tmp)
+        w.write(f"repos/{REPO}/issues/5/events", [odd_label])
+        code, posted, out = w.record_go()
+        self.assertEqual((code, posted), (1, []), out)
+        self.assertIn("cannot be read", out)
+
+    def test_an_odd_head_repository_is_a_fork(self):
+        for repo in ["x", [REPO], 7]:
+            self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": repo}))
+            self.assertNotPosted(self.w.run(), "fork")
 
     def test_the_go_is_found_on_a_later_page_of_statuses(self):
         self.w.set_statuses([status_of(f"other-{i}") for i in range(mt.PAGE_SIZE)])
@@ -664,6 +720,17 @@ class MergeTrain(unittest.TestCase):
             code = mt.main(["--repo", REPO, "--pr", "5", "--fixtures", self.w.dir, "--config", path])
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("would post success", out.getvalue())
+
+    def test_the_docstring_says_the_strict_policy_is_off(self):
+        doc = " ".join(mt.__doc__.split())
+        self.assertNotIn("strict status policy makes a moved tip", doc)
+        self.assertIn("strict status policy is off", doc)
+
+    def test_source_names_its_twin(self):
+        with open(os.path.join(HERE, "merge-train.py"), encoding="utf-8") as f:
+            text = f.read()
+        at = text.index("class Source:")
+        self.assertIn("check-repo-settings.py", text[at - 400:at + 400])
 
     # The workflow: never the pull request's code, least rights.
 

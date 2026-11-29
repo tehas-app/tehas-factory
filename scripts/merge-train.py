@@ -23,18 +23,23 @@ when, on the pull request's exact head:
    given on: --record-go, run on the labeled event, posts merge-train as
    `pending` with "go from @login" on the head of that event, and only
    when the event's sender is that same allowed account. A new head has
-   no go until the label is applied again.
+   no go until the label is applied again. A go counts only when its
+   status is newer than the newest application of the label, so a go
+   left on an earlier head does not come back when the head returns to it.
 
 A success is not final. Each later run reads everything again. When the
 label comes off, or is applied again by an account not allowed, or when
 the head no longer contains the tip or a check fails on a re-run, a
-merge-train status this job posted on the head becomes `failure`. When a
-check runs again on a head that has success, the go goes back to
-`pending` until it finishes. Just before posting success the run reads
-the label events again and posts nothing when the go is gone. A status a
-person posted is never changed. A push to the branch starts no run: the
-ruleset's strict status policy makes a moved tip need the branch brought
-up to date, which is a new head.
+merge-train status this job posted on the head becomes `failure`. So does
+its success when the label was applied again after it, or when the pull
+request is closed, made a draft or moved to another base. A fork's head
+is never written to. When a check runs again on a head that has success,
+the go goes back to `pending` until it finishes. Just before posting
+success the run reads the label events again and posts nothing when the
+go is gone. A status a person posted is never changed. A push to the branch starts no run. The
+ruleset's strict status policy is off today, to be turned on once this
+job is in place; until then a success can outlive a moved tip, since
+condition 2 is read only when a run happens.
 
 Any answer that cannot be read, or that does not have the shape read,
 stops the run with nothing posted. Nothing here runs or checks out the
@@ -82,6 +87,7 @@ GO_PREFIX = "go from @"
 PAGE_SIZE = 100
 MAX_PAGES = 10
 SHA = re.compile(r"[0-9a-f]{40}")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 CONFIG_KEYS = {"branch", "label", "allowed", "expect", "may_skip"}
 
 
@@ -89,6 +95,8 @@ class Unreadable(Exception):
     """An answer or a setting that cannot be read: nothing is shown to hold."""
 
 
+# Its twin is Source in scripts/check-repo-settings.py: a fix to the reading
+# of the code host in one belongs in the other too.
 class Source:
     """Reads and posts to the code host, or to the fixtures of a test run."""
 
@@ -208,11 +216,17 @@ def read_pr(source, repo, number):
         head = pr["head"]["sha"]
         labels = [label["name"] for label in pr["labels"]]
         base = pr["base"]["ref"], (pr["base"].get("repo") or {}).get("full_name")
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, AttributeError) as e:
         raise Unreadable(f"the pull request lacks {e}") from e
     if not isinstance(head, str) or not SHA.fullmatch(head):
         raise Unreadable(f"the pull request's head {head!r} is not a commit id")
     return pr, head, labels, base
+
+
+def from_fork(pr, repo):
+    """The head is in a fork, or in a repository that is gone."""
+    head_repo = pr["head"].get("repo")
+    return not isinstance(head_repo, dict) or head_repo.get("full_name") != repo
 
 
 def shape_fails(pr, base, repo, branch):
@@ -224,8 +238,7 @@ def shape_fails(pr, base, repo, branch):
         fails.append("the pull request is a draft")
     if base != (branch, repo):
         fails.append(f"its base is {base[0]!r}, not {branch!r} of {repo}")
-    head_repo = pr["head"].get("repo")
-    if not isinstance(head_repo, dict) or head_repo.get("full_name") != repo:
+    if from_fork(pr, repo):
         fails.append("its head is in a fork, or in a repository that is gone")
     return fails
 
@@ -235,21 +248,32 @@ def allowed(who, config):
 
 
 def label_go(source, repo, number, labels, config):
-    """Who said go, or why nobody did: (account, None) or (None, reason)."""
+    """Who said go and when, or why nobody did: (account, None, created_at)
+    or (None, reason, None)."""
     label = config["label"]
     events = source.get_list(f"/repos/{repo}/issues/{number}/events")
     last = None
     for e in events:
         if not isinstance(e, dict):
             raise Unreadable("a pull request event is not an object")
+        if not isinstance(e.get("label") or {}, dict):
+            raise Unreadable("the label of a pull request event is not an object")
         if e.get("event") in ("labeled", "unlabeled") and (e.get("label") or {}).get("name") == label:
             last = e
     if label not in labels or last is None or last.get("event") != "labeled":
-        return None, f"the label {label!r} is not on the pull request"
+        return None, f"the label {label!r} is not on the pull request", None
     who = account(last.get("actor"))
     if not allowed(who, config):
-        return None, f"the label {label!r} was applied by {who}, which is not allowed to say go"
-    return who, None
+        return None, f"the label {label!r} was applied by {who}, which is not allowed to say go", None
+    return who, None, last.get("created_at")
+
+
+def newer(status, labeled_at):
+    """The status was created after the label was applied. Equal times, or
+    a time that cannot be read, are not newer."""
+    at = status.get("created_at")
+    return (all(isinstance(t, str) and TIME.fullmatch(t) for t in (at, labeled_at))
+            and at > labeled_at)
 
 
 def newest_status(source, repo, head):
@@ -344,15 +368,21 @@ def evaluate(source, repo, number, config):
     pr, head, labels, base = read_pr(source, repo, number)
     fails = shape_fails(pr, base, repo, config["branch"])
     if fails:
+        if not from_fork(pr, repo):
+            newest = newest_status(source, repo, head)
+            if mine(newest) and newest.get("state") == "success":
+                return "withdraw", head, fails, None
         return "no", head, fails, None
     newest = newest_status(source, repo, head)
-    who, why = label_go(source, repo, number, labels, config)
+    who, why, labeled_at = label_go(source, repo, number, labels, config)
     if who is None:
         if mine(newest) and newest.get("state") in ("pending", "success"):
             return "withdraw", head, [why], None
         return "no", head, [why], None
     succeeded = mine(newest) and newest.get("state") == "success"
-    if not succeeded and not (mine(newest) and newest.get("state") == "pending"
+    if succeeded and not newer(newest, labeled_at):
+        return "withdraw", head, ["the label was applied again after this success: apply it again on this head"], who
+    if not succeeded and not (mine(newest) and newest.get("state") == "pending" and newer(newest, labeled_at)
                               and str(newest.get("description", "")).startswith(GO_PREFIX)):
         return "no", head, ["no go on this head: the label was applied on an earlier head;"
                             " remove it and apply it again"], who
@@ -380,7 +410,7 @@ def go_gone(source, repo, number, config, head):
     _, now, labels, _ = read_pr(source, repo, number)
     if now != head:
         return f"the head moved to {now[:7]} just before posting"
-    who, why = label_go(source, repo, number, labels, config)
+    who, why, _ = label_go(source, repo, number, labels, config)
     return None if who else f"{why}, read again just before posting"
 
 
@@ -431,7 +461,7 @@ def record_go(source, repo, number, config, event_label, event_head, sender, run
         if head != event_head:
             fails.append(f"the head moved since the label was applied ({event_head[:7]} then, {head[:7]} now)")
         if not fails:
-            who, why = label_go(source, repo, number, labels, config)
+            who, why, _ = label_go(source, repo, number, labels, config)
             if who is None:
                 fails.append(why)
             elif not allowed(sender, config):
