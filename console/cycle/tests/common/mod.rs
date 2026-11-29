@@ -16,6 +16,11 @@ use tehas_core::testing::{link_exe, write_exe};
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
 const GH: &str = r##"#!/usr/bin/env bash
+# The question of the repository's name, asked before a write: answered by
+# answers/name.json when the case has one, so its id agrees with the case's
+# own answers; the fixture project otherwise. Recorded but kept out of the
+# answers' count.
+case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;; esac
 call="$*"
 body=""
 case " $* " in
@@ -809,6 +814,7 @@ impl World {
                 ids,
             }),
             code_host: fake.code_host(&by, c).unwrap(),
+            board: fake.board(&by, c).unwrap(),
         };
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
@@ -828,13 +834,18 @@ impl World {
         let sent = sent.borrow().clone();
         // The end as tehas-cycle records it after the writes: the report's
         // words, the files it keeps named at their place.
-        let mut end = vec!["cycle-end".to_string()];
-        end.extend_from_slice(&r.end[..r.files_at]);
-        for k in &r.files {
-            end.push(format!("--{k}"));
-            end.push(cycles.join(format!("7.{k}.json")).display().to_string());
+        let mut end_call = r.end.clone().expect("the report's end");
+        if let tehas_core::verb::Verb::CycleEndByReport(e) = &mut end_call {
+            for k in &r.files {
+                let path = cycles.join(format!("7.{k}.json")).display().to_string();
+                match k.as_str() {
+                    "result" => e.result = Some(path),
+                    "progress" => e.progress = Some(path),
+                    _ => {}
+                }
+            }
         }
-        end.extend_from_slice(&r.end[r.files_at..]);
+        let end = end_call.args();
         Tried {
             applied: site.wrote().into_iter().map(|w| w.what).collect(),
             sent,
