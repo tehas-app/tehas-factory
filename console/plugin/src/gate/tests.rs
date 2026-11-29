@@ -274,6 +274,8 @@ fn sign_in_full(f: &Fix, host: &str, now: u64) -> (String, String) {
 }
 
 /// The list the web part names; every answer carries it, a page or not.
+/// Written out, not `csp::PERMISSIONS`, so the constant cannot drift from
+/// the spec unnoticed.
 const PERMISSIONS: &str =
     "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
 
