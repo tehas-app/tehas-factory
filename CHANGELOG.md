@@ -47,6 +47,7 @@ recommended for anyone to run.
   in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller.
 - `console pins` reads the pinned tools' releases anonymously. The
   workflows are now checked with zizmor on every pull request.
+- Read-only mode (`TEHAS_READ_ONLY=on`) is not proven in this release and is not to be relied on. A later release proves it.
 
 ### Adopter action
 
@@ -54,6 +55,8 @@ A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS`
 to approve makes it the millwright or takes it off the list. If
 `tehas update` stops because a bare pair holds another id and that pair
 was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+If you run with `TEHAS_READ_ONLY=on`, do not rely on it to keep the host from writing to GitHub in this release.
 
 This is a development step toward 2.0.0 and is not recommended for
 anyone to run; stay on a 1.4.x release until 2.0.0.
