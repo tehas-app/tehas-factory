@@ -197,10 +197,11 @@ the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
 permission again every 10 minutes and on every press, by user id, and keeps
 no GitHub token. A session ends after 2 hours unused or 12 hours after the
 GitHub sign-in. Signing in on a second plugin name from the same sign-in
-does not start the 12 hours again. A restart of the gate signs everyone out.
-The gate reads its settings when it starts, so `tehas update` restarts a
-running gate: a changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and
-everyone signed in signs in again.
+does not start the 12 hours again, and a sign-in code taken after them opens
+nothing. A restart of the gate signs everyone out. The gate reads its
+settings when it starts, so `tehas update` restarts a running gate: a
+changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
+signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. Every answer of the

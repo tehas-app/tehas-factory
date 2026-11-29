@@ -788,6 +788,34 @@ fn a_hand_off_keeps_the_first_sign_ins_start() {
     assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
 }
 
+/// A code made in the last seconds of the 12 hours and taken after them
+/// opens no session.
+#[test]
+fn a_hand_off_taken_after_the_twelve_hours_is_refused() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 10;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late + 30,
+    );
+    assert_eq!(took.status, 403);
+    assert!(set(&took, auth::SESSION).is_none());
+}
+
 #[test]
 fn access_is_checked_again_every_ten_minutes_by_user_id() {
     let f = fixture();

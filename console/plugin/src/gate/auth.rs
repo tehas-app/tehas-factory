@@ -305,7 +305,7 @@ impl Memory {
     }
 
     /// Takes `code` on `plugin`'s name, in the browser whose ask nonce is
-    /// `nonce`. Used up either way.
+    /// `nonce`, while its sign-in's 12 hours last. Used up either way.
     pub fn take(
         &mut self,
         code: &str,
@@ -316,7 +316,8 @@ impl Memory {
         let c = self.codes.remove(code)?;
         let ok = c.plugin == plugin
             && nonce.map(sha256).as_deref() == Some(c.ask.as_str())
-            && now.saturating_sub(c.at) <= CODE;
+            && now.saturating_sub(c.at) <= CODE
+            && now.saturating_sub(c.started) <= TOTAL;
         ok.then_some(c)
     }
 }
