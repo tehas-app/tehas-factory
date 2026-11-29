@@ -666,6 +666,18 @@ class MergeTrain(unittest.TestCase):
         self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at="2026-11-29T10:00:06Z")])
         self.assertNotPosted(self.w.record_go(at="2026-11-29T10:00:00Z"), "after this event")
 
+    def test_a_label_event_older_than_the_event_means_the_events_lag(self):
+        self.w.set_statuses([])
+        self.assertEqual(len(self.w.record_go(at="2026-11-29T10:00:05Z")[1]), 1)
+        self.assertNotPosted(self.w.record_go(at="2026-11-29T10:00:06Z"), "have not caught up")
+
+    def test_a_queued_go_job_records_nothing_while_the_events_lag(self):
+        # The reviewer's case: a queued job for the label at T1 runs after the
+        # label was applied again on another head at T3 and the head returned,
+        # while the events list still ends at T1.
+        self.w.set_statuses([])
+        self.assertNotPosted(self.w.record_go(at="2026-11-29T12:00:00Z"), "have not caught up")
+
     def test_no_go_when_a_time_of_the_event_or_the_label_cannot_be_read(self):
         self.w.set_statuses([])
         for event_at, label_at in [(None, "2026-11-29T10:00:00Z"), ("yesterday", "2026-11-29T10:00:00Z"),

@@ -558,7 +558,8 @@ def record_go(source, repo, number, config, event_label, event_head, sender, eve
     """On a labeled event: bind the go to the head the label was applied on.
     sender is the event's (login, id): the label events can lag behind it.
     event_at is the event's time: a job that waited in a queue records
-    nothing when the newest application of the label is later than it."""
+    nothing when the newest application of the label is later than it,
+    nor while the newest label event is older than it."""
     if event_label != config["label"]:
         print(f"skip  the label {event_label!r} is not the go label")
         return 0
@@ -577,6 +578,9 @@ def record_go(source, repo, number, config, event_label, event_head, sender, eve
                              " cannot be read")
             elif label_time > event_time + EVENT_SKEW:
                 fails.append(f"the label was applied again at {labeled_at}, after this event at {event_at}")
+            elif label_time < event_time - EVENT_SKEW:
+                fails.append(f"the newest label event at {labeled_at} is older than this event at {event_at}:"
+                             " the events have not caught up")
             elif not allowed(sender, config):
                 fails.append(f"the event was sent by {sender}, which is not allowed to say go")
             elif sender != who:
