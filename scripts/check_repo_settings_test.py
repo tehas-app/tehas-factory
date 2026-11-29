@@ -28,6 +28,11 @@ OWNER_REPO = "octo/widgets"
 GATE = settings_mod.GATE_PATHS
 
 
+def gate_lines(*extra):
+    """The default CODEOWNERS lines, with `extra` appended."""
+    return ["* @octo"] + [f"{p} @octo" for p in GATE] + list(extra)
+
+
 def main_ruleset(**over):
     r = {
         "name": "main",
@@ -245,21 +250,21 @@ class CheckRepoSettings(unittest.TestCase):
     def test_a_later_ownerless_line_takes_a_gate_path_from_its_owner(self):
         # GitHub reads the last matching line, and a line with no owner
         # leaves the file unowned.
-        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/workflows/verify.yml"]
+        lines = gate_lines(".github/workflows/verify.yml")
         fails = self.world(codeowners=lines).fails()
         self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), fails)
 
     def test_a_later_broader_line_takes_gate_paths_from_their_owner(self):
-        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/ @someone"]
+        lines = gate_lines(".github/ @someone")
         fails = self.world(codeowners=lines).fails()
         for p in GATE:
             if p.startswith(".github/"):
                 self.assertTrue(any(repr(p) in f and ".github/" in f for f in fails), (p, fails))
         self.assertFalse(any("'api/" in f for f in fails), fails)
-        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + ["/api/ @other"]
+        lines = gate_lines("/api/ @other")
         fails = self.world(codeowners=lines).fails()
         self.assertTrue(any("api/plugins-blessed*" in f for f in fails), fails)
-        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + ["*.py @other"]
+        lines = gate_lines("*.py @other")
         fails = self.world(codeowners=lines).fails()
         self.assertTrue(any("scripts/check-repo-settings.py" in f for f in fails), fails)
 
@@ -271,7 +276,7 @@ class CheckRepoSettings(unittest.TestCase):
         # The glob covers files beside the stem and stem.json: each one in
         # the checkout is asked about. A line for a file that is not there
         # changes nothing on GitHub.
-        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        gate = gate_lines()
         files = ["api/plugins-blessed.sig", "api/plugins-default-v2.json"]
         fails = self.world(codeowners=gate + ["api/plugins-blessed.sig"], files=files).fails()
         self.assertTrue(any("api/plugins-blessed*" in f for f in fails), fails)
@@ -280,7 +285,7 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertEqual(self.world(codeowners=gate + ["api/plugins-blessed.sig"]).fails(), [])
 
     def test_a_file_under_a_directory_the_gate_glob_names_is_asked_about(self):
-        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        gate = gate_lines()
         fails = self.world(codeowners=gate + ["*.pub @other"], files=["api/plugins-signers.d/key.pub"]).fails()
         self.assertTrue(any("api/plugins-signers*" in f for f in fails), fails)
 
@@ -297,11 +302,11 @@ class CheckRepoSettings(unittest.TestCase):
         fails = self.world(codeowners=lines + ["api/plugins-blessed* @octo not,an-owner"]).fails()
         self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), fails)
         # A skipped later line takes nothing over.
-        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        gate = gate_lines()
         self.assertEqual(self.world(codeowners=gate + [".github/ @someone bad,token"]).fails(), [])
 
     def test_a_directory_only_line_and_a_root_star_reach_as_github_reads_them(self):
-        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        gate = gate_lines()
         self.assertEqual(self.world(codeowners=gate + ["CODEOWNERS/ @x"]).fails(), [])
         fails = self.world(codeowners=gate + ["/* @x"]).fails()
         self.assertFalse(any(".github/" in f for f in fails), fails)
@@ -314,13 +319,13 @@ class CheckRepoSettings(unittest.TestCase):
 
     def test_a_dir_star_line_does_not_reach_nested_paths(self):
         # GitHub: docs/* owns docs/a.md but not docs/x/b.md.
-        lines = ["* @octo"] + [f"{p} @octo" for p in GATE] + [".github/* @someone"]
+        lines = gate_lines(".github/* @someone")
         fails = self.world(codeowners=lines).fails()
         self.assertTrue(any("'.github/CODEOWNERS'" in f for f in fails), fails)
         self.assertFalse(any(".github/workflows/" in f for f in fails), fails)
 
     def test_double_star_question_mark_and_anchors(self):
-        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        gate = gate_lines()
         fails = self.world(codeowners=gate + ["**/verify.yml @x"]).fails()
         self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), fails)
         fails = self.world(codeowners=gate + ["?cripts/ @x"]).fails()
@@ -370,6 +375,41 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertTrue(any(l.startswith("ok") and OWNER_REPO in l for l in lines), lines)
         status, lines = self.world().run_main("--bypass")
         self.assertTrue(any(l.startswith("ok") and OWNER_REPO in l for l in lines), lines)
+
+    def test_a_ruleset_entry_without_a_known_target_cannot_be_read(self):
+        # Only tag and push rulesets are skipped; a missing or unknown
+        # target is not taken to mean "not a branch ruleset".
+        for entry in ({"id": 2, "name": "sneaky"}, {"id": 2, "name": "sneaky", "target": None},
+                      {"id": 2, "name": "sneaky", "target": "newkind"}):
+            w = self.world()
+            w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"}, entry])
+            self.assertTrue(any("cannot be read" in f for f in w.fails(bypass=True)), (entry, w.fails(bypass=True)))
+            self.assertTrue(any("cannot be read" in f for f in w.fails()), (entry, w.fails()))
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
+                                                     {"id": 3, "name": "pushes", "target": "push"}])
+        self.assertEqual(w.fails(bypass=True), [])
+
+    def test_a_dir_star_slash_line_reaches_only_under_subdirectories(self):
+        fails = self.world(codeowners=gate_lines(".github/*/ @x")).fails()
+        self.assertFalse(any("'.github/CODEOWNERS'" in f for f in fails), fails)
+        self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), fails)
+
+    def test_a_token_is_never_sent_over_plain_http(self):
+        w = self.world()
+        out = io.StringIO()
+        old = os.environ.get("GITHUB_TOKEN")
+        os.environ["GITHUB_TOKEN"] = "secret-value"
+        try:
+            with contextlib.redirect_stdout(out):
+                status = settings_mod.main(["--repo", OWNER_REPO, "--base-url", "http://api.example", "--bypass"])
+        finally:
+            if old is None:
+                del os.environ["GITHUB_TOKEN"]
+            else:
+                os.environ["GITHUB_TOKEN"] = old
+        self.assertEqual(status, 1)
+        self.assertIn("https", out.getvalue())
 
     def test_the_repository_codeowners_holds(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

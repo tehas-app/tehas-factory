@@ -191,7 +191,7 @@ def pattern_regex(pattern):
     under a directory dir, never a file of that name."""
     anchored = pattern.startswith("/") or "/" in pattern.strip("/")
     p = pattern.strip("/")
-    if pattern.rstrip("/").endswith("/*"):
+    if pattern.endswith("/*"):
         tail = ""
     elif pattern.endswith("/"):
         tail = "/.*"
@@ -300,8 +300,11 @@ def check(settings, source, root, checked=None):
         for item in listed:
             if not isinstance(item, dict):
                 raise Unreadable(f"a ruleset entry is not an object: {item!r}")
-            if item.get("target") != "branch":
+            target = item.get("target")
+            if target in ("tag", "push"):
                 continue
+            if target != "branch":
+                raise Unreadable(f"ruleset {item.get('id')}: its target {target!r} is not one this check knows")
             full = source.get(f"/repos/{repo}/rulesets/{item['id']}")
             if not isinstance(full, dict):
                 raise Unreadable(f"ruleset {item['id']} is not an object")
@@ -395,7 +398,11 @@ def main(argv=None):
     if not args.repo or "/" not in args.repo:
         print("fail  no repository named: pass --repo owner/name or set GITHUB_REPOSITORY")
         return 1
-    source = Source(args.base_url, args.fixtures, os.environ.get("GITHUB_TOKEN"))
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and not args.fixtures and not args.base_url.startswith("https://"):
+        print(f"fail  a token is sent only over https, not to {args.base_url}")
+        return 1
+    source = Source(args.base_url, args.fixtures, token)
     checked = []
     fails = check(args, source, ".", checked)
     for line in fails:

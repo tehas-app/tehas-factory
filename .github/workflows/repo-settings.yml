@@ -1,12 +1,7 @@
-# The check of the repository's own protection: scripts/check-repo-settings.py
-# reads the branch rules back from the code host and fails when one is off,
-# so a rule lost reads as a failed build and not as silence (the plugin spec
-# 2.0.0 part 9, the gate files; tehas-standard v3 §11). It runs on every pull
-# request, on main, and daily: the schedule catches a rule turned off between
-# pull requests. The one secret it uses is the run's own read-only token, and
-# it reads the repository and the code host's settings of it, nothing else.
-# That token cannot read the rulesets' bypass actor lists, so this run leaves
-# them out; the owner checks them with --bypass before a release (README).
+# Reads the repository's branch rules and CODEOWNERS back and fails when one
+# is off (scripts/check-repo-settings.py). Daily too, to catch a rule turned
+# off between pull requests. Its token cannot read the bypass lists: the owner
+# checks those with --bypass before a release (README).
 # Written by a person, not a work cycle: CI files are protected.
 name: repo-settings
 on:

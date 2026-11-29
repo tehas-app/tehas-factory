@@ -176,13 +176,14 @@ scripts/tag-release.sh              # tag the head of main as the next patch and
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-The first command checks that no branch ruleset names a bypass actor. CI's
-token cannot read that list, so the repo-settings check in CI leaves it out,
-and the owner runs this with their own gh login before a release. The token
-goes in the environment, not on the command line.
+The first command checks that no branch ruleset names a bypass actor, and
+fails when no ruleset covers the default branch. CI's token cannot read the
+bypass lists, so the repo-settings check in CI leaves them out, and the owner
+runs this with their own gh login before a release. The token goes in the
+environment, not on the command line.
 
-`tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's tags by force, so a tag the remote
-re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
+`tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's
+tags by force, so a tag the remote re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
 it tags (a green `release-gate` run on that commit, on the speed lane, or `--local-gate` to run the gate here), does nothing when the head is already tagged, and prints the tag on
 stdout; `--minor`, `--major`, `--message`, `--no-verify` and `--dry-run` are
 there too. Before it tags, it removes the polyfills the newest pi-rukas no
