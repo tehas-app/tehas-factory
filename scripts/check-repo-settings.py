@@ -8,8 +8,12 @@ one is off, so protection lost reads as a failed build, not as silence.
 It checks:
 
 - the default branch has an active ruleset that blocks deletion and
-  force-push, requires a pull request, names no bypass actor, and
-  requires the checks it must wait for;
+  force-push, requires a pull request, and requires the checks it must
+  wait for;
+- with --bypass, and only then, that no ruleset on the default branch
+  names a bypass actor. CI's own token cannot read that list, so the
+  owner runs this with their own login before a release; the default run
+  says it did not check it;
 - what review a merge needs is the owner's and the PM's call: this check
   never demands a code-owner or approving-review ruleset, and says nothing
   when one is disabled, so a relaxed rule reads as relaxed, not as broken;
@@ -20,11 +24,14 @@ It checks:
   immutable account id.
 
 Usage: check-repo-settings.py [--repo owner/name] [--base-url URL]
-                              [--fixtures DIR]
+                              [--fixtures DIR] [--bypass]
   --repo      default: the GITHUB_REPOSITORY environment.
   --base-url  the code host's API, default https://api.github.com.
   --fixtures  read each answer from DIR/<path with / as _>.json instead of
               the network; for the tests, never on a host.
+  --bypass    check only the bypass actor lists, failing closed when one
+              is missing. The owner runs it before a release, with
+              GITHUB_TOKEN from their own gh login (README).
 
 A token from GITHUB_TOKEN is sent when set. Exit 0 when every check holds,
 1 when one fails or an answer cannot be read: a rule nobody can read has
@@ -191,9 +198,12 @@ def check(settings, source, root):
         elif actors:
             fails.append(f"{who}: bypass actors: {actors}")
 
+    if settings.bypass:
+        for r in mine:
+            bypass_free(r, f"ruleset {r.get('name')!r}")
+        return fails
+
     active = [r for r in mine if r.get("enforcement") == "active"]
-    for r in mine:
-        bypass_free(r, f"ruleset {r.get('name')!r}")
     # The whole-branch rules must sit in a ruleset without a path condition:
     # a ruleset over the gate paths alone says nothing about a pull request
     # that touches anything else.
@@ -256,6 +266,7 @@ def main(argv=None):
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     ap.add_argument("--base-url", default="https://api.github.com")
     ap.add_argument("--fixtures")
+    ap.add_argument("--bypass", action="store_true")
     args = ap.parse_args(argv)
     if not args.repo or "/" not in args.repo:
         print("fail  no repository named: pass --repo owner/name or set GITHUB_REPOSITORY")
@@ -266,6 +277,10 @@ def main(argv=None):
         print(f"fail  {line}")
     if fails:
         return 1
+    if args.bypass:
+        print("ok    repo-settings --bypass: no ruleset on the default branch names a bypass actor")
+        return 0
+    print("note  bypass actors: not checked here; the owner checks them before a release (--bypass)")
     print(f"ok    repo-settings: the default branch and {len(GATE_PATHS)} gate paths hold their rules")
     return 0
 

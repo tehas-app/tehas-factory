@@ -5,6 +5,8 @@
 # request, on main, and daily: the schedule catches a rule turned off between
 # pull requests. The one secret it uses is the run's own read-only token, and
 # it reads the repository and the code host's settings of it, nothing else.
+# That token cannot read the rulesets' bypass actor lists, so this run leaves
+# them out; the owner checks them with --bypass before a release (README).
 # Written by a person, not a work cycle: CI files are protected.
 name: repo-settings
 on:

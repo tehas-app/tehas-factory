@@ -4,6 +4,8 @@
 """Tests of scripts/check-repo-settings.py, on fixture answers. No network.
 Run: python3 -I -m unittest discover -s scripts -p '*_test.py'"""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -85,10 +87,22 @@ class World:
         with open(os.path.join(self.fixtures, name), encoding="utf-8") as f:
             return json.load(f)
 
-    def fails(self):
+    def fails(self, bypass=False):
         src = settings_mod.Source("unused", self.fixtures, None)
-        args = types.SimpleNamespace(repo=OWNER_REPO)
+        args = types.SimpleNamespace(repo=OWNER_REPO, bypass=bypass)
         return settings_mod.check(args, src, self.root)
+
+    def run_main(self, *flags):
+        """The exit status and the printed lines of a whole run."""
+        out = io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with contextlib.redirect_stdout(out):
+                status = settings_mod.main(["--repo", OWNER_REPO, "--fixtures", self.fixtures, *flags])
+        finally:
+            os.chdir(here)
+        return status, out.getvalue().splitlines()
 
 
 class CheckRepoSettings(unittest.TestCase):
@@ -109,18 +123,52 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertTrue(any("deletion is not blocked" in f for f in w.fails()), w.fails())
 
     def test_missing_bypass_list_is_unreadable(self):
-        # The workflow token may not see the list at all. Absent or null
-        # is not empty: it is an answer nobody can read, and fails.
+        # The workflow token may not see the list at all, so only the
+        # owner's --bypass run reads it. Absent or null is not empty: it is
+        # an answer nobody can read, and fails.
         r = main_ruleset()
         del r["bypass_actors"]
-        fails = self.world(main=r).fails()
+        fails = self.world(main=r).fails(bypass=True)
         self.assertTrue(any("bypass actor list is not readable" in f for f in fails), fails)
-        fails = self.world(main=main_ruleset(bypass_actors=None)).fails()
+        fails = self.world(main=main_ruleset(bypass_actors=None)).fails(bypass=True)
         self.assertTrue(any("bypass actor list is not readable" in f for f in fails), fails)
 
     def test_bypass_actor(self):
         w = self.world(main=main_ruleset(bypass_actors=[{"actor_id": 1, "actor_type": "Team"}]))
-        self.assertTrue(any("bypass actors" in f for f in w.fails()), w.fails())
+        self.assertTrue(any("bypass actors" in f for f in w.fails(bypass=True)), w.fails(bypass=True))
+
+    def test_default_run_does_not_read_the_bypass_list(self):
+        # CI's token cannot see the list (the owner, 2026-11-29): the
+        # default run leaves it to the owner's --bypass run.
+        r = main_ruleset()
+        del r["bypass_actors"]
+        self.assertEqual(self.world(main=r).fails(), [])
+        self.assertEqual(self.world(main=main_ruleset(bypass_actors=None)).fails(), [])
+        actor = [{"actor_id": 1, "actor_type": "Team"}]
+        self.assertEqual(self.world(main=main_ruleset(bypass_actors=actor)).fails(), [])
+
+    def test_default_run_says_the_bypass_list_is_not_checked(self):
+        r = main_ruleset()
+        del r["bypass_actors"]
+        status, lines = self.world(main=r).run_main()
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(any(l.startswith("note") and "bypass actors: not checked here" in l
+                            and "--bypass" in l for l in lines), lines)
+
+    def test_bypass_run_checks_only_the_list(self):
+        r = main_ruleset()
+        for x in r["rules"]:
+            if x["type"] == "required_status_checks":
+                x["parameters"]["required_status_checks"] = []
+        self.assertEqual(self.world(main=r).fails(bypass=True), [])
+        status, lines = self.world(main=r).run_main("--bypass")
+        self.assertEqual(status, 0, lines)
+        self.assertFalse(any("not checked here" in l for l in lines), lines)
+
+    def test_bypass_run_with_no_ruleset_on_main_fails(self):
+        r = main_ruleset(conditions={"ref_name": {"include": ["refs/heads/other"], "exclude": []}})
+        fails = self.world(main=r).fails(bypass=True)
+        self.assertTrue(any("covers the default branch" in f for f in fails), fails)
 
     def test_no_pull_request_rule(self):
         r = main_ruleset()

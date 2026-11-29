@@ -170,11 +170,18 @@ cancels the older run; runs on main are not cancelled.
 To release and deploy:
 
 ```
+GITHUB_TOKEN="$(gh auth token)" python3 -I scripts/check-repo-settings.py --bypass \
+  --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 scripts/tag-release.sh              # tag the head of main as the next patch and push the tag
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-Both run unattended. Both fetch the remote's tags by force, so a tag the remote
+The first command checks that no ruleset on main names a bypass actor. CI's
+token cannot read that list, so the repo-settings check in CI leaves it out,
+and the owner runs this with their own gh login before a release. The token
+goes in the environment, not on the command line.
+
+`tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's tags by force, so a tag the remote
 re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
 it tags (a green `release-gate` run on that commit, on the speed lane, or `--local-gate` to run the gate here), does nothing when the head is already tagged, and prints the tag on
 stdout; `--minor`, `--major`, `--message`, `--no-verify` and `--dry-run` are
