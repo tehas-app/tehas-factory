@@ -571,6 +571,9 @@ def record_go(source, repo, number, config, event_label, event_head, sender, eve
         if not fails:
             who, why, labeled_at = label_go(source, repo, number, labels, config)
             event_time, label_time = parse_time(event_at), parse_time(labeled_at)
+            if who is not None:
+                # Shows on a live run whether EVENT_SKEW holds.
+                print(f"note  the event's time {event_at}, the newest label event's {labeled_at}")
             if who is None:
                 fails.append(why)
             elif event_time is None or label_time is None:

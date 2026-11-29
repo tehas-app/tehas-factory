@@ -61,7 +61,8 @@ jobs:
           SENDER_LOGIN: ${{ github.event.sender.login }}
           SENDER_ID: ${{ github.event.sender.id }}
           # Set by the code host when the label is applied: a queued job then
-          # records nothing for a later application of the label.
+          # records nothing for a later application of the label. The run's
+          # note line prints it beside the newest label event's time.
           EVENT_AT: ${{ github.event.pull_request.updated_at }}
         run: >-
           python3 -I scripts/merge-train.py --pr "$PR" --record-go

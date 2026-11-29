@@ -678,6 +678,16 @@ class MergeTrain(unittest.TestCase):
         self.w.set_statuses([])
         self.assertNotPosted(self.w.record_go(at="2026-11-29T12:00:00Z"), "have not caught up")
 
+    def test_every_go_decision_notes_both_times(self):
+        self.w.set_statuses([])
+        for event_at, label_at in [("2026-11-29T10:00:01Z", "2026-11-29T10:00:00Z"),
+                                   ("2026-11-29T10:00:00Z", "2026-11-29T11:00:00Z"),
+                                   ("2026-11-29T12:00:00Z", "2026-11-29T10:00:00Z"),
+                                   ("2026-11-29T10:00:00Z", "2026-11-29")]:
+            self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at=label_at)])
+            out = self.w.record_go(at=event_at)[2]
+            self.assertIn(f"note  the event's time {event_at}, the newest label event's {label_at}", out)
+
     def test_no_go_when_a_time_of_the_event_or_the_label_cannot_be_read(self):
         self.w.set_statuses([])
         for event_at, label_at in [(None, "2026-11-29T10:00:00Z"), ("yesterday", "2026-11-29T10:00:00Z"),
