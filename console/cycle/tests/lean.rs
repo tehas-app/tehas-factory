@@ -183,29 +183,38 @@ fn a_lean_run_with_no_pull_request_parks_with_its_reason() {
     );
 }
 
+/// The park record's reason.
+fn park_reason(r: &Report) -> Option<String> {
+    let words = r.actions.iter().find_map(|a| match a {
+        Action::Park(p) => Some(p.record_words()),
+        _ => None,
+    })?;
+    let i = words.iter().position(|w| w == "--reason")?;
+    words.get(i + 1).cloned()
+}
+
+/// The result `name` with its failure's message replaced by `message`.
+fn with_message(name: &str, message: &str) -> String {
+    let mut d: Value = serde_json::from_str(&doc(name)).unwrap();
+    d["issues"][0]["failure"]["message"] = json!(message);
+    d.to_string()
+}
+
 #[test]
-fn a_lean_run_that_found_the_issue_not_ready_asks_for_a_pi_spec_block() {
-    let r = ended("notready", 11, json!([]), "lean");
+fn a_lean_run_that_declined_the_spec_lists_the_rules_it_failed() {
+    let r = ended("declined", 11, json!([]), "lean");
     assert_eq!(r.arm, "not-ready");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(comment.contains("not ready to build from"), "{comment}");
-    assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
+    assert!(comment.contains("The rules it failed follow"), "{comment}");
     assert!(!comment.contains("The issue's text is fine"), "{comment}");
-    assert!(!comment.contains("verify.test"), "{comment}");
     assert_eq!(
-        comment.matches("no pi-spec v1 block").count(),
+        comment.matches("no acceptance criteria").count(),
         1,
         "{comment}"
     );
-    let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.record_words()),
-        _ => None,
-    });
-    assert!(park
-        .unwrap()
-        .windows(2)
-        .any(|w| w == ["--reason", "not-ready"]));
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
 }
 
 #[test]
@@ -223,9 +232,9 @@ fn lean_s_own_comment_on_the_issue_is_not_repeated() {
 
 #[test]
 fn a_not_ready_report_lean_posted_itself_still_asks_for_a_pi_spec_block() {
-    let forge = doc("notready").replace("\"channel\": \"host\"", "\"channel\": \"forge\"");
+    let forge = doc("declined").replace("\"channel\": \"host\"", "\"channel\": \"forge\"");
     assert!(forge.contains("\"channel\": \"forge\""));
-    let r = read("notready-forge", &forge, 11, json!([]), "lean");
+    let r = read("declined-forge", &forge, 11, json!([]), "lean");
     assert_eq!(r.arm, "not-ready");
     let (_, comment) = said(&r);
     assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
@@ -234,12 +243,47 @@ fn a_not_ready_report_lean_posted_itself_still_asks_for_a_pi_spec_block() {
         "{comment}"
     );
     assert!(!comment.contains("The rules it failed follow"), "{comment}");
-    assert!(!comment.contains("no pi-spec v1 block"), "{comment}");
+    assert!(!comment.contains("no acceptance criteria"), "{comment}");
 }
 
 #[test]
-fn a_lean_run_declined_for_the_repository_s_setup_says_the_issue_is_fine() {
-    let r = ended("norunner", 11, json!([]), "lean");
+fn a_lean_run_that_read_no_spec_block_says_so_in_tehas_s_words() {
+    let r = read(
+        "nospec",
+        &with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS"),
+        11,
+        json!([]),
+        "lean",
+    );
+    assert_eq!(r.arm, "not-ready");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    assert!(
+        comment.contains("Lean read no `pi-spec v1` block in this issue's text"),
+        "{comment}"
+    );
+    assert!(comment.contains("lean did not read"), "{comment}");
+    assert!(!comment.contains("Lean's own comment"), "{comment}");
+    assert!(!comment.contains("fix the block"), "{comment}");
+    assert!(!comment.contains("rules it failed"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert!(
+        comment.contains("To retry, apply `tehas:ready`"),
+        "{comment}"
+    );
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+}
+
+#[test]
+fn a_lean_run_stopped_on_the_repository_s_setup_says_the_issue_is_fine() {
+    let r = read(
+        "setup",
+        &with_message("setup", "verify.test is unset HIDDEN-WORDS"),
+        10,
+        json!([]),
+        "lean",
+    );
     assert_eq!(r.arm, "not-ready");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
@@ -250,54 +294,48 @@ fn a_lean_run_declined_for_the_repository_s_setup_says_the_issue_is_fine() {
         comment.contains("host/docs/new-project.md#the-lean-drivers-settings"),
         "{comment}"
     );
-    assert!(!comment.contains("not ready to build from"), "{comment}");
+    assert!(!comment.contains("without a pull request"), "{comment}");
     assert!(!comment.contains("pi-spec"), "{comment}");
-    assert!(!comment.contains("rules it failed"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+}
+
+#[test]
+fn the_setup_park_is_keyed_on_the_failure_kind() {
+    let other = doc("setup").replace("\"kind\": \"setup\"", "\"kind\": \"process\"");
+    assert!(other.contains("\"kind\": \"process\""));
+    let r = read("setup-process", &other, 10, json!([]), "lean");
+    let (_, comment) = said(&r);
+    assert!(!comment.contains("The issue's text is fine"), "{comment}");
+}
+
+#[test]
+fn a_lean_run_with_a_red_test_gap_asks_to_restate_the_criterion() {
+    let r = read(
+        "redgap",
+        &with_message("redgap", "criterion AC2 has no red test HIDDEN-WORDS"),
+        10,
+        json!([]),
+        "lean",
+    );
+    assert_eq!(r.arm, "parked");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(
-        comment.contains("To retry, apply `tehas:ready`"),
+        comment.contains("Lean could not write a failing test for a criterion"),
         "{comment}"
     );
+    assert!(comment.contains("restate it"), "{comment}");
+    assert!(comment.contains("close the issue"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    // The rules come once, in lean's handback.
     assert_eq!(
-        comment.matches("no test runner configured").count(),
+        comment.matches("criterion AC2 has no red test").count(),
         1,
         "{comment}"
     );
-    let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.record_words()),
-        _ => None,
-    });
-    assert!(park
-        .unwrap()
-        .windows(2)
-        .any(|w| w == ["--reason", "not-ready"]));
-}
-
-#[test]
-fn a_lean_run_whose_work_json_does_not_load_names_the_file() {
-    let bad = doc("norunner").replace(
-        "no test runner configured (.pi/work.json verify.test)",
-        ".pi/work.json is unusable: budgets.biuld is not a state",
-    );
-    let r = read("unusable", &bad, 11, json!([]), "lean");
-    assert_eq!(r.arm, "not-ready");
-    let (_, comment) = said(&r);
-    assert!(comment.contains("The issue's text is fine"), "{comment}");
-    assert!(comment.contains("`.pi/work.json`"), "{comment}");
-    assert!(!comment.contains("pi-spec"), "{comment}");
-}
-
-#[test]
-fn a_repository_rule_beside_an_issue_rule_keeps_the_spec_text() {
-    let both = doc("norunner").replace(
-        "no test runner configured (.pi/work.json verify.test)",
-        "pi-spec v1 block is empty; no test runner configured (.pi/work.json verify.test)",
-    );
-    let r = read("both", &both, 11, json!([]), "lean");
-    assert_eq!(r.arm, "not-ready");
-    let (_, comment) = said(&r);
-    assert!(comment.contains("not ready to build from"), "{comment}");
-    assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
-    assert!(!comment.contains("The issue's text is fine"), "{comment}");
 }
 
 #[test]

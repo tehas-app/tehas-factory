@@ -486,6 +486,14 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   that reason, or, for a green pull request lean calls `ready`, moves it to
   `tehas:awaiting-merge`. Not ready: lean refused the spec block (exit 11), and
   tehas parks the issue with the rules it failed.
+- Three ends give their reason only as a kind, and tehas parks each with its
+  own fixed words, never quoting lean's message. No spec (exit 11, kind
+  `no-spec`): lean read no `pi-spec v1` block, though the poll saw one before
+  it started the cycle. Setup (exit 10, kind `setup`): the repository's
+  `.pi/work.json` cannot run lean, and the issue's text is fine. Red test gap
+  (exit 10, kind `red-test-gap`): lean could not write a failing test for a
+  criterion; restate it, close the issue if it already holds, or retry. Its
+  handback, which names the criterion, follows once.
 - Lean merges only when `.pi/work.json` at the run's base commit says
   `"autoMerge": true`. The repository decides, not tehas. Without it a green run
   is handed back with its pull request `ready`, and it waits for a person's
