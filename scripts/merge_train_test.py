@@ -755,6 +755,81 @@ class MergeTrain(unittest.TestCase):
         self.assertEqual((code, posted), (1, []), out)
         self.assertIn("cannot be read", out)
 
+    def assertWithdrawnUnread(self, result, head=HEAD):
+        """A run that would withdraw but cannot read an answer posts failure."""
+        code, posted, out = result
+        self.assertEqual(code, 1, out)
+        self.assertEqual([(path, body["state"]) for path, body in posted][:1],
+                         [(f"/repos/{REPO}/statuses/{head}", "failure")], out)
+        self.assertIn("could not be read", posted[0][1]["description"])
+        self.assertLessEqual(len(posted[0][1]["description"]), 140)
+        return posted
+
+    def test_a_label_off_withdraws_when_the_statuses_cannot_be_read(self):
+        self.w.set_pr(pr(labels=[]))
+        self.w.write(f"repos/{REPO}/issues/5/events",
+                     [label_event(), label_event("unlabeled", at="2026-11-29T11:00:00Z")])
+        self.w.remove(f"repos/{REPO}/commits/{HEAD}/statuses")
+        self.assertEqual(len(self.assertWithdrawnUnread(self.w.run())), 1)
+        self.w.write(f"repos/{REPO}/commits/{HEAD}/statuses", {"context": "merge-train"})
+        self.assertWithdrawnUnread(self.w.run())
+
+    def test_a_label_off_needs_no_label_events(self):
+        self.w.set_pr(pr(labels=[]))
+        self.w.remove(f"repos/{REPO}/issues/5/events")
+        self.w.set_statuses([go_status(state="success")])
+        self.assertWithdrawn(self.w.run(), "is not on the pull request")
+        self.w.set_statuses([])
+        self.assertEqual(self.assertNotPosted(self.w.run(), "is not on the pull request"), 0)
+
+    def test_a_label_by_an_account_not_allowed_withdraws_when_the_statuses_cannot_be_read(self):
+        self.w.write(f"repos/{REPO}/issues/5/events",
+                     [label_event(actor={"login": "mallory", "id": 66}, at="2026-11-29T12:00:00Z")])
+        self.w.remove(f"repos/{REPO}/commits/{HEAD}/statuses")
+        self.assertWithdrawnUnread(self.w.run())
+
+    def test_a_closed_draft_or_retargeted_pull_request_withdraws_when_the_statuses_cannot_be_read(self):
+        for p in [pr(state="closed"), pr(draft=True), pr(base={"ref": "main", "repo": {"full_name": REPO}})]:
+            w = World(self.tmp)
+            w.set_pr(p)
+            w.remove(f"repos/{REPO}/commits/{HEAD}/statuses")
+            self.assertWithdrawnUnread(w.run())
+
+    def test_a_fork_is_never_written_to_even_when_the_statuses_cannot_be_read(self):
+        self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": {"full_name": "mallory/widgets"}}, labels=[]))
+        self.w.remove(f"repos/{REPO}/commits/{HEAD}/statuses")
+        self.assertNotPosted(self.w.run(), "fork")
+
+    def test_a_failed_check_withdraws_a_success_when_a_later_answer_cannot_be_read(self):
+        for path in [f"repos/{REPO}/commits/{HEAD}/status", f"repos/{REPO}/rules/branches/{BRANCH}"]:
+            w = World(self.tmp)
+            w.set_statuses([go_status(state="success")])
+            w.set_runs([run_of("verify", conclusion="failure"), run_of("zizmor")])
+            w.remove(path)
+            self.assertWithdrawnUnread(w.run())
+            w.set_statuses([go_status()])
+            code, posted, out = w.run()
+            self.assertEqual((code, posted), (1, []), (path, out))
+        w = World(self.tmp)
+        w.set_statuses([go_status(state="success")])
+        w.set_combined([status_of("ci", "error")])
+        w.remove(f"repos/{REPO}/rules/branches/{BRANCH}")
+        self.assertWithdrawnUnread(w.run())
+
+    def test_a_skip_is_not_a_failure_until_the_branch_rules_are_read(self):
+        self.w.config = config(may_skip=["names"])
+        self.w.set_statuses([go_status(state="success")])
+        self.w.set_runs([run_of("verify"), run_of("zizmor"), run_of("names", conclusion="skipped")])
+        self.w.remove(f"repos/{REPO}/rules/branches/{BRANCH}")
+        code, posted, out = self.w.run()
+        self.assertEqual((code, posted), (1, []), out)
+
+    def test_a_push_withdraws_when_the_replaced_head_s_statuses_cannot_be_read(self):
+        posted = self.assertWithdrawnUnread(self.w.run(event_before=OLD_HEAD), head=OLD_HEAD)
+        self.assertIn("the head moved", posted[0][1]["description"])
+        self.assertEqual([(path, body["state"]) for path, body in posted[1:]],
+                         [(f"/repos/{REPO}/statuses/{HEAD}", "success")])
+
     def test_an_odd_head_repository_is_a_fork(self):
         for repo in ["x", [REPO], 7]:
             self.w.set_pr(pr(head={"sha": HEAD, "ref": "x", "repo": repo}))

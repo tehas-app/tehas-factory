@@ -177,7 +177,8 @@ a check failed on a re-run, the tip is no longer in the head, the label
 came off or was applied again on another head, or the pull request was
 closed, made a draft or moved to another base. A push turns its success
 on the head the push replaced into failure, so no success outlives its
-head. Its limits: nothing runs
+head. When an answer cannot be read it posts no success, and a run that
+would take a success back posts failure instead. Its limits: nothing runs
 when the branch moves or a check is run again, so with the ruleset's
 strict status policy on, a moved tip also needs the branch brought up to
 date; and a dispatch, to look again, works only once the workflow is on

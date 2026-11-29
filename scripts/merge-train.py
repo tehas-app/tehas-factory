@@ -49,8 +49,13 @@ to be turned on once this job is in place; until then a success can
 outlive a moved tip, since condition 2 is read only when a run happens.
 
 Any answer that cannot be read, or that does not have the shape read,
-stops the run with nothing posted. Nothing here runs or checks out the
-pull request's code: everything is read through the API.
+stops the run, and success is never posted on it. Withdrawal fails
+closed: a run that would take a success back (the label is off or was
+applied by an account not allowed, the pull request is closed, a draft
+or into another base, a check failed, or a push replaced the head)
+posts failure on that head instead, saying the answers could not be
+read. Nothing here runs or checks out the pull request's code:
+everything is read through the API.
 
 Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
                       [--wait SECONDS] [--interval SECONDS]
@@ -75,7 +80,7 @@ Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
 
 GITHUB_TOKEN is sent when set, only over https. Exit 0 when the run
 decided (posted, or said why not), 1 when a setting or an answer cannot
-be read, with nothing posted.
+be read: then nothing is posted but the failure of a withdrawal.
 """
 
 import argparse
@@ -110,6 +115,23 @@ EVENT_SKEW = datetime.timedelta(seconds=5)
 
 class Unreadable(Exception):
     """An answer or a setting that cannot be read: nothing is shown to hold."""
+
+
+class Withdrawing(Exception):
+    """An answer cannot be read while the run withdraws from head: failure
+    is posted there rather than leaving a success."""
+
+    def __init__(self, head, reason, cause):
+        super().__init__(f"{reason}: {cause}")
+        self.head, self.reason, self.cause = head, reason, cause
+
+
+def newest_or_withdraw(source, repo, head, reason):
+    """newest_status, read while withdrawing from head for reason."""
+    try:
+        return newest_status(source, repo, head)
+    except Unreadable as e:
+        raise Withdrawing(head, reason, e) from e
 
 
 # Its twin is Source in scripts/check-repo-settings.py: a fix to the reading
@@ -268,6 +290,8 @@ def label_go(source, repo, number, labels, config):
     """Who said go and when, or why nobody did: (account, None, created_at)
     or (None, reason, None)."""
     label = config["label"]
+    if label not in labels:
+        return None, f"the label {label!r} is not on the pull request", None
     events = source.get_list(f"/repos/{repo}/issues/{number}/events")
     last = None
     for e in events:
@@ -277,7 +301,7 @@ def label_go(source, repo, number, labels, config):
             raise Unreadable("the label of a pull request event is not an object")
         if e.get("event") in ("labeled", "unlabeled") and (e.get("label") or {}).get("name") == label:
             last = e
-    if label not in labels or last is None or last.get("event") != "labeled":
+    if last is None or last.get("event") != "labeled":
         return None, f"the label {label!r} is not on the pull request", None
     who = account(last.get("actor"))
     if not allowed(who, config):
@@ -334,26 +358,28 @@ def tip_fails(source, repo, head, branch):
     return [f"the head does not contain the tip {tip[:7]} of {branch} ({status}, {behind} behind): update the branch"]
 
 
-def check_verdict(source, repo, head, config):
-    """Condition 3, as ("hold" | "pending" | "fail", reasons)."""
+def check_verdict(source, repo, head, config, succeeded=False):
+    """Condition 3, as ("hold" | "pending" | "fail", reasons). On a head
+    with success, a check seen failing withdraws it even when a later
+    answer cannot be read."""
+    failed = []
+    try:
+        return read_checks(source, repo, head, config, failed)
+    except Unreadable as e:
+        if succeeded and failed:
+            raise Withdrawing(head, f"a check did not pass: {', '.join(failed)}", e) from e
+        raise
+
+
+def read_checks(source, repo, head, config, failed):
+    """check_verdict's reading. failed gathers each failure as it is seen;
+    a skip waits for the branch rules, read last."""
     try:
         runs = source.get(f"/repos/{repo}/commits/{head}/check-runs", {"per_page": PAGE_SIZE})
         run_list = runs["check_runs"]
         if not isinstance(run_list, list) or runs["total_count"] != len(run_list):
             raise Unreadable("the check runs are not one whole page")
-        combined = source.get(f"/repos/{repo}/commits/{head}/status", {"per_page": PAGE_SIZE})
-        statuses = combined["statuses"]
-        if not isinstance(statuses, list) or combined["total_count"] != len(statuses):
-            raise Unreadable("the commit statuses are not one whole page")
-        rules = source.get(f"/repos/{repo}/rules/branches/{config['branch']}")
-        if not isinstance(rules, list):
-            raise Unreadable("the branch rules are not a list")
-        required = set()
-        for rule in rules:
-            if rule["type"] == "required_status_checks":
-                for c in rule["parameters"]["required_status_checks"]:
-                    required.add(c["context"])
-        seen, pending, failed = set(), [], []
+        seen, pending, skipped = set(), [], []
         for r in run_list:
             name = r["name"]
             if name in OWN_JOBS and (r.get("app") or {}).get("id") == ACTIONS_APP_ID:
@@ -364,10 +390,14 @@ def check_verdict(source, repo, head, config):
             elif r["conclusion"] == "success":
                 pass
             elif (r["conclusion"] in ("neutral", "skipped") and name in config["may_skip"]
-                  and name not in config["expect"] and name not in required):
-                pass
+                  and name not in config["expect"]):
+                skipped.append((name, r["conclusion"]))
             else:
                 failed.append(f"{name} ({r['conclusion']})")
+        combined = source.get(f"/repos/{repo}/commits/{head}/status", {"per_page": PAGE_SIZE})
+        statuses = combined["statuses"]
+        if not isinstance(statuses, list) or combined["total_count"] != len(statuses):
+            raise Unreadable("the commit statuses are not one whole page")
         for s in statuses:
             context = s["context"]
             if context == CONTEXT:
@@ -377,6 +407,15 @@ def check_verdict(source, repo, head, config):
                 pending.append(f"{context} (pending)")
             elif s["state"] != "success":
                 failed.append(f"{context} ({s['state']})")
+        rules = source.get(f"/repos/{repo}/rules/branches/{config['branch']}")
+        if not isinstance(rules, list):
+            raise Unreadable("the branch rules are not a list")
+        required = set()
+        for rule in rules:
+            if rule["type"] == "required_status_checks":
+                for c in rule["parameters"]["required_status_checks"]:
+                    required.add(c["context"])
+        failed += [f"{name} ({conclusion})" for name, conclusion in skipped if name in required]
     except (KeyError, TypeError, AttributeError) as e:
         raise Unreadable(f"the checks of the head lack {e}") from e
     missing = sorted((set(config["expect"]) | required) - {CONTEXT} - seen)
@@ -396,16 +435,17 @@ def evaluate(source, repo, number, config):
     fails = shape_fails(pr, base, repo, config["branch"])
     if fails:
         if not from_fork(pr, repo):
-            newest = newest_status(source, repo, head)
+            newest = newest_or_withdraw(source, repo, head, fails[0])
             if mine(newest) and newest.get("state") == "success":
                 return "withdraw", head, fails, None
         return "no", head, fails, None
-    newest = newest_status(source, repo, head)
     who, why, labeled_at = label_go(source, repo, number, labels, config)
     if who is None:
+        newest = newest_or_withdraw(source, repo, head, why)
         if mine(newest) and newest.get("state") in ("pending", "success"):
             return "withdraw", head, [why], None
         return "no", head, [why], None
+    newest = newest_status(source, repo, head)
     succeeded = mine(newest) and newest.get("state") == "success"
     if succeeded and not newer(newest, labeled_at):
         return "withdraw", head, ["the label was applied again after this success:"
@@ -417,7 +457,7 @@ def evaluate(source, repo, number, config):
     fails = tip_fails(source, repo, head, config["branch"])
     if fails:
         return "withdraw" if succeeded else "no", head, fails, who
-    verdict, reasons = check_verdict(source, repo, head, config)
+    verdict, reasons = check_verdict(source, repo, head, config, succeeded)
     if succeeded:
         return {"hold": "done", "pending": "regress", "fail": "withdraw"}[verdict], head, \
             reasons or ["merge-train is already success on this head, and it still holds"], who
@@ -444,13 +484,32 @@ def go_gone(source, repo, number, config, head):
 
 def withdraw_replaced(source, repo, before, run_url):
     """On a push: this job's success on the head it replaced becomes
-    failure, so no success outlives its head."""
+    failure, so no success outlives its head. 1 when an answer cannot
+    be read."""
     if not isinstance(before, str) or not SHA.fullmatch(before):
         print(f"note  the head the push replaced ({before!r}) cannot be read: going on with the current head")
-        return
-    newest = newest_status(source, repo, before)
-    if mine(newest) and newest.get("state") == "success":
-        post(source, repo, before, "failure", "go withdrawn: the head moved", run_url)
+        return 0
+    try:
+        newest = newest_or_withdraw(source, repo, before, "the head moved")
+        if mine(newest) and newest.get("state") == "success":
+            post(source, repo, before, "failure", "go withdrawn: the head moved", run_url)
+    except Withdrawing as e:
+        return post_unread(source, repo, e, run_url)
+    except Unreadable as e:
+        print(f"fail  an answer cannot be read: {e}")
+        return 1
+    return 0
+
+
+def post_unread(source, repo, e, run_url):
+    """Failure on the head a run was withdrawing from when it could not
+    read an answer: failure is the safe direction. Always 1."""
+    print(f"fail  an answer cannot be read while withdrawing: {e}")
+    try:
+        post(source, repo, e.head, "failure", f"go withdrawn, the answers could not be read: {e.reason}", run_url)
+    except Unreadable as err:
+        print(f"fail  {err}")
+    return 1
 
 
 def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=time.monotonic, run_url=None,
@@ -458,9 +517,10 @@ def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=ti
     """Evaluate, waiting while checks run, then post what holds.
     event_before is the head a push replaced, given only on a push."""
     deadline = clock() + wait
+    code = 0
+    if event_before is not None:
+        code = withdraw_replaced(source, repo, event_before, run_url)
     try:
-        if event_before is not None:
-            withdraw_replaced(source, repo, event_before, run_url)
         while True:
             verdict, head, reasons, who = evaluate(source, repo, number, config)
             if verdict == "regress":
@@ -486,10 +546,12 @@ def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=ti
             post(source, repo, head, "failure", f"go withdrawn: {reasons[0]}", run_url)
         else:
             print(f"skip  nothing posted on {head}")
+    except Withdrawing as e:
+        return post_unread(source, repo, e, run_url)
     except Unreadable as e:
         print(f"fail  an answer cannot be read, nothing posted: {e}")
         return 1
-    return 0
+    return code
 
 
 def record_go(source, repo, number, config, event_label, event_head, sender, event_at, run_url=None):
