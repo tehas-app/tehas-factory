@@ -10,6 +10,12 @@ use tehas_cycle::report::{report, Action, Given};
 use tehas_cycle::{progress, Facts, Report};
 use tehas_ports::{Mark, State};
 
+const READY: &str = tehas_core::label_pins::GRANTING[0];
+
+fn retry_line() -> String {
+    format!("To retry, apply `{READY}`")
+}
+
 const PR: &str = "https://github.com/acme/widget/pull/41";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
@@ -277,10 +283,7 @@ fn a_lean_run_that_read_no_spec_block_says_so_in_tehas_s_words() {
     assert!(!comment.contains("rules it failed"), "{comment}");
     assert!(!comment.contains("It failed"), "{comment}");
     assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
-    assert!(
-        comment.contains("To retry, apply `tehas:ready`"),
-        "{comment}"
-    );
+    assert!(comment.contains(&retry_line()), "{comment}");
     assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
 }
 
@@ -298,6 +301,7 @@ fn a_lean_run_stopped_on_the_repository_s_setup_says_the_issue_is_fine() {
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(comment.contains("The issue's text is fine"), "{comment}");
     assert!(comment.contains("`.pi/work.json`"), "{comment}");
+    assert!(comment.contains(&retry_line()), "{comment}");
     assert!(comment.contains("`verify.test`"), "{comment}");
     assert!(
         comment.contains("host/docs/new-project.md#the-lean-drivers-settings"),
