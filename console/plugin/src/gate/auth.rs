@@ -75,6 +75,8 @@ pub struct Code {
     pub back: String,
     pub person: Person,
     pub checked: u64,
+    /// When the session the code was made from signed in with GitHub.
+    pub started: u64,
     pub at: u64,
 }
 
@@ -176,7 +178,16 @@ impl Memory {
         Some(s.clone())
     }
 
-    pub fn open(&mut self, site: Site, person: Person, checked: u64, now: u64) -> Option<String> {
+    /// A new session on `site`. `started` is when its GitHub sign-in was,
+    /// so a hand-off to another name keeps the 12 hours of that sign-in.
+    pub fn open(
+        &mut self,
+        site: Site,
+        person: Person,
+        checked: u64,
+        started: u64,
+        now: u64,
+    ) -> Option<String> {
         self.sessions.retain(|_, s| {
             now.saturating_sub(s.used) <= IDLE && now.saturating_sub(s.started) <= TOTAL
         });
@@ -187,7 +198,7 @@ impl Memory {
             Session {
                 site,
                 person,
-                started: now,
+                started,
                 used: now,
                 checked,
             },
@@ -286,6 +297,7 @@ impl Memory {
                 back: back.to_string(),
                 person: s.person.clone(),
                 checked: s.checked,
+                started: s.started,
                 at: now,
             },
         );

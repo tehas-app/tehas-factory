@@ -474,7 +474,7 @@ impl Gate {
                 ),
             ),
             Ok(true) => {
-                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now);
+                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now, now);
                 match opened {
                     None => Response::empty(500),
                     Some(id) => {
@@ -638,7 +638,7 @@ impl Gate {
             return self.stale();
         };
         let site = Site::Plugin(name.to_string());
-        let Some(id) = memory.open(site, c.person, c.checked, now) else {
+        let Some(id) = memory.open(site, c.person, c.checked, c.started, now) else {
             return Response::empty(500);
         };
         drop(memory);

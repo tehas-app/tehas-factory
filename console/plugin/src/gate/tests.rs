@@ -741,6 +741,37 @@ fn a_session_ends_after_two_hours_unused_or_twelve_in_all() {
     assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
 }
 
+/// A hand-off to another name keeps the GitHub sign-in's start: the new
+/// session ends 12 hours after that sign-in, not 12 hours after the hand-off.
+#[test]
+fn a_hand_off_keeps_the_first_sign_ins_start() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 3600;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late,
+    );
+    assert_eq!(took.status, 303);
+    let d = format!("{}={}", auth::SESSION, set(&took, auth::SESSION).unwrap());
+    let ok = |t| f.gate.answer(&fetch(Q, "/_session", &d), t).status;
+    assert_eq!(ok(T0 + auth::TOTAL), 200);
+    assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
+}
+
 #[test]
 fn access_is_checked_again_every_ten_minutes_by_user_id() {
     let f = fixture();
