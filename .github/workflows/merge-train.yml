@@ -12,7 +12,8 @@
 # The go job runs on a labeled event and binds the go to that event's head.
 # The post job reads everything again, waits while checks run, and posts
 # success, or failure when the go was taken back or a success no longer
-# holds. A success is read again only when a run starts. A newer event of the
+# holds, or a push replaced its head. A success is read again only when a
+# run starts. A newer event of the
 # same pull request cancels the older wait. To look again after a re-run of a
 # check, dispatch this workflow from refactor/coding-standard-v2 with the pull
 # request's number. GitHub dispatches only a workflow that is on the default
@@ -97,6 +98,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number || inputs.pr }}
+          # On a synchronize, the head the push replaced: its success is withdrawn.
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: >-
           python3 -I scripts/merge-train.py --pr "$PR" --wait 2700 --interval 60
+          --event-action="$EVENT_ACTION" --event-before="$EVENT_BEFORE"
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

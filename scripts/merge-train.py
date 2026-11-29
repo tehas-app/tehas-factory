@@ -31,7 +31,10 @@ when, on the pull request's exact head:
    another on the same head into the same base: the same content the
    person approved.
 
-A success is not final. Each later run reads everything again. When the
+A success is not final. On a push, this job's success on the head the
+push replaced becomes `failure`, so no success outlives its head; when
+that head cannot be read from the event the run says so and goes on.
+Each later run reads everything again. When the
 label comes off, or is applied again by an account not allowed, or when
 the head no longer contains the tip or a check fails on a re-run, a
 merge-train status this job posted on the head becomes `failure`. So does
@@ -54,6 +57,7 @@ Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
                       [--record-go --event-label NAME --event-head SHA
                        --event-sender-login LOGIN --event-sender-id ID
                        --event-at TIME]
+                      [--event-action ACTION --event-before SHA]
                       [--run-url URL] [--base-url URL] [--fixtures DIR]
   --repo        default: the GITHUB_REPOSITORY environment.
   --config      default: .github/merge-train.json.
@@ -61,6 +65,9 @@ Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
   --interval    how often to read them again while waiting, default 60.
   --record-go   record the go of a labeled event instead of evaluating.
   --event-*     the labeled event's label, head, sender and time.
+  --event-action, --event-before
+                the event's action, and on a synchronize the head the
+                push replaced.
   --run-url     the link a posted status carries.
   --base-url    the code host's API, default https://api.github.com.
   --fixtures    read each answer from DIR/<path with / as _>.json, and
@@ -435,10 +442,25 @@ def go_gone(source, repo, number, config, head):
     return None if who else f"{why}, read again just before posting"
 
 
-def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=time.monotonic, run_url=None):
-    """Evaluate, waiting while checks run, then post what holds."""
+def withdraw_replaced(source, repo, before, run_url):
+    """On a push: this job's success on the head it replaced becomes
+    failure, so no success outlives its head."""
+    if not isinstance(before, str) or not SHA.fullmatch(before):
+        print(f"note  the head the push replaced ({before!r}) cannot be read: going on with the current head")
+        return
+    newest = newest_status(source, repo, before)
+    if mine(newest) and newest.get("state") == "success":
+        post(source, repo, before, "failure", "go withdrawn: the head moved", run_url)
+
+
+def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=time.monotonic, run_url=None,
+        event_before=None):
+    """Evaluate, waiting while checks run, then post what holds.
+    event_before is the head a push replaced, given only on a push."""
     deadline = clock() + wait
     try:
+        if event_before is not None:
+            withdraw_replaced(source, repo, event_before, run_url)
         while True:
             verdict, head, reasons, who = evaluate(source, repo, number, config)
             if verdict == "regress":
@@ -523,6 +545,8 @@ def main(argv=None):
     ap.add_argument("--event-sender-login", default="")
     ap.add_argument("--event-sender-id", default="")
     ap.add_argument("--event-at", default="")
+    ap.add_argument("--event-action", default="")
+    ap.add_argument("--event-before", default="")
     ap.add_argument("--run-url")
     ap.add_argument("--base-url", default="https://api.github.com")
     ap.add_argument("--fixtures")
@@ -559,7 +583,9 @@ def main(argv=None):
         sender = (args.event_sender_login, int(args.event_sender_id))
         return record_go(source, args.repo, int(args.pr), config, args.event_label, args.event_head, sender,
                          args.event_at, args.run_url)
-    return run(source, args.repo, int(args.pr), config, args.wait, args.interval, run_url=args.run_url)
+    before = args.event_before if args.event_action == "synchronize" else None
+    return run(source, args.repo, int(args.pr), config, args.wait, args.interval, run_url=args.run_url,
+               event_before=before)
 
 
 if __name__ == "__main__":

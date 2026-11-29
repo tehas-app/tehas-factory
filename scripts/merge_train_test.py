@@ -143,8 +143,9 @@ class World:
     def evaluate(self):
         return mt.evaluate(self.source(), REPO, 5, self.config)
 
-    def run(self, wait=0, interval=60, between=None):
-        """A whole evaluation run: its exit status, its posts and its lines."""
+    def run(self, wait=0, interval=60, between=None, **event):
+        """A whole evaluation run: its exit status, its posts and its lines.
+        event: the push's event_before, when the run is for one."""
         src = self.source()
         clock = [0.0]
 
@@ -156,7 +157,7 @@ class World:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = mt.run(src, REPO, 5, self.config, wait=wait, interval=interval,
-                          sleep=sleep, clock=lambda: clock[0], run_url=None)
+                          sleep=sleep, clock=lambda: clock[0], run_url=None, **event)
         return code, src.posted, out.getvalue()
 
     def record_go(self, label=LABEL, head=HEAD, sender=OWNER, at="2026-11-29T10:00:01Z"):
@@ -517,6 +518,90 @@ class MergeTrain(unittest.TestCase):
                 self.w.set_pr(pr(head={"sha": OLD_HEAD, "ref": "fix/thing", "repo": {"full_name": REPO}}))
         self.w.on_events = hook
         self.assertNotPosted(self.w.run(), "moved")
+
+    # A push: no success outlives the head it replaced.
+
+    def test_a_push_withdraws_this_job_s_success_on_the_head_it_replaced(self):
+        self.w.set_statuses([])
+        self.w.set_statuses([go_status(OLD_HEAD, "success"), go_status(OLD_HEAD)], head=OLD_HEAD)
+        code, posted, out = self.w.run(event_before=OLD_HEAD)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(path, body["state"]) for path, body in posted],
+                         [(f"/repos/{REPO}/statuses/{OLD_HEAD}", "failure")], out)
+        self.assertIn("the head moved", posted[0][1]["description"])
+        self.assertIn("no go on this head", out)
+
+    def test_a_push_leaves_the_replaced_head_alone_without_this_job_s_success(self):
+        self.w.set_statuses([])
+        for statuses in [[], [go_status(OLD_HEAD)], [status_of("merge-train", "failure", BOT, "go withdrawn")],
+                         [status_of("merge-train", "success", {"login": "octo", "id": 7})]]:
+            self.w.set_statuses(statuses, head=OLD_HEAD)
+            self.assertNotPosted(self.w.run(event_before=OLD_HEAD), "no go on this head")
+
+    def test_a_push_then_the_current_head_is_evaluated_as_before(self):
+        self.w.set_statuses([go_status(OLD_HEAD, "success")], head=OLD_HEAD)
+        code, posted, out = self.w.run(event_before=OLD_HEAD)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(path, body["state"]) for path, body in posted],
+                         [(f"/repos/{REPO}/statuses/{OLD_HEAD}", "failure"),
+                          (f"/repos/{REPO}/statuses/{HEAD}", "success")], out)
+
+    def test_a_success_never_survives_on_an_earlier_head(self):
+        # The reviewer's case: success on A, push B, label off, force-push back to A.
+        a, b = OLD_HEAD, HEAD
+        self.w.set_statuses([go_status(a, "success", at="2026-11-29T10:05:00Z"), go_status(a)], head=a)
+        self.w.set_statuses([], head=b)
+        _, posted, out = self.w.run(event_before=a)
+        self.assertEqual([(path, body["state"]) for path, body in posted],
+                         [(f"/repos/{REPO}/statuses/{a}", "failure")], out)
+        withdrawn = dict(posted[0][1], creator=BOT, created_at="2026-11-29T10:10:00Z")
+        self.w.set_statuses([withdrawn, go_status(a, "success", at="2026-11-29T10:05:00Z"), go_status(a)],
+                            head=a)
+        self.w.set_pr(pr(labels=[]))
+        self.w.write(f"repos/{REPO}/issues/5/events",
+                     [label_event(), label_event("unlabeled", at="2026-11-29T11:00:00Z")])
+        self.assertNotPosted(self.w.run(), "is not on the pull request")
+        self.w.set_pr(pr(labels=[], head={"sha": a, "ref": "fix/thing", "repo": {"full_name": REPO}}))
+        self.assertNotPosted(self.w.run(event_before=b), "is not on the pull request")
+        self.assertEqual(mt.newest_status(self.w.source(), REPO, a)["state"], "failure")
+
+    def test_a_push_with_a_missing_or_malformed_head_replaced_says_so_and_goes_on(self):
+        for before in ["", "not-a-sha", "3" * 39, "A" * 40]:
+            code, posted, out = self.w.run(event_before=before)
+            self.assertEqual(code, 0, (before, out))
+            self.assertEqual([(path, body["state"]) for path, body in posted],
+                             [(f"/repos/{REPO}/statuses/{HEAD}", "success")], (before, out))
+            self.assertIn("the head the push replaced", out, before)
+            self.assertIn("going on with the current head", out, before)
+
+    def test_main_passes_the_head_a_push_replaced(self):
+        path = os.path.join(self.tmp, "settings.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(config(), f)
+        self.w.set_statuses([go_status(OLD_HEAD, "success")], head=OLD_HEAD)
+        base = ["--repo", REPO, "--pr", "5", "--fixtures", self.w.dir, "--config", path]
+        cases = [(["--event-action=synchronize", f"--event-before={OLD_HEAD}"], f"would post failure on {OLD_HEAD}"),
+                 (["--event-action=synchronize", "--event-before="], "the head the push replaced"),
+                 (["--event-action=labeled", "--event-before="], None),
+                 ([], None)]
+        for extra, said in cases:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = mt.main(base + extra)
+            self.assertEqual(code, 0, (extra, out.getvalue()))
+            self.assertIn(f"would post success on {HEAD}", out.getvalue(), extra)
+            if said:
+                self.assertIn(said, out.getvalue(), extra)
+            else:
+                self.assertNotIn(OLD_HEAD, out.getvalue(), extra)
+                self.assertNotIn("the head the push replaced", out.getvalue(), extra)
+
+    def test_the_workflow_passes_the_head_a_push_replaced(self):
+        text = " ".join(self.workflow().split())
+        post = text[text.index('name: "merge-train: post"'):]
+        self.assertIn("EVENT_ACTION: ${{ github.event.action }}", post)
+        self.assertIn("EVENT_BEFORE: ${{ github.event.before }}", post)
+        self.assertIn('--event-action="$EVENT_ACTION" --event-before="$EVENT_BEFORE"', post)
 
     # Recording the go, from the labeled event.
 
