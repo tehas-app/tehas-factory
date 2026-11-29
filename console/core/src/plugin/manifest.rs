@@ -191,20 +191,6 @@ pub struct Adapter {
     pub credential: String,
 }
 
-/// A skill: text in the repository for the chats it names. 1.x wrote a
-/// skill's about and its chats in the manifest; 2.2 holds them in the file's
-/// own frontmatter, so a 2.x manifest carries the path alone, in
-/// [`Manifest::skills`]. This is what `tehas plugin skills` reads until the
-/// host reads the frontmatter too (#3371).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skill {
-    pub id: String,
-    pub about: String,
-    /// The file in the repository, read at the pinned commit.
-    pub path: String,
-    pub chats: Vec<String>,
-}
-
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
 /// alone: the 2.2 table has no `tools` field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,12 +208,12 @@ pub struct Tool {
 /// and which this reader therefore never sets: each is refused as an unknown
 /// field before anything is read from it.
 ///
-/// They stay because the gate, the runner and `tehas plugin skills` still
-/// read them. Taking the image build, `tehas plugin call`, the skills
-/// listing and the needs graph out is the contract step that follows this
-/// reader (R9), not a part of it, and pulling that forward would put several
-/// commands' output schemas into a manifest change. Nothing can reach these
-/// fields: a manifest that names one of them is refused for naming it.
+/// They stay because the gate and the runner still read them. Taking the
+/// image build, `tehas plugin call` and the needs graph out is the contract
+/// step that follows this reader (R9), not a part of it, and pulling that
+/// forward would put several commands' output schemas into a manifest
+/// change. Nothing can reach these fields: a manifest that names one of them
+/// is refused for naming it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct V1 {
     pub license: Option<String>,
@@ -237,8 +223,6 @@ pub struct V1 {
     pub tools: Vec<Tool>,
     /// The plugins it needed, and what it wanted from each.
     pub needs: Vec<Need>,
-    /// The skills as 1.x wrote them, with their about and their chats.
-    pub skills: Vec<Skill>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,7 +244,9 @@ pub struct Manifest {
     pub timeout: Option<u64>,
     pub actions: Vec<Action>,
     pub views: Vec<View>,
-    /// The skill files, each a path under `skills/`.
+    /// The skill files, each a path under `skills/`. A skill's about and its
+    /// chats are in the file's own frontmatter (#3371), read by
+    /// [`super::skill::read`].
     pub skills: Vec<String>,
     pub hooks: Vec<Hook>,
     pub wasm: Vec<Module>,
@@ -419,7 +405,8 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
 }
 
 /// The id a skill's path names: the folder of `skills/<id>/<file>.md`.
-fn skill_id(path: &str) -> Option<&str> {
+/// A skill is asked and granted as `skill:<id>`.
+pub fn skill_id(path: &str) -> Option<&str> {
     path.rsplit('/').nth(1)
 }
 

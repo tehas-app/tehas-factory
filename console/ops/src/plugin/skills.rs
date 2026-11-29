@@ -9,7 +9,7 @@ use super::prepare;
 use super::ready::ready;
 use std::path::Path;
 use tehas_core::jq::{obj, J};
-use tehas_core::plugin::manifest::CHATS;
+use tehas_core::plugin::manifest::{skill_id, CHATS};
 use tehas_core::plugin::state::Word;
 use tehas_core::plugin::Cap;
 
@@ -77,8 +77,6 @@ pub fn list(
 }
 
 /// Whether `bytes` of skill text still fit once `total` of them are taken.
-/// A 2.x manifest cannot reach this through [`list`] until #3371 reads the
-/// frontmatter, so the test calls it directly.
 fn fits_total(total: usize, bytes: usize) -> Result<(), String> {
     if total + bytes > TOTAL_MAX {
         return Err(format!(
@@ -99,27 +97,24 @@ fn skills_of(
     let r = ready(x, home, get, name)?;
     let (pin, grants, m) = (&r.pin, &r.grants, &r.manifest);
     let mut entries = Vec::new();
-    // The 2.2 table keeps a skill's about and chats in the file's own
-    // frontmatter, which this host does not read yet (#3371). The listing
-    // keeps reading the 1.x entries, which a 2.x reader never sets: a 2.x
-    // plugin lists no skill until the frontmatter is read, rather than
-    // guessing which chats its text belongs to.
-    for s in &m.v1.skills {
-        let granted = grants.caps.contains(&Cap::Skill(s.id.clone()));
-        let for_chat = chat.is_none_or(|c| s.chats.iter().any(|h| h == c));
-        if !granted || !for_chat {
+    for path in &m.skills {
+        let Some(id) = skill_id(path) else { continue };
+        if !grants.caps.contains(&Cap::Skill(id.to_string())) {
             continue;
         }
-        let text = prepare::skill_text(x, home, &pin.name, &pin.commit, &s.path)?;
+        let f = prepare::skill_file(x, home, &pin.name, &pin.commit, path)?;
+        if chat.is_some_and(|c| !f.chats.iter().any(|h| h == c)) {
+            continue;
+        }
         entries.push(Entry {
             plugin: pin.name.clone(),
             label: m.label.clone(),
             commit: pin.commit.clone(),
-            id: s.id.clone(),
-            about: s.about.clone(),
-            chats: s.chats.clone(),
-            sha256: prepare::sha256(text.as_bytes()),
-            text,
+            id: id.to_string(),
+            about: f.about,
+            chats: f.chats,
+            sha256: prepare::sha256(f.text.as_bytes()),
+            text: f.text,
         });
     }
     Ok(entries)
@@ -189,17 +184,23 @@ mod tests {
     use tehas_core::plugin::state::State;
     use tehas_core::testdir::TestDir;
 
-    const GRILL: &str = "### Interview\n\nOne question at a time.\n";
+    const GRILL: &str =
+        "---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Interview\n\nOne question at a time.\n";
+    const SPEC: &str = "---\ndescription: Write the spec\n---\n### Spec\n\nWrite it down.\n";
 
     /// A 2.2 manifest: the skills are paths, and their about and chats live
-    /// in the file's own frontmatter, which this host does not read yet
-    /// (#3371).
+    /// in the file's own frontmatter (#3371).
     fn manifest() -> String {
         r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Spec interview",
             "asks": ["skill:grill", "skill:spec"],
             "skills": ["skills/grill/SKILL.md", "skills/spec/SKILL.md"]}"#
             .to_string()
     }
+
+    const FILES: [(&str, &str); 2] = [
+        ("skills/grill/SKILL.md", GRILL),
+        ("skills/spec/SKILL.md", SPEC),
+    ];
 
     /// A home with the plugin ready at the pin, as tehas update leaves it.
     fn ready(name: &str, m: &str, files: &[(&str, &str)]) -> (TestDir, Fake) {
@@ -221,38 +222,59 @@ mod tests {
         }
     }
 
-    /// A 2.2 plugin lists no skill until #3371 reads the frontmatter, and
-    /// says nothing against it either: the skills are there and granted, and
-    /// the host still reads none of them, rather than guessing which chats
-    /// a text belongs to. The counter-assertion is the same run: nothing is
-    /// left out, and no skill blob is read.
+    /// A 2.2 plugin's granted skills are listed with the about and the chats
+    /// of each file's frontmatter, and the text after it. A frontmatter with
+    /// no chats is every chat.
     #[test]
-    fn a_2_x_plugin_lists_no_skill_until_the_frontmatter_is_read() {
-        let m = manifest();
-        let files = [
-            ("skills/grill/SKILL.md", GRILL),
-            ("skills/spec/SKILL.md", GRILL),
-        ];
-        let (home, mut x) = ready("skills-2x", &m, &files);
+    fn a_2_x_plugin_lists_its_skills_from_their_frontmatter() {
+        let (home, mut x) = ready("skills-2x", &manifest(), &FILES);
         let get = settings("skill:grill skill:spec");
         let l = list(&mut x, &home, &get, None);
-        assert_eq!(l.entries, []);
         assert_eq!(l.left_out, []);
-        // The plugin's own files are read and checked, as tehas update
-        // checks them; what is missing is only the listing.
-        assert!(l.text()[0].starts_with("no skills:"), "{:?}", l.text());
+        let grill = "### Interview\n\nOne question at a time.\n";
+        assert_eq!(
+            l.entries[0],
+            Entry {
+                plugin: "floorplan".into(),
+                label: "Spec interview".into(),
+                commit: C.into(),
+                id: "grill".into(),
+                about: "Interview the person".into(),
+                chats: vec!["obeya".into(), "wizard".into()],
+                text: grill.into(),
+                sha256: prepare::sha256(grill.as_bytes()),
+            }
+        );
+        assert_eq!(l.entries[1].id, "spec");
+        assert_eq!(l.entries[1].about, "Write the spec");
+        assert_eq!(l.entries[1].chats, CHATS);
+        assert_eq!(l.entries.len(), 2);
+    }
+
+    /// For one chat, a skill is listed when its chats hold it; a skill not
+    /// granted is never listed.
+    #[test]
+    fn a_skill_is_listed_for_its_chats_and_when_granted() {
+        let (home, mut x) = ready("skills-chat", &manifest(), &FILES);
+        let get = settings("skill:grill skill:spec");
+        let ids = |l: &Listing| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&list(&mut x, &home, &get, Some("wizard"))),
+            ["grill", "spec"]
+        );
+        assert_eq!(ids(&list(&mut x, &home, &get, Some("assistant"))), ["spec"]);
+        let (home, mut x) = ready("skills-grant", &manifest(), &FILES);
+        let get = settings("skill:grill");
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(ids(&l), ["grill"]);
     }
 
     #[test]
     fn a_plugin_is_left_out_when_what_update_read_is_not_there_now() {
         let m = manifest();
-        let files = [
-            ("skills/grill/SKILL.md", GRILL),
-            ("skills/spec/SKILL.md", GRILL),
-        ];
         let get = settings("skill:grill skill:spec");
 
-        let (home, mut x) = ready("skills-moved", &m, &files);
+        let (home, mut x) = ready("skills-moved", &m, &FILES);
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some("0".repeat(64));
         prepare::write_state(&home, "floorplan", &s).unwrap();
@@ -266,15 +288,13 @@ mod tests {
         );
 
         // A skill file that breaks a rule is refused by tehas update, not
-        // here: ops/src/plugin/prepare.rs holds that test, and this host
-        // reads no skill text at all until #3371.
-        let (home, mut x) = ready("skills-unready", &m, &files);
+        // here: ops/src/plugin/prepare.rs holds that test.
+        let (home, mut x) = ready("skills-unready", &m, &FILES);
         prepare::write_state(&home, "floorplan", &State::new(Word::Building, C)).unwrap();
         assert_eq!(list(&mut x, &home, &get, None), Listing::default());
     }
 
-    /// The total bound, at the seam a 2.x manifest cannot reach until
-    /// #3371: one byte under is in, one over is out whole.
+    /// The total bound: one byte under is in, one over is out whole.
     #[test]
     fn skills_past_the_total_leave_their_plugin_out_whole() {
         assert_eq!(fits_total(0, 4096), Ok(()));

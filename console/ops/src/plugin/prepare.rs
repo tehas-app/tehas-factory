@@ -142,19 +142,17 @@ fn blob(
 }
 
 /// A skill's file of the fetched commit, read as [`read`] reads it and held
-/// to the skill's rules.
-pub fn skill_text(
+/// to the skill's rules: its frontmatter's about and chats, and its text.
+pub fn skill_file(
     x: &mut dyn Exec,
     home: &Path,
     name: &str,
     commit: &str,
     path: &str,
-) -> Result<String, String> {
+) -> Result<skill::File, String> {
     let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{path}: not in the commit"))?;
-    skill::text(&bytes)
-        .map(str::to_string)
-        .map_err(|why| format!("{path}: {why}"))
+    skill::read(&bytes).map_err(|why| format!("{path}: {why}"))
 }
 
 /// A commit's manifest and Dockerfile as read.
@@ -252,7 +250,7 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     };
     for path in &m.skills {
         let said = match file(path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => skill::text(&b).err(),
+            Ok(Some(b)) => skill::read(&b).err(),
             Ok(None) => Some(format!("not in {place}")),
             Err(why) => Some(why),
         };
@@ -588,6 +586,9 @@ pub(super) mod tests {
         )
     }
 
+    /// A skill file as a 2.2 plugin writes one: its frontmatter, then text.
+    pub const GRILL: &str = "---\ndescription: Grill\n---\n### Grill\n";
+
     pub fn skills_manifest() -> String {
         r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
            "asks": ["skill:grill"], "skills": ["skills/grill/SKILL.md"]}"#
@@ -839,10 +840,7 @@ pub(super) mod tests {
         for mode in ["120000", "160000", "040000"] {
             let (home, mut x) = good(
                 &format!("plugin-link-{mode}"),
-                &[
-                    ("tehas-plugin.json", &m),
-                    ("skills/grill/SKILL.md", "### Grill\n"),
-                ],
+                &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
             );
             x.on(
                 &format!("ls-tree -z {C} -- skills/grill/SKILL.md"),
@@ -864,10 +862,7 @@ pub(super) mod tests {
         }
         let (home, mut x) = good(
             "plugin-exec",
-            &[
-                ("tehas-plugin.json", &m),
-                ("skills/grill/SKILL.md", "### Grill\n"),
-            ],
+            &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
         );
         x.on(
             &format!("ls-tree -z {C} -- skills/grill/SKILL.md"),
@@ -878,9 +873,10 @@ pub(super) mod tests {
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
+        let f = skill_file(&mut x, &home, "floorplan", C, "skills/grill/SKILL.md").unwrap();
         assert_eq!(
-            skill_text(&mut x, &home, "floorplan", C, "skills/grill/SKILL.md"),
-            Ok("### Grill\n".to_string())
+            (f.about.as_str(), f.text.as_str()),
+            ("Grill", "### Grill\n")
         );
     }
 
@@ -907,10 +903,7 @@ pub(super) mod tests {
         let m = skills_manifest();
         let (home, mut x) = good(
             "plugin-skills",
-            &[
-                ("tehas-plugin.json", &m),
-                ("skills/grill/SKILL.md", "### Grill\n\nAsk why.\n"),
-            ],
+            &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
@@ -920,7 +913,10 @@ pub(super) mod tests {
             "plugin-skills-bad",
             &[
                 ("tehas-plugin.json", &m),
-                ("skills/grill/SKILL.md", "<!-- hidden -->\n"),
+                (
+                    "skills/grill/SKILL.md",
+                    "---\ndescription: Grill\n---\n<!-- hidden -->\n",
+                ),
             ],
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
@@ -928,6 +924,28 @@ pub(super) mod tests {
             s.refusal.as_deref(),
             Some("skill skills/grill/SKILL.md: a line opens an HTML comment")
         );
+        // A skill's about is its frontmatter's: a file without one, or
+        // with a chat the host has not, refuses, naming the field.
+        for (name, text, why) in [
+            (
+                "plugin-skills-bare",
+                "### Grill\n",
+                "frontmatter is missing: the file opens with a --- line",
+            ),
+            (
+                "plugin-skills-chat",
+                "---\ndescription: Grill\nchats: [slack]\n---\n### Grill\n",
+                "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin",
+            ),
+        ] {
+            let (home, mut x) = good(
+                name,
+                &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", text)],
+            );
+            let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
+            let want = format!("skill skills/grill/SKILL.md: {why}");
+            assert_eq!(s.refusal.as_deref(), Some(want.as_str()), "{name}");
+        }
         let (home, mut x) = good("plugin-skills-gone", &[("tehas-plugin.json", &m)]);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
