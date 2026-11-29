@@ -29,7 +29,7 @@ on:
 permissions: {}
 jobs:
   go:
-    name: merge-train go
+    name: "merge-train: record go"
     if: github.event_name == 'pull_request_target' && github.event.action == 'labeled' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -52,8 +52,8 @@ jobs:
           python3 -I scripts/merge-train.py --pr "$PR" --record-go
           --event-label "$LABEL" --event-head "$HEAD_SHA"
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-  merge-train:
-    name: merge-train
+  post:
+    name: "merge-train: post"
     needs: go
     if: ${{ !cancelled() && needs.go.result != 'failure' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04

@@ -289,12 +289,18 @@ class MergeTrain(unittest.TestCase):
 
     def test_merge_train_itself_and_this_job_are_left_out(self):
         self.w.set_runs([run_of("verify"), run_of("zizmor"),
-                         run_of("merge-train", "in_progress", None), run_of("merge-train go", conclusion="skipped")])
+                         run_of("merge-train: post", "in_progress", None),
+                         run_of("merge-train: record go", conclusion="skipped")])
         self.w.set_combined([go_status()])
         self.assertPostedSuccess(self.w.run())
 
     def test_a_job_of_another_app_named_like_this_one_is_not_left_out(self):
-        self.w.set_runs([run_of("verify"), run_of("zizmor"), run_of("merge-train", "in_progress", None, app_id=99)])
+        self.w.set_runs([run_of("verify"), run_of("zizmor"),
+                         run_of("merge-train: post", "in_progress", None, app_id=99)])
+        self.assertNotPosted(self.w.run(), "pending")
+
+    def test_a_check_run_named_merge_train_is_not_left_out(self):
+        self.w.set_runs([run_of("verify"), run_of("zizmor"), run_of("merge-train", "in_progress", None)])
         self.assertNotPosted(self.w.run(), "pending")
 
     def test_a_wait_sees_the_checks_finish_and_then_posts(self):
@@ -573,6 +579,29 @@ class MergeTrain(unittest.TestCase):
 
     def test_the_workflow_skips_forks_before_it_runs(self):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.workflow())
+
+    def job_names(self):
+        """{job id: its name} of the workflow's jobs."""
+        names, job, in_jobs = {}, None, False
+        for line in self.workflow().splitlines():
+            if line == "jobs:":
+                in_jobs = True
+            elif in_jobs and re.fullmatch(r"  [A-Za-z0-9_-]+:", line):
+                job = line.strip()[:-1]
+                names[job] = None
+            elif in_jobs and job and line.startswith("    name: "):
+                names[job] = line[len("    name: "):].strip().strip('"')
+        return names
+
+    def test_no_job_is_named_like_the_required_context(self):
+        # A check run named merge-train meets the rule by itself, even skipped.
+        names = self.job_names()
+        self.assertEqual(set(names), {"go", "post"})
+        for job, name in names.items():
+            self.assertIsNotNone(name, job)
+            self.assertNotEqual(name, mt.CONTEXT, job)
+            self.assertNotEqual(job, mt.CONTEXT)
+        self.assertEqual(set(names.values()), mt.OWN_JOBS)
 
     def test_every_action_is_pinned_by_sha(self):
         for line in self.workflow().splitlines():

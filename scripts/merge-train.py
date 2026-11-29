@@ -63,7 +63,8 @@ import urllib.request
 
 CONTEXT = "merge-train"
 # The check runs of this workflow's own jobs, by the app that runs them.
-OWN_JOBS = {"merge-train", "merge-train go"}
+# None is named CONTEXT: a check run of that name would meet the rule.
+OWN_JOBS = {"merge-train: record go", "merge-train: post"}
 ACTIONS_APP_ID = 15368
 # The account a workflow's token posts as.
 ACTIONS_BOT = ("github-actions[bot]", 41898282)
