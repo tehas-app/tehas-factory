@@ -239,7 +239,7 @@ declare module 'tehas:plugin/run@2.0.0' {
 }
 
 declare module 'tehas:plugin/types@2.0.0' {
-  export type Error = ErrorNotGranted | ErrorRefused | ErrorMissing | ErrorBudget | ErrorTooLarge;
+  export type Error = ErrorNotGranted | ErrorRefused | ErrorMissing | ErrorBudget | ErrorTooLarge | ErrorTimeout | ErrorUnavailable;
   /**
    * The run's grants do not cover the call. Nothing was done.
    */
@@ -274,6 +274,23 @@ declare module 'tehas:plugin/types@2.0.0' {
    */
   export interface ErrorTooLarge {
     tag: 'too-large',
+    val: string,
+  }
+  /**
+   * The call ran past its own deadline (operator part 1, H2). The call
+   * is abandoned, and the run goes on or ends on its own limits.
+   */
+  export interface ErrorTimeout {
+    tag: 'timeout',
+    val: string,
+  }
+  /**
+   * The host could not serve the call for a reason of its own, not the
+   * plugin's, such as a model service that is down. The plugin may
+   * handle it, for example by going on without that answer.
+   */
+  export interface ErrorUnavailable {
+    tag: 'unavailable',
     val: string,
   }
 }
