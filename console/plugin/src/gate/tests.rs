@@ -1538,3 +1538,121 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
         404
     );
 }
+
+/// `n` asks on `host`, each from a new browser: the state each sends on.
+fn asks(f: &Fix, host: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(&nav(host, "/_auth/ask?back=/", ""), now);
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+/// `n` passes for the ask `state` with no session: GitHub's state of each.
+fn flows(f: &Fix, state: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(
+                &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+                now,
+            );
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+#[test]
+fn a_full_ask_table_refuses_a_new_ask_and_keeps_every_ask() {
+    let f = fixture();
+    let kept = asks(&f, P, auth::MOST, T0);
+    let r = f.gate.answer(&nav(P, "/_auth/ask?back=/", ""), T0 + 1);
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::ASK).is_none());
+    assert_base(&r, "a refused ask");
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.asks.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.asked(s, T0 + 1).is_some()));
+    drop(m);
+    // Room again once the old asks are too old.
+    let r = f
+        .gate
+        .answer(&nav(P, "/_auth/ask?back=/", ""), T0 + auth::FLOW + 1);
+    assert_eq!(r.status, 303);
+}
+
+#[test]
+fn a_full_flow_table_refuses_a_new_flow_and_keeps_every_flow() {
+    let f = fixture();
+    let state = asks(&f, P, 1, T0).remove(0);
+    let kept = flows(&f, &state, auth::MOST, T0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0 + 1,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0 + auth::FLOW + 1,
+    );
+    assert_eq!(r.status, 403, "the ask itself is too old by then");
+    let state = asks(&f, P, 1, T0 + auth::FLOW + 1).remove(0);
+    assert_eq!(flows(&f, &state, 1, T0 + auth::FLOW + 1).len(), 1);
+}
+
+#[test]
+fn a_sign_in_begun_before_the_tables_filled_still_completes() {
+    let f = fixture();
+    let ask = f.gate.answer(&nav(P, "/_auth/ask?back=/sub/", ""), T0);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), ""), T0);
+    let signin = set(&pass, auth::SIGNIN).unwrap();
+    let github_state = q(&location(&pass), "state");
+
+    // Someone fills both tables while the person is on GitHub's page.
+    let flood = asks(&f, Q, auth::MOST - 1, T0 + 1);
+    flows(&f, &flood[0], auth::MOST - 1, T0 + 1);
+    assert_eq!(
+        f.gate
+            .answer(&nav(Q, "/_auth/ask?back=/", ""), T0 + 1)
+            .status,
+        503
+    );
+    assert_eq!(
+        f.gate
+            .answer(
+                &nav(S, &format!("/_auth/pass?state={}&back=/", flood[1]), ""),
+                T0 + 1
+            )
+            .status,
+        503
+    );
+
+    let cb = f.gate.answer(
+        &nav(
+            S,
+            &format!("/_auth/callback?code=good&state={github_state}"),
+            &format!("{}={signin}", auth::SIGNIN),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(cb.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            P,
+            &target(&location(&cb)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(took.status, 303);
+    assert_eq!(location(&took), format!("https://{P}/sub/"));
+    assert!(set(&took, auth::SESSION).is_some());
+}

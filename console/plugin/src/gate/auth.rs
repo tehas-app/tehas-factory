@@ -26,7 +26,9 @@ pub const CHECK: u64 = 10 * 60;
 /// How long a sign-in may take, from the ask to GitHub's answer.
 pub const FLOW: u64 = 10 * 60;
 pub const CODE: u64 = 60;
-/// The most of each table. A full table drops its oldest.
+/// The most of each table. A full table of asks or flows refuses a new one,
+/// so a flood cannot end a sign-in under way; a full table of codes or
+/// sessions, which need a session to fill, drops its oldest.
 pub const MOST: usize = 1024;
 /// The most sessions at once.
 pub const SESSIONS_MOST: usize = 8192;
@@ -71,6 +73,15 @@ pub struct Code {
     pub person: Person,
     pub checked: u64,
     pub at: u64,
+}
+
+/// Why no ask or flow was made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The table holds [`MOST`] live entries.
+    Full,
+    /// No random bytes could be read.
+    Random,
 }
 
 #[derive(Default)]
@@ -195,10 +206,12 @@ impl Memory {
 
     /// A new ask of `plugin`: the nonce for its cookie. The ask is kept
     /// under the nonce's hash, the state sent on.
-    pub fn ask(&mut self, plugin: &str, now: u64) -> Option<String> {
+    pub fn ask(&mut self, plugin: &str, now: u64) -> Result<String, Refused> {
         self.asks.retain(|_, a| now.saturating_sub(a.at) <= FLOW);
-        keep(&mut self.asks, MOST, |a| a.at);
-        let nonce = random()?;
+        if self.asks.len() >= MOST {
+            return Err(Refused::Full);
+        }
+        let nonce = random().ok_or(Refused::Random)?;
         self.asks.insert(
             sha256(&nonce),
             Ask {
@@ -206,7 +219,7 @@ impl Memory {
                 at: now,
             },
         );
-        Some(nonce)
+        Ok(nonce)
     }
 
     /// The live ask of `state`.
@@ -219,11 +232,13 @@ impl Memory {
 
     /// A new flow for the ask `state`: GitHub's state and the nonce for the
     /// cookie.
-    pub fn flow(&mut self, ask: &str, back: &str, now: u64) -> Option<(String, String)> {
+    pub fn flow(&mut self, ask: &str, back: &str, now: u64) -> Result<(String, String), Refused> {
         self.flows.retain(|_, f| now.saturating_sub(f.at) <= FLOW);
-        keep(&mut self.flows, MOST, |f| f.at);
-        let state = random()?;
-        let nonce = random()?;
+        if self.flows.len() >= MOST {
+            return Err(Refused::Full);
+        }
+        let state = random().ok_or(Refused::Random)?;
+        let nonce = random().ok_or(Refused::Random)?;
         self.flows.insert(
             state.clone(),
             Flow {
@@ -233,7 +248,7 @@ impl Memory {
                 at: now,
             },
         );
-        Some((state, nonce))
+        Ok((state, nonce))
     }
 
     /// Takes the flow of `state` if the browser holds its nonce and it is
