@@ -221,7 +221,7 @@ fn a_lean_start_a_label_chose_names_no_default() {
     );
 }
 
-// --- Rule 4b: a lean run the default chose that lean declined (#3551) -------
+// --- Rule 4c: a lean run the default chose that lean declined (#3551) -------
 
 /// When #7's lean cycle began: 2026-01-01T02:00:00Z.
 const BEGAN: i64 = 1_767_232_800;
@@ -274,7 +274,7 @@ const ATTENTION: &str = "needs-human-attention";
 
 const BY_DEFAULT: &str = r#"{"links":[],"driver":"lean","driver_by":"default"}"#;
 
-/// The line rule 4b says when it holds the classic start back.
+/// The line rule 4c says when it holds the classic start back.
 const HELD: &str = "Tehas did not run this issue on classic: ";
 
 #[test]
@@ -364,7 +364,7 @@ fn a_text_changed_since_the_lean_cycle_began_holds_the_classic_start() {
 }
 
 #[test]
-fn rule_4a_takes_no_park_lean_declined_and_rule_4b_no_outage() {
+fn rule_4a_takes_no_park_lean_declined_and_rule_4c_no_outage() {
     let w = World::new("lean");
     declined(&w, BY_DEFAULT, "provider-outage", &[]);
     let r = w.poll();
@@ -484,4 +484,116 @@ fn an_issue_marked_running_holds_the_classic_start_and_says_so() {
             "{HELD}it carries `tehas:running`. Apply `{READY}` to start it again."
         )]
     );
+}
+
+/// The one line rule 4c said on #7, which holds the classic start back.
+#[track_caller]
+fn held_once(w: &World, why: &str) {
+    assert_eq!(w.started(), "");
+    assert_eq!(w.park_of()["retries"], json!(1));
+    let held: Vec<_> = w
+        .said(7)
+        .into_iter()
+        .filter(|b| b.starts_with(HELD))
+        .collect();
+    assert_eq!(held.len(), 1, "{:?}", w.said(7));
+    assert!(held[0].contains(why), "{}", held[0]);
+}
+
+/// A person's `tehas:ready` asks for its own start, which the default's
+/// driver runs: rule 4c starts nothing in its place and says nothing.
+#[test]
+fn a_park_lean_declined_that_carries_the_ready_label_is_left_to_that_label() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[READY]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_ne!(w.approval(".how", 7), "lean-fallback");
+    assert_eq!(w.approval(".driver", 7), "lean");
+    assert_eq!(
+        w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
+        0,
+        "{:?}",
+        w.said(7)
+    );
+}
+
+#[test]
+fn a_stranger_s_driver_label_holds_the_classic_start() {
+    let w = World::new("lean");
+    let lean = Driver::Lean.label();
+    declined(&w, BY_DEFAULT, DECLINED, &[lean]);
+    w.label_events(7, &[&format!("{lean}=mallory")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(&w, "mallory");
+}
+
+#[test]
+fn an_allowed_tehas_classic_lets_the_classic_start_run() {
+    let w = World::new("lean");
+    let classic = Driver::Classic.label();
+    declined(&w, BY_DEFAULT, DECLINED, &[classic]);
+    w.label_events(7, &[&format!("{classic}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["lean-fallback",null]"#
+    );
+}
+
+#[test]
+fn a_closed_issue_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    w.fx_json(
+        "issue-7.json",
+        &json!({"title": "Faster search", "body": SPEC_BODY, "state": "CLOSED",
+                "labels": [{"name": ATTENTION}]}),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(&w, "it is not open");
+}
+
+#[test]
+fn an_approver_no_longer_allowed_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined_as(&w, "mallory", "approved", BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(
+        &w,
+        "`mallory`, who started its lean cycle, may not approve a start in this factory",
+    );
+}
+
+#[test]
+fn a_dry_run_says_the_classic_start_and_spends_nothing() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "would run a cycle for #7 on classic (lean declined it, started by alice)",
+    );
+    assert_eq!(w.started(), "");
+    assert_eq!(w.park_of()["retries"], json!(0));
+    assert_eq!(w.said(7), Vec::<String>::new());
+}
+
+/// The park's reason is the report's word that the default chose lean: a
+/// record without `driver_by` changes nothing.
+#[test]
+fn a_park_lean_declined_whose_record_names_no_default_still_runs_classic() {
+    let w = World::new("lean");
+    declined(&w, r#"{"links":[],"driver":"lean"}"#, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(w.approval(".how", 7), "lean-fallback");
 }
