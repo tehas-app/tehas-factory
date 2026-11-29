@@ -357,15 +357,16 @@ fn park_show_automatic_lists_a_park_lean_declined_once() {
     assert_eq!(ok(&home, &["park-show", "33"])["park"]["automatic"], false);
 }
 
-/// Only a first start is owed the classic start: a person's label or a host
-/// start. A park lean declined of a reply, an answer or a retry waits for a
-/// person: a classic start of it would lose what that start carried.
+/// Only a first start a person's label approved is owed the classic start.
+/// A park lean declined of a host start waits for a person, and so does one
+/// of a reply, an answer or a retry: a classic start of it would lose what
+/// that start carried.
 #[test]
 fn a_park_lean_declined_is_owed_only_for_a_first_start() {
     let home = home("park-lean-declined-first");
     let hows = [
         (41, "approved", true),
-        (42, "host", true),
+        (42, "host", false),
         (43, "reply", false),
         (44, "answer", false),
         (45, "outage-retry", false),

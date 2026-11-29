@@ -1,13 +1,14 @@
 //! Rule 4c (#3551): a lean run the host's default chose, which lean declined
-//! before any model call, starts once on classic, on the word of whoever
-//! started it. The cycle's report parks such a run as `lean-declined`, and
-//! the store lists the park as owed one start until it is spent.
+//! before any model call, starts once on classic, on the word of the account
+//! whose label approved it. The cycle's report parks such a run as
+//! `lean-declined`, and the store lists the park as owed one start until it
+//! is spent. A host start lean declines is owed none: it waits for a person.
 
 use super::clean::{iso, RUNNING};
 use super::retry::{asks_on, ISSUE_MAX, READY, TIME_MAX};
 use super::{
     has, or_unknown, unpark, Action, Choice, End, Poll, Room, Spend, Start, StartExtra, Step,
-    ATTENTION, HOST, LEAN,
+    ATTENTION, LEAN,
 };
 use tehas_core::driver::{Driver, LEAN_DECLINED, LEAN_FALLBACK};
 
@@ -72,8 +73,7 @@ impl Poll<'_> {
                     Some(format!("its park's `{ATTENTION}` was taken off"))
                 }
                 _ if self.plan_open(n) => Some("a planning session is open on it".into()),
-                // `tehas start` on the host started it: the host's word stands.
-                _ if by != HOST && !self.c.allowed(&by) => Some(format!(
+                _ if !self.c.allowed(&by) => Some(format!(
                     "`{}`, who started its lean cycle, may not approve a start in this factory",
                     or_unknown(&by)
                 )),

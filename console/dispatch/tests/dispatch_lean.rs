@@ -446,17 +446,17 @@ fn a_retry_with_an_allowed_tehas_lean_on_a_default_s_lean_record_says_the_label_
     );
 }
 
+/// A start `tehas start` made is owed no classic start: the park waits for a
+/// person, and rule 4c spends nothing and says nothing.
 #[test]
-fn a_park_lean_declined_of_a_host_start_runs_classic_on_the_host_s_word() {
+fn a_park_lean_declined_of_a_host_start_is_not_owed_and_starts_nothing() {
     let w = World::new("lean");
     declined_as(&w, "host", "host", BY_DEFAULT, DECLINED, &[]);
+    assert_eq!(w.park_of()["automatic"], json!(false));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
-    assert_eq!(
-        w.approval("[.how, .by] | tostring", 7),
-        r#"["lean-fallback","host"]"#
-    );
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(w.park_of()["retries"], json!(0));
     assert_eq!(
         w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
         0,
@@ -568,6 +568,20 @@ fn an_approver_no_longer_allowed_holds_the_classic_start() {
     held_once(
         &w,
         "`mallory`, who started its lean cycle, may not approve a start in this factory",
+    );
+}
+
+/// An approval by a GitHub account named `host` is not the host's word
+/// (#2571): the account must be allowed.
+#[test]
+fn an_approver_named_host_who_is_not_allowed_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined_as(&w, "host", "approved", BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(
+        &w,
+        "`host`, who started its lean cycle, may not approve a start in this factory",
     );
 }
 

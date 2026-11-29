@@ -511,10 +511,10 @@ fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
     }
 }
 
-/// Classic takes a declined run's place only for a first start, a label's or
-/// a host start: a reply, an answer, a refresh or a retry would lose what it
-/// carried, so a setup or no-spec end of one parks for a person as a label's
-/// does, promising no classic run.
+/// Classic takes a declined run's place only for a first start a label
+/// approved. A host start parks for a person, and so does a reply, an answer,
+/// a refresh or a retry, which would lose what it carried: a setup or no-spec
+/// end of one parks as a label's does, promising no classic run.
 #[test]
 fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
     for how in [
@@ -537,7 +537,7 @@ fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
                     how,
                 },
             );
-            let first = matches!(how, "approved" | "host");
+            let first = how == "approved";
             let (_, comment) = said(&r);
             if first {
                 assert_eq!(r.arm, "lean-fallback", "{how} {name}");
