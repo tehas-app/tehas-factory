@@ -31,7 +31,9 @@
 -- here whole, so init runs neither the step to 25 nor that to 27 for it; and
 -- meta holds the store's id under 'store'. Schema 31 (db::STEP_31):
 -- cycle_history.reported. Schema 32 (db::STEP_32): links, the links of a
--- ticket to its blueprints.
+-- ticket to its blueprints. Schema 34 (db::STEP_34): cycles.how takes
+-- 'lean-fallback', the classic start of a lean run the default chose that
+-- stopped before any model call.
 -- Within one version columns are only added; a change of meaning raises the
 -- version. Times are
 -- UTC Unix seconds and durations are seconds, as integers: a column named
@@ -83,7 +85,7 @@ CREATE TABLE cycles (
   attempt        INTEGER NOT NULL DEFAULT 1,
   started_at     INTEGER NOT NULL,
   started_by     TEXT,
-  how            TEXT NOT NULL CHECK (how IN ('approved','refresh','outage-retry','millwright','hand','host','answer','reply')),
+  how            TEXT NOT NULL CHECK (how IN ('approved','refresh','outage-retry','millwright','hand','host','answer','reply','lean-fallback')),
   requeued       INTEGER NOT NULL DEFAULT 0,
   rukas_commit   TEXT,
   image          TEXT,

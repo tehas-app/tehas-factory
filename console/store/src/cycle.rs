@@ -516,7 +516,14 @@ fn start(
             )
             .q()?;
         let (by, how, requeued) = match &approval {
-            Some((_, by, how)) => (Some(by.clone()), how.clone(), how == "outage-retry"),
+            Some((_, by, how)) => (
+                Some(by.clone()),
+                how.clone(),
+                matches!(
+                    how.as_str(),
+                    "outage-retry" | crate::approval::LEAN_FALLBACK
+                ),
+            ),
             None => (None, "hand".to_string(), false),
         };
         c.execute(

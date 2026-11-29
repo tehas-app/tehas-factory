@@ -27,7 +27,7 @@ if real_store "a first install makes state/tehas.db 0600 in a 0700 state/"; then
   t_eq "$(stat -c %a "$th/state/tehas.db")" 600
   t_run "TEHAS_HOME='$th' '$th/libexec/store' check"
   t_eq "$t_rc" 0
-  t_eq "$(jq -r '"\(.schema) \(.integrity)"' <<<"$t_out")" "33 ok"
+  t_eq "$(jq -r '"\(.schema) \(.integrity)"' <<<"$t_out")" "34 ok"
   t_eq "$([ -e "$th/state/backup" ] && echo there)" ""
 fi
 
@@ -35,7 +35,7 @@ if real_store "a second install migrates and leaves a backup under state/backup/
   chmod 755 "$th/state"
   t_run "umask 022; $install"
   t_eq "$t_rc" 0
-  t_contains "$t_out" "store: $th/state/tehas.db at schema 33, backup $th/state/backup/tehas-33-"
+  t_contains "$t_out" "store: $th/state/tehas.db at schema 34, backup $th/state/backup/tehas-34-"
   t_eq "$(stat -c %a "$th/state")" 700
   t_eq "$(stat -c %a "$th/state/backup")" 700
   copies=$(find "$th/state/backup" -type f -name 'tehas-33-*.db')

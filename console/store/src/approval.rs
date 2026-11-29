@@ -65,13 +65,18 @@ pub const REPLY: &str = "reply";
 /// schema 30).
 pub const APPROVED: &str = "approved";
 
+/// The how of the classic start of a lean run the default chose that stopped
+/// before any model call (#3551). Like an outage's retry it rests on the
+/// approval of the start before it.
+pub const LEAN_FALLBACK: &str = tehas_core::driver::LEAN_FALLBACK;
+
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
 /// The host's approval is one of them.
-const BASES: &str = "('approved', 'outage-retry', 'host', 'answer', 'reply')";
+const BASES: &str = "('approved', 'outage-retry', 'host', 'answer', 'reply', 'lean-fallback')";
 
 /// The hows of this release: what `approval-record` takes, in the order a
 /// refusal prints them (the case in `verbs_tests.rs` pins that string).
-const CURRENT_HOWS: [(&str, &str); 7] = [
+const CURRENT_HOWS: [(&str, &str); 8] = [
     (MILLWRIGHT, MILLWRIGHT),
     (APPROVED, APPROVED),
     ("refresh", "refresh"),
@@ -79,6 +84,7 @@ const CURRENT_HOWS: [(&str, &str); 7] = [
     (HOST, HOST),
     (ANSWER, ANSWER),
     (REPLY, REPLY),
+    (LEAN_FALLBACK, LEAN_FALLBACK),
 ];
 
 /// Whether `how` names the millwright's start.

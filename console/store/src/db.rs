@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -356,6 +356,14 @@ pub const STEP_33: &str = "
 ALTER TABLE questions ADD COLUMN body_form TEXT CHECK (body_form IN ('rendered','visible'));
 UPDATE questions SET body_form = 'rendered' WHERE body_sha256 IS NOT NULL;
 ";
+
+/// The step from 33 to 34 (#3551): `cycles.how` takes `lean-fallback`, the
+/// one classic start of an issue whose lean run, chosen by the host's
+/// default, stopped before any model call. Run as the step to 24 is, with
+/// foreign keys off (`step_34`).
+pub const STEP_34: &str = cycles_with_hows!(
+    "'approved','refresh','outage-retry','millwright','hand','host','answer','reply','lean-fallback'"
+);
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
 /// words 2.0 uses for one fact everywhere:
@@ -1494,6 +1502,9 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 32 is one this binary wrote before a question's sum said
     // what it sums (T4.7).
     (33, |c| step(c, 33, STEP_33)),
+    // A store at 33 is one this binary wrote before a lean run the default
+    // chose could fall back to classic (#3551).
+    (34, step_34),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and
@@ -1579,6 +1590,17 @@ fn step_28(conn: &mut Connection) -> Result<(), DbError> {
     conn.pragma_update(None, "foreign_keys", "OFF")
         .map_err(classify)?;
     let stepped = step(conn, 28, STEP_28);
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(classify)?;
+    stepped?;
+    conn.execute_batch("VACUUM").map_err(classify)
+}
+
+/// The step to 34, run as `step_24` runs its rebuild of `cycles`.
+fn step_34(conn: &mut Connection) -> Result<(), DbError> {
+    conn.pragma_update(None, "foreign_keys", "OFF")
+        .map_err(classify)?;
+    let stepped = step(conn, 34, STEP_34);
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(classify)?;
     stepped?;

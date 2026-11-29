@@ -20,7 +20,7 @@ pub struct Call {
 
 /// The `how` words a cycle row can hold: `cycles.how`, in the words of this
 /// release, in the order a refusal prints them.
-pub const HOWS: [(&str, &str); 8] = [
+pub const HOWS: [(&str, &str); 9] = [
     (crate::approval::MILLWRIGHT, crate::approval::MILLWRIGHT),
     (crate::approval::APPROVED, crate::approval::APPROVED),
     ("refresh", "refresh"),
@@ -29,6 +29,10 @@ pub const HOWS: [(&str, &str); 8] = [
     (crate::approval::HOST, crate::approval::HOST),
     (crate::approval::ANSWER, crate::approval::ANSWER),
     (crate::approval::REPLY, crate::approval::REPLY),
+    (
+        crate::approval::LEAN_FALLBACK,
+        crate::approval::LEAN_FALLBACK,
+    ),
 ];
 
 pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {

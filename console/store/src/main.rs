@@ -105,7 +105,7 @@
 //!   store approval-record <issue> --at <unix> --by <account> --how <how> ...
 //!                [--input-file <file>] | --undo --at <unix>
 //!                (the hows are approved, refresh, outage-retry, answer, reply,
-//!                millwright and host)
+//!                millwright, host and lean-fallback)
 //!   store approval-current <issue>
 //!   store approval-hosts
 //!   store approval-view <issue> [--attempt N]

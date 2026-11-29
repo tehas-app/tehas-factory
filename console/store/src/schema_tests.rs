@@ -109,6 +109,7 @@ fn step_sql(to: i64) -> &'static str {
         31 => db::STEP_31,
         32 => db::STEP_32,
         33 => db::STEP_33,
+        34 => db::STEP_34,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -250,14 +251,17 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_33() {
-    assert_eq!(db::SCHEMA_VERSION, 33);
-    let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 33);
+fn init_writes_schema_34() {
+    assert_eq!(db::SCHEMA_VERSION, 34);
+    let home = home("schema-34");
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 34);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "33"
+        "34"
     );
+    // Schema 34: a cycle's start may say lean-fallback.
+    let how = checks(&conn(&home), "cycles");
+    assert!(how.iter().any(|c| c.contains("'lean-fallback'")), "{how:?}");
     // Schema 33: what a question's sum sums.
     assert_eq!(
         columns(&conn(&home), "questions")
@@ -1342,7 +1346,7 @@ fn the_step_to_33_marks_every_sum_of_before_as_rendered() {
     let rows = host_rows(&conn(&home));
     let summed = count(&home, "questions WHERE body_sha256 IS NOT NULL");
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 33);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 34);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(
         count(&home, "questions WHERE body_form = 'rendered'"),
@@ -1365,6 +1369,30 @@ fn the_step_to_33_marks_every_sum_of_before_as_rendered() {
         .is_err());
     let made = crate::verbs_tests::home("step-33-shape");
     same_shape_as_init(&home, &conn(&made), "32");
+}
+
+/// The step to 34 keeps every row, and a cycle's start may then say
+/// `lean-fallback`, the one classic start a lean run the default chose is
+/// owed when it stopped before any model call.
+#[test]
+fn the_step_from_33_lets_a_cycle_say_lean_fallback_and_keeps_every_row() {
+    let home = at("step-34-lean-fallback", 33);
+    assert!(conn(&home)
+        .execute("UPDATE cycles SET how = 'lean-fallback'", [])
+        .is_err());
+    let before = host_rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 34);
+    assert_eq!(host_rows(&conn(&home)), before);
+    conn(&home)
+        .execute("UPDATE cycles SET how = 'lean-fallback'", [])
+        .unwrap();
+    assert_eq!(
+        count(&home, "cycles WHERE how = 'lean-fallback'"),
+        count(&home, "cycles")
+    );
+    let made = crate::verbs_tests::home("step-34-shape");
+    same_shape_as_init(&home, &conn(&made), "33");
 }
 
 /// Two stores laid apart have two ids, and a migrate run again keeps the id.

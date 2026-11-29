@@ -4,6 +4,10 @@
 
 use serde_json::Value;
 
+/// The how of the one classic start of an issue whose lean run, which the
+/// host's default chose, stopped before any model call.
+pub const LEAN_FALLBACK: &str = "lean-fallback";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
     Classic,

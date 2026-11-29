@@ -256,6 +256,20 @@ fn an_outage_retry_start_is_requeued() {
 }
 
 #[test]
+fn a_classic_start_after_lean_declined_is_requeued() {
+    let home = home("lean-fallback");
+    let (_lock, _) = start_by(&home, 21, "alice", "lean-fallback", NOW);
+    assert_eq!(
+        one::<String>(&home, "SELECT how FROM cycles WHERE issue = 21"),
+        "lean-fallback"
+    );
+    assert_eq!(
+        one::<i64>(&home, "SELECT requeued FROM cycles WHERE issue = 21"),
+        1
+    );
+}
+
+#[test]
 fn a_start_over_an_unended_row_says_so_and_replaces_it() {
     let home = home("unended");
     let (_lock, a) = start(&home, 22);
