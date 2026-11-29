@@ -7,8 +7,9 @@
 //! repository with the installation token, read as the identity port's
 //! [`Standing`], so a custom role counts as read at most. [`check`]
 //! compares the standing with `TEHAS_PLUGIN_ACCESS` and the person by
-//! their [`AccountId`], whole and exact. Nothing of it is kept here: the gate keeps a session's last
-//! check in its memory, which a restart empties.
+//! their [`AccountId`], whole and exact. Nothing of it is kept here: the
+//! gate keeps a session's last check in its memory, which a restart
+//! empties.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -108,7 +109,8 @@ pub struct Verdict {
 /// Whether `login` has `access` now: the account GitHub names for the
 /// login, when it is `id` if one is given, compared whole, and its standing
 /// is at least `access`. On a public repository read and triage let no one
-/// in, since every account has them. Err: GitHub could not say, which a caller takes as a refusal.
+/// in, since every account has them. Err: GitHub could not say, which a
+/// caller takes as a refusal.
 pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>) -> Got<Verdict> {
     if access <= Level::Triage && gh.public()? {
         return Ok(Verdict {
@@ -140,7 +142,6 @@ pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>
 mod tests {
     use super::*;
     use std::sync::Mutex;
-    use tehas_ports::Standing;
 
     /// GitHub answering `level` for user 7, or an error, and counting asks.
     pub struct Stub {
