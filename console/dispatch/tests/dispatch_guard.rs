@@ -262,7 +262,7 @@ fn a_missing_checkout_stops_before_any_label_changes_even_with_tehas_branch_set(
 #[test]
 fn a_renamed_repository_stops_the_poll_and_says_its_new_name() {
     let w = World::new("guard");
-    w.fx("repo.json", r#"{"nameWithOwner":"acme/gadget"}"#);
+    w.fx("repo.json", r#"{"full_name":"acme/gadget"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
@@ -271,6 +271,63 @@ fn a_renamed_repository_stops_the_poll_and_says_its_new_name() {
     );
     assert_eq!(w.started(), "");
     lacks(&w.gh(), "issue list");
+}
+
+/// Has GitHub's REST API answer the repository with these fields of its name.
+fn rest_repository(w: &World, named: &str) {
+    let answer = format!(r#"{{"id":111,"name":"widget",{named}"owner":{{"login":"acme"}}}}"#);
+    w.fx("repo.json", &answer);
+}
+
+#[test]
+fn a_poll_takes_the_repositorys_name_from_full_name_in_any_case() {
+    let w = World::new("guard");
+    for name in ["acme/widget", "Acme/Widget"] {
+        w.reset();
+        rest_repository(&w, &format!(r#""full_name":"{name}","#));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        assert_eq!(w.started(), "7 ", "{name}");
+    }
+}
+
+#[test]
+fn a_repository_answer_that_does_not_name_this_repository_stops_the_poll() {
+    let w = World::new("guard");
+    let failed = "ERROR: gh repo view failed";
+    let unnamed = "ERROR: acme/widget is now unknown on GitHub: set TEHAS_REPO in ";
+    let renamed = "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO in ";
+    let mut wrong = vec![];
+    for (named, line) in [
+        ("", failed),
+        (r#""full_name":null,"#, failed),
+        (r#""full_name":7,"#, failed),
+        (r#""full_name":["acme/widget"],"#, failed),
+        (r#""full_name":{"name":"acme/widget"},"#, failed),
+        (r#""full_name":true,"#, failed),
+        (r#""nameWithOwner":"acme/widget","#, failed),
+        (r#""full_name":"","#, unnamed),
+        (
+            r#""full_name":"acme/gadget","nameWithOwner":"acme/widget","#,
+            renamed,
+        ),
+        ("a failed call", failed),
+    ] {
+        w.reset();
+        // The stub keeps the write log only where there is one.
+        w.home_file(Home::new(&w.home).state(home::State::GithubWrites), "");
+        rest_repository(&w, named);
+        if named == "a failed call" {
+            w.rm_fx("repo.json");
+        }
+        let r = w.poll();
+        let nothing =
+            w.started().is_empty() && w.writes() == 0 && w.untouched() && w.notes_any() == 0;
+        if r.rc != 1 || !r.out.contains(line) || !nothing {
+            wrong.push((named, r.rc, nothing, r.out));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -775,7 +832,7 @@ fn a_failed_tidy_does_not_change_the_polls_exit_status() {
 #[test]
 fn a_poll_that_stops_before_the_bots_login_runs_no_tidy() {
     let w = World::new("guard");
-    w.fx("repo.json", r#"{"nameWithOwner":"acme/gadget"}"#);
+    w.fx("repo.json", r#"{"full_name":"acme/gadget"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
     assert_eq!(w.calls("fake-tidy"), "");
