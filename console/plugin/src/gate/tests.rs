@@ -1636,11 +1636,11 @@ fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
     use std::io::{Read, Write};
     use std::time::Duration;
     let addr = listening(8, 2);
-    // More slow presses than the gate has connections, each announcing a
-    // body and sending none of it.
+    // Fewer slow presses than the gate has connections, so every 503 comes
+    // from the body limit. Each announces a body and sends none of it.
     let (tx, rx) = std::sync::mpsc::channel();
     let mut held = Vec::new();
-    for _ in 0..12 {
+    for _ in 0..6 {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.write_all(b"POST /_actions/refresh HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n")
             .unwrap();
@@ -1654,7 +1654,7 @@ fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
         });
     }
     // Two read their bodies; every other is refused at once.
-    for _ in 0..10 {
+    for _ in 0..4 {
         let out = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
     }
