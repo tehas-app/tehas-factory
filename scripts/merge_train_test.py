@@ -579,6 +579,31 @@ class MergeTrain(unittest.TestCase):
             code, posted, out = w.run()
             self.assertEqual((code, posted), (1, []), (path, body, out))
 
+    def test_the_go_is_found_on_a_later_page_of_statuses(self):
+        self.w.set_statuses([status_of(f"other-{i}") for i in range(mt.PAGE_SIZE)])
+        self.w.write(f"repos/{REPO}/commits/{HEAD}/statuses_page2", [go_status()])
+        self.assertPostedSuccess(self.w.run())
+
+    def test_the_newest_status_on_a_first_page_with_more_is_found_live(self):
+        src = mt.Source("https://api.example.test", None, "t")
+        asked = []
+
+        def fetch(path, params):
+            asked.append(params["page"])
+            return [status_of("verify"), go_status(), status_of("merge-train", "failure", BOT)], True
+        src.fetch = fetch
+        self.assertEqual(mt.newest_status(src, REPO, HEAD)["state"], "pending")
+        self.assertEqual(asked, [1])
+
+    def test_statuses_are_paged_live_until_merge_train(self):
+        src = mt.Source("https://api.example.test", None, "t")
+        answers = {1: ([status_of("verify")] * mt.PAGE_SIZE, True), 2: ([status_of("zizmor")], False)}
+        src.fetch = lambda path, params: answers[params["page"]]
+        self.assertIsNone(mt.newest_status(src, REPO, HEAD))
+        src.fetch = lambda path, params: ([status_of("verify")], True)
+        with self.assertRaises(mt.Unreadable):
+            mt.newest_status(src, REPO, HEAD)
+
     def test_too_many_pages_of_events_is_unreadable(self):
         for page in range(2, mt.MAX_PAGES + 2):
             self.w.write(f"repos/{REPO}/issues/5/events_page{page}", [label_event(name="docs")])

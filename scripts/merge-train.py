@@ -139,23 +139,25 @@ class Source:
             raise Unreadable(f"{path}: the answer has a next page, which is unread")
         return body
 
-    def get_list(self, path):
-        """Every page of a list answer, up to MAX_PAGES."""
-        items = []
+    def pages(self, path):
+        """The pages of a list answer, read as they are asked for, up to MAX_PAGES."""
         for page in range(1, MAX_PAGES + 1):
             if self.fixtures:
                 body = self.fixture(path, page)
                 if body is None:
-                    return items
+                    return
                 more = self.fixture(path, page + 1) is not None
             else:
                 body, more = self.fetch(path, {"per_page": PAGE_SIZE, "page": page})
             if not isinstance(body, list):
                 raise Unreadable(f"{path}: the answer is not a list")
-            items += body
+            yield body
             if not more:
-                return items
+                return
         raise Unreadable(f"{path}: more than {MAX_PAGES} pages, the rest is unread")
+
+    def get_list(self, path):
+        return [item for page in self.pages(path) for item in page]
 
     def post(self, path, body):
         self.posted.append((path, body))
@@ -251,15 +253,14 @@ def label_go(source, repo, number, labels, config):
 
 
 def newest_status(source, repo, head):
-    """The newest merge-train status on the head, as the code host lists them."""
-    listed = source.get(f"/repos/{repo}/commits/{head}/statuses", {"per_page": PAGE_SIZE})
-    if not isinstance(listed, list) or not all(isinstance(s, dict) for s in listed):
-        raise Unreadable("the statuses of the head are not a list of objects")
-    for s in listed:
-        if s.get("context") == CONTEXT:
-            return s
-    if len(listed) == PAGE_SIZE:
-        raise Unreadable("a full page of statuses without merge-train: the page beyond is unread")
+    """The newest merge-train status on the head: the code host lists the
+    newest first, so the pages are read only until the first one."""
+    for page in source.pages(f"/repos/{repo}/commits/{head}/statuses"):
+        for s in page:
+            if not isinstance(s, dict):
+                raise Unreadable("a status of the head is not an object")
+            if s.get("context") == CONTEXT:
+                return s
     return None
 
 
