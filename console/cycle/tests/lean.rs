@@ -258,8 +258,17 @@ fn a_lean_run_that_read_no_spec_block_says_so_in_tehas_s_words() {
     assert_eq!(r.arm, "not-ready");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    // Its own opening words, the key of its row in the troubleshooting table.
     assert!(
-        comment.contains("Lean read no `pi-spec v1` block in this issue's text"),
+        comment.contains(
+            "Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text ("
+        ),
+        "{comment}"
+    );
+    assert!(!comment.contains("not ready to build from"), "{comment}");
+    assert_eq!(
+        comment.matches("pi-spec v1` block in this").count(),
+        1,
         "{comment}"
     );
     assert!(comment.contains("lean did not read"), "{comment}");

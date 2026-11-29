@@ -699,7 +699,7 @@ impl LeanKind {
     /// What a person does about it, in tehas's words.
     fn said(self) -> &'static str {
         match self {
-            Self::NoSpec => " Lean read no `pi-spec v1` block in this issue's text. tehas reads one before it starts a lean cycle, so either the text changed since, or lean did not read the block tehas saw. Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run /plan to write it, then retry.",
+            Self::NoSpec => " tehas reads one before it starts a lean cycle, so either the text changed since, or lean did not read the block tehas saw. Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run /plan to write it, then retry.",
             Self::Setup => " The repository's `.pi/work.json` cannot run lean: it does not load, it sets no `verify.test` (the command that runs one test file, which lean uses to prove its acceptance tests red before it builds), or that command writes no test report lean can read.",
             Self::RedTestGap => " Lean could not write a failing test for a criterion of this issue, so it built nothing: restate it so a test can fail on today's code, or close the issue if it already holds, else retry.",
         }
@@ -1767,25 +1767,27 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if lean && rc == 11 && status == "aborted" {
         r.arm = "not-ready";
         parked_now = true;
-        let (fix, rules) = if lean_kind == Some(LeanKind::NoSpec) {
-            (LeanKind::NoSpec.said(), "")
+        let said = if lean_kind == Some(LeanKind::NoSpec) {
+            let fix = LeanKind::NoSpec.said();
+            format!("Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text ({summary}, runner exit {runner_rc}).{fix} {kept_said}; {log_where}.{killed}")
         } else {
-            (
-                if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
-                    " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
-                } else {
-                    ""
-                },
-                if lean_posted || handoff.is_empty() {
-                    " Lean's own comment on this issue lists the rules it failed."
-                } else {
-                    " The rules it failed follow."
-                },
-            )
+            let fix = if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
+                " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
+            } else {
+                ""
+            };
+            let rules = if lean_posted || handoff.is_empty() {
+                " Lean's own comment on this issue lists the rules it failed."
+            } else {
+                " The rules it failed follow."
+            };
+            format!("Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}")
         };
-        r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}"
-        ), String::new()));
+        r.actions.push(park(
+            park_args("not-ready", &cap, &status, &step, &pr),
+            said,
+            String::new(),
+        ));
     } else {
         let handoff_said = if handoff.is_empty() {
             ""
