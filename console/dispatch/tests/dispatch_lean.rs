@@ -464,3 +464,24 @@ fn a_park_lean_declined_of_a_host_start_runs_classic_on_the_host_s_word() {
         w.said(7)
     );
 }
+
+#[test]
+fn an_issue_marked_running_holds_the_classic_start_and_says_so() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &["tehas:running"]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(w.park_of()["retries"], json!(1));
+    let held: Vec<_> = w
+        .said(7)
+        .into_iter()
+        .filter(|b| b.starts_with(HELD))
+        .collect();
+    assert_eq!(
+        held,
+        [format!(
+            "{HELD}it carries `tehas:running`. Apply `{READY}` to start it again."
+        )]
+    );
+}

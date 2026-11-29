@@ -66,7 +66,8 @@ impl Poll<'_> {
                     "an allowed account's `{LEAN}` asks for the lean driver on it"
                 )),
                 _ if view.state.as_deref() != Some("OPEN") => Some("it is not open".into()),
-                _ if !has(&have, ATTENTION) || has(&have, RUNNING) => {
+                _ if has(&have, RUNNING) => Some(format!("it carries `{RUNNING}`")),
+                _ if !has(&have, ATTENTION) => {
                     Some(format!("its park's `{ATTENTION}` was taken off"))
                 }
                 _ if self.plan_open(n) => Some("a planning session is open on it".into()),

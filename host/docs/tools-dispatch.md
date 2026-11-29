@@ -344,7 +344,8 @@ parks for a person, since a classic start would lose what it carried. Its approv
 start comment says it rests on the start of the lean cycle that lean declined.
 It holds, and the start is spent, when `tehas:lean` of an allowed account (or
 a driver label of another account) is on the issue, when the issue is closed,
-`needs-human-attention` came off or a planning session is open, when the
+`needs-human-attention` came off, it carries `tehas:running`, a planning
+session is open, when the
 account that started the lean cycle is no longer allowed (a lean cycle
 `tehas start` began rests on the host, which is), or when somebody
 else changed the text since the lean cycle began. The log then says
