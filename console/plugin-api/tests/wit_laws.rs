@@ -15,7 +15,15 @@ use wit_parser::{
 };
 
 /// The error cases, closed: a driver's JS catches them by name.
-const ERRORS: [&str; 5] = ["not-granted", "refused", "missing", "budget", "too-large"];
+const ERRORS: [&str; 7] = [
+    "not-granted",
+    "refused",
+    "missing",
+    "budget",
+    "too-large",
+    "timeout",
+    "unavailable",
+];
 
 fn api() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api")
@@ -259,6 +267,26 @@ fn the_error_is_closed() {
     };
     let cases: Vec<&str> = v.cases.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(cases, ERRORS);
+}
+
+#[test]
+fn every_error_case_says_when_it_is_returned() {
+    let w = world();
+    let TypeDefKind::Variant(v) = &w.resolve.types[w.error()].kind else {
+        panic!("`error` is a variant");
+    };
+    let bare: Vec<&str> = v
+        .cases
+        .iter()
+        .filter(|c| {
+            c.docs
+                .contents
+                .as_deref()
+                .is_none_or(|d| d.trim().is_empty())
+        })
+        .map(|c| c.name.as_str())
+        .collect();
+    assert!(bare.is_empty(), "error cases with no doc comment: {bare:?}");
 }
 
 #[test]
