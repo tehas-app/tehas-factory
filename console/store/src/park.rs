@@ -303,8 +303,9 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 }
 
 /// The SELECT of a current park: the cycle's attempt joined in, `automatic`
-/// derived (the one start a provider outage's park, or a park of a lean run
-/// the default chose that lean declined before any model call, is owed), the park question on record, when the hold was told, the body
+/// derived (the one start owed a provider outage's park, or a park lean
+/// declined of a first start: a label's approval or a host start), the park
+/// question on record, when the hold was told, the body
 /// the parked attempt's approval bound (null for a run with none), the park
 /// reason and the cap its end gave, and `refine` derived: an intent park as
 /// underspecified or too-large, of a cycle a label or a retry started, on an
@@ -316,9 +317,9 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// index, so a name given in the wrong place is read off the wrong column.
 const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.pr, p.retries,
     c.started_at, c.started_by,
-    (p.reason IN ('provider-outage', 'lean-declined') AND p.retries = 0 AND c.requeued = 0
-      AND c.how <> 'hand'
-      AND c.started_by IS NOT NULL),
+    (((p.reason = 'provider-outage' AND c.requeued = 0 AND c.how <> 'hand')
+        OR (p.reason = 'lean-declined' AND c.how IN ('approved', 'host')))
+      AND p.retries = 0 AND c.started_by IS NOT NULL),
     (SELECT q.comment_id FROM questions q WHERE q.issue = p.issue AND q.kind = 'park'
       AND q.answered_at IS NULL AND q.withdrawn_at IS NULL AND q.attempt = c.attempt
       ORDER BY q.posted_at DESC, q.id DESC LIMIT 1),

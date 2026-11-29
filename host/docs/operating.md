@@ -430,7 +430,10 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
 - Under `TEHAS_DRIVER=lean`, a lean start no label chose that lean declines
   before any model call (its repository's `.pi/work.json` cannot run lean, or
   it read no `pi-spec v1` block) runs once on classic on the next poll, with
-  no second approval. `tehas:lean` is a person's choice: a lean start it chose
+  no second approval. Only a first start falls back: a start of a label or of
+  `tehas start`. A reply, an answer, a refresh or a retry that ran lean and was
+  declined parks for a person, since a classic start in its place would lose
+  what it carried. `tehas:lean` is a person's choice: a lean start it chose
   parks for a person instead. The classic start holds and says why in one line
   when a person chose since: `tehas:lean` applied, the text changed, or the
   park's label taken off. See [tehas-dispatch](/tools-dispatch). Each issue
@@ -503,7 +506,8 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   (exit 10, kind `red-test-gap`): lean could not write a failing test for a
   criterion; restate it, close the issue if it already holds, or retry. Its
   handback, which names the criterion, follows once.
-- When the host's default chose lean, not `tehas:lean`, no spec and setup
+- When the host's default chose lean, not `tehas:lean`, for a first start (a
+  label's or `tehas start`), no spec and setup
   park as `lean-declined` with fixed words that say why and that classic runs
   next, and the park asks no question. The next poll starts the issue once on
   classic (see [Choosing the driver](#choosing-the-driver)). A red test gap,

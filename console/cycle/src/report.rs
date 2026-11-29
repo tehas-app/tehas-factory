@@ -1151,9 +1151,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let lean_kind = (lean && failure_from == "result")
         .then(|| LeanKind::of(&failure_kind))
         .flatten();
-    // Classic runs in its place only when the host's default chose lean.
+    // Classic runs in its place only when the host's default chose lean for
+    // a first start, as the store owes it (`PARK_SELECT`): a retry or a
+    // refresh would lose what it carried.
     let declined = lean_kind
         .filter(|_| matches!(approved_driver(f), Some((Driver::Lean, true))))
+        .filter(|_| matches!(f.start_how.as_str(), "approved" | "host"))
         .and_then(LeanKind::declined);
     // A stop of tehas's own is its own cap.
     let mut own = "";

@@ -338,7 +338,9 @@ the poll, with exit 1 when the store is busy and 78 when it cannot be used.
 
 A park with the reason `lean-declined` starts once on classic the same way
 (#3551): a lean start the host's default chose, which lean declined before any
-model call. Its approval records `how` `lean-fallback` and no driver, and the
+model call. Only a first start is owed it, one a label's approval or
+`tehas start` made: a reply, an answer, a refresh or a retry declined that way
+parks for a person, since a classic start would lose what it carried. Its approval records `how` `lean-fallback` and no driver, and the
 start comment says it rests on the start of the lean cycle that lean declined.
 It holds, and the start is spent, when `tehas:lean` of an allowed account (or
 a driver label of another account) is on the issue, when the issue is closed,

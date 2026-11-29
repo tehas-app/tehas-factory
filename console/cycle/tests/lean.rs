@@ -41,15 +41,21 @@ fn ended(name: &str, rc: i64, prs: Value, driver: &str) -> Report {
     read(name, &doc(name), rc, prs, driver)
 }
 
-/// The driver the approval this start used names, and its `driver_by`.
+/// The driver the approval this start used names, its `driver_by`, and the
+/// how of the start.
 struct Chose<'a> {
     driver: &'a str,
     by: Option<&'a str>,
+    how: &'a str,
 }
 
 impl<'a> From<&'a str> for Chose<'a> {
     fn from(driver: &'a str) -> Self {
-        Chose { driver, by: None }
+        Chose {
+            driver,
+            by: None,
+            how: "approved",
+        }
     }
 }
 
@@ -77,10 +83,10 @@ fn read<'a>(case: &str, result: &str, rc: i64, prs: Value, driver: impl Into<Cho
         "signalled": false,
         "started": 1000,
         "now": 1600,
-        "start": {"attempt": 2, "by": "alice", "how": "approved"},
+        "start": {"attempt": 2, "by": "alice", "how": chose.how},
         "files": {"result.json": result, "progress.json": progress, "runner_exit": format!("{rc}\n")},
         "record": {"cycle": {"attempt": 2}},
-        "approval": {"current": {"used_by": 2, "how": "approved", "input": input}},
+        "approval": {"current": {"used_by": 2, "how": chose.how, "input": input}},
         "github": {"prs": prs, "attention": false},
     });
     let f = Facts::from_json(&facts).expect("the facts read");
@@ -414,6 +420,7 @@ fn by_default(case: &str, result: &str, rc: i64) -> Report {
         Chose {
             driver: "lean",
             by: Some("default"),
+            how: "approved",
         },
     )
 }
@@ -500,6 +507,40 @@ fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
         assert_ne!(park_reason(&r).as_deref(), Some("lean-declined"), "{case}");
         if let Some(Action::Park(p)) = r.actions.iter().find(|a| matches!(a, Action::Park(_))) {
             assert!(!p.auto.contains("classic"), "{case}");
+        }
+    }
+}
+
+/// Classic takes a declined run's place only for a first start, a label's or
+/// a host start: a reply, an answer, a refresh or a retry would lose what it
+/// carried, so a setup or no-spec end of one parks for a person as a label's
+/// does, promising no classic run.
+#[test]
+fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
+    for how in ["approved", "host", "reply", "answer", "refresh", "outage-retry"] {
+        for (name, rc) in [("setup", 10), ("nospec", 11)] {
+            let r = read(
+                &format!("first-{how}-{name}"),
+                &doc(name),
+                rc,
+                json!([]),
+                Chose {
+                    driver: "lean",
+                    by: Some("default"),
+                    how,
+                },
+            );
+            let first = matches!(how, "approved" | "host");
+            let (_, comment) = said(&r);
+            if first {
+                assert_eq!(r.arm, "lean-fallback", "{how} {name}");
+                assert_eq!(the_park(&r).auto, CLASSIC_NEXT, "{how} {name}");
+            } else {
+                assert_eq!(r.arm, "not-ready", "{how} {name}");
+                assert_eq!(park_reason(&r).as_deref(), Some("not-ready"), "{how} {name}");
+                assert!(the_park(&r).asks(), "{how} {name}");
+                assert!(!comment.contains("classic"), "{how} {name}: {comment}");
+            }
         }
     }
 }
