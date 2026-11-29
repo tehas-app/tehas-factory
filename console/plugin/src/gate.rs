@@ -383,8 +383,9 @@ impl Gate {
             Ok(Some(s)) => return self.hand(&state, &back, &s, now),
             Ok(None) => {}
         }
-        let Some((flow, nonce)) = lock(&self.memory).flow(&state, &back, now) else {
-            return Response::empty(500);
+        let (flow, nonce) = match lock(&self.memory).flow(&state, &back, now) {
+            Ok(made) => made,
+            Err(why) => return self.busy(why),
         };
         let callback = format!("https://{}/_auth/callback", self.signin_host());
         let mut r = see(&format!(
@@ -409,6 +410,21 @@ impl Gate {
             "https://{}/_auth/take?code={code}",
             self.plugin_host(&plugin)
         ))
+    }
+
+    /// A sign-in table is full, or no random bytes could be read.
+    fn busy(&self, why: auth::Refused) -> Response {
+        if why == auth::Refused::Random {
+            return Response::empty(500);
+        }
+        Response::with(
+            503,
+            "text/html; charset=utf-8",
+            page::refusal(
+                "Too many sign-ins under way",
+                "The gate holds as many sign-ins as it can. Try again in a minute.",
+            ),
+        )
     }
 
     fn stale(&self) -> Response {
@@ -591,8 +607,9 @@ impl Gate {
         let back = path::query(&req.target, "back")
             .and_then(|b| path::back(&b))
             .unwrap_or_else(|| "/".to_string());
-        let Some(nonce) = lock(&self.memory).ask(name, now) else {
-            return Response::empty(500);
+        let nonce = match lock(&self.memory).ask(name, now) {
+            Ok(nonce) => nonce,
+            Err(why) => return self.busy(why),
         };
         let mut r = see(&format!(
             "https://{}/_auth/pass?state={}&back={}",
