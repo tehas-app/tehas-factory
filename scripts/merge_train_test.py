@@ -546,13 +546,24 @@ class MergeTrain(unittest.TestCase):
 
     def test_the_workflow_never_checks_out_the_pull_request(self):
         text = self.workflow()
+        branch = mt.load_config(os.path.join(ROOT, ".github", "merge-train.json"))["branch"]
         self.assertIn("pull_request_target:", text)
         self.assertNotIn("\n  pull_request:", text)
-        self.assertNotIn("ref:", text)
         self.assertNotIn("repository:", text)
         lines = [l.strip() for l in text.splitlines()]
-        for at in [i for i, l in enumerate(lines) if "actions/checkout@" in l]:
-            self.assertEqual(lines[at + 1:at + 3], ["with:", "persist-credentials: false"])
+        checkouts = [i for i, l in enumerate(lines) if "actions/checkout@" in l]
+        self.assertEqual(len(checkouts), 2)
+        for at in checkouts:
+            self.assertEqual(lines[at + 1:at + 4], ["with:", "persist-credentials: false", f"ref: {branch}"])
+        self.assertEqual([l for l in lines if "ref:" in l], [f"ref: {branch}"] * 2)
+
+    def test_a_dispatch_runs_only_from_the_branch(self):
+        # A dispatch on another ref would run that ref's script with statuses: write.
+        branch = mt.load_config(os.path.join(ROOT, ".github", "merge-train.json"))["branch"]
+        text = " ".join(self.workflow().split())
+        self.assertIn(f"(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/{branch}') ||", text)
+        self.assertEqual(text.count("workflow_dispatch'"), 1)
+        self.assertIn(f"pull_request_target: branches: [{branch}]", text)
 
     def test_the_workflow_writes_statuses_and_nothing_else(self):
         text = self.workflow()

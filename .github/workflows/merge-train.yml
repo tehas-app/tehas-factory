@@ -4,15 +4,18 @@
 # .github/merge-train.json).
 #
 # It never checks out or runs the pull request's code. pull_request_target
-# runs this file and the script as they are on the base branch, and the
-# checkout takes that commit; everything about the pull request is read
-# through the API. A pull request from a fork gets nothing.
+# runs this file as it is on the base branch, each checkout takes that
+# branch by name, and everything about the pull request is read through the
+# API. A dispatch runs only from that branch. A pull request from a fork
+# gets nothing.
 #
 # The go job runs on a labeled event and binds the go to that event's head.
 # The merge-train job reads everything again, waits while checks run, and
 # posts success, or failure when the go was taken back. A newer event of the
 # same pull request cancels the older wait. To look again after a re-run of a
-# check, dispatch this workflow with the pull request's number.
+# check, dispatch this workflow from refactor/coding-standard-v2 with the pull
+# request's number. GitHub dispatches only a workflow that is on the default
+# branch; until this one is, remove the label and apply it again.
 # Written by a person, not a work cycle: CI files are protected.
 name: merge-train
 on:
@@ -42,6 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: refactor/coding-standard-v2
       - name: record the go on the head it was given on
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -55,7 +59,11 @@ jobs:
   post:
     name: "merge-train: post"
     needs: go
-    if: ${{ !cancelled() && needs.go.result != 'failure' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # A dispatch can name any ref and would run that ref's copy of this file.
+    if: >-
+      ${{ !cancelled() && needs.go.result != 'failure' && (
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/refactor/coding-standard-v2') ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     concurrency:
@@ -71,6 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: refactor/coding-standard-v2
       - name: the script's own tests
         run: python3 -I -m unittest discover -s scripts -p 'merge_train_test.py'
       - name: post merge-train when everything holds
