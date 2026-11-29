@@ -4,7 +4,7 @@
 //! Rule 4c, the classic start a lean run lean declined is owed, is in
 //! `fallback`.
 
-use super::clean::iso;
+use super::clean::{iso, RUNNING};
 use super::{
     has, or_unknown, standing_actor, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick,
     Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN,
@@ -147,6 +147,17 @@ fn parked(history: &[Value], at: &str) -> (bool, bool) {
 
 /// The label of an issue that waits on its question.
 pub(crate) const ASKS: [&str; 1] = ["tehas:question"];
+
+/// The label that approves a start, as the pins name it.
+pub(super) const READY: &str = tehas_core::label_pins::GRANTING[0];
+
+/// The labels of `ASKS` that `have` carries, which an owed start takes off.
+pub(super) fn asks_on(have: &[String]) -> Vec<String> {
+    ASKS.iter()
+        .filter(|l| has(have, l))
+        .map(|l| l.to_string())
+        .collect()
+}
 impl Poll<'_> {
     /// control_ask: the control issue is never worked on; said once a poll.
     pub(super) fn control_ask(&mut self, n: u64, what: &str) -> bool {
@@ -643,17 +654,27 @@ impl Poll<'_> {
         }
     }
 
-    /// The issue of an owed park as the poll viewed it, None while it was not
-    /// viewed.
-    pub(super) fn owed_view(&mut self, n: u64) -> Step<Option<ViewRead>> {
-        match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
+    /// The issue of an owed park as the poll viewed it, when its start may
+    /// be weighed: no cycle runs it, the poll viewed it, it carries no
+    /// `tehas:ready` of its own, which its start is left to, and it is no
+    /// control issue (`what` says what asked). None leaves it to a later
+    /// poll.
+    pub(super) fn owed_view(&mut self, n: u64, what: &str) -> Step<Option<ViewRead>> {
+        if self.running(n) {
+            return Ok(None);
+        }
+        let view = match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
             None => {
                 self.need("view");
-                Ok(None)
+                return Ok(None);
             }
-            Some(View::Failed) => Err(self.fail("ERROR: gh issue view failed", 1)),
-            Some(View::Read(v)) => Ok(Some(v)),
+            Some(View::Failed) => return Err(self.fail("ERROR: gh issue view failed", 1)),
+            Some(View::Read(v)) => v,
+        };
+        if has(&view.labels, READY) || self.control_ask(n, what) {
+            return Ok(None);
         }
+        Ok(Some(view))
     }
 
     /// Rule 4a: a cycle a provider outage parked starts again once, on the
@@ -692,19 +713,12 @@ impl Poll<'_> {
                 continue;
             };
             let by = p.started_by.text_or_empty().to_string();
-            if self.running(n) {
-                continue;
-            }
-            let Some(view) = self.owed_view(n)? else {
+            let Some(view) =
+                self.owed_view(n, "a cycle its provider outage parked asked to start again")?
+            else {
                 continue;
             };
             let have = view.labels;
-            if has(&have, "tehas:ready") {
-                continue;
-            }
-            if self.control_ask(n, "a cycle its provider outage parked asked to start again") {
-                continue;
-            }
             let driver = self.driver(n, &have, true)?;
             if matches!(driver, Choice::Wait) {
                 continue;
@@ -712,7 +726,7 @@ impl Poll<'_> {
             let held = matches!(driver, Choice::Stranger(_))
                 || view.state.as_deref() != Some("OPEN")
                 || !has(&have, ATTENTION)
-                || has(&have, "tehas:running")
+                || has(&have, RUNNING)
                 || self.plan_open(n)
                 || !self.c.allowed(&by)
                 || !self.unchanged_since(
@@ -749,11 +763,7 @@ impl Poll<'_> {
                 ));
                 return Err(End(0));
             }
-            let mut remove = if has(&have, "tehas:question") {
-                vec!["tehas:question".to_string()]
-            } else {
-                Vec::new()
-            };
+            let mut remove = asks_on(&have);
             self.act_gates(n);
             self.act(Action::Say {
                 issue: n,

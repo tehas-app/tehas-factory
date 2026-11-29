@@ -4,15 +4,12 @@
 //! the store lists the park as owed one start until it is spent.
 
 use super::clean::{iso, RUNNING};
-use super::retry::{ASKS, ISSUE_MAX, TIME_MAX};
+use super::retry::{asks_on, ISSUE_MAX, READY, TIME_MAX};
 use super::{
     has, or_unknown, unpark, Action, Choice, End, Poll, Room, Spend, Start, StartExtra, Step,
     ATTENTION, HOST, LEAN,
 };
 use tehas_core::driver::{Driver, LEAN_DECLINED, LEAN_FALLBACK};
-
-/// The label that approves a start, as the pins name it.
-const READY: &str = tehas_core::label_pins::GRANTING[0];
 
 impl Poll<'_> {
     /// Rule 4c. A start holds when a person chose since: an allowed account's
@@ -53,19 +50,11 @@ impl Poll<'_> {
                 continue;
             };
             let by = p.started_by.text_or_empty().to_string();
-            if self.running(n) {
-                continue;
-            }
-            let Some(view) = self.owed_view(n)? else {
+            let Some(view) = self.owed_view(n, "a cycle lean declined asked to start on classic")?
+            else {
                 continue;
             };
             let have = view.labels;
-            if has(&have, READY) {
-                continue;
-            }
-            if self.control_ask(n, "a cycle lean declined asked to start on classic") {
-                continue;
-            }
             let choice = self.label_choice(n, &have)?;
             let held = match &choice {
                 Some(Choice::Wait) => continue,
@@ -122,11 +111,7 @@ impl Poll<'_> {
                 ));
                 return Err(End(0));
             }
-            let mut remove: Vec<String> = ASKS
-                .iter()
-                .filter(|l| has(&have, l))
-                .map(|l| l.to_string())
-                .collect();
+            let mut remove = asks_on(&have);
             unpark(&mut remove, &have);
             self.act_gates(n);
             self.d.picked.push(n);
