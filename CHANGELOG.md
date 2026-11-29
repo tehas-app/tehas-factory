@@ -17,20 +17,16 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
-## v2.0.0-beta.2 (2026-11-28)
+## v2.0.0-beta.2 (2026-11-29)
 
 The second beta of tehas 2.0. The theme of this step is the GitHub
 adapter: reads that still built the gh command by hand now ask the typed
-ports, and their answers and failures speak tehas's words. Betas are a
-development step and are not recommended for anyone to run.
+ports, and their answers and failures speak tehas's words. More of this
+work follows in the next beta. Betas are a development step and are not
+recommended for anyone to run.
 
 ### Changes
 
-- The poll reads the issue queue through the forge ports instead of
-  writing gh's arguments, and reads the edit history of an issue's body
-  through the GitHub adapter like its other reads. A history that cannot
-  be read, or whose parts do not agree, holds that one issue as changed
-  by `unknown` instead of ending the poll.
 - The tidy reads what closed its issues through the tickets port, by the
   rule `tehasbot status` uses; when that read fails, the line says the
   port's reason in tehas's words, not gh's. A pull request of another
@@ -38,14 +34,12 @@ development step and are not recommended for anyone to run.
 - The read that names what closed an issue now also lists the merged
   closers, and the adapter asks the parents of many issues in one
   GraphQL question for each hundred, so `tehas resume` and `tehas stop`
-  spend fewer calls. An idle poll with `TEHAS_BRANCH_CHECK` set reads a
-  branch's checks in one call where it spent four.
+  spend fewer calls.
 - A write of the adapter confirms the repository it is about to write
   to; a renamed project is read and written as its own; the anonymous
   read of the release project keeps a journal line, and a host whose gh
   is signed out keeps updating from a public repository.
-- A poll's queue read is tried once more when GitHub answers a bare 403;
-  a rate limit reported with no reset time holds that budget out for a
+- A rate limit reported with no reset time holds that budget out for a
   minute instead of asking again at once.
 - A plan written onto its issue and the `Replaces #n` line keep the
   issue's tehas markers; a refine that links a part reads the part's
@@ -279,7 +273,6 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - A plan written onto its issue, and the "Replaces #n" line on a filed issue, keep the issue's tehas markers where they stand. 1.x replaced the whole body and lost them (#3223).
 - A bot app named bare in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller: the list takes logins, and a bare name is a person's or an organisation's. The only bot that counts is the millwright (#3204).
 - A GitHub rate limit that gh or GraphQL reports with no reset time now holds that budget out for a minute. Before, the factory could ask again at once and be refused again. A reset time or `retry-after` GitHub gives holds a budget at most an hour, and one already past holds the minute (#3378).
-- With `TEHAS_BRANCH_CHECK` set, an idle poll reads the branch's check in one GitHub call again: one GraphQL question for the branch's head, its check runs, their workflow runs and the commit's statuses (was four calls). Where GitHub cannot answer it whole, or refuses part of it, the poll reads them one by one as before, and says the same lines.
 - A write of the GitHub adapter confirms the repository it is about to
   change: one that is not this project's gets no pull request, status,
   comment, label or issue edit, and the write is refused as unread with
@@ -300,18 +293,12 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
   `pins: cannot read <repo>: <what the code host answered>` in place of
   the old curl words.
 - The tidy reads what closed its issues through the tickets port, by the rule `tehasbot status` uses. When that read fails, the line still starts `WARN: tidy: the read of what closed these issues failed:`, and the reason after it is the port's, in tehas's words, not gh's. A pull request of another repository no longer earns `tehas:shipped` from the tidy, as it no longer does from `tehasbot status`.
-- The poll reads the issue queue through the forge ports instead of writing
-  GitHub's queries itself. Nothing it decides changes. The queue's one large
-  page is read as four smaller reads, so a poll's count of GitHub calls
-  rises a little (an idle poll: 1 call before, 6 now) and its cost line
-  counts them the same as before.
 - The anonymous read of the release project keeps a journal line for
   what it sees of GitHub: when a read finds the site failing or its
   budget spent, one plain line says so on the command's error output,
   which the unit's journal keeps; a change told by one process is not
   told again by the next. When the ledger cannot be read or written the
   line says that too, once per process.
-- A poll's queue read is tried once more when GitHub answers a bare 403, the one retry the queue lost when the read moved onto the ports; a 403 that names its permission (`Forbidden`) is still a refusal and is not tried again.
 
 ### Adopter action
 
