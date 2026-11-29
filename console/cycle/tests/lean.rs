@@ -517,7 +517,14 @@ fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
 /// does, promising no classic run.
 #[test]
 fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
-    for how in ["approved", "host", "reply", "answer", "refresh", "outage-retry"] {
+    for how in [
+        "approved",
+        "host",
+        "reply",
+        "answer",
+        "refresh",
+        "outage-retry",
+    ] {
         for (name, rc) in [("setup", 10), ("nospec", 11)] {
             let r = read(
                 &format!("first-{how}-{name}"),
@@ -537,7 +544,11 @@ fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
                 assert_eq!(the_park(&r).auto, CLASSIC_NEXT, "{how} {name}");
             } else {
                 assert_eq!(r.arm, "not-ready", "{how} {name}");
-                assert_eq!(park_reason(&r).as_deref(), Some("not-ready"), "{how} {name}");
+                assert_eq!(
+                    park_reason(&r).as_deref(),
+                    Some("not-ready"),
+                    "{how} {name}"
+                );
                 assert!(the_park(&r).asks(), "{how} {name}");
                 assert!(!comment.contains("classic"), "{how} {name}: {comment}");
             }

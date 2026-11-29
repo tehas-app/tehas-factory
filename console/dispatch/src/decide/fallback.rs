@@ -50,7 +50,8 @@ impl Poll<'_> {
                 continue;
             };
             let by = p.started_by.text_or_empty().to_string();
-            let Some(view) = self.owed_view(n, "a cycle lean declined asked to start on classic")?
+            let Some(view) =
+                self.owed_view(n, "a cycle lean declined asked to start on classic")?
             else {
                 continue;
             };

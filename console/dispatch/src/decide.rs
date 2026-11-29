@@ -1608,7 +1608,9 @@ impl<'a> Poll<'a> {
     /// did not give is the default's.
     fn unlabelled_retry(&mut self, n: u64) -> Choice {
         match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
-            Some(Ok(Some(r))) if r.how == LEAN_FALLBACK => Choice::Run(Driver::Classic, By::Default),
+            Some(Ok(Some(r))) if r.how == LEAN_FALLBACK => {
+                Choice::Run(Driver::Classic, By::Default)
+            }
             _ => self.default_driver(n),
         }
     }
