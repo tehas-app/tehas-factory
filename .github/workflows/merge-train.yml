@@ -17,7 +17,7 @@
 # check, dispatch this workflow from refactor/coding-standard-v2 with the pull
 # request's number. GitHub dispatches only a workflow that is on the default
 # branch; until this one is, remove the label and apply it again.
-# Written by a person, not a work cycle: CI files are protected.
+# Changed only with the PM's or owner's gate-file yes; a work cycle may not edit CI files.
 name: merge-train
 on:
   # zizmor: ignore[dangerous-triggers] no checkout or run of the pull request's code: the base's copy reads the API
