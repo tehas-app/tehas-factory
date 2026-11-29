@@ -1282,7 +1282,8 @@ pub(crate) fn own_branch(pr: &Value, n: u64) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// nameWithOwner, None when `gh repo view` failed.
+    /// The repository's name as GitHub's REST answer gives it (full_name),
+    /// None when that read failed or gave no name.
     pub repo: Option<String>,
     /// tehas pause's flag: None when there is none.
     pub pause_flag: Option<PauseFlag>,
