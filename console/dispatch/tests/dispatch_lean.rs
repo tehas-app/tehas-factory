@@ -233,6 +233,11 @@ const DECLINED: &str = "lean-declined";
 /// inputs `input` ended parked on `reason`, with no question. The issue is
 /// open with the park's label and `more`, its text unchanged.
 fn declined(w: &World, input: &str, reason: &str, more: &[&str]) {
+    declined_as(w, "alice", "approved", input, reason, more);
+}
+
+/// The same, the lean cycle started on `by`'s approval of `how`.
+fn declined_as(w: &World, by: &str, how: &str, input: &str, reason: &str, more: &[&str]) {
     w.reset();
     lean_on(w);
     w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
@@ -241,8 +246,8 @@ fn declined(w: &World, input: &str, reason: &str, more: &[&str]) {
     let file = w.t().join("lean-input.json");
     w.t_approve(
         7,
-        "alice",
-        "approved",
+        by,
+        how,
         BEGAN - 60,
         &["--input-file", &file.to_string_lossy()],
     );
@@ -438,5 +443,24 @@ fn a_retry_with_an_allowed_tehas_lean_on_a_default_s_lean_record_says_the_label_
     assert_eq!(
         w.approval("[.driver, .driver_by] | tostring", 7),
         r#"["lean",null]"#
+    );
+}
+
+#[test]
+fn a_park_lean_declined_of_a_host_start_runs_classic_on_the_host_s_word() {
+    let w = World::new("lean");
+    declined_as(&w, "host", "host", BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .by] | tostring", 7),
+        r#"["lean-fallback","host"]"#
+    );
+    assert_eq!(
+        w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
+        0,
+        "{:?}",
+        w.said(7)
     );
 }

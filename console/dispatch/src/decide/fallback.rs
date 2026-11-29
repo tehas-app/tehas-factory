@@ -7,7 +7,7 @@ use super::clean::{iso, RUNNING};
 use super::retry::{ASKS, ISSUE_MAX, TIME_MAX};
 use super::{
     has, or_unknown, unpark, Action, Choice, End, Poll, Room, Spend, Start, StartExtra, Step,
-    ATTENTION, LEAN,
+    ATTENTION, HOST, LEAN,
 };
 use tehas_core::driver::{Driver, LEAN_DECLINED, LEAN_FALLBACK};
 
@@ -81,7 +81,8 @@ impl Poll<'_> {
                     Some(format!("its park's `{ATTENTION}` was taken off"))
                 }
                 _ if self.plan_open(n) => Some("a planning session is open on it".into()),
-                _ if !self.c.allowed(&by) => Some(format!(
+                // `tehas start` on the host started it: the host's word stands.
+                _ if by != HOST && !self.c.allowed(&by) => Some(format!(
                     "`{}`, who started its lean cycle, may not approve a start in this factory",
                     or_unknown(&by)
                 )),
