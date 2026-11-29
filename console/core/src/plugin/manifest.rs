@@ -435,27 +435,41 @@ fn is_spec(s: &str) -> bool {
     digits(revision) && numbers.split('.').count() == 3 && numbers.split('.').all(digits)
 }
 
-/// An exact origin, as 5.1 :838-840 gives it: https, a lowercase A-label
-/// host, and nothing else. 10.1 :1353-1355 refuses three more that a pattern
-/// of this shape cannot say, so they are refused here as well.
-fn is_origin(s: &str) -> bool {
-    let Some(host) = s.strip_prefix("https://") else {
-        return false;
+/// The rule of 10.1's vetting an origin breaks, or None for an exact origin:
+/// https, a lowercase A-label host, and nothing else (5.1). The first rule
+/// broken is named, reading the URL from its scheme to its end.
+fn origin_fault(s: &str) -> Option<&'static str> {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return Some("not https");
     };
-    if host.is_empty()
-        || host.contains('/')
-        || host.contains(':')
-        || host.contains('@')
-        || host.ends_with('.')
-    {
-        return false;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(end);
+    match tail.chars().next() {
+        Some('/') => return Some("a path"),
+        Some('?') => return Some("a query"),
+        Some('#') => return Some("a fragment"),
+        _ => {}
+    }
+    if host.contains('@') {
+        return Some("user information");
     }
     // An address literal is not a name: it has no label for a pattern to
     // match, and a person approves a name, not a number.
-    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return false;
+    if host.starts_with('[')
+        || (!host.is_empty() && host.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    {
+        return Some("an IP literal");
     }
-    host.split('.').all(|label| {
+    if host.contains(':') {
+        return Some("a port");
+    }
+    if host.is_empty() {
+        return Some("no host");
+    }
+    if host.ends_with('.') {
+        return Some("a trailing dot");
+    }
+    let a_label = |label: &str| {
         let b = label.as_bytes();
         !b.is_empty()
             && b.len() <= 63
@@ -463,7 +477,8 @@ fn is_origin(s: &str) -> bool {
             && b[b.len() - 1].is_ascii_alphanumeric()
             && b.iter()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-    })
+    };
+    (!host.split('.').all(a_label)).then_some("not a lowercase A-label")
 }
 
 /// A sha256, lower case, as part 3 writes one.
@@ -1110,14 +1125,15 @@ fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
             &format!("{at}."),
             out,
         );
-        let url = need(o, "url", &at, out).and_then(|v| match v.as_str() {
-            Some(s) if is_origin(s) => Some(s.to_string()),
-            _ => {
-                out.say(format!(
-                    "{at}.url: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
-                ));
-                None
-            }
+        let url = need(o, "url", &at, out).and_then(|v| {
+            let fault = v.as_str().map_or(Some("not a string"), origin_fault);
+            let Some(rule) = fault else {
+                return v.as_str().map(str::to_string);
+            };
+            out.say(format!(
+                "{at}.url: {rule}: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+            ));
+            None
         });
         let credential = need(o, "credential", &at, out).and_then(|v| {
             v.as_bool().or_else(|| {
@@ -2333,9 +2349,9 @@ mod tests {
         assert!(a.origins[0].credential);
     }
 
-    /// An origin is an exact name. The three a pattern of that shape cannot
-    /// say, 10.1 refuses and the reader refuses too; the lookalike a person
-    /// meant is read.
+    /// An origin is an exact name. Each refusal 10.1 lists is its own case,
+    /// and each names the field and the rule it broke, so no case passes on
+    /// another rule. The names a person meant are read.
     #[test]
     fn an_origin_is_an_exact_name() {
         let origin = |url: &str| {
@@ -2345,19 +2361,35 @@ mod tests {
                 json!({"api": {"url": url, "credential": false, "methods": ["GET"], "body": "none"}}),
             )
         };
-        refuses(&origin("https://1.2.3.4"), "expected an exact origin");
-        refuses(
-            &origin("https://api.example.com./"),
-            "expected an exact origin",
-        );
-        refuses(
-            &origin("https://user@api.example.com"),
-            "expected an exact origin",
-        );
-        refuses(
-            &origin("https://API.example.com"),
-            "expected an exact origin",
-        );
+        let cases = [
+            ("http://api.example.com", "not https"),
+            ("api.example.com", "not https"),
+            ("HTTPS://api.example.com", "not https"),
+            ("https://api.example.com:443", "a port"),
+            ("https://user@api.example.com", "user information"),
+            ("https://user:pw@api.example.com", "user information"),
+            ("https://api.example.com/", "a path"),
+            ("https://api.example.com/x", "a path"),
+            ("https://api.example.com./", "a path"),
+            ("https://api.example.com?x=1", "a query"),
+            ("https://api.example.com#x", "a fragment"),
+            ("https://1.2.3.4", "an IP literal"),
+            ("https://[::1]", "an IP literal"),
+            ("https://api.example.com.", "a trailing dot"),
+            ("https://", "no host"),
+            ("https://API.example.com", "not a lowercase A-label"),
+            ("https://bücher.example", "not a lowercase A-label"),
+            ("https://*.example.com", "not a lowercase A-label"),
+            ("https://api_x.example.com", "not a lowercase A-label"),
+            ("https://-api.example.com", "not a lowercase A-label"),
+            ("https://api..example.com", "not a lowercase A-label"),
+        ];
+        for (url, rule) in cases {
+            let errs = refuses(&origin(url), &format!("origins[api].url: {rule}"));
+            assert_eq!(errs.len(), 1, "{url}: {errs:?}");
+        }
+        let m = reads(&origin("https://xn--bcher-kva.example"));
+        assert_eq!(m.origins[0].url, "https://xn--bcher-kva.example");
         let m = reads(&origin("https://api.example.com"));
         assert_eq!(m.origins[0].body, Body::None);
         let m = reads(&origin("https://api.example.gov.uk"));
