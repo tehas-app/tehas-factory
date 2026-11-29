@@ -177,10 +177,11 @@ scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it la
 ```
 
 The first command checks that no branch ruleset names a bypass actor, and
-fails when no ruleset covers the default branch. CI's token cannot read the
+fails when no ruleset names the default branch. CI's token cannot read the
 bypass lists, so the repo-settings check in CI leaves them out, and the owner
-runs this with their own gh login before a release. The token goes in the
-environment, not on the command line.
+runs this with their own gh login before a release, from a clean checkout of
+main: the token goes to the checker in that tree, in the environment, not on
+the command line. The ok line names the repository it checked.
 
 `tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's
 tags by force, so a tag the remote re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before

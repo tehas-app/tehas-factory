@@ -9,9 +9,9 @@ rules, not habit. This check reads them from the code host and fails when
 one is off, so protection lost reads as a failed build, not as silence.
 It checks:
 
-- the default branch has an active ruleset that blocks deletion and
-  force-push, requires a pull request, and requires the checks it must
-  wait for;
+- the active whole-branch rulesets of the default branch, together, block
+  deletion and force-push, require a pull request, and require the checks
+  it must wait for;
 - every gate path has a code owner in .github/CODEOWNERS: its own line,
   with an owner, is the last line that matches it and every file of the
   checkout it covers, as GitHub reads the file. Once
@@ -157,7 +157,11 @@ def rule_of(ruleset, kind):
     return None
 
 
-OWNER = re.compile(r"@[^@\s]+|[^@\s]+@[^@\s]+\.[^@\s]+")
+# A login (letters, digits, inner single hyphens), a login/team, or an email.
+OWNER = re.compile(
+    r"@[A-Za-z0-9](?:-?[A-Za-z0-9])*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+)
 
 
 def codeowners_entries(path):
@@ -273,6 +277,8 @@ def well_formed(ruleset, rid):
     rules = ruleset.get("rules", [])
     if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
         raise Unreadable(f"ruleset {rid}: its rules are not a list of objects")
+    if not all(isinstance(r.get("type"), str) for r in rules):
+        raise Unreadable(f"ruleset {rid}: a rule's type is not text")
     if not all(isinstance(r.get("parameters") or {}, dict) for r in rules):
         raise Unreadable(f"ruleset {rid}: a rule's parameters are not an object")
     cond = ruleset.get("conditions") or {}

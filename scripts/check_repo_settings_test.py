@@ -411,6 +411,27 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("https", out.getvalue())
 
+    def test_force_push_must_be_blocked(self):
+        r = main_ruleset()
+        r["rules"] = [x for x in r["rules"] if x["type"] != "non_fast_forward"]
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("force-push is not blocked" in f for f in fails), fails)
+
+    def test_an_owner_has_the_shape_github_reads(self):
+        others = [f"{p} @octo" for p in GATE if p != "api/plugins-blessed*"]
+        for bad in ("@octo;", "@octo,", "@oc!to", "@/", "@-octo", "@octo/", "a@b", "@"):
+            fails = self.world(codeowners=["* @octo"] + others + [f"api/plugins-blessed* {bad}"]).fails()
+            self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), (bad, fails))
+        for good in ("@octo", "@octo-cat", "@acme/gate-team", "@acme/gate_team.x", "dev@example.com"):
+            self.assertEqual(self.world(codeowners=["* @octo"] + others + [f"api/plugins-blessed* {good}"]).fails(),
+                             [], good)
+
+    def test_a_rule_type_that_is_not_text_cannot_be_read(self):
+        r = main_ruleset()
+        r["rules"].append({"type": ["x"]})
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("cannot be read" in f for f in fails), fails)
+
     def test_the_repository_codeowners_holds(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, ".github", "CODEOWNERS"), encoding="utf-8") as f:
