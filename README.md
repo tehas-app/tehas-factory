@@ -167,6 +167,8 @@ repository, reaches the network only for the pinned tools it downloads and the
 advisory queries, and uses no secret. A newer push to a pull request
 cancels the older run; runs on main are not cancelled.
 
+On a pull request into `refactor/coding-standard-v2`, the `merge-train` workflow posts the required `merge-train` status once an allowed account ([`.github/merge-train.json`](.github/merge-train.json)) labels the current head `merge-train: go` and every other check has passed; it never runs the pull request's code.
+
 To release and deploy:
 
 ```

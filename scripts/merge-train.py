@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+# Copyright 2026 Jani Tarvainen
+# SPDX-License-Identifier: Apache-2.0
+"""merge-train: post the merge-train status on a pull request's head, and
+only when everything a merge waits for holds.
+
+The ruleset of the branch named in .github/merge-train.json requires the
+commit status `merge-train` before a merge. This posts it with `success`
+when, on the pull request's exact head:
+
+1. the pull request is open, not a draft, into that branch, and not from
+   a fork;
+2. the head contains the branch's current tip, so a squash's tree is the
+   head's tree;
+3. every other check run and commit status on the head has finished with
+   success, and the checks the settings expect and the branch rules
+   require have all reported. A skipped or neutral run passes only when
+   the settings list its name under may_skip. merge-train itself and the
+   runs of this workflow are left out;
+4. a person said go on this head: an account of the settings' allowed
+   list (login and id) applied the settings' label, read from the label
+   events, and the label is still on. The go is bound to the head it was
+   given on: --record-go, run on the labeled event, posts merge-train as
+   `pending` with "go from @login" on the head of that event. A new head
+   has no go until the label is applied again.
+
+When the label comes off, or is applied again by an account not allowed,
+a merge-train status this job posted on the head becomes `failure`.
+A status a person posted is never changed.
+
+Any answer that cannot be read, or that does not have the shape read,
+stops the run with nothing posted. Nothing here runs or checks out the
+pull request's code: everything is read through the API.
+
+Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
+                      [--wait SECONDS] [--interval SECONDS]
+                      [--record-go --event-label NAME --event-head SHA]
+                      [--run-url URL] [--base-url URL] [--fixtures DIR]
+  --repo        default: the GITHUB_REPOSITORY environment.
+  --config      default: .github/merge-train.json.
+  --wait        how long to wait for checks still running, default 0.
+  --interval    how often to read them again while waiting, default 60.
+  --record-go   record the go of a labeled event instead of evaluating.
+  --run-url     the link a posted status carries.
+  --base-url    the code host's API, default https://api.github.com.
+  --fixtures    read each answer from DIR/<path with / as _>.json, and
+                print what would be posted; for the tests.
+
+GITHUB_TOKEN is sent when set, only over https. Exit 0 when the run
+decided (posted, or said why not), 1 when a setting or an answer cannot
+be read, with nothing posted.
+"""
+
+import argparse
+import http.client
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CONTEXT = "merge-train"
+# The check runs of this workflow's own jobs, by the app that runs them.
+OWN_JOBS = {"merge-train", "merge-train go"}
+ACTIONS_APP_ID = 15368
+# The account a workflow's token posts as.
+ACTIONS_BOT = ("github-actions[bot]", 41898282)
+GO_PREFIX = "go from @"
+PAGE_SIZE = 100
+MAX_PAGES = 10
+SHA = re.compile(r"[0-9a-f]{40}")
+CONFIG_KEYS = {"branch", "label", "allowed", "expect", "may_skip"}
+
+
+class Unreadable(Exception):
+    """An answer or a setting that cannot be read: nothing is shown to hold."""
+
+
+class Source:
+    """Reads and posts to the code host, or to the fixtures of a test run."""
+
+    def __init__(self, base_url, fixtures, token):
+        self.base_url = base_url.rstrip("/")
+        self.fixtures = fixtures
+        self.token = token
+        self.posted = []
+
+    def request(self, path, params=None, body=None):
+        url = self.base_url + path
+        if params:
+            url += "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, method="GET" if body is None else "POST")
+        req.add_header("Accept", "application/vnd.github+json")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        if self.token:
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        return req
+
+    def fixture(self, path, page=1):
+        name = path.strip("/").replace("/", "_") + ("" if page == 1 else f"_page{page}") + ".json"
+        full = os.path.join(self.fixtures, name)
+        if page > 1 and not os.path.exists(full):
+            return None
+        try:
+            with open(full, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError) as e:
+            raise Unreadable(f"{name}: {e}") from e
+
+    def fetch(self, path, params):
+        """One answer and whether the code host has a next page."""
+        req = self.request(path, params)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r), 'rel="next"' in (r.headers.get("Link") or "")
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+            raise Unreadable(f"{req.full_url}: {e}") from e
+
+    def get(self, path, params=None):
+        if self.fixtures:
+            return self.fixture(path)
+        body, more = self.fetch(path, params)
+        if more:
+            raise Unreadable(f"{path}: the answer has a next page, which is unread")
+        return body
+
+    def get_list(self, path):
+        """Every page of a list answer, up to MAX_PAGES."""
+        items = []
+        for page in range(1, MAX_PAGES + 1):
+            if self.fixtures:
+                body = self.fixture(path, page)
+                if body is None:
+                    return items
+                more = self.fixture(path, page + 1) is not None
+            else:
+                body, more = self.fetch(path, {"per_page": PAGE_SIZE, "page": page})
+            if not isinstance(body, list):
+                raise Unreadable(f"{path}: the answer is not a list")
+            items += body
+            if not more:
+                return items
+        raise Unreadable(f"{path}: more than {MAX_PAGES} pages, the rest is unread")
+
+    def post(self, path, body):
+        self.posted.append((path, body))
+        if self.fixtures:
+            return
+        req = self.request(path, body=body)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                r.read()
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            raise Unreadable(f"posting to {req.full_url}: {e}") from e
+
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{path}: {e}") from e
+    if not isinstance(c, dict) or set(c) != CONFIG_KEYS:
+        raise Unreadable(f"{path}: the settings must hold exactly {sorted(CONFIG_KEYS)}")
+    for key in ("branch", "label"):
+        if not isinstance(c[key], str) or not c[key]:
+            raise Unreadable(f"{path}: {key} is not a name")
+    allowed = c["allowed"]
+    if not isinstance(allowed, list) or not allowed or not all(
+            isinstance(a, dict) and set(a) == {"login", "id"} and isinstance(a["login"], str)
+            and type(a["id"]) is int for a in allowed):
+        raise Unreadable(f"{path}: allowed is not a list of accounts, each a login and an id")
+    for key in ("expect", "may_skip"):
+        if not isinstance(c[key], list) or not all(isinstance(x, str) for x in c[key]):
+            raise Unreadable(f"{path}: {key} is not a list of check names")
+    return c
+
+
+def account(obj):
+    """(login, id) of an actor or creator, or None."""
+    if not isinstance(obj, dict):
+        return None
+    return obj.get("login"), obj.get("id")
+
+
+def read_pr(source, repo, number):
+    pr = source.get(f"/repos/{repo}/pulls/{number}")
+    if not isinstance(pr, dict):
+        raise Unreadable("the pull request is not an object")
+    try:
+        head = pr["head"]["sha"]
+        labels = [label["name"] for label in pr["labels"]]
+        base = pr["base"]["ref"], (pr["base"].get("repo") or {}).get("full_name")
+    except (KeyError, TypeError) as e:
+        raise Unreadable(f"the pull request lacks {e}") from e
+    if not isinstance(head, str) or not SHA.fullmatch(head):
+        raise Unreadable(f"the pull request's head {head!r} is not a commit id")
+    return pr, head, labels, base
+
+
+def shape_fails(pr, base, repo, branch):
+    """Condition 1: open, into the branch, not a draft, not a fork."""
+    fails = []
+    if pr.get("state") != "open":
+        fails.append("the pull request is not open")
+    if pr.get("draft") is not False:
+        fails.append("the pull request is a draft")
+    if base != (branch, repo):
+        fails.append(f"its base is {base[0]!r}, not {branch!r} of {repo}")
+    head_repo = pr["head"].get("repo")
+    if not isinstance(head_repo, dict) or head_repo.get("full_name") != repo:
+        fails.append("its head is in a fork, or in a repository that is gone")
+    return fails
+
+
+def label_go(source, repo, number, labels, config):
+    """Who said go, or why nobody did: (account, None) or (None, reason)."""
+    label = config["label"]
+    events = source.get_list(f"/repos/{repo}/issues/{number}/events")
+    last = None
+    for e in events:
+        if not isinstance(e, dict):
+            raise Unreadable("a pull request event is not an object")
+        if e.get("event") in ("labeled", "unlabeled") and (e.get("label") or {}).get("name") == label:
+            last = e
+    if label not in labels or last is None or last.get("event") != "labeled":
+        return None, f"the label {label!r} is not on the pull request"
+    who = account(last.get("actor"))
+    if who is None or [who[0], who[1]] not in [[a["login"], a["id"]] for a in config["allowed"]]:
+        return None, f"the label {label!r} was applied by {who}, which is not allowed to say go"
+    return who, None
+
+
+def newest_status(source, repo, head):
+    """The newest merge-train status on the head, as the code host lists them."""
+    listed = source.get(f"/repos/{repo}/commits/{head}/statuses", {"per_page": PAGE_SIZE})
+    if not isinstance(listed, list) or not all(isinstance(s, dict) for s in listed):
+        raise Unreadable("the statuses of the head are not a list of objects")
+    for s in listed:
+        if s.get("context") == CONTEXT:
+            return s
+    if len(listed) == PAGE_SIZE:
+        raise Unreadable("a full page of statuses without merge-train: the page beyond is unread")
+    return None
+
+
+def mine(status):
+    return status is not None and account(status.get("creator")) == ACTIONS_BOT
+
+
+def tip_fails(source, repo, head, branch):
+    """Condition 2: the branch's tip is an ancestor of the head."""
+    try:
+        tip = source.get(f"/repos/{repo}/branches/{branch}")["commit"]["sha"]
+        if not isinstance(tip, str) or not SHA.fullmatch(tip):
+            raise Unreadable(f"the tip {tip!r} is not a commit id")
+        cmp = source.get(f"/repos/{repo}/compare/{tip}...{head}")
+        status, behind = cmp["status"], cmp["behind_by"]
+    except (KeyError, TypeError) as e:
+        raise Unreadable(f"the branch or the comparison lacks {e}") from e
+    if status in ("ahead", "identical") and behind == 0:
+        return []
+    return [f"the head does not contain the tip {tip[:7]} of {branch} ({status}, {behind} behind): update the branch"]
+
+
+def check_verdict(source, repo, head, config):
+    """Condition 3, as ("hold" | "pending" | "fail", reasons)."""
+    try:
+        runs = source.get(f"/repos/{repo}/commits/{head}/check-runs", {"per_page": PAGE_SIZE})
+        run_list = runs["check_runs"]
+        if not isinstance(run_list, list) or runs["total_count"] != len(run_list):
+            raise Unreadable("the check runs are not one whole page")
+        combined = source.get(f"/repos/{repo}/commits/{head}/status", {"per_page": PAGE_SIZE})
+        statuses = combined["statuses"]
+        if not isinstance(statuses, list) or combined["total_count"] != len(statuses):
+            raise Unreadable("the commit statuses are not one whole page")
+        rules = source.get(f"/repos/{repo}/rules/branches/{config['branch']}")
+        if not isinstance(rules, list):
+            raise Unreadable("the branch rules are not a list")
+        required = set()
+        for rule in rules:
+            if rule["type"] == "required_status_checks":
+                for c in rule["parameters"]["required_status_checks"]:
+                    required.add(c["context"])
+        seen, pending, failed = set(), [], []
+        for r in run_list:
+            name = r["name"]
+            if name in OWN_JOBS and (r.get("app") or {}).get("id") == ACTIONS_APP_ID:
+                continue
+            seen.add(name)
+            if r["status"] != "completed":
+                pending.append(f"{name} ({r['status']})")
+            elif r["conclusion"] == "success":
+                pass
+            elif (r["conclusion"] in ("neutral", "skipped") and name in config["may_skip"]
+                  and name not in config["expect"] and name not in required):
+                pass
+            else:
+                failed.append(f"{name} ({r['conclusion']})")
+        for s in statuses:
+            context = s["context"]
+            if context == CONTEXT:
+                continue
+            seen.add(context)
+            if s["state"] == "pending":
+                pending.append(f"{context} (pending)")
+            elif s["state"] != "success":
+                failed.append(f"{context} ({s['state']})")
+    except (KeyError, TypeError, AttributeError) as e:
+        raise Unreadable(f"the checks of the head lack {e}") from e
+    missing = sorted((set(config["expect"]) | required) - {CONTEXT} - seen)
+    pending += [f"{name} (not reported yet)" for name in missing]
+    if failed:
+        return "fail", [f"a check did not pass: {', '.join(failed)}"]
+    if pending:
+        return "pending", [f"checks are pending: {', '.join(pending)}"]
+    return "hold", []
+
+
+def evaluate(source, repo, number, config):
+    """One reading: (verdict, head, reasons). The verdict is "success",
+    "withdraw", "pending", "done" or "no"."""
+    pr, head, labels, base = read_pr(source, repo, number)
+    fails = shape_fails(pr, base, repo, config["branch"])
+    if fails:
+        return "no", head, fails
+    newest = newest_status(source, repo, head)
+    who, why = label_go(source, repo, number, labels, config)
+    if who is None:
+        if mine(newest) and newest.get("state") in ("pending", "success"):
+            return "withdraw", head, [why]
+        return "no", head, [why]
+    if mine(newest) and newest.get("state") == "success":
+        return "done", head, ["merge-train is already success on this head"]
+    if not (mine(newest) and newest.get("state") == "pending"
+            and str(newest.get("description", "")).startswith(GO_PREFIX)):
+        return "no", head, ["no go on this head: the label was applied on an earlier head;"
+                            " remove it and apply it again"]
+    fails = tip_fails(source, repo, head, config["branch"])
+    if fails:
+        return "no", head, fails
+    verdict, reasons = check_verdict(source, repo, head, config)
+    return {"hold": "success", "pending": "pending", "fail": "no"}[verdict], head, reasons
+
+
+def post(source, repo, head, state, description, run_url):
+    body = {"state": state, "context": CONTEXT, "description": description[:140]}
+    if run_url:
+        body["target_url"] = run_url
+    source.post(f"/repos/{repo}/statuses/{head}", body)
+    where = "would post" if source.fixtures else "posted"
+    print(f"{where} {state} on {head}: {body['description']}")
+
+
+def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=time.monotonic, run_url=None):
+    """Evaluate, waiting while checks run, then post what holds."""
+    deadline = clock() + wait
+    try:
+        while True:
+            verdict, head, reasons = evaluate(source, repo, number, config)
+            if verdict != "pending" or clock() + interval > deadline:
+                break
+            print(f"wait  {head[:7]}: {'; '.join(reasons)}")
+            sleep(interval)
+        for line in reasons:
+            print(f"note  {line}")
+        if verdict == "success":
+            post(source, repo, head, "success", "every check passed, the tip is in, and a person said go", run_url)
+        elif verdict == "withdraw":
+            post(source, repo, head, "failure", f"go withdrawn: {reasons[0]}", run_url)
+        else:
+            print(f"skip  nothing posted on {head}")
+    except Unreadable as e:
+        print(f"fail  an answer cannot be read, nothing posted: {e}")
+        return 1
+    return 0
+
+
+def record_go(source, repo, number, config, event_label, event_head, run_url=None):
+    """On a labeled event: bind the go to the head the label was applied on."""
+    if event_label != config["label"]:
+        print(f"skip  the label {event_label!r} is not the go label")
+        return 0
+    try:
+        pr, head, labels, base = read_pr(source, repo, number)
+        fails = shape_fails(pr, base, repo, config["branch"])
+        if head != event_head:
+            fails.append(f"the head moved since the label was applied ({event_head[:7]} then, {head[:7]} now)")
+        if not fails:
+            who, why = label_go(source, repo, number, labels, config)
+            if who is None:
+                fails.append(why)
+        if fails:
+            for line in fails:
+                print(f"note  {line}")
+            print("skip  no go recorded")
+            return 0
+        post(source, repo, head, "pending", f"{GO_PREFIX}{who[0]} on {head[:7]}; waiting for the checks", run_url)
+    except Unreadable as e:
+        print(f"fail  an answer cannot be read, nothing posted: {e}")
+        return 1
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    ap.add_argument("--pr", required=True)
+    ap.add_argument("--config", default=os.path.join(".github", "merge-train.json"))
+    ap.add_argument("--wait", type=int, default=0)
+    ap.add_argument("--interval", type=int, default=60)
+    ap.add_argument("--record-go", action="store_true")
+    ap.add_argument("--event-label", default="")
+    ap.add_argument("--event-head", default="")
+    ap.add_argument("--run-url")
+    ap.add_argument("--base-url", default="https://api.github.com")
+    ap.add_argument("--fixtures")
+    args = ap.parse_args(argv)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
+        print("fail  no repository named: pass --repo owner/name or set GITHUB_REPOSITORY")
+        return 1
+    if not re.fullmatch(r"[1-9][0-9]*", args.pr):
+        print(f"fail  {args.pr!r} is not a pull request number")
+        return 1
+    token = os.environ.get("GITHUB_TOKEN")
+    if not args.fixtures and not args.base_url.startswith("https://"):
+        print(f"fail  the code host is reached only over https, not {args.base_url}")
+        return 1
+    if not args.fixtures and not token:
+        print("fail  no GITHUB_TOKEN: a status cannot be posted")
+        return 1
+    try:
+        config = load_config(args.config)
+    except Unreadable as e:
+        print(f"fail  the settings cannot be read: {e}")
+        return 1
+    source = Source(args.base_url, args.fixtures, token)
+    if args.record_go:
+        if not SHA.fullmatch(args.event_head):
+            print(f"fail  {args.event_head!r} is not a commit id")
+            return 1
+        return record_go(source, args.repo, int(args.pr), config, args.event_label, args.event_head, args.run_url)
+    return run(source, args.repo, int(args.pr), config, args.wait, args.interval, run_url=args.run_url)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
