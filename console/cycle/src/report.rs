@@ -667,11 +667,11 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
     (id, rukas)
 }
 
-/// Where the manual explains `.pi/work.json`, for a comment on a product's
-/// issue, which a relative link would not reach.
 /// What a park that hands a lean run to classic says once it is on record.
 const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
 
+/// Where the manual explains `.pi/work.json`, for a comment on a product's
+/// issue, which a relative link would not reach.
 const LEAN_SETTINGS_DOC: &str =
     "https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings";
 
