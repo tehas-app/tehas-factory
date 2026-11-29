@@ -1660,6 +1660,49 @@ fn a_run_stores_the_driver_its_approval_bound_and_nothing_else() {
     }
 }
 
+/// A lean run the default chose that lean declined before any model call,
+/// then its one classic start (#3551): two runs, the lean one with its
+/// driver and failure kind, the classic one with no driver and how
+/// `lean-fallback`.
+#[test]
+fn a_lean_run_lean_declined_and_its_classic_start_are_two_runs() {
+    let home = scratch("lean-fallback");
+    let started = secs("2026-10-18T10:16:39Z");
+    let lean = json!({"at": "2026-10-18T10:20:00Z", "started": started, "rc": 10,
+                      "status": "parked", "failure_kind": "setup", "parked": true});
+    history(&home, 7, &[lean.clone()]);
+    fact(
+        &home,
+        7,
+        "approval",
+        json!({"how": "approved", "driver": "lean", "driver_by": "default"}),
+    );
+    record(&home, 7, started + 300);
+    let classic = json!({"at": "2026-10-18T10:40:00Z", "started": started + 1200, "rc": 10,
+                         "status": "handoff"});
+    history(&home, 7, &[lean, classic]);
+    fact(&home, 7, "approval", json!({"how": "lean-fallback"}));
+    let conn = record(&home, 7, started + 1800);
+    let mut q = conn
+        .prepare(
+            "SELECT attempt, driver, how, failure_kind FROM runs WHERE issue = 7 ORDER BY attempt",
+        )
+        .unwrap();
+    let runs: Vec<(i64, Option<String>, Option<String>, Option<String>)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let text = |s: &str| Some(s.to_string());
+    assert_eq!(
+        runs,
+        [
+            (1, text("lean"), text("approved"), text("setup")),
+            (2, None, text("lean-fallback"), None),
+        ]
+    );
+}
+
 #[test]
 fn prune_deletes_a_kept_schema_365_days_after_its_last_write() {
     let home = scratch("aside");
