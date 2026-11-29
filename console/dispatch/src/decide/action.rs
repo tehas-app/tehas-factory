@@ -3,7 +3,7 @@
 
 use crate::snapshot::{CommentId, Given};
 use serde_json::{json, Map, Value};
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, BY_DEFAULT};
 
 /// A comment's databaseId as GitHub gave it, None when it gave none.
 pub type CommentRef = Option<CommentId>;
@@ -287,6 +287,8 @@ pub struct CycleStart {
 pub struct StartExtra {
     /// Only a lean start names its driver.
     pub driver: Option<Driver>,
+    /// A lean start the host's default chose, not a label.
+    pub driver_by_default: bool,
     pub approved_label: Option<String>,
     pub retry: Option<RetryTick>,
     pub refresh: Option<RefreshOf>,
@@ -564,6 +566,9 @@ impl From<&CycleStart> for Value {
         if let Some(d) = x.driver {
             put("driver", json!(d.word()));
         }
+        if x.driver_by_default {
+            put("driver_by", json!(BY_DEFAULT));
+        }
         if let Some(l) = &x.approved_label {
             put("approved_label", json!(l));
         }
@@ -607,6 +612,7 @@ mod tests {
             links: vec![],
             extra: StartExtra {
                 driver: Some(Driver::Lean),
+                driver_by_default: false,
                 approved_label: Some("tehas:plan".into()),
                 retry: Some(RetryTick {
                     comment: Some(Given::Number(5.into())),

@@ -5,7 +5,10 @@ mod common;
 
 use common::{has, lacks, park_body, World};
 use serde_json::json;
+use tehas_core::driver::Driver;
 use tehas_ports::{Act, Mark};
+
+const READY: &str = tehas_core::label_pins::GRANTING[0];
 
 /// lean is still being built: a test build turns it on, after reset().
 fn lean_on(w: &World) {
@@ -170,4 +173,47 @@ fn with_lean_off_a_lean_default_stops_the_poll_with_78_before_it_calls_github() 
         "TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release",
     );
     assert_eq!(w.gh(), "");
+}
+
+// --- Who chose lean (#3551) --------------------------------------------------
+
+/// The queue of the ready label on #7 with `more`, its text `BLOCK_BODY`.
+fn ready_with_block(w: &World, more: &[&str]) {
+    let labels: Vec<_> = std::iter::once(READY)
+        .chain(more.iter().copied())
+        .map(|l| json!({"name": l}))
+        .collect();
+    w.fx_json("ready.json", &json!([{"number": 7, "labels": labels}]));
+    w.fx("issue-7.json", BLOCK_BODY);
+}
+
+#[test]
+fn a_lean_start_the_default_chose_says_so_on_its_record() {
+    let w = World::new("lean");
+    lean_on(&w);
+    w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    ready_with_block(&w, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean","default"]"#
+    );
+}
+
+#[test]
+fn a_lean_start_a_label_chose_names_no_default() {
+    let w = World::new("lean");
+    lean_on(&w);
+    let lean = Driver::Lean.label();
+    ready_with_block(&w, &[lean]);
+    w.label_events(7, &[&format!("{lean}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean",null]"#
+    );
 }

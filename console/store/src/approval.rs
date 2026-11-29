@@ -47,10 +47,12 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
 /// the readers check the entries. `driver` is written only when it is
 /// `DRIVER`: no driver means classic, which is every record written before it
-/// existed.
+/// existed. `driver_by` is written only when it is `BY_DEFAULT`: the host's
+/// default chose lean, and no label did.
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
 const DRIVER: &str = "lean";
+const BY_DEFAULT: &str = tehas_core::driver::BY_DEFAULT;
 
 /// The how of an approval `tehas start` records on the host (#1967): no GitHub
 /// login gave it, and its row says `host` for the account too.
@@ -228,6 +230,8 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
             value.is_object() || value.is_null()
         } else if key == "driver" {
             value == DRIVER
+        } else if key == "driver_by" {
+            value == BY_DEFAULT
         } else {
             return Err(bad(&format!(
                 "holds a key it may not: {}",
@@ -753,6 +757,9 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     }
     if !at_input("driver").is_null() {
         p.push(("driver", at_input("driver").to_string()));
+    }
+    if !at_input("driver_by").is_null() {
+        p.push(("driver_by", at_input("driver_by").to_string()));
     }
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));

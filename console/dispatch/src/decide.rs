@@ -82,9 +82,17 @@ pub(crate) const IMPROVEMENT: &str = Kind::Improvement.label();
 /// label would: no label, so nothing comes off the issue when a rule holds it.
 pub(crate) const HOST: &str = "host";
 
+/// Who chose the driver of a start: an allowed account's label, or the
+/// host's default when no label did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Label,
+    Default,
+}
+
 /// The driver a start runs, as `Poll::driver` reads it.
 enum Choice {
-    Run(Driver),
+    Run(Driver, By),
     /// An account outside the list made the choice, or the issue carries both
     /// driver labels: nothing starts, the default driver included.
     Stranger(Stranger),
@@ -95,15 +103,26 @@ enum Choice {
 impl Choice {
     /// The action of a classic start names no driver. A lean start takes
     /// `needs-human-attention` off with its other labels: classic's
-    /// `--restart` clears it in the cycle, and work-lean has no restart.
+    /// `--restart` clears it in the cycle, and work-lean has no restart. A
+    /// lean start no label chose says so: a run of it that lean declines
+    /// before any model call is owed a classic start (rule 4b).
     fn bind(&self, extra: &mut StartExtra, remove: &mut Vec<String>, labels: &[String]) {
-        if matches!(self, Choice::Run(Driver::Lean)) {
+        if let Choice::Run(Driver::Lean, by) = self {
             extra.driver = Some(Driver::Lean);
-            let attention = "needs-human-attention";
-            if has(labels, attention) && !remove.iter().any(|l| l == attention) {
-                remove.push(attention.into());
-            }
+            extra.driver_by_default = *by == By::Default;
+            unpark(remove, labels);
         }
+    }
+}
+
+/// The label of a park, which a start that has no restart of its own takes
+/// off with its other labels.
+const ATTENTION: &str = "needs-human-attention";
+
+/// `remove` takes the park's label off too, when the issue carries it.
+fn unpark(remove: &mut Vec<String>, labels: &[String]) {
+    if has(labels, ATTENTION) && !remove.iter().any(|l| l == ATTENTION) {
+        remove.push(ATTENTION.into());
     }
 }
 
@@ -1535,14 +1554,51 @@ impl<'a> Poll<'a> {
     /// (`Settings::refused`).
     fn driver(&mut self, n: u64, labels: &[String], retry: bool) -> Step<Choice> {
         Ok(match self.chosen_driver(n, labels, retry)? {
-            Choice::Run(Driver::Lean) if !self.c.lean => Choice::Stranger(Stranger::building()),
+            Choice::Run(Driver::Lean, _) if !self.c.lean => Choice::Stranger(Stranger::building()),
             c => c,
         })
     }
 
     fn chosen_driver(&mut self, n: u64, labels: &[String], retry: bool) -> Step<Choice> {
+        let chosen = match self.label_choice(n, labels)? {
+            None => return Ok(self.default_driver(n)),
+            Some(Choice::Run(d, _)) => Choice::Run(d, By::Label),
+            Some(c) => return Ok(c),
+        };
+        if !retry {
+            return Ok(chosen);
+        }
+        match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
+            None => {
+                self.need("approval");
+                Ok(Choice::Wait)
+            }
+            Some(Err(())) => {
+                self.log(format!("wait #{n}: its approval could not be read"));
+                Ok(Choice::Wait)
+            }
+            // No start on record to follow: this one is the first.
+            Some(Ok(None)) => Ok(chosen),
+            // Only a record that names lean runs lean, chosen as that record
+            // says; any other runs classic.
+            Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(
+                Driver::Lean,
+                if r.driver_by_default {
+                    By::Default
+                } else {
+                    By::Label
+                },
+            )),
+            Some(Ok(Some(_))) => Ok(Choice::Run(Driver::Classic, By::Label)),
+        }
+    }
+
+    /// label_choice: the choice of a driver label ([`driver_labels`]) as who
+    /// applied it says, or a stranger's, or None when no label chooses and
+    /// the default does.
+    fn label_choice(&mut self, n: u64, labels: &[String]) -> Step<Option<Choice>> {
         if has(labels, LEAN) && has(labels, CLASSIC) {
-            return Ok(Choice::Stranger(Stranger::both()));
+            return Ok(Some(Choice::Stranger(Stranger::both())));
         }
         let read = driver_labels(self.c.driver_default);
         let lean_default = self.c.driver_default == Driver::Lean;
@@ -1567,38 +1623,21 @@ impl<'a> Poll<'a> {
         let Some(label) = read.iter().copied().find(|l| on(l)) else {
             for l in read {
                 if let Some(who) = self.taken_off(n, l) {
-                    return Ok(stranger(who, true, l));
+                    return Ok(Some(stranger(who, true, l)));
                 }
             }
-            return Ok(self.default_driver(n));
+            return Ok(None);
         };
-        let chosen = Choice::Run(if label == CLASSIC {
+        let (who, _) = standing_actor(&ev, label);
+        if !self.c.allowed(&who) {
+            return Ok(Some(stranger(or_unknown(&who).to_string(), false, label)));
+        }
+        let driver = if label == CLASSIC {
             Driver::Classic
         } else {
             Driver::Lean
-        });
-        let (who, _) = standing_actor(&ev, label);
-        if !self.c.allowed(&who) {
-            return Ok(stranger(or_unknown(&who).to_string(), false, label));
-        }
-        if !retry {
-            return Ok(chosen);
-        }
-        match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
-            None => {
-                self.need("approval");
-                Ok(Choice::Wait)
-            }
-            Some(Err(())) => {
-                self.log(format!("wait #{n}: its approval could not be read"));
-                Ok(Choice::Wait)
-            }
-            // No start on record to follow: this one is the first.
-            Some(Ok(None)) => Ok(chosen),
-            // Only a record that names lean runs lean; any other runs classic.
-            Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(Driver::Lean)),
-            Some(Ok(Some(_))) => Ok(Choice::Run(Driver::Classic)),
-        }
+        };
+        Ok(Some(Choice::Run(driver, By::Label)))
     }
 
     /// default_driver: the driver of a start no label chose. Classic, or under
@@ -1608,7 +1647,7 @@ impl<'a> Poll<'a> {
     /// than run a driver nobody chose.
     fn default_driver(&mut self, n: u64) -> Choice {
         if self.c.driver_default != Driver::Lean {
-            return Choice::Run(Driver::Classic);
+            return Choice::Run(Driver::Classic, By::Default);
         }
         let Some(body) = self.body(n) else {
             self.log(format!(
@@ -1622,13 +1661,13 @@ impl<'a> Poll<'a> {
                 "start #{n} on lean: TEHAS_DRIVER=lean and its text holds a {} block",
                 text::SPEC_INFO
             ));
-            Choice::Run(Driver::Lean)
+            Choice::Run(Driver::Lean, By::Default)
         } else {
             self.log(format!(
                 "start #{n} on classic: TEHAS_DRIVER=lean and its text holds no {} block lean can read",
                 text::SPEC_INFO
             ));
-            Choice::Run(Driver::Classic)
+            Choice::Run(Driver::Classic, By::Default)
         }
     }
 
@@ -2802,7 +2841,7 @@ impl<'a> Poll<'a> {
                     self.lean_refused(n, ask, &labels, &s);
                     continue;
                 }
-                Choice::Run(Driver::Lean) if !self.spec_ok(n, ask, &labels)? => {
+                Choice::Run(Driver::Lean, _) if !self.spec_ok(n, ask, &labels)? => {
                     continue;
                 }
                 d => d,

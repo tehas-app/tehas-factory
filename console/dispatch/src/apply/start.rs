@@ -854,8 +854,10 @@ impl Writer {
         let given_at = text(a, "at").to_string();
         let mut input = Map::new();
         input.insert("links".into(), a.get("links").cloned().unwrap_or(json!([])));
-        if let Some(v) = a.get("driver") {
-            input.insert("driver".into(), v.clone());
+        for k in ["driver", "driver_by"] {
+            if let Some(v) = a.get(k) {
+                input.insert(k.into(), v.clone());
+            }
         }
         let mut retry = Value::Null;
         let alone = issue_alone(a, log, n);

@@ -479,8 +479,9 @@ is `host` too), `body_sha256`, the sha256 of the body that approval
 was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to GitHub's attachment storage in that body, and
-`driver` when the start [chose lean](/operating#choosing-the-driver). A record
-with no `driver` is classic. `at` is
+`driver` when the start [chose lean](/operating#choosing-the-driver), with
+`driver_by` `default` when the host's default chose it and no `tehas:lean` did.
+A record with no `driver` is classic. `at` is
 the time GitHub gave the label or the answer; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last

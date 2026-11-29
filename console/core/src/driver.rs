@@ -8,6 +8,10 @@ use serde_json::Value;
 /// host's default chose, stopped before any model call.
 pub const LEAN_FALLBACK: &str = "lean-fallback";
 
+/// A record's `driver_by` when the host's default chose lean, not a
+/// person's label. A label's choice writes no `driver_by`.
+pub const BY_DEFAULT: &str = "default";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
     Classic,

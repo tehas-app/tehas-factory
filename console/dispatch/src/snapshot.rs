@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tehas_core::driver::{Driver, LEAN_FALLBACK};
+use tehas_core::driver::{Driver, BY_DEFAULT, LEAN_FALLBACK};
 use tehas_core::events::{EditRecord, Events};
 use tehas_core::grammar::MILLWRIGHT;
 
@@ -913,6 +913,8 @@ pub struct Approval {
     pub body_sha256: Option<String>,
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
+    /// The host's default chose its driver, not a label.
+    pub driver_by_default: bool,
     pub rests_on: RestsOn,
     pub refreshes: RefreshCount,
 }
@@ -964,6 +966,7 @@ impl Approval {
             by: s(v, "by").unwrap_or_default(),
             body_sha256: s(v, "body_sha256"),
             driver: Driver::of_record(v),
+            driver_by_default: v["driver_by"] == BY_DEFAULT,
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,
                 Some(Value::Null) => RestsOn::Null,
