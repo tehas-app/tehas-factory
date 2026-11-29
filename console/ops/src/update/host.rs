@@ -194,12 +194,9 @@ fn first_units(get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
         units.extend(["tehas-preview.timer", "tehas-preview-sweep.timer"]);
     }
     let featured = features::installs_in(&|name| get(name).unwrap_or_default()).1;
-    units.extend(
-        featured
-            .iter()
-            .copied()
-            .filter(|u| !features::timed(u, &featured) && !features::template(u)),
-    );
+    units.extend(featured.iter().copied().filter(|u| {
+        !features::timed(u, &featured) && !features::template(u) && !features::by_hand(u)
+    }));
     units
 }
 
@@ -439,7 +436,8 @@ mod tests {
                 "unit tehas-plugin-hook@.service",
                 "unit tehas-plugin.service",
                 "unit tehas-plugin.timer",
-                "unit tehas-plugin-gate.service"
+                "unit tehas-plugin-gate.service",
+                "unit tehas-plugin-calls.service"
             ]
         );
         assert_eq!(featured_verb(&["x".to_string()]), 64);

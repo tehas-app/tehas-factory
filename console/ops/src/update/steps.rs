@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugins_timer_is_restarted_and_no_template_is_named() {
+    fn the_plugins_timer_and_broker_are_restarted_and_no_template_is_named() {
         let on = |name: &str| {
             match name {
                 "TEHAS_PLUGIN" => "on",
@@ -516,9 +516,10 @@ mod tests {
             }
             .to_string()
         };
-        // The gate is a server of the feature, on as the feature is.
+        // The gate is a server of the feature, on as the feature is. The
+        // broker runs only when a person enables its unit.
         let all = format!(
-            "units {} tehas-plugin.timer tehas-plugin-gate.service",
+            "units {} tehas-plugin.timer tehas-plugin-gate.service tehas-plugin-calls.service",
             UNITS.join(" ")
         );
         let files = [
