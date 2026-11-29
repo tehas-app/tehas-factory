@@ -220,13 +220,13 @@ fn call(
     let args = v.get("args").cloned().unwrap_or(json!({}));
     match calls.call(&t.plugin, &t.id, &args, key) {
         Ok(answer) => Answer {
-                status: 200,
-                body: Some(json!({ "answer": answer })),
-            },
+            status: 200,
+            body: Some(json!({ "answer": answer })),
+        },
         Err(Failed::Args(why)) | Err(Failed::Tool(why)) => Answer {
-                status: 200,
-                body: Some(json!({ "reason": why })),
-            },
+            status: 200,
+            body: Some(json!({ "reason": why })),
+        },
         Err(Failed::Refused(why)) if why == "busy" => status(429),
         Err(Failed::Refused(why)) => {
             line(format!("{}/{}: refused: {why}", t.plugin, t.id));
@@ -495,7 +495,13 @@ mod tests {
             "/call",
             a_call("docs", "find-doc"),
         );
-        assert_eq!(a, Answer { status: 200, body: Some(json!({"answer": {"doc": "a.md"}})) });
+        assert_eq!(
+            a,
+            Answer {
+                status: 200,
+                body: Some(json!({"answer": {"doc": "a.md"}}))
+            }
+        );
         assert_eq!(
             s.asked.lock().unwrap()[0],
             (
@@ -544,10 +550,22 @@ mod tests {
         let rate = Mutex::default();
         let tool = stub(|| Err(Failed::Tool("past the timeout".to_string())));
         let (a, _) = ask(&tool, &rate, "POST", "/call", a_call("docs", "find-doc"));
-        assert_eq!(a, Answer { status: 200, body: Some(json!({"reason": "past the timeout"})) });
+        assert_eq!(
+            a,
+            Answer {
+                status: 200,
+                body: Some(json!({"reason": "past the timeout"}))
+            }
+        );
         let args = stub(|| Err(Failed::Args("q is over 200".to_string())));
         let (a, _) = ask(&args, &rate, "POST", "/call", a_call("docs", "find-doc"));
-        assert_eq!(a, Answer { status: 200, body: Some(json!({"reason": "q is over 200"})) });
+        assert_eq!(
+            a,
+            Answer {
+                status: 200,
+                body: Some(json!({"reason": "q is over 200"}))
+            }
+        );
         let busy = stub(|| Err(Failed::Refused("busy".to_string())));
         assert_eq!(
             ask(&busy, &rate, "POST", "/call", a_call("docs", "find-doc"))
@@ -624,7 +642,7 @@ mod tests {
 
     #[test]
     fn the_socket_answers_a_call_whole() {
-        let home = tehas_core::testdir::TestDir::new("plugin-calls-serve");
+        let home = tehas_core::testdir::TestDir::short();
         // A socket left behind is taken away, and the directory is the
         // factory's user's alone.
         fs::create_dir_all(Home::new(&*home).socket_dir(Socket::PluginCalls)).unwrap();
