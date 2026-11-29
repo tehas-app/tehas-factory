@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Jani Tarvainen
+# SPDX-License-Identifier: Apache-2.0
 """repo-settings: read the repository's own branch rules back and fail closed.
 
 What the plugin spec 2.0.0 part 9 (the gate files) and tehas-standard v3
@@ -10,20 +12,21 @@ It checks:
 - the default branch has an active ruleset that blocks deletion and
   force-push, requires a pull request, and requires the checks it must
   wait for;
-- with --bypass, and only then, that no branch ruleset names a bypass
-  actor. CI's own token cannot read that list, so the
-  owner runs this with their own login before a release; the default run
-  says it did not check it;
-- what review a merge needs is the owner's and the PM's call: this check
-  never demands a code-owner or approving-review ruleset, and says nothing
-  when one is disabled, so a relaxed rule reads as relaxed, not as broken;
 - every gate path has a code owner in .github/CODEOWNERS: its own line,
   with an owner, is the last line that matches it and every file of the
   checkout it covers, as GitHub reads the file. Once
   api/plugins-review-account names the reviewing account, that account is
-  among them;
+  among the owners;
 - api/plugins-review-account, when it exists, holds a login and an
-  immutable account id.
+  immutable account id;
+- with --bypass, and only then, that no branch ruleset names a bypass
+  actor. CI's own token cannot read that list, so the owner runs this
+  with their own login before a release. The default run says it did not
+  check it.
+
+What review a merge needs is the owner's and the PM's call. This check
+never demands a code-owner or approving-review ruleset, and says nothing
+when one is disabled, so a relaxed rule reads as relaxed, not as broken.
 
 Usage: check-repo-settings.py [--repo owner/name] [--base-url URL]
                               [--fixtures DIR] [--bypass]
@@ -160,8 +163,9 @@ OWNER = re.compile(r"@[^@\s]+|[^@\s]+@[^@\s]+\.[^@\s]+")
 def codeowners_entries(path):
     """The CODEOWNERS lines as (pattern, owners) pairs, in file order.
 
-    A pattern with no owner is kept: GitHub reads it as "no owner". Only
-    an @name or an email counts as an owner; GitHub ignores anything else."""
+    A pattern with no owner is kept: GitHub reads it as "no owner". An
+    owner is an @name, an @org/team or an email. A line with any other
+    token is skipped whole, as GitHub skips a line it cannot read."""
     entries = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -170,8 +174,9 @@ def codeowners_entries(path):
                 if not line:
                     continue
                 parts = line.split()
-                entries.append((parts[0], [o for o in parts[1:] if OWNER.fullmatch(o)]))
-    except OSError as e:
+                if all(OWNER.fullmatch(o) for o in parts[1:]):
+                    entries.append((parts[0], parts[1:]))
+    except (OSError, ValueError) as e:
         raise Unreadable(f"{path}: {e}") from e
     return entries
 
@@ -181,11 +186,17 @@ def pattern_regex(pattern):
 
     The gitignore rules GitHub uses: a slash at the start or in the middle
     ties the pattern to the top, `*` stays within one directory, `**`
-    crosses them, and a match of a directory covers what is under it,
-    except that `dir/*` covers only the files directly in dir."""
+    crosses them, and a match of a directory covers what is under it.
+    `dir/*` covers only the files directly in dir, and `dir/` only what is
+    under a directory dir, never a file of that name."""
     anchored = pattern.startswith("/") or "/" in pattern.strip("/")
     p = pattern.strip("/")
-    tail = "" if p.endswith("/*") else "(?:/.*)?"
+    if pattern.rstrip("/").endswith("/*"):
+        tail = ""
+    elif pattern.endswith("/"):
+        tail = "/.*"
+    else:
+        tail = "(?:/.*)?"
     out, i = "", 0
     while i < len(p):
         if p.startswith("**/", i):
@@ -262,6 +273,8 @@ def well_formed(ruleset, rid):
     rules = ruleset.get("rules", [])
     if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
         raise Unreadable(f"ruleset {rid}: its rules are not a list of objects")
+    if not all(isinstance(r.get("parameters") or {}, dict) for r in rules):
+        raise Unreadable(f"ruleset {rid}: a rule's parameters are not an object")
     cond = ruleset.get("conditions") or {}
     if not isinstance(cond, dict) or not isinstance(cond.get("ref_name") or {}, dict):
         raise Unreadable(f"ruleset {rid}: its conditions are not an object")
@@ -390,10 +403,10 @@ def main(argv=None):
     if fails:
         return 1
     if args.bypass:
-        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets names a bypass actor: {checked}")
+        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets of {args.repo} names a bypass actor: {checked}")
         return 0
     print("note  bypass actors: not checked here; the owner checks them before a release (--bypass)")
-    print(f"ok    repo-settings: the default branch and {len(GATE_PATHS)} gate paths hold their rules")
+    print(f"ok    repo-settings: {args.repo}: the default branch and {len(GATE_PATHS)} gate paths hold their rules")
     return 0
 
 

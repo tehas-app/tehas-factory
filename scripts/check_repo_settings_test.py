@@ -289,6 +289,28 @@ class CheckRepoSettings(unittest.TestCase):
         fails = self.world(codeowners=lines + ["api/plugins-blessed* octo"]).fails()
         self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), fails)
         self.assertEqual(self.world(codeowners=lines + ["api/plugins-blessed* dev@example.com"]).fails(), [])
+        self.assertEqual(self.world(codeowners=lines + ["api/plugins-blessed* @octo/gate-team"]).fails(), [])
+
+    def test_a_line_with_a_token_that_is_not_an_owner_is_skipped_whole(self):
+        # GitHub skips a line with invalid syntax, not just the bad token.
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != "api/plugins-blessed*"]
+        fails = self.world(codeowners=lines + ["api/plugins-blessed* @octo not,an-owner"]).fails()
+        self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), fails)
+        # A skipped later line takes nothing over.
+        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        self.assertEqual(self.world(codeowners=gate + [".github/ @someone bad,token"]).fails(), [])
+
+    def test_a_directory_only_line_and_a_root_star_reach_as_github_reads_them(self):
+        gate = ["* @octo"] + [f"{p} @octo" for p in GATE]
+        self.assertEqual(self.world(codeowners=gate + ["CODEOWNERS/ @x"]).fails(), [])
+        fails = self.world(codeowners=gate + ["/* @x"]).fails()
+        self.assertFalse(any(".github/" in f for f in fails), fails)
+
+    def test_a_codeowners_file_that_is_not_text_cannot_be_read(self):
+        w = self.world()
+        with open(os.path.join(w.root, ".github", "CODEOWNERS"), "wb") as f:
+            f.write(b"* @octo\n\xff\xfe bad\n")
+        self.assertTrue(any("CODEOWNERS" in f for f in w.fails()), w.fails())
 
     def test_a_dir_star_line_does_not_reach_nested_paths(self):
         # GitHub: docs/* owns docs/a.md but not docs/x/b.md.
@@ -308,9 +330,46 @@ class CheckRepoSettings(unittest.TestCase):
 
     def test_a_ruleset_with_malformed_rules_or_conditions_cannot_be_read(self):
         for over in ({"rules": ["x"]}, {"rules": "x"}, {"conditions": "x"},
-                     {"conditions": {"ref_name": "x"}}):
+                     {"conditions": {"ref_name": "x"}},
+                     {"rules": [{"type": "required_status_checks", "parameters": ["x"]}]}):
             fails = self.world(main=main_ruleset(**over)).fails()
             self.assertTrue(any("cannot be read" in f for f in fails), (over, fails))
+
+    def test_a_ruleset_naming_the_default_branch_by_ref_covers_it(self):
+        r = main_ruleset(conditions={"ref_name": {"include": ["refs/heads/main"], "exclude": []}})
+        self.assertEqual(self.world(main=r).fails(), [])
+
+    def test_an_evaluate_ruleset_is_not_protection(self):
+        w = self.world(main=main_ruleset(enforcement="evaluate"))
+        self.assertTrue(any("whole-branch" in f for f in w.fails()), w.fails())
+
+    def test_required_checks_join_across_whole_branch_rulesets(self):
+        r = main_ruleset()
+        for x in r["rules"]:
+            if x["type"] == "required_status_checks":
+                x["parameters"]["required_status_checks"] = []
+        second = main_ruleset(name="checks", rules=[{"type": "required_status_checks",
+                                                     "parameters": {"required_status_checks": [{"context": "verify"}]}}])
+        w = self.world(main=r)
+        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
+                                                     {"id": 2, "name": "checks", "target": "branch"}])
+        w.write("repos_octo_widgets_rulesets_2.json", second)
+        self.assertEqual(w.fails(), [])
+
+    def test_a_run_with_no_repository_named_fails(self):
+        w = self.world()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = settings_mod.main(["--repo", "", "--fixtures", w.fixtures])
+        self.assertEqual(status, 1)
+        self.assertIn("no repository named", out.getvalue())
+
+    def test_the_ok_lines_name_the_repository(self):
+        status, lines = self.world().run_main()
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(any(l.startswith("ok") and OWNER_REPO in l for l in lines), lines)
+        status, lines = self.world().run_main("--bypass")
+        self.assertTrue(any(l.startswith("ok") and OWNER_REPO in l for l in lines), lines)
 
     def test_the_repository_codeowners_holds(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -325,8 +384,9 @@ class CheckRepoSettings(unittest.TestCase):
     def test_the_workflow_keeps_no_credentials_in_the_checkout(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, ".github", "workflows", "repo-settings.yml"), encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("persist-credentials: false", text)
+            lines = [l.strip() for l in f]
+        at = next(i for i, l in enumerate(lines) if "actions/checkout@" in l)
+        self.assertEqual(lines[at + 1:at + 3], ["with:", "persist-credentials: false"])
 
     def test_a_full_page_of_rulesets_is_unreadable(self):
         w = self.world()
