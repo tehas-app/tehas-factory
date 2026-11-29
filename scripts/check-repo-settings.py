@@ -74,6 +74,9 @@ REQUIRED_CHECKS = ["verify"]
 
 PAGE_SIZE = 100
 
+# GitHub does not load a CODEOWNERS file this big or bigger.
+CODEOWNERS_MAX = 3 * 1024 * 1024
+
 
 class Unreadable(Exception):
     """An answer the code host could not give, so a rule is not shown to hold."""
@@ -109,6 +112,8 @@ class Source:
         req = self.request(path, params)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
+                if 'rel="next"' in (r.headers.get("Link") or ""):
+                    raise Unreadable(f"{req.full_url}: the answer has a next page, which is unread")
                 return json.load(r)
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise Unreadable(f"{req.full_url}: {e}") from e
@@ -140,11 +145,16 @@ def paths_include(ruleset):
     return paths or ["<untrusted path condition>"]
 
 
+def ref_name(ruleset):
+    """A ruleset's ref condition, include and exclude."""
+    return (ruleset.get("conditions") or {}).get("ref_name") or {}
+
+
 def refs_include(ruleset):
     """The refs a ruleset names, or nothing when an exclude may take the
     default branch back out: a ruleset that excludes what it includes
     protects nothing, and must not count as the protection of main."""
-    cond = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    cond = ref_name(ruleset)
     if cond.get("exclude"):
         return []
     return cond.get("include") or []
@@ -169,17 +179,20 @@ def codeowners_entries(path):
 
     A pattern with no owner is kept: GitHub reads it as "no owner". An
     owner is an @name, an @org/team or an email. A line with any other
-    token is skipped whole, as GitHub skips a line it cannot read."""
+    token gives no owner: GitHub skips a line it cannot parse, or keeps it
+    with an owner it cannot use, and this check reads both as no owner."""
     entries = []
     try:
+        if os.path.getsize(path) >= CODEOWNERS_MAX:
+            raise Unreadable(f"{path} is 3 MB or more, and GitHub does not load it")
         with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.split("#", 1)[0].strip()
                 if not line:
                     continue
                 parts = line.split()
-                if all(OWNER.fullmatch(o) for o in parts[1:]):
-                    entries.append((parts[0], parts[1:]))
+                owners = parts[1:] if all(OWNER.fullmatch(o) for o in parts[1:]) else []
+                entries.append((parts[0], owners))
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}: {e}") from e
     return entries
@@ -246,8 +259,9 @@ def gate_owner_fails(entries, root):
     fails = []
     compiled = [(pat, own, pattern_regex(pat)) for pat, own in entries]
     for gate in GATE_PATHS:
+        unowned = f"the gate path {gate!r} has no code owner in CODEOWNERS"
         if not gate_owners(entries, gate):
-            fails.append(f"the gate path {gate!r} has no code owner in CODEOWNERS")
+            fails.append(unowned)
             continue
         for sample in gate_samples(gate, root):
             last = None
@@ -255,7 +269,7 @@ def gate_owner_fails(entries, root):
                 if rx.match(sample):
                     last = (pat, own)
             if last is None or not last[1]:
-                fails.append(f"the gate path {gate!r} has no code owner in CODEOWNERS")
+                fails.append(unowned)
                 break
             if last[0] != gate:
                 fails.append(f"the gate path {gate!r} is taken over by the later CODEOWNERS line {last[0]!r}")
@@ -322,7 +336,13 @@ def check(settings, source, root, checked=None):
 
     mine = [r for r in rulesets if any(ref in branch_refs for ref in refs_include(r))]
     if not mine:
-        fails.append(f"no branch ruleset covers the default branch {branch!r}")
+        why = ""
+        excluded = [r.get("name") for r in rulesets
+                    if ref_name(r).get("exclude")
+                    and any(ref in branch_refs for ref in ref_name(r).get("include") or [])]
+        if excluded:
+            why = f" (a ref exclude, which this check does not read, keeps out: {excluded})"
+        fails.append(f"no branch ruleset covers the default branch {branch!r}{why}")
 
     def bypass_free(r, who):
         actors = r.get("bypass_actors")
@@ -382,7 +402,7 @@ def check(settings, source, root, checked=None):
             with open(account_file, encoding="utf-8") as f:
                 account = json.load(f)
             login, acc_id = account["login"], account["id"]
-        except (OSError, ValueError, KeyError) as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
             fails.append(f"api/plugins-review-account is unread or malformed: {e}")
         else:
             if not isinstance(acc_id, int):

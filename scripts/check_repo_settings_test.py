@@ -74,11 +74,8 @@ class World:
         self.write("repos_octo_widgets.json", {"default_branch": "main"})
         self.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"}])
         self.write("repos_octo_widgets_rulesets_1.json", main or main_ruleset())
-        lines = ["* @octo"]
-        for p in GATE:
-            lines.append(f"{p} @octo")
         with open(os.path.join(self.root, ".github", "CODEOWNERS"), "w", encoding="utf-8") as f:
-            f.write("\n".join(lines if codeowners is None else codeowners) + "\n")
+            f.write("\n".join(gate_lines() if codeowners is None else codeowners) + "\n")
         if account:
             with open(os.path.join(self.root, "api", "plugins-review-account"), "w", encoding="utf-8") as f:
                 json.dump(account, f)
@@ -296,14 +293,16 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertEqual(self.world(codeowners=lines + ["api/plugins-blessed* dev@example.com"]).fails(), [])
         self.assertEqual(self.world(codeowners=lines + ["api/plugins-blessed* @octo/gate-team"]).fails(), [])
 
-    def test_a_line_with_a_token_that_is_not_an_owner_is_skipped_whole(self):
-        # GitHub skips a line with invalid syntax, not just the bad token.
+    def test_a_line_with_a_token_that_is_not_an_owner_owns_nothing(self):
+        # GitHub skips a line it cannot parse, or keeps it with an owner it
+        # cannot use. Either way the line gives no owner, and as the last
+        # match it leaves a gate path without one.
         lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != "api/plugins-blessed*"]
         fails = self.world(codeowners=lines + ["api/plugins-blessed* @octo not,an-owner"]).fails()
         self.assertTrue(any("api/plugins-blessed*" in f and "no code owner" in f for f in fails), fails)
-        # A skipped later line takes nothing over.
-        gate = gate_lines()
-        self.assertEqual(self.world(codeowners=gate + [".github/ @someone bad,token"]).fails(), [])
+        for later in (".github/ @someone bad,token", ".github/ @foo_bar"):
+            fails = self.world(codeowners=gate_lines(later)).fails()
+            self.assertTrue(any(".github/workflows/verify.yml" in f for f in fails), (later, fails))
 
     def test_a_directory_only_line_and_a_root_star_reach_as_github_reads_them(self):
         gate = gate_lines()
@@ -431,6 +430,55 @@ class CheckRepoSettings(unittest.TestCase):
         r["rules"].append({"type": ["x"]})
         fails = self.world(main=r).fails()
         self.assertTrue(any("cannot be read" in f for f in fails), fails)
+
+    def test_a_codeowners_file_github_will_not_load_owns_nothing(self):
+        # GitHub ignores a CODEOWNERS file of 3 MB or more.
+        w = self.world()
+        with open(os.path.join(w.root, ".github", "CODEOWNERS"), "a", encoding="utf-8") as f:
+            f.write("# " + "x" * (3 * 1024 * 1024) + "\n")
+        self.assertTrue(any("CODEOWNERS" in f and "3 MB" in f for f in w.fails()), w.fails())
+
+    def test_the_ruleset_list_asks_for_a_full_page(self):
+        asked = []
+
+        class Recording(settings_mod.Source):
+            def get(self, path, params=None):
+                asked.append((path, params))
+                return super().get(path, params)
+
+        w = self.world()
+        settings_mod.check(types.SimpleNamespace(repo=OWNER_REPO, bypass=False),
+                           Recording("unused", w.fixtures, None), w.root)
+        self.assertIn(("/repos/octo/widgets/rulesets", {"per_page": settings_mod.PAGE_SIZE}), asked)
+
+    def test_an_answer_with_a_next_page_cannot_be_read(self):
+        class Answer(io.BytesIO):
+            headers = {"Link": '<https://api.example/x?page=2>; rel="next"'}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        real = settings_mod.urllib.request.urlopen
+        settings_mod.urllib.request.urlopen = lambda req, timeout: Answer(b"[]")
+        try:
+            with self.assertRaises(settings_mod.Unreadable):
+                settings_mod.Source("https://api.example", None, None).get("/x")
+        finally:
+            settings_mod.urllib.request.urlopen = real
+
+    def test_a_review_account_file_that_is_not_an_object_is_malformed(self):
+        w = self.world()
+        with open(os.path.join(w.root, "api", "plugins-review-account"), "w", encoding="utf-8") as f:
+            json.dump(["x"], f)
+        self.assertTrue(any("malformed" in f for f in w.fails()), w.fails())
+
+    def test_an_exclude_says_why_the_ruleset_does_not_count(self):
+        r = main_ruleset(conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/gh-pages"]}})
+        fails = self.world(main=r).fails()
+        self.assertTrue(any("exclude" in f for f in fails), fails)
 
     def test_the_repository_codeowners_holds(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
