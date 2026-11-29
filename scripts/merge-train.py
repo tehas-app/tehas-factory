@@ -22,7 +22,8 @@ when, on the pull request's exact head:
    events, and the label is still on. The go is bound to the head it was
    given on: --record-go, run on the labeled event, posts merge-train as
    `pending` with "go from @login" on the head of that event, and only
-   when the event's sender is that same allowed account. A new head has
+   when the event's sender is that same allowed account and the label
+   was not applied again after the event. A new head has
    no go until the label is applied again. A go counts only when its
    status is newer than the newest application of the label, so a go
    left on an earlier head does not come back when the head returns to it.
@@ -48,14 +49,15 @@ pull request's code: everything is read through the API.
 Usage: merge-train.py --pr N [--repo owner/name] [--config FILE]
                       [--wait SECONDS] [--interval SECONDS]
                       [--record-go --event-label NAME --event-head SHA
-                       --event-sender-login LOGIN --event-sender-id ID]
+                       --event-sender-login LOGIN --event-sender-id ID
+                       --event-at TIME]
                       [--run-url URL] [--base-url URL] [--fixtures DIR]
   --repo        default: the GITHUB_REPOSITORY environment.
   --config      default: .github/merge-train.json.
   --wait        how long to wait for checks still running, default 0.
   --interval    how often to read them again while waiting, default 60.
   --record-go   record the go of a labeled event instead of evaluating.
-  --event-*     the labeled event's label, head and sender.
+  --event-*     the labeled event's label, head, sender and time.
   --run-url     the link a posted status carries.
   --base-url    the code host's API, default https://api.github.com.
   --fixtures    read each answer from DIR/<path with / as _>.json, and
@@ -67,6 +69,7 @@ be read, with nothing posted.
 """
 
 import argparse
+import datetime
 import http.client
 import json
 import os
@@ -89,6 +92,10 @@ MAX_PAGES = 10
 SHA = re.compile(r"[0-9a-f]{40}")
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 CONFIG_KEYS = {"branch", "label", "allowed", "expect", "may_skip"}
+# The event's time is the pull request's updated_at, which the code host
+# stamps in the same change that writes the label event; the two are
+# separate writes in whole seconds, so they may differ by a second or two.
+EVENT_SKEW = datetime.timedelta(seconds=5)
 
 
 class Unreadable(Exception):
@@ -276,6 +283,16 @@ def newer(status, labeled_at):
             and at > labeled_at)
 
 
+def parse_time(t):
+    """A time of the code host, or None when it cannot be read."""
+    if not isinstance(t, str) or not TIME.fullmatch(t):
+        return None
+    try:
+        return datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
+
 def newest_status(source, repo, head):
     """The newest merge-train status on the head: the code host lists the
     newest first, so the pages are read only until the first one."""
@@ -449,9 +466,11 @@ def run(source, repo, number, config, wait, interval, sleep=time.sleep, clock=ti
     return 0
 
 
-def record_go(source, repo, number, config, event_label, event_head, sender, run_url=None):
+def record_go(source, repo, number, config, event_label, event_head, sender, event_at, run_url=None):
     """On a labeled event: bind the go to the head the label was applied on.
-    sender is the event's (login, id): the label events can lag behind it."""
+    sender is the event's (login, id): the label events can lag behind it.
+    event_at is the event's time: a job that waited in a queue records
+    nothing when the newest application of the label is later than it."""
     if event_label != config["label"]:
         print(f"skip  the label {event_label!r} is not the go label")
         return 0
@@ -461,9 +480,15 @@ def record_go(source, repo, number, config, event_label, event_head, sender, run
         if head != event_head:
             fails.append(f"the head moved since the label was applied ({event_head[:7]} then, {head[:7]} now)")
         if not fails:
-            who, why, _ = label_go(source, repo, number, labels, config)
+            who, why, labeled_at = label_go(source, repo, number, labels, config)
+            event_time, label_time = parse_time(event_at), parse_time(labeled_at)
             if who is None:
                 fails.append(why)
+            elif event_time is None or label_time is None:
+                fails.append(f"the time of the event ({event_at!r}) or of the label ({labeled_at!r})"
+                             " cannot be read")
+            elif label_time > event_time + EVENT_SKEW:
+                fails.append(f"the label was applied again at {labeled_at}, after this event at {event_at}")
             elif not allowed(sender, config):
                 fails.append(f"the event was sent by {sender}, which is not allowed to say go")
             elif sender != who:
@@ -493,6 +518,7 @@ def main(argv=None):
     ap.add_argument("--event-head", default="")
     ap.add_argument("--event-sender-login", default="")
     ap.add_argument("--event-sender-id", default="")
+    ap.add_argument("--event-at", default="")
     ap.add_argument("--run-url")
     ap.add_argument("--base-url", default="https://api.github.com")
     ap.add_argument("--fixtures")
@@ -523,9 +549,12 @@ def main(argv=None):
         if not args.event_sender_login or not re.fullmatch(r"[1-9][0-9]*", args.event_sender_id):
             print("fail  the event's sender needs a login and an id")
             return 1
+        if parse_time(args.event_at) is None:
+            print(f"fail  the event's time {args.event_at!r} cannot be read")
+            return 1
         sender = (args.event_sender_login, int(args.event_sender_id))
         return record_go(source, args.repo, int(args.pr), config, args.event_label, args.event_head, sender,
-                         args.run_url)
+                         args.event_at, args.run_url)
     return run(source, args.repo, int(args.pr), config, args.wait, args.interval, run_url=args.run_url)
 
 

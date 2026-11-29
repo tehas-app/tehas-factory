@@ -159,11 +159,11 @@ class World:
                           sleep=sleep, clock=lambda: clock[0], run_url=None)
         return code, src.posted, out.getvalue()
 
-    def record_go(self, label=LABEL, head=HEAD, sender=OWNER):
+    def record_go(self, label=LABEL, head=HEAD, sender=OWNER, at="2026-11-29T10:00:01Z"):
         src = self.source()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mt.record_go(src, REPO, 5, self.config, label, head, (sender["login"], sender["id"]),
+            code = mt.record_go(src, REPO, 5, self.config, label, head, (sender["login"], sender["id"]), at,
                                 run_url=None)
         return code, src.posted, out.getvalue()
 
@@ -552,6 +552,31 @@ class MergeTrain(unittest.TestCase):
         self.w.set_statuses([])
         self.assertNotPosted(self.w.record_go(sender={"login": "octo", "id": 8}), "not allowed")
 
+    def test_a_queued_go_job_records_nothing_for_a_later_label(self):
+        # Label on A (this job queued), push B, label off and on again on B,
+        # force-push back to A: the queued job must not post a go on A.
+        self.w.write(f"repos/{REPO}/issues/5/events", [
+            label_event(),
+            label_event("unlabeled", at="2026-11-29T11:00:00Z"),
+            label_event(at="2026-11-29T12:00:00Z"),
+        ])
+        self.w.set_statuses([])
+        self.assertNotPosted(self.w.record_go(at="2026-11-29T10:00:01Z"), "after this event")
+
+    def test_a_label_a_few_seconds_after_the_event_time_is_the_same_application(self):
+        self.w.set_statuses([])
+        self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at="2026-11-29T10:00:05Z")])
+        self.assertEqual(len(self.w.record_go(at="2026-11-29T10:00:00Z")[1]), 1)
+        self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at="2026-11-29T10:00:06Z")])
+        self.assertNotPosted(self.w.record_go(at="2026-11-29T10:00:00Z"), "after this event")
+
+    def test_no_go_when_a_time_of_the_event_or_the_label_cannot_be_read(self):
+        self.w.set_statuses([])
+        for event_at, label_at in [(None, "2026-11-29T10:00:00Z"), ("yesterday", "2026-11-29T10:00:00Z"),
+                                   ("2026-11-29T10:00:01Z", None), ("2026-11-29T10:00:01Z", "2026-11-29")]:
+            self.w.write(f"repos/{REPO}/issues/5/events", [label_event(at=label_at)])
+            self.assertNotPosted(self.w.record_go(at=event_at), "time")
+
     def test_main_needs_the_sender_to_record_a_go(self):
         path = os.path.join(self.tmp, "settings.json")
         with open(path, "w", encoding="utf-8") as f:
@@ -559,7 +584,9 @@ class MergeTrain(unittest.TestCase):
         self.w.set_statuses([])
         base = ["--repo", REPO, "--pr", "5", "--fixtures", self.w.dir, "--config", path,
                 "--record-go", f"--event-label={LABEL}", f"--event-head={HEAD}"]
-        for extra in [[], ["--event-sender-login=octo"], ["--event-sender-login=octo", "--event-sender-id=x"]]:
+        sender = ["--event-sender-login=octo", "--event-sender-id=7"]
+        for extra in [[], ["--event-sender-login=octo"], ["--event-sender-login=octo", "--event-sender-id=x"],
+                      sender, sender + ["--event-at=yesterday"]]:
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = mt.main(base + extra)
@@ -567,7 +594,7 @@ class MergeTrain(unittest.TestCase):
             self.assertNotIn("would post", out.getvalue())
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mt.main(base + ["--event-sender-login=octo", "--event-sender-id=7"])
+            code = mt.main(base + sender + ["--event-at=2026-11-29T10:00:01Z"])
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("would post pending", out.getvalue())
 
@@ -575,8 +602,10 @@ class MergeTrain(unittest.TestCase):
         text = " ".join(self.workflow().split())
         self.assertIn("SENDER_LOGIN: ${{ github.event.sender.login }}", text)
         self.assertIn("SENDER_ID: ${{ github.event.sender.id }}", text)
+        self.assertIn("EVENT_AT: ${{ github.event.pull_request.updated_at }}", text)
         for flag, var in [("event-label", "LABEL"), ("event-head", "HEAD_SHA"),
-                          ("event-sender-login", "SENDER_LOGIN"), ("event-sender-id", "SENDER_ID")]:
+                          ("event-sender-login", "SENDER_LOGIN"), ("event-sender-id", "SENDER_ID"),
+                          ("event-at", "EVENT_AT")]:
             self.assertIn(f'--{flag}="${var}"', text)
 
     def test_no_go_on_a_draft_a_fork_or_another_base(self):

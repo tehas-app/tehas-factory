@@ -55,10 +55,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SENDER_LOGIN: ${{ github.event.sender.login }}
           SENDER_ID: ${{ github.event.sender.id }}
+          # Set by the code host when the label is applied: a queued job then
+          # records nothing for a later application of the label.
+          EVENT_AT: ${{ github.event.pull_request.updated_at }}
         run: >-
           python3 -I scripts/merge-train.py --pr "$PR" --record-go
           --event-label="$LABEL" --event-head="$HEAD_SHA"
-          --event-sender-login="$SENDER_LOGIN" --event-sender-id="$SENDER_ID"
+          --event-sender-login="$SENDER_LOGIN" --event-sender-id="$SENDER_ID" --event-at="$EVENT_AT"
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   post:
     name: "merge-train: post"
