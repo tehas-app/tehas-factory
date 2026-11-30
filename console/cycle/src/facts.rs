@@ -11,7 +11,7 @@
 
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use tehas_core::driver::Driver;
 
@@ -40,8 +40,10 @@ impl File {
 }
 
 /// The wire shape of a protocol file, and the one owner of its JSON: a
-/// string, `{"link": true}`, `{"unreadable": true}`. The host writes it from
-/// a [`File`], [`WireFile::into_file`] reads it back; anything else is no file.
+/// string, `{"link": true}`, `{"unreadable": true}`, and a `{"link": false}`
+/// that also says `{"unreadable": true}`, an unreadable regular file. The
+/// host writes it from a seen [`File`], [`WireFile::read`] reads it back;
+/// anything else is no file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum WireFile {
@@ -51,6 +53,20 @@ pub(crate) enum WireFile {
 }
 
 impl WireFile {
+    /// Read the wire shape of one protocol file. A `{"link": false}` that
+    /// also says `unreadable` is the unreadable regular file the reader that
+    /// predates this type saw, though the host writes no such shape.
+    fn read(v: &Value) -> File {
+        match serde_json::from_value::<WireFile>(v.clone()).ok() {
+            Some(WireFile::Link { link: false })
+                if v.get("unreadable") == Some(&Value::Bool(true)) =>
+            {
+                File::Unreadable
+            }
+            w => w.map_or(File::Absent, WireFile::into_file),
+        }
+    }
+
     fn into_file(self) -> File {
         match self {
             WireFile::Text(s) => File::Text(s),
@@ -61,15 +77,18 @@ impl WireFile {
     }
 }
 
-impl From<File> for WireFile {
-    fn from(f: File) -> WireFile {
+impl TryFrom<File> for WireFile {
+    type Error = File;
+
+    /// The shape of a file the host saw. The host reports a file it did not
+    /// see as no file and never writes one, so an absent file has no shape
+    /// and comes back as the error.
+    fn try_from(f: File) -> Result<WireFile, File> {
         match f {
-            File::Text(s) => WireFile::Text(s),
-            File::Link => WireFile::Link { link: true },
-            File::Unreadable => WireFile::Unreadable { unreadable: true },
-            // The host reports a file it did not see as no file and never
-            // writes one, so this arm never comes up.
-            File::Absent => WireFile::Text(String::new()),
+            File::Text(s) => Ok(WireFile::Text(s)),
+            File::Link => Ok(WireFile::Link { link: true }),
+            File::Unreadable => Ok(WireFile::Unreadable { unreadable: true }),
+            File::Absent => Err(f),
         }
     }
 }
@@ -86,6 +105,20 @@ pub struct RunLog {
 }
 
 impl RunLog {
+    /// Read the shape the [`Serialize`] below writes, so the wire has one
+    /// owner. A name that is not text is read as the empty word, as before.
+    fn read(o: &Map<String, Value>) -> RunLog {
+        RunLog {
+            name: o
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            text: o.get("text").and_then(Value::as_str).map(str::to_string),
+            truncated: o.get("truncated") == Some(&Value::Bool(true)),
+        }
+    }
+
     /// Whether tehas holds the whole of the log: the host read all of it, and
     /// what the facts hold is no longer than the bound a log is read at. A log
     /// that could not be read at all is not held whole.
@@ -222,22 +255,14 @@ impl Facts {
             .and_then(Value::as_object)
             .map(|o| {
                 o.iter()
-                    .map(|(k, f)| {
-                        let w = serde_json::from_value::<WireFile>(f.clone()).ok();
-                        (k.clone(), w.map_or(File::Absent, WireFile::into_file))
-                    })
+                    .map(|(k, f)| (k.clone(), WireFile::read(f)))
                     .collect()
             })
             .unwrap_or_default();
-        let run_log = v.get("run_log").and_then(Value::as_object).map(|o| RunLog {
-            name: o
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            text: o.get("text").and_then(Value::as_str).map(str::to_string),
-            truncated: o.get("truncated") == Some(&Value::Bool(true)),
-        });
+        let run_log = v
+            .get("run_log")
+            .and_then(Value::as_object)
+            .map(RunLog::read);
         Ok(Facts {
             issue,
             repo,
@@ -475,24 +500,30 @@ mod tests {
             (serde_json::json!({"link": false}), File::Absent),
             (serde_json::json!({"link": "true"}), File::Absent),
             (serde_json::json!({"unreadable": false}), File::Absent),
+            (
+                serde_json::json!({"link": false, "unreadable": true}),
+                File::Unreadable,
+            ),
+            (
+                serde_json::json!({"link": false, "unreadable": false}),
+                File::Absent,
+            ),
             (serde_json::json!({"other": 1}), File::Absent),
         ] {
-            let got = serde_json::from_value::<WireFile>(wire.clone())
-                .ok()
-                .map_or(File::Absent, WireFile::into_file);
+            let got = WireFile::read(&wire);
             assert_eq!(got, want, "{wire} was read as {got:?}");
         }
         // What the host writes of each file the facts keep, the facts read
         // back as the same file.
         for f in [File::Text("t".into()), File::Link, File::Unreadable] {
-            let w = serde_json::to_value(WireFile::from(f.clone())).expect("a file writes");
-            assert_eq!(
-                serde_json::from_value::<WireFile>(w.clone())
-                    .ok()
-                    .map_or(File::Absent, WireFile::into_file),
-                f,
-                "{w} was read back wrong"
-            );
+            let w = serde_json::to_value(
+                WireFile::try_from(f.clone()).expect("a file the host saw has a shape"),
+            )
+            .expect("a file writes");
+            assert_eq!(WireFile::read(&w), f, "{w} was read back wrong");
         }
+        // The host reports a file it did not see as no file, so an absent
+        // file has no shape to write.
+        assert!(WireFile::try_from(File::Absent).is_err());
     }
 }

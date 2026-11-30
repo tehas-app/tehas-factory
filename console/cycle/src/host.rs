@@ -198,7 +198,10 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value
     let mut files = Map::new();
     for name in FILES {
         if let Some(f) = file(&at.cycle_note(issue, name)) {
-            files.insert(name.to_string(), json!(WireFile::from(f)));
+            files.insert(
+                name.to_string(),
+                json!(WireFile::try_from(f).expect("a file the host saw has a shape")),
+            );
         }
     }
     let workdir = workdir_with(s, env);
