@@ -6,6 +6,7 @@
 //! nothing's job to keep it fresh, and an old answer is served with `stale`.
 
 use crate::snapshot::Scalar;
+use crate::spec::Spec;
 use crate::tools::{self, Dirs, ToolError};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -282,17 +283,24 @@ struct DiskOut {
 /// asks.
 ///
 /// `stale` is computed by `call`, which writes over any the file has.
-pub(crate) fn spec() -> Value {
-    json!({
-        "time": true,
-        "stale": true,
-        "filesystems": [{"paths": [true], "mount": true, "freeBytes": true, "totalBytes": true, "why": true}],
-        "full": {
-            "places": [{"path": true, "bytes": true, "cut": true}],
-            "docker": {"state": true, "lines": [true]},
-            "stoppedContainers": true,
-        },
-    })
+pub(crate) fn spec() -> Spec {
+    Spec::keys(&["time", "stale"])
+        .with(
+            "filesystems",
+            Spec::each(
+                Spec::keys(&["mount", "freeBytes", "totalBytes", "why"])
+                    .with("paths", Spec::each(Spec::Keep)),
+            ),
+        )
+        .with(
+            "full",
+            Spec::keys(&["stoppedContainers"])
+                .with("places", Spec::each(Spec::keys(&["path", "bytes", "cut"])))
+                .with(
+                    "docker",
+                    Spec::keys(&["state"]).with("lines", Spec::each(Spec::Keep)),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -529,25 +537,24 @@ mod tests {
         let schema = schema_tool["outputSchema"]["properties"]
             .as_object()
             .unwrap();
-        let allowed = spec();
-        let allow = allowed.as_object().unwrap();
+        let allow = spec();
         for named in ["time", "filesystems", "full"] {
-            assert!(!schema.contains_key("dockerRoot") && !allow.contains_key("dockerRoot"));
+            assert!(!schema.contains_key("dockerRoot") && allow.get("dockerRoot").is_none());
             assert!(schema.contains_key(named), "{named} has no schema");
-            assert!(allow.contains_key(named), "{named} is not allowed through");
+            assert!(allow.get(named).is_some(), "{named} is not allowed through");
         }
         // The same fields, named once in each of the two literals this file
         // writes: the allowlist a call is copied with, and the schema a client
         // is told. They are written twice on purpose, so the pair is checked
         // here field by field rather than by reaching into one with the other.
-        let full = allow["full"].as_object().unwrap();
+        let full = allow.get("full").unwrap();
         // The same fields, named once in each of the two literals this file
         // writes: the allowlist a call is copied with, and the schema a client
         // is told. They are written twice on purpose, so the pair is checked
         // here field by field rather than by reaching into one with the other.
         let full_schema = ["places", "docker", "stoppedContainers"];
         for named in full_schema {
-            assert!(full.contains_key(named), "{named} is not allowed through");
+            assert!(full.get(named).is_some(), "{named} is not allowed through");
             assert!(
                 tool()["outputSchema"]["properties"]["full"]["properties"][named].is_object(),
                 "{named} has no schema: {}",
@@ -555,6 +562,6 @@ mod tests {
             );
         }
         // The containers' own names are allowed nowhere.
-        assert!(!full.contains_key("containers"));
+        assert!(full.get("containers").is_none());
     }
 }

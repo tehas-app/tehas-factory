@@ -278,12 +278,16 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | gh-argv | 3, in the bash | `lib/github-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
 | github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
 | tests-stub-gh | 82, in the shell tests that stay shell | 18 files of `test/` | T8's freeze, below |
-| untyped-signatures, untyped-fields | 138 and 2 | four causes, file by file | T7's floors, below |
+| untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
 | untyped-signatures, untyped-fields | 955 and 21, for alpha.1 | the rest, per crate | T7's alpha.1 floor, below |
 | github-rest, gh-argv | 713 and 193, for alpha.1 | the rest, per area | T4's alpha.1 floors, below |
 | T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure for alpha.1, T4's alpha.1 floors below |
 | label-words, home-layout, raw-statuses, tests-stub-gh | 1467, 20, 198 and 131, for alpha.1 | the rest, per area | alpha.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (tehas-a4's ruling, 2026-11-27); falls with #3440, the owner lane (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
+| github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 7, `console/mcp/src/tickets.rs` 6, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 4 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. The three dashboard tools also appear in `api/surface-2.0.txt`. The two ticket tools are served separately in `console/mcp/src/rpc.rs`, so that file does not list them. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
+| github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's three other `createdAt` and `updatedAt` lines answer the snapshot's read as GitHub gave it, through the gh stub, and are GitHub's shape. A count here may only fall |
+| github-rest | 6, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 4, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, the keys of the row above. Counted, not allowed. A count here may only fall |
+| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 274, 384 and 255 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 
 ### The bash that stays (T8)
@@ -407,7 +411,7 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 
 | Cause | untyped-signatures | untyped-fields | Where |
 | --- | --- | --- | --- |
-| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 82 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 9 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
+| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 75 | 1 | the MCP tools' input and output schemas, which the MCP revisions the server speaks, 2026-07-28 and 2025-11-25, define as JSON Schema documents in a `tools/list` entry's `inputSchema` and `outputSchema`: `console/mcp/src/tools.rs` 21 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`), `sessions.rs` 14 (the schema builders, `tools`), `outcomes_schema.rs` 7, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 1 (`tool`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 9 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
 | A body passed through whole, checked against its shape, not read | 26 | 0 | the model endpoint of a plugin run, which checks a chat request and its answer and forwards them unchanged: `console/plugin/src/model.rs` 12 and its tests 11; the arguments and the answer of a plugin's tool, which are the plugin's JSON, checked against its schema: `console/mcp/src/plugins.rs` 3 (`call`, `answered`, `exchange`) |
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
@@ -415,8 +419,11 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 Not in this floor: the rest of these files. The MCP tools' answers
 (`status`, `issues`, `console`, `stats`, the sessions' `list`, `one`,
 `failures` and `issue`, `park`, `events`, `logs`), the listing of a
-plugin's tools and the JSON-RPC request's id and params are typeable and
-are typed in T7's series; so are the dispatcher's, the cycle's, the
+plugin's tools are typeable and are typed in T7's series. The JSON-RPC
+frame of a request (`rpc::Frame`) and the answers' allowlists
+(`spec::Spec`) are typed (#3505); a tool's arguments stay the client's
+JSON inside `Args`, and an answer's `structuredContent` is any JSON
+object by both revisions; so are the dispatcher's, the cycle's, the
 console's, ops' and the store client's, as T3 to T5 leave them.
 
 #### The alpha.1 floor
@@ -597,6 +604,11 @@ The causes, per area:
   (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
   hands the adapter as the operator's runner.
 
+At the rc, the `createdAt` and `updatedAt` that the mcp and front pages
+causes above name, and the keys of the live files they pass on, are not
+renamed: they are a written floor for 2.0, 52 of `github-rest`'s count
+(the table under "Departures and floors").
+
 #### T4.6 step 6 and D4: a written departure
 
 No check counts these; they are written here as a departure for alpha.1
@@ -649,10 +661,7 @@ Cause: the dispatcher's decide still reads the queue page by label names
 from the names (`apply_tests.rs` 139, `dispatch/tests/` 316). Core's
 events, question and text modules (`events.rs` 34, `text.rs` 25,
 `question.rs` 17) and its label pins (`label_pins.rs` 44) read and pin the
-words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto
-marks), the console's queue and status, the
-store's approval and plan records, mcp's decisions and the front pages'
-issues model and `epics-view.js` name them too. The move is onto the ports' acts and marks,
+words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto marks), the console's queue and status, the store's approval and plan records and mcp's decisions name them too. F1-4 took out the plan records' tests, 8 of mcp's decisions and the front pages' 2: the empty queue's line of the issues model names `tehas start`, and an epic's row takes the CSS class "saga". The move is onto the ports' acts and marks,
 with the tests on the ports' fakes. End: T2's remaining lane with T4's,
 before the beta.
 
@@ -731,6 +740,10 @@ and mcp's events tests and log sample 4 are data of the old shapes
 behaviour of Rust code (`plan_turns_test.sh` 4 and 16 files of 1 or 2):
 ports spec T4.12 moves them into Rust over the fake, and T15 ports the
 shell tests. End: T4's and T15's remaining lanes, before the beta.
+
+At the rc, the store's SQL fixtures of v0.30 to v0.32 (10), core's draft
+samples (4) and mcp's log sample (1) are allowed by name, a floor in the
+table under "Departures and floors": `tests-stub-gh` is 169.
 
 ### Temporary rises
 
