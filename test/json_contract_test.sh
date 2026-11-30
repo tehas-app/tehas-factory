@@ -1388,7 +1388,7 @@ for line in "${surfaces[@]}"; do
   [ "$(surface_line "$line" 1)" = surface ] && known+="$(surface_line "$line" 2) "
 done
 for line in "${pinned[@]}"; do known+="$(surface_line "$line" 1) "; done
-# test/api_test.sh holds api.schema.json itself. Plugins and events are held in
+# console/tests/api.rs holds api.schema.json itself. Plugins and events are held in
 # Rust: console/core/src/plugin/, console/ops/src/plugin.rs, console/tests/events_contract.rs.
 known+="api plugin plugin-manifest plugin-context plugin-review plugin-skills plugin-verdict event gate-answer "
 for file in "$api"/*.schema.json; do
