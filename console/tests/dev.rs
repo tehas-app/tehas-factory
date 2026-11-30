@@ -367,7 +367,7 @@ impl Dev {
                 &checkout.to_string_lossy(),
             ],
         );
-        w.stub("docker", DOCKER);
+        w.stub(DOCKER_BIN, DOCKER);
         // The command beside the console, as a host has it: the session is
         // the console's (console/src/dev.rs), with tehas-cycle beside it.
         symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
@@ -576,7 +576,7 @@ exit $?"#,
     fn refused(&self, r: &Run) {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0);
-        lacks(&self.w.calls("docker"), "run ");
+        lacks(&self.w.calls(DOCKER_BIN), "run ");
         assert_eq!(self.devs_with("zed"), Vec::<String>::new());
     }
 
@@ -792,7 +792,7 @@ fn without_pis_settings_no_container_starts_and_no_clone_is_made() {
         &r.out,
         &format!("no {}: run install.sh", settings.display()),
     );
-    assert_eq!(d.w.calls("docker"), "");
+    assert_eq!(d.w.calls(DOCKER_BIN), "");
     assert_eq!(d.containers(), 0);
     assert!(!d.devs.exists());
 }
@@ -879,11 +879,11 @@ fn the_slice_is_read_once_and_the_session_is_told_its_room() {
     assert!(
         d.w.calls("timeout")
             .lines()
-            .any(|l| l.starts_with("10 docker info ")),
+            .any(|l| l.starts_with(&format!("10 {DOCKER_BIN} info "))),
         "{}",
         d.w.calls("timeout")
     );
-    assert_eq!(count_lines(&d.w.calls("docker"), "info "), 1);
+    assert_eq!(count_lines(&d.w.calls(DOCKER_BIN), "info "), 1);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
     assert_eq!(d.after("-w"), [d.clone.display().to_string()]);
     assert_eq!(d.after("--name"), ["tehas-dev-main"]);
@@ -1359,7 +1359,7 @@ fn a_session_whose_build_output_docker_would_have_to_make_is_refused() {
     // this command made it and Docker was not left to. The comparison is only
     // as sharp as the clock: the tree is put a minute behind before the run.
     d.again();
-    d.w.stub("docker", GUARD);
+    d.w.stub(DOCKER_BIN, GUARD);
     let state = d.devs.join("bob2.state");
     let target = state.join("target");
     fs::remove_dir_all(&target).unwrap();
@@ -1596,7 +1596,7 @@ fn a_clone_whose_lock_another_holds_waits_for_it_and_then_starts_its_session() {
     let lock = d.w.at().dev_lock("erin");
     // What the session's container sees: the lock is held while it starts.
     d.w.stub(
-        "docker",
+        DOCKER_BIN,
         &format!(
             "{DOCKER}\nflock -n '{}' true || echo held >\"$T/calls/docker.lock\"",
             lock.display()
