@@ -52,6 +52,34 @@ pub fn note_label(home: &Path, now: i64, label: &str) {
     append(home, now, label);
 }
 
+/// The line health shows for a ports answer, named from the answer itself:
+/// the kind it is comes from `Outcome`'s parts and never from its words.
+/// The same classes [`note`] reads out of a logged line, chosen directly.
+pub fn line_of(outcome: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::{Outcome, Passing};
+    match outcome {
+        Outcome::Spent { .. } => line(Fault::Limit),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => line(Fault::Slow),
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            ..
+        } => line(Fault::Down),
+        Outcome::Unavailable { .. } => line(Fault::Server),
+        Outcome::Forbidden | Outcome::Refused(_) => line(Fault::Refused),
+        _ => line(Fault::Unread),
+    }
+}
+
+/// Keep one failed call at `now` whose kind the ports answer names, so the
+/// record holds the class the adapter gave and not a class read back out of
+/// the words the log line keeps.
+pub fn note_outcome(home: &Path, now: i64, outcome: &tehas_ports::Outcome) {
+    append(home, now, line_of(outcome));
+}
+
 fn append(home: &Path, now: i64, label: &str) {
     let file = path(home);
     let entry = format!("{now}\t{label}\n");
@@ -183,6 +211,77 @@ mod tests {
                 "GitHub's answer could not be read",
                 "a call to GitHub failed",
             ]
+        );
+    }
+
+    #[test]
+    fn a_ports_answer_is_recorded_by_the_kind_it_names() {
+        use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent, Unread};
+        let h = home("outcomes");
+        let answers = [
+            (
+                Outcome::Spent {
+                    pool: Pool::Calls,
+                    until: tehas_ports::At::new(1500),
+                },
+                "GitHub's rate limit was reached",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                },
+                "GitHub did not answer in time",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::Maybe,
+                },
+                "GitHub could not be reached",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+                "GitHub failed with a server error",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Broken,
+                    sent: Sent::No,
+                },
+                "GitHub failed with a server error",
+            ),
+            (Outcome::Forbidden, "GitHub refused the call"),
+            (
+                Outcome::Refused(Refusal::NotMergeable),
+                "GitHub refused the call",
+            ),
+            (Outcome::NotFound, "GitHub's answer could not be read"),
+            (
+                Outcome::Unread(Unread::Malformed),
+                "GitHub's answer could not be read",
+            ),
+            (
+                Outcome::Conflict(tehas_ports::Lost::Changed),
+                "GitHub's answer could not be read",
+            ),
+            (Outcome::SignedOut, "GitHub's answer could not be read"),
+        ];
+        for (i, (o, want)) in answers.iter().enumerate() {
+            note_outcome(&h, 1000 + i as i64, o);
+            assert_eq!(line_of(o), *want, "{o:?}");
+        }
+        let text = fs::read_to_string(path(&h)).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1)
+            .collect();
+        assert_eq!(
+            kept,
+            answers.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
     }
 
