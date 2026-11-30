@@ -11,7 +11,7 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{gh_program, repo, repo_shaped, CALL_BOUND};
+use crate::forge::{gh_program, repo, repo_shaped, MissingShim, CALL_BOUND};
 use std::env;
 use std::num::NonZeroU64;
 use tehas_core::events::{allowed_in, mark_actor};

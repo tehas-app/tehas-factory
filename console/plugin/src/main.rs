@@ -85,10 +85,17 @@ fn go() -> u8 {
         models: &models,
         poll: Duration::from_secs(5),
     };
+    let site = match code_host(&home, &get("TEHAS_REPO"), &get("PATH")) {
+        Ok(site) => site,
+        Err(why) => {
+            eprintln!("tehas-plugin: {why}");
+            return 78;
+        }
+    };
     let mut host = Real {
         home: home.clone(),
         exec: tehas_ops::plugin::exec::Host,
-        site: code_host(&home, &get("TEHAS_REPO"), &get("PATH")),
+        site,
     };
     match ask {
         Some(a) => run::run(&mut host, &setup, &a),
