@@ -302,6 +302,7 @@ struct Factory {
     age_seconds: i64,
     checks: Checks,
     output: Echo,
+    stale: bool,
     status: Echo,
     time: Echo,
 }
@@ -665,6 +666,7 @@ pub fn snapshot(live: &Path, lines: usize, max_age: i64, reading: &str, earlier:
                 queue: h.checks.member("queue"),
             },
             output: h.output.clone(),
+            stale: now - at.unwrap_or(0) > max_age,
             status: h.status.clone().unwrap_or_default(),
             time: h.time.clone(),
         }
@@ -788,12 +790,13 @@ mod tests {
                 queue: h.checks.member("queue"),
             },
             output: h.output.clone(),
+            stale: false,
             status: h.status.clone().unwrap_or_default(),
             time: h.time.clone(),
         };
         assert_eq!(
             serde_json::to_string(&f).expect("the factory section prints"),
-            r#"{"ageSeconds":0,"checks":{"queue":{"running":1}},"output":"done","status":"ok","time":"2026-10-31T00:00:00Z"}"#
+            r#"{"ageSeconds":0,"checks":{"queue":{"running":1}},"output":"done","stale":false,"status":"ok","time":"2026-10-31T00:00:00Z"}"#
         );
     }
 
@@ -930,6 +933,23 @@ mod tests {
         assert!(out.contains(r#""host":null"#), "{out}");
         let out = snapshot(d.path(), 10, 600, "not json", "");
         assert!(out.contains(r#""reading":null"#), "{out}");
+    }
+
+    #[test]
+    fn the_factory_section_is_stale_when_its_time_passes_the_max_age() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-stale");
+        fs::write(
+            d.join("health.json"),
+            r#"{"status":"ok","time":"2020-01-01T00:00:00Z","checks":{"queue":{"running":1}}}"#,
+        )
+        .expect("write health.json");
+        let out = snapshot(d.path(), 10, 600, "", "");
+        assert!(out.contains(r#""stale":true"#), "{out}");
+        let out = snapshot(d.path(), 10, i64::MAX, "", "");
+        assert!(out.contains(r#""stale":false"#), "{out}");
+        // The two computed keys stand where the sorted map put them: after
+        // the output and before the status.
+        assert!(out.contains(r#""stale":false,"status":"ok""#), "{out}");
     }
 
     #[test]
