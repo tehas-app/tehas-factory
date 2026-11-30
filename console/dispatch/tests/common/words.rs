@@ -68,14 +68,16 @@ pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
             let w = fields
                 .iter()
                 .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
-            (!w.contains('{')).then_some(w).or_else(|| {
+            if w.contains('{') {
                 let name = &w[w.find('{').unwrap() + 1..w.find('}').unwrap()];
                 assert!(
                     opt.contains(&name),
                     "host/markers.tsv row {kind}: field {name} is not optional and not given"
                 );
                 None
-            })
+            } else {
+                Some(w)
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")

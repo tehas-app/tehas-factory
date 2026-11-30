@@ -1404,7 +1404,7 @@ fn an_automatic_refine_is_auto_on_the_session_and_each_turn_of_it() {
             "--by",
             "alice",
             "--label",
-            &refine_label(),
+            &label_of("Act::Refine"),
             "--brief-file",
             &b,
             "--auto",

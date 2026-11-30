@@ -155,14 +155,16 @@ pub(crate) mod tables {
                 let w = fields
                     .iter()
                     .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
-                (!w.contains('{')).then_some(w).or_else(|| {
+                if w.contains('{') {
                     let name = &w[w.find('{').unwrap() + 1..w.find('}').unwrap()];
                     assert!(
                         opt.contains(&name),
                         "host/markers.tsv row {kind}: field {name} is not optional and not given"
                     );
                     None
-                })
+                } else {
+                    Some(w)
+                }
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -202,7 +204,7 @@ pub(crate) mod tables {
     pub(crate) fn label_of(word: &str) -> &'static str {
         labels()
             .find(|[_, _, _, port]| *port == word)
-            .map(|[name, ..]| *name)
+            .map(|[name, ..]| name)
             .unwrap_or_else(|| panic!("the table names no port word {word}"))
     }
 }
