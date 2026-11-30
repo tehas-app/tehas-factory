@@ -152,7 +152,7 @@ fn a_run_reads_every_page_of_open_pull_requests_not_the_newest_one_only() {
     let a = commit(&w, "feature");
     pull(&w, 12, &a);
     page(&w, 1, &page_of(100, 101, "stranger/widget", "NONE"));
-    let second = jq_file(&["-s", "."], ".", &fx_file(&w, "pull-12.json"));
+    let second = jq_file(&["-s"], ".", &fx_file(&w, "pull-12.json"));
     put(&w, "pulls-2.json", &format!("{second}\n"));
     let r = preview(&w, "");
     rc(&r, 0);

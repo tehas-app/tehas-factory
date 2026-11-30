@@ -122,7 +122,7 @@ fn a_new_commit_edits_the_notice_in_place_and_asks_github_for_the_description_it
 fn a_description_that_already_says_this_is_not_written_again() {
     let w = host("already-said");
     let a = commit(&w, "feature");
-    let desc = format!("{}\n\n{SAID}", notice_of(&a));
+    let desc = format!("{}\n{SAID}", notice_of(&a));
     pulls(&w, &[&pull_time(
         &w,
         12,

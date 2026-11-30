@@ -10,9 +10,14 @@ mod preview;
 
 use common::*;
 use preview::*;
+use std::fs;
 
 fn removed(w: &World) -> String {
     jq_r(".removed", &pdir(w).join("sweep.json"))
+}
+
+fn fs_mkdirs(w: &World, rel: &str) {
+    fs::create_dir_all(fx(w).join(rel)).unwrap();
 }
 
 #[test]
@@ -196,7 +201,7 @@ fn a_container_of_another_repository_and_one_with_no_number_are_removed_by_id() 
     preview(&w, "--sweep");
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de01")));
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de02")));
-    assert_eq!(grep_c(&gh_calls(&w), r"pulls/7|\bn7:"), 0);
+    assert_eq!(grep_c(&gh_calls(&w), r"pulls/7|n7:"), 0);
 }
 
 #[test]
@@ -251,7 +256,7 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
     pulls(&w, &[&pull(&w, 64, &a)]);
     preview(&w, "");
     left(&w, "65", "0000000000000000000000000000000000000065");
-    pull(&w, 65, "0000000000000000000000000000000000000065");
+    pull_gone(&w, 65, "0000000000000000000000000000000000000065");
     jq_edit(
         &w,
         &[],

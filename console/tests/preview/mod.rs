@@ -351,6 +351,34 @@ fn pull_named(
         &upstream(w),
         &["update-ref", &format!("refs/pull/{n}/head"), sha],
     );
+    pull_text(w, n, sha, repo, who, desc, when)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A listed pull request whose head is not an object in the upstream: the
+/// fixture is written and no ref is made, as the shell's pull left it when
+/// update-ref had nothing to make. The sweep must still answer for it.
+pub fn pull_gone(w: &World, n: u64, sha: &str) -> String {
+    pull_text(
+        w,
+        n,
+        sha,
+        "acme/widget",
+        "MEMBER",
+        "What the change does.",
+        "2026-10-11T09:00:00Z",
+    )
+}
+
+fn pull_text(
+    w: &World,
+    n: u64,
+    sha: &str,
+    repo: &str,
+    who: &str,
+    desc: &str,
+    when: &str,
+) -> String {
     let n_s = n.to_string();
     let text = jq_run(
         &[
@@ -792,6 +820,7 @@ pub fn last_line(text: &str) -> String {
     text.split('\n').next_back().unwrap_or_default().to_string()
 }
 
+#[allow(dead_code)] // each test file uses a part of this module
 /// The time GitHub gives for a pull request the fixtures did not move.
 pub const WHEN: &str = "2026-10-11T09:00:00Z";
 
