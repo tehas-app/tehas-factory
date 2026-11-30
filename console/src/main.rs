@@ -843,6 +843,7 @@ fn main() -> ExitCode {
                     &given[1..],
                     &wiring::tickets_over,
                     &wiring::mark_name,
+                    wiring::host_gh(),
                 ))
             }
             Some("pins") => {
