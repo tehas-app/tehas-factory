@@ -5,8 +5,9 @@
 # program that reads an object copies the samples into its own tests, so a
 # change here is a change for it.
 #
-# The diff, the schema check, the field-path walk and the rewrite are written
-# once and loop over the table, so a later surface is one more row. See
+# The diff, the states and the rewrite are written once and loop over the
+# table, so a later surface is one more row. console/tests/json_contract.rs
+# holds each schema to its rules and the samples to the schema. See
 # console/tests/status_contract.rs for one surface's contract written out in full.
 #
 # To write the samples again after a change to an object:
@@ -16,11 +17,9 @@
 # takes every TEHAS_ name the settings hold no value for, this with them.
 samples_write=${TEHAS_SAMPLES_WRITE:-}
 # The disk samples hold the home and /tmp as one file system, so the run's tree
-# is made under /tmp whatever TMPDIR names: on another disk they are two. sort
-# and comm agree on the order of the field paths only in one collation.
+# is made under /tmp whatever TMPDIR names: on another disk they are two.
 TMPDIR=/tmp; export LC_ALL=C
 
-# shellcheck disable=SC2016  # the jq programs are matched as text
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck disable=SC2154  # t_console_why is set by t_console (test/lib.sh)
@@ -37,12 +36,10 @@ api=$T_ROOT/api
 
 # The table. One line starts a surface with `surface` and its name; every line
 # after it belongs to that surface: `sample` and a name is one of its samples,
-# api/<surface>.<name>.json, and `check`, the jq that makes an object out of
-# api/<surface>.sample.json, and the line the check must report it with, are
-# one way the schema check must find an object wrong. `required`, the fields
-# every object of the surface must hold, is the whole of what `api/<surface>
-# .schema.json` must name in its `required`. A later surface is more lines of
-# the same four kinds.
+# api/<surface>.<name>.json, `state` the state a sample prints, in the order of
+# the samples, and `state_path` where a carried state is read. A later surface
+# is more lines of the same kinds, and a row of SURFACES in
+# console/tests/json_contract.rs.
 surfaces=(
   'surface	order'
   'sample	sample'
@@ -55,12 +52,6 @@ surfaces=(
   'state	none'
   'state	unreadable'
   'state	ok'
-  'check	del(.state) | .zz = 1 | .only = "yes"	.: state is missing'
-  'check	del(.state) | .zz = 1 | .only = "yes"	.zz: not in the schema'
-  'check	del(.state) | .zz = 1 | .only = "yes"	.only: string, not boolean'
-  'bound	issues[0]	.issues[0] = 1	.issues[0] = 0	under 1'
-  'bound	reason	.reason = "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"	.reason = "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567891"	longer than 200'
-  'required	["api","state"]'
   'surface	limit'
   'sample	sample'
   'sample	expired'
@@ -74,26 +65,6 @@ surfaces=(
   'state	expired'
   'state	none'
   'state	unreadable'
-  'check	del(.state) | .zz = 1 | .cycles = "1"	.: state is missing'
-  'check	del(.state) | .zz = 1 | .cycles = "1"	.zz: not in the schema'
-  'check	del(.state) | .zz = 1 | .cycles = "1"	.cycles: string, not integer'
-  # The bounds of the schema: field, the jq that gives it the least value the
-  # schema lets through, the jq that gives it one below or beyond that, and the
-  # word the check must answer with. Each jq sets that one field of the sample
-  # and leaves every other field of it alone, so the object the check is asked
-  # about is still an object of the surface. The keyword case below proves only
-  # that a keyword is one the check knows; these prove a bound the schema states
-  # is a bound the check keeps, so a bound no reading of the command could ever
-  # break is not left in the file to be read as its contract.
-  # of the surface, so the reading is a limit of the shape the samples have and
-  # not an object of another surface with the field missing. Two hundred
-  # characters is the longest reason the command keeps (console/core/src/limit
-  # .rs), so the line above is a reading the schema lets through and the line
-  # below, one character longer, is the bound.
-  'bound	cycles	.cycles = 0	.cycles = -1	under 0'
-  'bound	until	.until = "2026-10-17T15:00:60Z"	.until = "2026-10-17T15:00:61Z"	does not match'
-  'bound	reason	.reason = "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"	.reason = "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567891"	longer than 200'
-  'required	["api","state"]'
 
   'surface	drain'
   'sample	sample'
@@ -112,24 +83,6 @@ surfaces=(
   'state_path	limit.state	limit'
   'state	ok'
   'state	ok'
-  'check	del(.drained) | .zz = 1 | .running = "1" | del(.limit.state)	.: drained is missing'
-  'check	del(.drained) | .zz = 1 | .running = "1" | del(.limit.state)	.zz: not in the schema'
-  'check	del(.drained) | .zz = 1 | .running = "1" | del(.limit.state)	.running: string, not array'
-  'check	del(.drained) | .zz = 1 | .running = "1" | del(.limit.state)	.limit: state is missing'
-  # The bounds of the schema, as the `limit` surface states them above: the
-  # object the check is asked about is `api/drain.sample.json` with the one
-  # field set, so every other field of the sample is left as the command
-  # printed it, and the object is still an object of the surface. The word the
-  # check must answer with is the whole of the words after the path of the
-  # field, as the check prints them: no line of the table and no case below
-  # cuts a phrase to a part of it, since a part of a line is in every line.
-  'bound	drained	.drained = false	.drained = "true"	string, not boolean'
-  'bound	running	.running = [0]	.running = [1.5]	number, not integer'
-  'bound	limit.cycles	.limit.cycles = 0	.limit.cycles = -1	-1 is under 0'
-  'bound	limit.plan	.limit.plan = true	.limit.plan = "on"	string, not boolean'
-  'bound	limit.until	.limit.until = "2026-10-17T15:00:60Z"	.limit.until = "2026-10-17T15:00:61Z"	"2026-10-17T15:00:61Z" does not match'
-  'bound	limit.reason	.limit.reason = "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"	.limit.reason = "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567891"	longer than 200'
-  'required	["api","drained","running","limit"]'
   # The object `tehas freeze <issue> --json` and `tehas thaw <issue> --json`
   # print for the same issue: the one object of console/ops/src/freeze.rs, read from
   # the three files of the cycle under state/cycles. The four samples are the
@@ -137,25 +90,12 @@ surfaces=(
   # asked of a running cycle, the watch having paused its container, and a thaw
   # asked of that one, whose `frozen` stays true till the watch unpauses it. The
   # surface has no state, so it has no `state` lines and no enum to compare them
-  # with: the samples are still held to the schema, to the walk of its fields and
-  # to what the two commands print.
+  # with: the samples are still held to what the two commands print.
   'surface	freeze'
   'sample	idle'
   'sample	asked'
   'sample	frozen'
   'sample	thaw'
-  # The one object of the surface, bent one way at a time: a field of
-  # `required` missing, a field the schema does not know, and each field of its
-  # own given a value the schema refuses. Three lines, the shape of every check
-  # of the table.
-  'check	del(.asked) | .zz = 1 | .running = "yes"	.: asked is missing'
-  'check	del(.asked) | .zz = 1 | .running = "yes"	.zz: not in the schema'
-  'check	del(.asked) | .zz = 1 | .running = "yes"	.running: string, not boolean'
-  # The bounds of the schema, of the one field that has one: an issue of 1,
-  # the least number the commands take (console/ops/src/stop.rs reads an issue)
-  # and 0, which no reading of the command can print.
-  'bound	issue	.issue = 1	.issue = 0	under 1'
-  'required	["api","issue","running","asked","frozen"]'
   # The listing `tehas history --json` prints: the ends of cycles and of
   # planning turns, oldest first, and the cursor to keep. The two samples are
   # the two readings of the store: three ends on it, and nothing. One `items`
@@ -167,63 +107,6 @@ surfaces=(
   'surface	history'
   'sample	sample'
   'sample	empty'
-  # The one object of the surface, bent one way at a time: the cursor to keep
-  # missing, a field the schema does not know at the top of it, the array of
-  # lines given a word, and three ways the plan line of it is wrong - a field
-  # every line prints missing, a field the schema does not know, and `kind`, the
-  # one field of a line the schema holds to two words, given the word the store
-  # calls a cycle rather than the word the command prints. The three lines of a
-  # line leave the list as the sample holds it: a word for the array answers the
-  # three above it and nothing of a line, and the object of each check is still
-  # a listing of the surface.
-  'check	del(.next) | .zz = 1 | .runs = "1"	.: next is missing'
-  'check	del(.next) | .zz = 1 | .runs = "1"	.zz: not in the schema'
-  'check	del(.next) | .zz = 1 | .runs = "1"	.runs: string, not array'
-  'check	del(.next) | del(.runs[3].outcome)	.runs[3]: outcome is missing'
-  # An unknown field of a line, held by a plan line on purpose: the walk of the
-  # bounds below bends one field of `.runs[3]` and asks the check about the
-  # object whole, so a word a line of that sample does not hold would be found
-  # wrong there before it is found wrong here.
-  'check	del(.next) | .runs[3].zz = 1	.runs[3].zz: not in the schema'
-  'check	del(.next) | .runs[0].progress = {}	.runs[0].progress: fewer than 1 properties'
-  'check	del(.next) | .runs[3].kind = "cycle"	.runs[3].kind: "cycle" is not one of ["work","plan"]'
-  # The bounds of the schema, each of a field of one line: the least value the
-  # schema lets through and one step past it, as the command prints or refuses
-  # them. The field of the line names the field as the schema does, with the
-  # place of its own line in the listing after it: `runs[0].issue`. The path
-  # the check prints holds both of them, as the drain's `running` is reported at
-  # `.running[0]`: a name that goes into an element of a field of a line holds
-  # that element too, `runs[3].filed[0]`, which the check prints as
-  # `.runs[3].filed[0]`. The places are those of the one sample the case of
-  # the bounds bends, `api/history.sample.json`, whose first line is the end of a
-  # cycle and whose last is the end of a planning turn, so a field of either kind
-  # is named on a line that holds it. An issue of 1 and 0, the least
-  # number the factory reads and the one it never lists; an exit status of 255,
-  # the most this release keeps, and 256; the widest cursor the command prints
-  # and one wider still, which it refuses as an argument of --after
-  # (console/src/history.rs); the step number and the round of a heartbeat, which
-  # the store keeps from 1 to 1000 (console/store/src/live.rs); and the count of
-  # a run of parks, which the command gives only from 1 (console/src/history.rs).
-  'bound	runs[0].issue	.runs[0].issue = 1	.runs[0].issue = 0	under 1'
-  'bound	runs[0].status	.runs[0].status = 255	.runs[0].status = 256	over 255'
-  'bound	runs[0].cursor	.runs[0].cursor = "9999999999-999999999-999999999999999"	.runs[0].cursor = "12345678901-12-1"	does not match'
-  'bound	runs[0].progress.stepNumber	.runs[0].progress.stepNumber = 1000	.runs[0].progress.stepNumber = 1001	over 1000'
-  'bound	runs[0].repeat	.runs[0].repeat = 1	.runs[0].repeat = 0	under 1'
-  # The round of the plan line: the store keeps a heartbeat's step number, total
-  # and round from 1 to 1000 (console/store/src/live.rs), and a line prints them
-  # only when its end copied them from a heartbeat of its own step.
-  'bound	runs[3].progress.round	.runs[3].progress.round = 1	.runs[3].progress.round = 0	under 1'
-  # The park reason of a line, which the plan line of that sample does not
-  # print: the store keeps an empty word as no reason at all
-  # (console/store/src/cycle.rs), so the least the schema lets through is one
-  # word of a reason and the step past it nothing, which no line prints.
-  'bound	runs[3].parkReason	.runs[3].parkReason = "merge"	.runs[3].parkReason = ""	shorter than 1'
-  # The issues a turn filed, of the one line of either sample that prints it:
-  # none at all is what a plan line that filed nothing leaves out, and an
-  # element that is no text is one step past what the command ever puts there
-  # (console/src/history.rs keeps the addresses and drops the rest).
-  'bound	runs[3].filed[0]	.runs[3].filed = []	.runs[3].filed = [1]	integer, not string'
-  'required	["api","runs","next"]'
 
   # The answer `tehas disk --json` and `tehas disk --full --json` print: how
   # full this host is, and with the flag what fills it. The two samples are the
@@ -232,8 +115,8 @@ surfaces=(
   # could not be read, a place that ran out of a bound with its `cut`, the
   # daemon's `docker system df` lines, and the containers it still holds back.
   # The surface prints no state of its own, so it has no `state` lines and no
-  # enum to compare them with: the samples are still held to the schema, to what
-  # the command prints and to the walk of its fields. The shape of the answer is
+  # enum to compare them with: the samples are still held to what the command
+  # prints. The shape of the answer is
   # the host's - how many file systems the watched paths fold into, and which
   # places the home holds - so the reading each sample is made of plants its own
   # home and says what `df` and the daemon answer, as console/tests/disk.rs does.
@@ -244,49 +127,6 @@ surfaces=(
   'surface	disk'
   'sample	sample'
   'sample	full'
-  # The one object of the surface, bent one way at a time: a field of `required`
-  # missing, a field the schema does not know at the top of it, and the list of
-  # file systems given a word where the command prints an array. Three lines,
-  # the shape of every check of the table.
-  'check	del(.time) | .zz = 1 | .filesystems = "1"	.: time is missing'
-  'check	del(.time) | .zz = 1 | .filesystems = "1"	.zz: not in the schema'
-  'check	del(.time) | .zz = 1 | .filesystems = "1"	.filesystems: string, not array'
-  # The same three of the reading that carries `full`, bent on the object of that
-  # name: the sample of the third word of the row is read and bent, as the rows of
-  # the surface's own `sample` are. It cannot be taken out of the object the way
-  # `state` is from its own: the one reading of it that the command
-  # leaves out is the whole object, and `del(.full) | .full = "1"` puts it back as
-  # a word, so its absence is reported as `.full: string, not object`.
-  'check	del(.full) | .zz = 1 | .full = "1"	.zz: not in the schema	full'
-  'check	del(.full) | .zz = 1 | .full = "1"	.full: string, not object	full'
-  # The bounds of the schema, each the least value the command keeps and one step
-  # past it. The five of `full` are read off the sample that holds it, named as the
-  # third word of the row, since `full` is the key no plain reading prints: the
-  # count of what the daemon holds back, which `docker ps` answers with no listings
-  # being none and which no reading answers with one below it
-  # (console/ops/src/disk.rs, stopped_containers); the `cut` of a place, which is
-  # one of the five words the walk answers with and never the word a bound of no
-  # name is; the `bytes` of a place, which is a count of bytes or no figure and
-  # never a word; the `lines` of `docker system df`, which the daemon answers in at
-  # most twelve lines - the thirteenth is past what the reading keeps
-  # (console/ops/src/disk.rs, docker_df); and the `image` of one container the
-  # daemon named, which the reading cuts to the two hundred characters it keeps
-  # (console/ops/src/disk.rs, COMMAND_MAX).
-  # The bound of the plain reading is the list of paths of one file system: the
-  # names that stand on it, two of them for the entry the sample holds, the home
-  # and the directory of the images. An element that is no text is one step past
-  # what the command ever puts there (console/ops/src/disk.rs, file_systems). A
-  # bound of a list is named at the element the command prints it at, as the
-  # drain's `running` is reported at `.running[0]`, and the arm of the case below
-  # puts the element of a list the row's own name holds back where the check puts
-  # it: `filesystems[0].paths[0]` is reported at `.filesystems[0].paths[0]`.
-  'bound	full.stoppedContainers	.full.stoppedContainers = 0	.full.stoppedContainers = -1	under 0	full'
-  'bound	full.places[0].cut	.full.places[0].cut = "time"	.full.places[0].cut = "forever"	is not one of	full'
-  'bound	full.places[0].bytes	.full.places[0].bytes = 0	.full.places[0].bytes = "many"	string, not integer or null	full'
-  'bound	full.docker.lines	.full.docker.lines = ["a"]	.full.docker.lines = ["a"] + [range(12) | "b"]	more than 12 items	full'
-  'bound	full.containers[0].image	.full.containers[0].image = "a"	.full.containers[0].image = "a" * 201	longer than 200	full'
-  'bound	filesystems[0].paths[0]	.filesystems[0].paths = ["/home/boss/tehas"]	.filesystems[0].paths = [1]	integer, not string'
-  'required	["api","time","filesystems"]'
 
   # The answer of `tehas start <issue> --json` and of `--clear --json`: the
   # approval recorded, the one taken back, and none to take back. The surface
@@ -295,37 +135,19 @@ surfaces=(
   'sample	sample'
   'sample	cleared'
   'sample	none'
-  'check	del(.cleared) | .zz = 1 | .issue = "12"	.: cleared is missing'
-  'check	del(.cleared) | .zz = 1 | .issue = "12"	.zz: not in the schema'
-  'check	del(.cleared) | .zz = 1 | .issue = "12"	.issue: string, not integer'
-  'check	.approval.zz = 1	.approval.zz: not in the schema'
-  'bound	issue	.issue = 1	.issue = 0	under 1'
-  'bound	approval.bodySha256	.approval.bodySha256 = ("a" * 64)	.approval.bodySha256 = ("A" * 64)	does not match'
-  'required	["api","issue","approval","cleared"]'
 
   # The answer of `tehas state check --json`: the store's own answer to its
   # check, of a new store. A store that fails its check prints no object, so
   # there is one sample.
   'surface	state-check'
   'sample	sample'
-  'check	del(.rows) | .zz = 1 | .schema = "17"	.: rows is missing'
-  'check	del(.rows) | .zz = 1 | .schema = "17"	.zz: not in the schema'
-  'check	del(.rows) | .zz = 1 | .schema = "17"	.schema: string, not integer'
-  'bound	schema	.schema = 1	.schema = 0	under 1'
-  'bound	rows	.rows = {"cycles": 0}	.rows = {}	fewer than 1 properties'
-  'required	["api","verb","ok","schema","integrity","rows"]'
 
   # The answer of `tehas export --json`: the runs of the history samples, copied,
   # and none after the cursor of a store with no end. `runs` is the schema of
-  # history's, which a case below compares.
+  # history's, which console/tests/json_contract.rs compares.
   'surface	export'
   'sample	sample'
   'sample	empty'
-  'check	del(.to) | .zz = 1 | .version = 2	.: to is missing'
-  'check	del(.to) | .zz = 1 | .version = 2	.zz: not in the schema'
-  'check	del(.to) | .zz = 1 | .version = 2	.version: 2, not 1'
-  'bound	to	.to = "/a"	.to = "a"	does not match'
-  'required	["api","version","runs","next","to"]'
 )
 
 # The limit of the `limit` samples, as it is set: one cycle at a time, no
@@ -337,7 +159,7 @@ surfaces=(
 # without its value. The reason is one line, so the field prints; a limit with
 # no reason leaves it out, and `until` is the field the samples of the limit
 # surface do not print at all, so the walk of the fields over all four of them
-# finds it only in the two that hold an expiry.
+# (console/tests/json_contract.rs) finds it only in the two that hold an expiry.
 limit_set=(--cycles 1 --plan off --until 2026-10-17T15:00:20Z --reason held)
 # 2026-10-17T14:00:20Z, the moment the limit above is in force at, and twenty
 # minutes on, when it has expired.
@@ -817,9 +639,6 @@ printed() { # <surface> <name>
   esac
 }
 
-# The `required` of the surface, as the table's `required` line gives it.
-required_json=
-
 # The reading of one sample, made here and not read from api/: the world of the
 # sample is built and the console runs, so the object of that reading is printed
 # on standard output as one JSON object. A caller that means to prove a file of
@@ -849,62 +668,6 @@ sample_field_state() { # <surface> <name> <path>
     jq -c --arg path "$3" 'getpath($path | split(".")) | if . == null then empty else . end'
 }
 
-# A sample of the surface that the `check` and `bound` lines of the table bend
-# one field of: `api/<surface>.sample.json` where the surface has one, and the
-# first of the surface's samples where it has none. The two surfaces of this
-# table read their object differently and the same one line, so a surface that
-# takes the sample of its answers another name is one line here and not a
-# second kind of row. The object is read from api/, which is what the two cases
-# that use it are asked about: the check of a bent sample.
-surface_sample() { # <surface>
-  local file=$api/$1.sample.json
-  [ -f "$file" ] || file=$api/$1.${names[0]}.json
-  printf '%s\n' "$file"
-}
-
-check() { # <schema file> <json file>: the lines test/schema.jq prints for it
-  local out rc
-  out=$(jq -r --slurpfile schema "$1" -f "$T_ROOT/test/schema.jq" "$2" 2>&1)
-  rc=$?
-  # A jq that could not read its inputs prints nothing at all and would answer
-  # the caller's comparison against the empty string with a pass, so its status
-  # is what this says: 0, and the lines it printed.
-  if [ "$rc" != 0 ]; then
-    printf 'the check of %s against %s exited %s: %s\n' "$2" "$1" "$rc" "$out" >&2
-    return 1
-  fi
-  printf '%s\n' "$out"
-}
-
-# Every field the schema names, as a path: cycles, until.
-schema_paths() { # <schema file>
-  local out rc
-  out=$(jq -r 'def walk_props($p): (.properties // {}) | to_entries[]
-             | ($p + .key) as $q | $q, (.value | (.items // .) | walk_props($q + "."));
-             walk_props("")' "$1" 2>&1)
-  rc=$?
-  if [ "$rc" != 0 ]; then
-    printf 'the fields of %s could not be listed (exit %s): %s\n' "$1" "$rc" "$out" >&2
-    return 1
-  fi
-  printf '%s\n' "$out" | sort -u
-}
-
-# The paths of a value, as the same dotted names. jq's `paths` holds the one
-# element of an array as a path of its own, so an array of objects gives its
-# fields once, as a schema names them. A file jq cannot read is named on
-# standard output, since the caller reads what comes back from a pipeline.
-held_paths() { # <json file>
-  local out rc
-  out=$(jq -r 'paths | map(strings) | join(".") | select(. != "")' "$1" 2>&1)
-  rc=$?
-  if [ "$rc" != 0 ]; then
-    printf '%s could not be read (exit %s): %s\n' "$1" "$rc" "$out"
-    return 1
-  fi
-  printf '%s\n' "$out" | sort -u
-}
-
 # The enum a schema holds at one path of its fields, as JSON, and nothing when
 # it holds none there. Each field of the path is taken under `properties`, so
 # the state a surface prints itself is held by its path alone, `state`, and the
@@ -915,40 +678,8 @@ enum_of() { # <schema file> <path>
            (.; getpath(["properties", $f])); at($path).enum' "$1"
 }
 
-# The path the check prints for the field of a `bound` line of a listing. The
-# name of such a line holds the field as the schema names it and the place of
-# its own line in the array of them, `runs[0].issue`; a name that stops at a
-# field of a line that holds a list leaves that field's element out,
-# `runs[3].filed`, the way the drain's `running` is named without its element.
-# The check reports the whole path, `.runs[0].issue` and
-# `.runs[3].filed[0]`, so the one element a name leaves out is put back here.
-#
-# The two words are named, not worked out. A name of the table already holds the
-# element of the array of lines - the `0` of `runs[0]`, or the `0` of the
-# scratch path of `filesystems[0].paths[0]` - and holds no element of a field of
-# its own, which is the one the check adds and the table's name leaves out: a
-# row that goes into such a field names the second element too, `runs[3].filed[0]`, and
-# is printed as it is named. No rule of the shape of a name tells the two apart,
-# since `runs[3].round` and `runs[3].filed` have the same shape and one of
-# them gains an element and the other does not, so each of the five rows that
-# goes into a field of a line says so on its own line, and the row of a listing
-# that names no field of its own, the drain's `running`, is named too.
-path_of_bound() { # <path>: the dotted path the check prints for it
-  case $1 in
-    running) printf '%s\n' "running[0]" ;;
-    'runs[3].filed[0]') printf '%s\n' "runs[3].filed[0]" ;;
-    'full.places[0].cut') printf '%s\n' "full.places[0].cut[0]" ;;
-    'full.places[0].bytes') printf '%s\n' "full.places[0].bytes[0]" ;;
-    'full.containers[0].image') printf '%s\n' "full.containers[0].image[0]" ;;
-    'filesystems[0].paths[0]') printf '%s\n' "filesystems[0].paths[0]" ;;
-    *) printf '%s\n' "$1" ;;
-  esac
-}
-
 # A line of the table is read as its kind and the words after it, one apart on
-# a tab: the kind of the first, so a `check` line keeps every space of its jq
-# and of the line it is reported with, and neither of the two holds the tab
-# that divides them. The word at that place is printed; 1 says the line is of
+# a tab. The word at that place is printed; 1 says the line is of
 # another kind or holds no word there, which is what ends a surface. A function
 # never ends on `&&`, which would answer 0 for a word it did not print and
 # leave the caller with nothing to name a sample by.
@@ -970,7 +701,7 @@ while [ "$i" -lt "${#surfaces[@]}" ]; do
   line=${surfaces[i]}
   if [ "$(surface_line "$line" 1)" != surface ]; then
     t_case "the table's line $((i + 1))"
-    t_bad "neither a surface, a sample nor a check: $line"
+    t_bad "neither a surface, a sample nor a state: $line"
     i=$((i + 1))
     continue
   fi
@@ -990,9 +721,6 @@ while [ "$i" -lt "${#surfaces[@]}" ]; do
   # with its `state` lines.
   state_path=state
   state_owner=
-  cases=()
-  bounds=()
-  required_json=
   while [ "$i" -lt "${#surfaces[@]}" ]; do
     line=${surfaces[i]}
     kind=$(surface_line "$line" 1)
@@ -1007,59 +735,19 @@ while [ "$i" -lt "${#surfaces[@]}" ]; do
         state_owner=$(surface_line "$line" 3)
         ;;
       state) states+=("$(surface_line "$line" 2)") ;;
-      required) required_json=$(surface_line "$line" 2) ;;
-      check)
-        object=$(surface_line "$line" 2)
-        cases+=("$object"$'\t'"$(surface_line "$line" 3)")
-        ;;
-      bound)
-        bounds+=("$(surface_line "$line" 2)"$'\t'"$(surface_line "$line" 3)"$'\t'"$(surface_line "$line" 4)"$'\t'"$(surface_line "$line" 5)")
-        ;;
       *) break ;;
     esac
     i=$((i + 1))
   done
   schema=$api/$surface.schema.json
 
-  t_case "api/$surface.schema.json is 2020-12, closed, and names its test"
-  # The required list is the table's, so nothing of one surface is written in
-  # the loop that is meant to hold every surface.
-  if [ -z "$required_json" ]; then
-    t_bad "the table names no required list for $surface"
-  elif [ "$(jq -c '.required' "$schema")" != "$required_json" ]; then
-    # Named as both sides, so the case that did not check says what it found.
-    t_bad "the required of the schema is $(jq -c '.required' "$schema" 2>&1), the table says $required_json"
-  fi
-  t_eq "$(jq -r '."$schema"' "$schema")" "https://json-schema.org/draft/2020-12/schema"
-  t_eq "$(jq -r '."$id"' "$schema")" "https://github.com/tehas-app/tehas-factory/api/$surface.schema.json"
-  t_eq "$(jq '.additionalProperties' "$schema")" "false"
-  # The description is kept to what a keyword of this file or a case below
-  # carries: version 1 (`api` is the const 1), that objects are closed
-  # (additionalProperties is false below), where each field is documented, and
-  # which test checks the samples. The case after the keywords proves only that
-  # the name of the test appears, so it is not a check of what the description
-  # claims: a claim about how the command behaves at runtime belongs in
-  # host/docs/api.md, which the manual case below does hold to the fields of the
-  # schema. A claim added here that nothing checks is a fault of review, not one
-  # this file can catch.
-  # Every keyword of the schema is one the check looks at, so none is passed
-  # over in silence: the keys of every object that holds fields of its own are
-  # a keyword of the list test/schema.jq knows.
-  t_eq "$(jq -c '[.. | objects | select(has("properties") or has("const") or
-      has("enum") or has("type")) | keys_unsorted[] | select(IN("$schema", "$id",
-        "title", "description", "type", "const", "enum", "required",
-        "additionalProperties", "properties", "items", "minimum", "maximum",
-        "minLength", "maxLength", "pattern", "maxItems", "minProperties", "format") | not)]' "$schema")" "[]"
-  t_contains "$(jq -r '.description' "$schema")" "test/json_contract_test.sh"
-
   # The state of every sample, taken from what the console prints and not from
   # the file in api/, and the whole list compared to the enum: a state of the
   # enum that no sample prints is refused, and so is a sample that prints
   # another state than the row of the table names for it. A surface whose schema
   # names no state of its own has no enum and no `state` lines, and nothing of
-  # its samples is a state of anything: the other cases below still hold its
-  # samples to the schema, to what the command prints and to the walk of its
-  # fields.
+  # its samples is a state of anything: the cases below still hold its samples
+  # to what the command prints.
   t_case "every state of the schema of $surface is printed by one of its samples"
   if [ -z "$state_owner" ] && [ "$(jq -r '.properties | has("state")' "$schema")" != "true" ]; then
     [ "${#states[@]}" = 0 ] ||
@@ -1148,11 +836,6 @@ while [ "$i" -lt "${#surfaces[@]}" ]; do
       t_bad "the code prints another object; when the change is only an addition, write the samples again:
 $changes"
     fi
-
-    t_case "api/$surface.$name.json fits api/$surface.schema.json"
-    lines=$(check "$schema" "$api/$surface.$name.json") ||
-      t_bad "the schema check could not be run"
-    t_eq "$lines" ""
   done
 
   t_case "the rewrite prints what api/$surface holds"
@@ -1198,252 +881,6 @@ $changes"
       t_eq "$(jq -r '.time | type' <<<"$printed_now")" "string"
     done
   fi
-
-  # Every field of the `required` of the schema, as one path per field, held by
-  # every sample. The walk below of the fields asks only that some sample holds
-  # a field, which is right for a field a reading may leave out; a field of
-  # `required` may not be left out of any reading, so each sample is asked on its
-  # own, and a schema that names a field none of them prints is refused here and
-  # not by a walk over all four together.
-  t_case "every sample of $surface holds every field its schema requires"
-  missing=""
-  for name in "${names[@]}"; do
-    for path in $(jq -r '.required[]' "$schema"); do
-      [ -n "$path" ] || { t_bad "the required of $surface names an empty field"; continue; }
-      case $(held_paths "$api/$surface.$name.json") in
-        *"$path"*) ;; *) missing+=" $surface.$name:$path" ;;
-      esac
-    done
-  done
-  t_eq "$missing" ""
-
-  t_case "the samples of $surface between them hold every field of its schema"
-  paths=$(schema_paths "$schema") || t_bad "the schema could not be walked"
-  # A schema whose fields cannot be named would compare equal to a walk of
-  # nothing, so both sides of the comparison are said here when either is empty.
-  [ -n "$paths" ] || t_bad "the schema of $surface names no field"
-  held=$(for name in "${names[@]}"; do held_paths "$api/$surface.$name.json"; done | sort -u)
-  case $held in *"could not be read"*) t_bad "a sample of $surface holds no object:$held" ;; esac
-  # The fields under the limit a surface carries are carried by the samples of
-  # the surface that prints that object itself, so they are asked of it and not of
-  # these: for a drain that is every field of the limit but `until`, which no
-  # drain can hold because its limit is in force to no time and lasts until it is
-  # cleared (host/docs/api.md). A drain that ever printed an `until` is refused by
-  # the case above, which asks both samples for the object the command prints now.
-  carried=
-  [ -z "$state_owner" ] ||
-    carried=$(jq -r 'def walk_props($p): (.properties // {}) | to_entries[]
-             | ($p + .key) as $q | $q, (.value | (.items // .) | walk_props($q + "."));
-             walk_props("limit.")' "$schema" | sort -u)
-  wanted=$(comm -23 <(printf '%s\n' "$paths") <(printf '%s\n' "$carried"))
-  wanted=$(printf '%s\n' "$wanted" | grep -vx 'limit\.until')
-  [ -n "$held" ] || t_bad "no sample of $surface holds a field"
-  t_eq "$(comm -23 <(printf '%s\n' "$wanted") <(printf '%s\n' "$held"))" ""
-
-  t_case "the manual names every field of the schema of $surface"
-  manual=$(cat "$T_ROOT/host/docs/api.md")
-  unnamed=""
-  for path in $paths; do
-    case $manual in *"| \`$path\` |"*) ;; *) unnamed+=" $path" ;; esac
-  done
-  t_eq "$unnamed" ""
-
-  # The freeze page owes one more thing to its reader than the fields: the three
-  # files of the cycle are the whole of what the two commands read, so the page
-  # names them under the fields it gives, as it does for every other surface of
-  # this table. Named by the sentence the page carries, so the case fails when the
-  # page drops it.
-  if [ "$surface" = freeze ]; then
-    t_case "the manual says where the fields of $surface are read from"
-    t_contains "$manual" "The three files of the cycle named under"
-  fi
-
-  t_case "the check finds a field of $surface missing, one of the wrong type, and one it does not know"
-  for case_line in "${cases[@]}"; do
-    # The jq of the row makes the object the check is asked about. The file it is
-    # read from is the surface's own `sample`, except for a row of the disk surface
-    # that bends a key no plain reading prints: a field of its own `full` is read
-    # off the sample of that name, the second of the surface's two.
-    object=$(surface_line "$case_line" 1)
-    sample=$(surface_sample "$surface")
-    if [ "$surface" = disk ]; then
-      case $object in
-        *'.full = "1"'* | .full*) sample=$api/$surface.full.json ;;
-      esac
-    fi
-    if ! jq "$object" "$sample" >"$T/bad.json"; then
-      t_bad "the jq of the table's line is no jq: $object"
-      continue
-    fi
-    lines=$(check "$schema" "$T/bad.json") || t_bad "the schema check could not be run"
-    t_contains "$lines" "$(surface_line "$case_line" 2)"
-  done
-
-  # A bound of the table is the field, the jq that gives it the least value the
-  # schema lets through, the jq that gives it one step past that, and the word the
-  # check must answer with, the four words of the line as `surface_line` divides
-  # them. Each jq sets that one field of the sample and leaves every other field
-  # of it alone, so the object the check is asked about is still an object of the
-  # surface. Each value is one the command really prints or really refuses, so a
-  # bound the schema states is a bound the code has a reading on both sides of:
-  # `cycles` of 0 and one below it, an `until` with the second 60, which the
-  # reader of console/core/src/limit.rs takes, and one with 61, which it reads as
-  # unreadable, and a reason of 200 characters, the most it keeps, and one of 201.
-  # The keyword case above proves only that a keyword is one the check knows; this
-  # proves a bound the schema states is kept, so a bound no reading of the command
-  # could ever break has a case that fails without it. A ceiling the command
-  # refuses when its arguments are read is not stated here as a bound of the
-  # field: host/docs/api.md gives it with the rule and the file that enforces it.
-  # The limit of a surface that carries one is the limit of the surface that
-  # owns it, with the `api` of its properties taken out, as api/ has no $ref for
-  # the one to point at the other (see api/disk-cycles.schema.json, which
-  # restates what tehas status prints the same way). The whole of the object is
-  # compared to the whole of it: its type, its closedness, the fields it may hold
-  # and their bounds, so a keyword, a bound or a state of the enum that one file
-  # has and the other has not is named here and not left for a reader to notice.
-  # The `required` of the two are not the same and no field is taken from either,
-  # so the one of the owner is named as what the copy does not carry: an object of
-  # this surface holds a state and no api, since the one it prints sits above it,
-  # at the top level (console/ops/src/holds.rs, drain_report).
-  if [ -n "$state_owner" ]; then
-    t_case "the limit of the schema of $surface is the schema of $state_owner, less api"
-    t_eq "$(jq -cS '.properties.limit.properties | del(.api)' "$schema")" \
-      "$(jq -cS '.properties | del(.api)' "$api/$state_owner.schema.json")"
-    t_eq "$(jq -c '.properties.limit.required' "$schema")" '["state"]'
-  fi
-
-  # A bound of a path under another object is reported at the path the check
-  # prints, which holds the element of an array and so is not the table's own
-  # path: `.running` is reported as `.running[0]`, and a field of a line of a
-  # listing as `.runs[0].filed[0]`.
-  t_case "the check keeps the bounds of the schema of $surface"
-  for bound in "${bounds[@]}"; do
-    bound_field=$(surface_line "$bound" 1)
-    ok=$(surface_line "$bound" 2)
-    bad=$(surface_line "$bound" 3)
-    word=$(surface_line "$bound" 4)
-    # The object the row bends, from the surface's own sample, or from the reading
-    # with `full` for the five disk rows under that key: the field of the row names
-    # it, and no plain reading prints it. The jq of a row sets that one field and
-    # leaves every other field of the object as the command printed it.
-    bound_sample=$(jq -c . "$(surface_sample "$surface")")
-    case $bound_field in
-      full.*) bound_sample=$(jq -c . "$api/$surface.full.json") ;;
-    esac
-    printf '%s\n' "$bound_sample" >"$T/before.json"
-    jq ". | $ok" "$T/before.json" >"$T/bound.json" ||
-      { t_bad "the jq at the bound of $bound_field is no jq: $ok"; continue; }
-    lines=$(check "$schema" "$T/bound.json") || t_bad "the schema check could not be run"
-    t_eq "$lines" ""
-    printf '%s\n' "$bound_sample" >"$T/before.json"
-    jq ". | $bad" "$T/before.json" >"$T/bound.json" ||
-      { t_bad "the jq past the bound of $bound_field is no jq: $bad"; continue; }
-    lines=$(check "$schema" "$T/bound.json") || t_bad "the schema check could not be run"
-    case $bound_field in
-      # The path the check prints for a bound holds the element of every array it
-      # goes through, which no name of the table ever holds: `.running[0]` for the
-      # drain's `running`. The names of a listing hold the place of their own
-      # line, so the element of the array of lines is put back where the check
-      # puts it, and the element of a field of a line that holds a list is put
-      # back too: `runs[0].issue` is reported at `.runs[0].issue` and
-      # `runs[3].filed` at `.runs[3].filed[0]`.
-      running) t_contains "$lines" ".running[0]:" ;;
-      runs.*) t_contains "$lines" ".$(path_of_bound "$bound_field"):" ;;
-      # A bound of a list is named at the element the command prints it at. A row
-      # whose own name already holds that element - the disk surface's
-      # `filesystems[0].paths[0]` - is reported at the name the row holds, since
-      # `path_of_bound` puts an element back where no name holds one and would ask
-      # the check for a second element of the same path.
-      *"[0]"*) t_contains "$lines" ".$bound_field:" ;;
-      *) t_contains "$lines" ".$(path_of_bound "$bound_field"):" ;;
-    esac
-    t_contains "$lines" "$word"
-  done
 done
-
-# The objects whose samples their own command's test holds to what it prints,
-# and that test: here each schema is held to the table's rules and its samples
-# to the schema. A third word `open` is a file the docs server serves, whose
-# schema is left open; `own` is an object whose own test walks its fields.
-pinned=(
-  'status	console/tests/status_contract.rs	own'
-  'refresh	test/refresh_test.sh'
-  'analytics-copy	console/analytics/tests/command.rs'
-  'state-copy	console/tests/state.rs'
-  'state-load	console/tests/state.rs'
-  'disk-cycles	console/tests/disk.rs	own'
-  'host-messages	console/tests/host_message.rs'
-  'wake	console/src/wake.rs'
-  'blockers	console/src/blockers.rs'
-  'settings-rules	test/settings_rules_test.sh	own'
-  'host-bridge	console/tests/host_bridge.rs	open'
-  'answer	console/tests/answer.rs	'
-  'question	console/tests/answer.rs	'
-  'questions	console/tests/answer.rs	'
-)
-
-t_case "every schema in api/ is a surface of the table or pinned by its own test"
-known=" "
-for line in "${surfaces[@]}"; do
-  [ "$(surface_line "$line" 1)" = surface ] && known+="$(surface_line "$line" 2) "
-done
-for line in "${pinned[@]}"; do known+="$(surface_line "$line" 1) "; done
-# console/tests/api.rs holds api.schema.json itself. Plugins and events are held in
-# Rust: console/core/src/plugin/, console/ops/src/plugin.rs, console/tests/events_contract.rs.
-known+="api plugin plugin-manifest plugin-context plugin-review plugin-skills plugin-verdict event gate-answer "
-for file in "$api"/*.schema.json; do
-  name=$(basename "$file" .schema.json)
-  [[ $name == event-* ]] || case $known in *" $name "*) ;; *) t_bad "api/$name.schema.json is held by no test of this file" ;; esac
-done
-
-manual_all=$(cat "$T_ROOT"/host/docs/*.md)
-for line in "${pinned[@]}"; do
-  surface=$(surface_line "$line" 1)
-  owner=$(surface_line "$line" 2)
-  how=$(surface_line "$line" 3)
-  schema=$api/$surface.schema.json
-  samples=()
-  for file in "$api/$surface".*.json "$api/$surface.json"; do
-    [ -f "$file" ] && [ "$file" != "$schema" ] && samples+=("$file")
-  done
-
-  t_case "api/$surface.schema.json is 2020-12, names its test, and $owner reads it"
-  t_eq "$(jq -r '."$schema"' "$schema")" "https://json-schema.org/draft/2020-12/schema"
-  t_eq "$(jq -r '."$id"' "$schema")" "https://github.com/tehas-app/tehas-factory/api/$surface.schema.json"
-  t_contains "$(jq -r '.description' "$schema")" "$owner"
-  t_contains "$(cat "$T_ROOT/$owner")" "api/$surface."
-  [ "$how" = open ] || t_eq "$(jq '.additionalProperties' "$schema")" "false"
-
-  t_case "the samples of $surface fit api/$surface.schema.json"
-  [ "${#samples[@]}" -gt 0 ] || t_bad "api/ holds no sample of $surface"
-  for file in "${samples[@]}"; do
-    lines=$(check "$schema" "$file") || t_bad "the schema check could not be run"
-    t_eq "$(basename "$file") $lines" "$(basename "$file") "
-  done
-
-  [ -z "$how" ] || continue
-  t_case "the samples of $surface between them hold every field of its schema"
-  paths=$(schema_paths "$schema") || t_bad "the schema could not be walked"
-  held=$(for file in "${samples[@]}"; do held_paths "$file"; done | sort -u)
-  t_eq "$(comm -23 <(printf '%s\n' "$paths") <(printf '%s\n' "$held"))" ""
-
-  t_case "the manual names every field of the schema of $surface"
-  unnamed=""
-  for path in $paths; do
-    case $manual_all in *"| \`$path\` |"*) ;; *) unnamed+=" $path" ;; esac
-  done
-  t_eq "$unnamed" ""
-done
-
-t_case "the runs of an export are the runs of history"
-t_eq "$(jq -cS '.properties.runs' "$api/export.schema.json")" \
-  "$(jq -cS '.properties.runs' "$api/history.schema.json")"
-t_eq "$(jq -c '.runs' "$api/export.sample.json")" "$(jq -c '.runs' "$api/history.sample.json")"
-
-t_case "tehas top --json is not public: no schema, and the manual says so"
-t_eq "$(find "$api" -name 'top*' | wc -l)" 0
-t_contains "$(cat "$T_ROOT/host/docs/api.md")" "\`tehas top --json\` is not:"
-t_contains "$(cat "$T_ROOT/host/docs/tools-status.md")" "The snapshot is not public"
-t_contains "$(cat "$T_ROOT/host/docs/contract.md")" "\`tehas top --json\`, a snapshot for the screen"
 
 t_done
