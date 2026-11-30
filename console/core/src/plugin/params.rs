@@ -4,7 +4,7 @@
 //! with exactly the keywords [`rules`] lets through. No `pattern`: a call
 //! runs no regular expression of a plugin's.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::cmp::Ordering;
 
 /// The largest schema, serialized.
@@ -177,8 +177,8 @@ fn is_type(v: &Value, t: &str) -> bool {
 
 /// A number against a bound: exactly when both are integers, as f64
 /// otherwise.
-fn order(v: &Value, bound: &Value) -> Option<Ordering> {
-    let int = |n: &Value| n.as_i64().map(i128::from).or(n.as_u64().map(i128::from));
+fn order(v: &Number, bound: &Number) -> Option<Ordering> {
+    let int = |n: &Number| n.as_i64().map(i128::from).or(n.as_u64().map(i128::from));
     match (int(v), int(bound)) {
         (Some(a), Some(b)) => Some(a.cmp(&b)),
         _ => v.as_f64()?.partial_cmp(&bound.as_f64()?),
@@ -207,11 +207,19 @@ fn fits(v: &Value, s: &Value, path: &str) -> Result<(), String> {
             return Err(format!("{at}: expected one of the schema's enum"));
         }
     }
-    if v.is_number() {
-        if s.get("minimum").and_then(|m| order(v, m)) == Some(Ordering::Less) {
+    if let Some(v) = v.as_number() {
+        if s.get("minimum")
+            .and_then(Value::as_number)
+            .and_then(|m| order(v, m))
+            == Some(Ordering::Less)
+        {
             return Err(format!("{at}: under {}", s["minimum"]));
         }
-        if s.get("maximum").and_then(|m| order(v, m)) == Some(Ordering::Greater) {
+        if s.get("maximum")
+            .and_then(Value::as_number)
+            .and_then(|m| order(v, m))
+            == Some(Ordering::Greater)
+        {
             return Err(format!("{at}: over {}", s["maximum"]));
         }
     }
@@ -519,6 +527,16 @@ mod tests {
             );
             assert_eq!(check(&json!({"n": b}), &s), Ok(()), "{b}");
         }
+    }
+
+    #[test]
+    fn a_bound_that_is_no_number_holds_nothing() {
+        // rules refuses such a schema at read; check, on any document,
+        // holds nothing by a bound it cannot read as a number.
+        let s = json!({"type": "object", "properties": {
+            "n": {"type": "integer", "minimum": "1", "maximum": {}}
+        }});
+        assert_eq!(check(&json!({"n": 5}), &s), Ok(()));
     }
 
     #[test]
