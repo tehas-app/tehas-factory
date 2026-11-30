@@ -63,6 +63,12 @@ fn which(program: &str, path: &str) -> Option<String> {
 /// record reads (#649): a run that reached GitHub past it would be unmeasured
 /// and still exit 0.
 pub fn gh_program(home: Option<&str>, path: &str, program: &str) -> Option<String> {
+    // The word is a name, not a path: Path::join drops the shim's directory
+    // for a program holding a path separator, which would run past the shim.
+    debug_assert!(
+        !program.is_empty() && !program.contains('/'),
+        "the program of a run is a word, not a path: {program}"
+    );
     if let Some(home) = home.filter(|h| !h.is_empty()) {
         let shim = Path::new(home).join("shim").join(program);
         if runnable(&shim) {
@@ -79,10 +85,11 @@ mod tests {
 
     #[test]
     fn a_program_must_be_a_file_of_path_that_may_be_run() {
-        // The name a host runs is its instance's shim or plain gh: a directory that
-        // holds no gh, a name that is a directory, and a file no one may run are
-        // all "no gh". The case names its program itself: the word is the
-        // caller's, and this checks that the locator honours it.
+        // The name a host runs is its instance's shim or the plain program of
+        // PATH: a directory that holds no prog, a name that is a directory, and
+        // a file no one may run are all "no prog". The case names its program
+        // itself: the word is the caller's, and this checks that the locator
+        // honours it.
         let word = "prog";
         let dir = scratch("path");
         let bin = dir.join("bin");
@@ -100,7 +107,7 @@ mod tests {
             )
         };
         let here = gh.display().to_string();
-        // No gh of this case is run: it asks only what the mode makes of it.
+        // No prog of this case is run: it asks only what the mode makes of it.
         tehas_core::testing::write_exe(&gh, "#!/bin/sh\nexit 0\n").unwrap();
         assert_eq!(
             which(word, &both("bin", "empty")).as_deref(),
@@ -109,28 +116,28 @@ mod tests {
         assert_eq!(
             which(word, &both("empty", "bin")).as_deref(),
             Some(here.as_str()),
-            "a gh of a later directory"
+            "a prog of a later directory"
         );
         std::fs::remove_file(&gh).unwrap();
         std::fs::create_dir_all(&gh).unwrap();
         assert_eq!(
             which(word, &both("bin", "empty")),
             None,
-            "a directory is no gh"
+            "a directory is no prog"
         );
         std::fs::remove_dir_all(&gh).unwrap();
         std::fs::write(&gh, "not a program\n").unwrap();
         assert_eq!(
             which(word, &both("bin", "empty")),
             None,
-            "a file no one may run is no gh"
+            "a file no one may run is no prog"
         );
         std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o700)).unwrap();
         assert!(
             which(word, &both("bin", "empty")).is_some(),
-            "a gh of its owner alone is gh"
+            "a prog of its owner alone is prog"
         );
-        assert_eq!(which(word, ""), None, "an empty PATH holds no gh");
+        assert_eq!(which(word, ""), None, "an empty PATH holds no prog");
         assert_eq!(
             which(word, &dir.join("nowhere").display().to_string()),
             None
@@ -141,14 +148,15 @@ mod tests {
     fn the_instance_shim_is_the_program_when_it_is_installed() {
         // The shim of the instance takes the bot's token and keeps the write log
         // the poll's cost record reads, so a run that reached gh by name alone
-        // would write unmeasured and exit 0. Where there is no shim, gh of PATH
-        // answers, and where there is neither, the run is the 78 of no program.
+        // would write unmeasured and exit 0. Where there is no shim, the prog of
+        // PATH answers, and where there is neither, the run is the 78 of no
+        // program.
         let word = "prog";
         let dir = scratch("shim");
         let shim = dir.join("shim");
         std::fs::create_dir_all(&shim).unwrap();
         let gh = shim.join(word);
-        // No gh of this case is run: it asks only what the mode makes of it.
+        // No prog of this case is run: it asks only what the mode makes of it.
         tehas_core::testing::write_exe(&gh, "#!/bin/sh\nexit 0\n").unwrap();
         let home = dir.display().to_string();
         let named = gh.display().to_string();
@@ -172,7 +180,7 @@ mod tests {
             "a directory is no shim"
         );
         std::fs::remove_dir_all(&shim).unwrap();
-        // No shim: the program is the gh of PATH, and none when PATH holds no gh.
+        // No shim: the program is the prog of PATH, and none when PATH holds no prog.
         assert_eq!(gh_program(Some(&home), "", word), None);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
