@@ -1,7 +1,7 @@
 # Architecture review
 
 The questions every pull request is reviewed against, once the
-repository's `tehas.toml` says `v2`, and on every pull
+repository's `.tehas/tehas.toml` says `v2`, and on every pull
 request into `refactor/coding-standard-v2` before then: one per rule of
 `docs/architecture-rubric.md` (from tehas-docs,
 wiki/decisions/architecture-method.md, section 9.1). The same in every
@@ -14,7 +14,7 @@ The questions below are for what it cannot see.
 
 A "yes" to a question is either fixed in the pull request, or answered in
 it with a reason. A reason that holds becomes a raised `max` with its
-`why` in `architecture.toml`, or a line in `docs/architecture.md`.
+`why` in `.tehas/architecture.toml`, or a line in `docs/architecture.md`.
 
 | Rule | The question |
 | --- | --- |

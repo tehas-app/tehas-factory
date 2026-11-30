@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard v2 (`tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/v2/v2
+This repository follows tehas-standard v2.1 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/v2.1/v2.1
 
 Rules for agents working in this repository. Read `README.md` for the map of
 the repository and `host/docs/` for how tehas is operated.
@@ -120,7 +120,7 @@ when a person pulls and runs `install.sh` there.
 
 ## Coding standard
 
-This repository follows standard v2, named in `tehas.toml`'s `[standard]`
+This repository follows standard v2, named in `.tehas/tehas.toml`'s `[standard]`
 (`url` and `version`). Its rules are in `docs/architecture-rubric.md`. v2 is
 about where knowledge lives, not the code style, which stays as "Style"
 says. The rules in short:
@@ -142,7 +142,7 @@ The rules bind the bash as much as the Rust: a name owned by one module
 is owned there for both.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
-counts in `architecture.toml`, with its own tests in
+counts in `.tehas/architecture.toml`, with its own tests in
 `scripts/architecture_test.py`. The script is the same file in every
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
