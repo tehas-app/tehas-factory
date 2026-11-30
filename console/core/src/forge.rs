@@ -348,6 +348,12 @@ fn find_http(line: &str) -> Option<usize> {
     None
 }
 
+/// The canonical API URL of an issue comment of `repo` (`owner/name`). A pull
+/// request's conversation comment is an issue comment too.
+pub fn issue_comment_url(repo: &str, id: u64) -> String {
+    format!("https://api.github.com/repos/{repo}/issues/comments/{id}")
+}
+
 #[cfg(test)]
 mod tests {
     /// The GitHub adapter (console/github, `ask_issue` in `ticket.rs`)
@@ -558,6 +564,14 @@ mod tests {
                 why: ": gh exited 1".to_string(),
                 answer: None
             }
+        );
+    }
+
+    #[test]
+    fn an_issue_comment_url_is_the_api_one() {
+        assert_eq!(
+            super::issue_comment_url("acme/widget", 7),
+            "https://api.github.com/repos/acme/widget/issues/comments/7"
         );
     }
 
