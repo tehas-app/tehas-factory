@@ -1,5 +1,6 @@
-//! `xtask plugin-types --root <dir>`: api/tehas.d.ts written under the
-//! checkout it is given, not the one the program was built in.
+//! `xtask plugin-types --root <dir>`: api/tehas.d.ts and api/tehas-test.d.ts
+//! written under the checkout it is given, not the one the program was
+//! built in.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,12 +29,14 @@ fn it_writes_under_the_root_it_is_given() {
     }
     let out = xtask(&["--root", root.to_str().unwrap()]);
     assert!(out.status.success(), "{out:?}");
-    let have = fs::read(root.join("api/tehas.d.ts")).unwrap();
-    let want = fs::read(repo().join("api/tehas.d.ts")).unwrap();
-    assert!(
-        have == want,
-        "the d.ts under the root differs from the repository's"
-    );
+    for file in ["api/tehas.d.ts", "api/tehas-test.d.ts"] {
+        let have = fs::read(root.join(file)).unwrap();
+        let want = fs::read(repo().join(file)).unwrap();
+        assert!(
+            have == want,
+            "{file} under the root differs from the repository's"
+        );
+    }
 }
 
 #[test]
@@ -51,4 +54,5 @@ fn a_root_with_no_wit_fails_and_writes_nothing() {
     let out = xtask(&["--root", root.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(!root.join("api/tehas.d.ts").exists());
+    assert!(!root.join("api/tehas-test.d.ts").exists());
 }

@@ -14,7 +14,9 @@
 //!
 //! The plugins' types are checked the same way: `api/tehas.d.ts`, written by
 //! `cargo xtask plugin-types --root .`, with the drivers of
-//! `test/fixtures/plugin-types/`, `uses.ts` and each `misuse-*.ts`.
+//! `test/fixtures/plugin-types/`, `uses.ts` and each `misuse-*.ts`. The
+//! types of their tests, `api/tehas-test.d.ts`, are checked with it and the
+//! test files of `test/fixtures/plugin-test-types/`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -48,6 +50,8 @@ const FIXTURES: &str = "test/fixtures/kit-types";
 /// The plugins' types and the drivers typed against them.
 const PLUGIN_TYPES: &str = "api/tehas.d.ts";
 const PLUGIN_FIXTURES: &str = "test/fixtures/plugin-types";
+const PLUGIN_TEST_TYPES: &str = "api/tehas-test.d.ts";
+const PLUGIN_TEST_FIXTURES: &str = "test/fixtures/plugin-test-types";
 
 /// The workflows that run the gate and so install the pinned `tsc`.
 const WORKFLOWS: [&str; 2] = [
@@ -397,6 +401,37 @@ mod tests {
         };
         let misuses = misuses_in(&root(), PLUGIN_FIXTURES, ".ts");
         let given = [PathBuf::from(PLUGIN_TYPES)];
+        rejected_on_their_lines(&tsc, &PLUGIN_OPTIONS, &given, &misuses);
+    }
+
+    #[test]
+    fn the_plugin_test_types_check_strict_clean_with_tests_that_use_them() {
+        let test = "the_plugin_test_types_check_strict_clean_with_tests_that_use_them";
+        let Some(tsc) = tsc_or_skip(test) else {
+            return;
+        };
+        let files = [
+            PathBuf::from(PLUGIN_TYPES),
+            PathBuf::from(PLUGIN_TEST_TYPES),
+            Path::new(PLUGIN_TEST_FIXTURES).join("uses.ts"),
+        ];
+        if let Err(e) = check(&tsc, &root(), &PLUGIN_OPTIONS, &files) {
+            panic!("the plugin tests' type check:\n{e}");
+        }
+    }
+
+    #[test]
+    fn each_plugin_test_misuse_is_rejected_on_its_line_and_nowhere_else() {
+        let test = "each_plugin_test_misuse_is_rejected_on_its_line_and_nowhere_else";
+        let Some(tsc) = tsc_or_skip(test) else {
+            return;
+        };
+        let misuses = misuses_in(&root(), PLUGIN_TEST_FIXTURES, ".ts");
+        assert!(!misuses.is_empty());
+        let given = [
+            PathBuf::from(PLUGIN_TYPES),
+            PathBuf::from(PLUGIN_TEST_TYPES),
+        ];
         rejected_on_their_lines(&tsc, &PLUGIN_OPTIONS, &given, &misuses);
     }
 
