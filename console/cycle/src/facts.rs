@@ -11,7 +11,7 @@
 
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use tehas_core::driver::Driver;
 
@@ -42,37 +42,40 @@ impl File {
 /// The wire shape of a protocol file, and the one owner of its JSON: a
 /// string, `{"link": true}`, `{"unreadable": true}`, and a `{"link": false}`
 /// that also says `{"unreadable": true}`, an unreadable regular file. The
-/// host writes it from a seen [`File`], [`WireFile::read`] reads it back;
-/// anything else is no file.
+/// host writes it from a seen [`File`]; serde reads it and
+/// [`WireFile::into_file`] says what file it is; anything else is no file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum WireFile {
     Text(String),
-    Link { link: bool },
-    Unreadable { unreadable: bool },
+    Link {
+        link: bool,
+        /// Shared with the link so a `{"link": false}` that also says
+        /// `unreadable` reaches the unreadable arm of [`WireFile::into_file`]
+        /// rather than being read as no file. The host writes no such shape.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unreadable: bool,
+    },
+    Unreadable {
+        unreadable: bool,
+    },
 }
 
 impl WireFile {
-    /// Read the wire shape of one protocol file. A `{"link": false}` that
-    /// also says `unreadable` is the unreadable regular file the reader that
-    /// predates this type saw, though the host writes no such shape.
-    fn read(v: &Value) -> File {
-        match serde_json::from_value::<WireFile>(v.clone()).ok() {
-            Some(WireFile::Link { link: false })
-                if v.get("unreadable") == Some(&Value::Bool(true)) =>
-            {
-                File::Unreadable
-            }
-            w => w.map_or(File::Absent, WireFile::into_file),
-        }
-    }
-
     fn into_file(self) -> File {
         match self {
             WireFile::Text(s) => File::Text(s),
-            WireFile::Link { link: true } => File::Link,
+            // A link, whatever else it says.
+            WireFile::Link { link: true, .. } => File::Link,
+            // Not a link: the unreadable regular file the reader that
+            // predates this type saw.
+            WireFile::Link {
+                link: false,
+                unreadable: true,
+            } => File::Unreadable,
+            WireFile::Link { .. } => File::Absent,
             WireFile::Unreadable { unreadable: true } => File::Unreadable,
-            _ => File::Absent,
+            WireFile::Unreadable { .. } => File::Absent,
         }
     }
 }
@@ -105,20 +108,6 @@ pub struct RunLog {
 }
 
 impl RunLog {
-    /// Read the shape the [`Serialize`] below writes, so the wire has one
-    /// owner. A name that is not text is read as the empty word, as before.
-    fn read(o: &Map<String, Value>) -> RunLog {
-        RunLog {
-            name: o
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            text: o.get("text").and_then(Value::as_str).map(str::to_string),
-            truncated: o.get("truncated") == Some(&Value::Bool(true)),
-        }
-    }
-
     /// Whether tehas holds the whole of the log: the host read all of it, and
     /// what the facts hold is no longer than the bound a log is read at. A log
     /// that could not be read at all is not held whole.
@@ -147,6 +136,44 @@ impl Serialize for RunLog {
             None => m.serialize_entry("unreadable", &true)?,
         }
         m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RunLog {
+    /// Read back the shape the [`Serialize`] above writes, so the wire has
+    /// one owner: `name` as text, `text` only when it is text, `truncated`
+    /// only when it says true. A name or a text of another shape is read as
+    /// the empty word and no text, as the hand reader that predates this
+    /// type read them.
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<RunLog, D::Error> {
+        use serde::de::{MapAccess, Visitor};
+        struct Log;
+        impl<'de> Visitor<'de> for Log {
+            type Value = RunLog;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a run log object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RunLog, A::Error> {
+                let mut name = String::new();
+                let mut text: Option<String> = None;
+                let mut truncated = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    let value: serde_json::Value = map.next_value()?;
+                    match key.as_str() {
+                        "name" => name = value.as_str().unwrap_or("").to_string(),
+                        "text" => text = value.as_str().map(str::to_string),
+                        "truncated" => truncated = value.as_bool() == Some(true),
+                        _ => {}
+                    }
+                }
+                Ok(RunLog {
+                    name,
+                    text,
+                    truncated,
+                })
+            }
+        }
+        d.deserialize_map(Log)
     }
 }
 
@@ -255,14 +282,16 @@ impl Facts {
             .and_then(Value::as_object)
             .map(|o| {
                 o.iter()
-                    .map(|(k, f)| (k.clone(), WireFile::read(f)))
+                    .map(|(k, f)| {
+                        let w = serde_json::from_value::<WireFile>(f.clone()).ok();
+                        (k.clone(), w.map_or(File::Absent, WireFile::into_file))
+                    })
                     .collect()
             })
             .unwrap_or_default();
         let run_log = v
             .get("run_log")
-            .and_then(Value::as_object)
-            .map(RunLog::read);
+            .and_then(|r| serde_json::from_value::<RunLog>(r.clone()).ok());
         Ok(Facts {
             issue,
             repo,
@@ -510,7 +539,9 @@ mod tests {
             ),
             (serde_json::json!({"other": 1}), File::Absent),
         ] {
-            let got = WireFile::read(&wire);
+            let got = serde_json::from_value::<WireFile>(wire.clone())
+                .ok()
+                .map_or(File::Absent, WireFile::into_file);
             assert_eq!(got, want, "{wire} was read as {got:?}");
         }
         // What the host writes of each file the facts keep, the facts read
@@ -520,10 +551,57 @@ mod tests {
                 WireFile::try_from(f.clone()).expect("a file the host saw has a shape"),
             )
             .expect("a file writes");
-            assert_eq!(WireFile::read(&w), f, "{w} was read back wrong");
+            assert_eq!(
+                serde_json::from_value::<WireFile>(w.clone())
+                    .ok()
+                    .map_or(File::Absent, WireFile::into_file),
+                f,
+                "{w} was read back wrong"
+            );
         }
         // The host reports a file it did not see as no file, so an absent
         // file has no shape to write.
         assert!(WireFile::try_from(File::Absent).is_err());
+    }
+
+    #[test]
+    fn the_run_log_wire_reads_back_what_its_writer_writes() {
+        for l in [
+            RunLog {
+                name: "logs/work-7-a.jsonl".into(),
+                text: Some("line".into()),
+                truncated: false,
+            },
+            RunLog {
+                name: "logs/work-7-b.jsonl".into(),
+                text: Some("end".into()),
+                truncated: true,
+            },
+            RunLog {
+                name: "logs/work-7-c.jsonl".into(),
+                text: None,
+                truncated: false,
+            },
+        ] {
+            let w = serde_json::to_value(&l).expect("a log writes");
+            let back: RunLog = serde_json::from_value(w.clone()).expect("the log reads back");
+            assert_eq!(
+                (back.name, back.text, back.truncated),
+                (l.name, l.text, l.truncated),
+                "{w}"
+            );
+        }
+        // What the hand reader read leniently, the type reads the same: a
+        // name that is no text is the empty word, a text that is no text is
+        // no text, and what is no object is no run log.
+        let l: RunLog = serde_json::from_value(serde_json::json!(
+            {"name": 7, "text": 8, "truncated": "yes"}
+        ))
+        .expect("the log reads");
+        assert_eq!(
+            (l.name.as_str(), l.text.as_deref(), l.truncated),
+            ("", None, false)
+        );
+        assert!(serde_json::from_value::<RunLog>(serde_json::json!("text")).is_err());
     }
 }
