@@ -652,8 +652,7 @@ fn setting(name: &str) -> String {
 }
 
 /// `tickets` makes the handle of the repository it is given, each call in
-/// the bound it is given; it is asked once the settings are known good. The
-/// handle acts as the operator: its signed-in gh.
+/// the bound it is given; it is asked once the settings are known good.
 pub fn main(given: &[String], tickets: impl FnOnce(&str, Duration) -> Box<dyn TicketWrites>) -> u8 {
     let asked = match parse(given) {
         Ok(Some(asked)) => asked,
