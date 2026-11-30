@@ -33,7 +33,8 @@ publish = false
 attach = { path = "attach" }
 libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["std"] }
-# The snapshot's rows and its answer read and print themselves (src/snapshot.rs).
+# The preview's rows and the snapshot's rows and answer read and print
+# themselves (src/preview.rs, src/snapshot.rs); derive for the snapshot.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
