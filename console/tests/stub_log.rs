@@ -23,7 +23,7 @@ fn call(w: &World, name: &str) -> std::process::ExitStatus {
 /// wrote to `/calls`, polluted the answer with its error line, and turned
 /// the image cases red.
 #[test]
-fn a_stub_records_into_its_own_world_dir_even_with_no_T_in_the_environment() {
+fn a_stub_records_into_its_own_world_dir_with_a_cleared_environment() {
     let w = World::new("stub-pin");
     w.stub("logger", "echo logged");
     let out = Command::new(w.t().join("bin").join("logger"))
