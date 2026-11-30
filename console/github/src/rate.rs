@@ -1,20 +1,15 @@
 //! The adapter's one rule for a rate limit, on every path it reads GitHub
 //! by: a GraphQL `RATE_LIMITED`, gh's 429 or its words of a primary or
 //! secondary limit, and an anonymous answer's 429 or spent budget. A limit
-//! is the pool spent until the time GitHub gave, or for [`FLOOR`] past now
-//! when it gave none or one already past, and never for more than [`CAP`]
-//! past now. Any other
+//! is the pool spent until the time GitHub gave, or for the floor past now
+//! [`tehas_core::retry`] gives when it gave none or one already past, and
+//! never for more than [`CAP`] past now. Any other
 //! answer is the outcome its path reads.
 
-use tehas_ports::{At, Outcome, Pool};
+use tehas_ports::{Outcome, Pool};
 
 /// GraphQL's error type for a spent budget.
 pub(crate) const RATE_LIMITED: &str = "RATE_LIMITED";
-
-/// How long a limit with no reset time, or one at or before now, holds its
-/// budget out: "until now" would hold nothing, so a limited host would ask
-/// again at once.
-const FLOOR: i64 = 60;
 
 /// The longest a limit holds its budget out, whatever the server says: a
 /// reset or `retry-after` far off would hold a pool as long as it said.
@@ -22,16 +17,12 @@ const CAP: i64 = 60 * 60;
 
 /// `pool` spent at `now`, until `until` (a reset time, or now plus a
 /// `retry-after`), or the floor past now with none or one at or before
-/// now, held to the cap.
+/// now, held to the cap. The floor itself is core's rule, kept in
+/// `tehas_core::retry::spent`; this only holds what the server named to the
+/// cap before it, so a reset far off cannot pass it.
 pub(crate) fn spent(pool: Pool, now: i64, until: Option<i64>) -> Outcome {
-    let until = until
-        .filter(|&u| u > now)
-        .unwrap_or(now.saturating_add(FLOOR))
-        .min(now.saturating_add(CAP));
-    Outcome::Spent {
-        pool,
-        until: At::new(until),
-    }
+    let until = until.map(|u| u.min(now.saturating_add(CAP)));
+    tehas_core::retry::spent(pool, now, until)
 }
 
 /// [`spent`] when the answer says `limited`, else `other`.
@@ -51,7 +42,7 @@ pub(crate) fn limited(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tehas_ports::Unread;
+    use tehas_ports::{At, Unread};
 
     const NOW: i64 = 1_800_000_000;
 
