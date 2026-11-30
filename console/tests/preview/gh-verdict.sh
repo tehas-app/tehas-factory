@@ -4,7 +4,7 @@
 # node each. A number whose fixture is there answers the node; one without it
 # answers NOT_FOUND, which is how GitHub says it knows no such pull request;
 # fx/pull-<n>.rc is a call that fails, as it is for the read by number.
-# Called by console/tests/preview/gh.sh and by test/preview_lib.sh.
+# Called by console/tests/preview/gh.sh and by console/tests/preview/gh-lite.sh.
 
 nodes='"databaseId":7001'
 errs=""

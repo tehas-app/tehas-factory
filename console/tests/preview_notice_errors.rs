@@ -12,8 +12,6 @@ mod preview;
 use common::*;
 use preview::*;
 
-const SAID: &str = "What the change does.";
-
 fn an_answer_about_the_pull_request_that_is_not_one_writes_nothing(odd: &str) {
     let w = host("odd-answer");
     let a = commit(&w, "feature");
@@ -31,7 +29,7 @@ fn an_answer_about_the_pull_request_that_is_not_one_writes_nothing(odd: &str) {
     pulls(&w, &[&pull(&w, 12, &a)]);
     rm_writes(&w);
     preview(&w, "");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
     has(&writes(&w), "api -X PATCH repos/acme/widget/pulls/12");
 }
 
@@ -62,7 +60,7 @@ fn a_pull_request_github_does_not_answer_about_gets_no_notice_and_is_asked_again
     );
     unput(&w, "pull-12.rc");
     preview(&w, "");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
 }
 
 #[test]
@@ -90,7 +88,7 @@ fn unable_to_create_for_a_full_disk_is_said_once_with_the_figures() {
     put(&w, "free", "1048576\n");
     preview(&w, "");
     preview(&w, "");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
     has(&writes(&w), "Unable to create a preview");
     has(&writes(&w), "1.0 GB is free and 5.0 GB is needed");
 }
@@ -131,10 +129,7 @@ fn no_recipe_and_over_the_limit_add_nothing_to_a_description_that_has_no_notice(
     // Asked once for the commit and state, not at every run.
     rm_gh_calls(&w);
     preview(&w, "");
-    assert_eq!(
-        grep_c(&gh_calls(&w), r"pulls/12|pullRequest\(number: 12\)"),
-        0
-    );
+    assert_eq!(reads_of(&w, "12"), 0);
 }
 
 #[test]
@@ -156,16 +151,19 @@ fn a_serving_preview_that_goes_over_the_limit_has_its_notice_say_there_is_none()
     );
     has(&wr, "https://uat-12.example.org/");
     rm_writes(&w);
+    // Pull 13 carries #12's notice as its description, as the shell's global
+    // desc did: writing #13's own notice overwrites a block that gives
+    // another pull request's address.
     pulls(
         &w,
         &[
-            &pull(&w, 13, &b),
-            &pull_time(&w, 12, &a, "acme/widget", "MEMBER", &told(&w, "12"), WHEN),
+            &pull_member(&w, 13, &b, &told(&w, "12"), WHEN),
+            &pull_member(&w, 12, &a, &told(&w, "12"), WHEN),
         ],
     );
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "over-limit");
-    assert_eq!(writes_lines(&w), "2");
+    assert_eq!(writes_lines(&w), 2);
     let said = writes(&w)
         .lines()
         .filter(|l| l.contains(&a[..7]))
@@ -207,21 +205,10 @@ fn a_serving_preview_whose_new_commit_has_no_recipe_has_its_notice_say_there_is_
     rm_writes(&w);
     let desc = told(&w, "12");
     let a2 = commit_as(&w, "feature", "none");
-    pulls(
-        &w,
-        &[&pull_time(
-            &w,
-            12,
-            &a2,
-            "acme/widget",
-            "MEMBER",
-            &desc,
-            WHEN,
-        )],
-    );
+    pulls(&w, &[&pull_member(&w, 12, &a2, &desc, WHEN)]);
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
     let wr = writes(&w);
     has(&wr, "api -X PATCH repos/acme/widget/pulls/12");
     has(
@@ -249,21 +236,12 @@ fn a_preview_that_goes_leaves_a_description_with_a_marker_line_of_its_own_alone(
     let w = host("gone-refused");
     let desc = "Keep this.\n<!-- /tehas-preview -->";
     let a = commit_as(&w, "feature", "none");
-    pulls(
-        &w,
-        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
-    );
+    pulls(&w, &[&pull_member(&w, 12, &a, desc, WHEN)]);
     let r = preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
     assert_eq!(writes(&w), "");
-    has(
-        &cat(&pdir(&w).join("12").join(".notice")),
-        &format!("{a} no-recipe refused"),
-    );
-    has(
-        &r.out,
-        "#12: the description has a preview notice that is not this one, left alone",
-    );
+    has(&notice_record(&w, "12"), &format!("{a} no-recipe refused"));
+    has(&r.out, LEFT_ALONE);
 }
 
 #[test]
@@ -276,7 +254,7 @@ fn a_notice_github_did_not_take_is_tried_again_at_the_next_run() {
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(writes(&w), "");
     assert_eq!(
-        cat(&pdir(&w).join("12").join(".notice")),
+        notice_record(&w, "12"),
         format!("{a} serving failed 1 {WHEN}")
     );
     has(
@@ -288,7 +266,7 @@ fn a_notice_github_did_not_take_is_tried_again_at_the_next_run() {
     preview(&w, "");
     has(&writes(&w), "api -X PATCH repos/acme/widget/pulls/12");
     assert_eq!(
-        cat(&pdir(&w).join("12").join(".notice")),
+        notice_record(&w, "12"),
         format!("{a} serving said 0 {WHEN}")
     );
 }
@@ -307,7 +285,7 @@ fn three_writes_github_did_not_take_are_enough_for_that_commit_and_state() {
         3
     );
     assert_eq!(
-        cat(&pdir(&w).join("12").join(".notice")),
+        notice_record(&w, "12"),
         format!("{a} serving gaveup 3 {WHEN}")
     );
     // The line about it is said once, with the third write GitHub did not
@@ -321,10 +299,7 @@ fn three_writes_github_did_not_take_are_enough_for_that_commit_and_state() {
         rm_writes(&w);
         let r = preview(&w, "");
         assert_eq!(writes(&w), "");
-        assert_eq!(
-            grep_c(&gh_calls(&w), r"pulls/12|pullRequest\(number: 12\)"),
-            0
-        );
+        assert_eq!(reads_of(&w, "12"), 0);
         assert_eq!(grep_c(&r.out, "the notice was not written"), 0);
     }
 }
@@ -357,6 +332,6 @@ fn a_container_that_never_starts_is_said_once_not_at_every_retry() {
     preview(&w, "");
     preview(&w, "");
     preview(&w, "");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
     has(&writes(&w), "Unable to create a preview");
 }
