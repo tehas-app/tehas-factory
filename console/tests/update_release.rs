@@ -6,6 +6,7 @@
 
 #[path = "update/mod.rs"]
 mod common;
+mod github_words;
 mod releases;
 
 use common::{git, has, lacks, root, s, Host, Run, MINIMAL};
