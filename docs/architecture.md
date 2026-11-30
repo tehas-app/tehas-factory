@@ -376,7 +376,8 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 
 The seventeen of the plugin's manifest and its tool params are named
 floors: tehas-a4's arguments of 2026-11-26, listed item by item here on
-the PM's ask of 2026-11-30, for the ruling.
+the PM's ask of 2026-11-30 and accepted by name the same day. PM
+tehas-3a, 2026-11-30: all seventeen accepted by name as written floors.
 
 - `console/core/src/plugin/params.rs` 9: `rules` and `check` are the two
   entries, and they judge the schema a manifest brings and the arguments
