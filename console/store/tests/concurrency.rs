@@ -344,14 +344,20 @@ impl Load {
     }
 }
 
+/// What a writer process reports: rows it wrote, and the calls that failed.
+type WriterAnswer = (Vec<u32>, Vec<String>);
+
+/// What a reader process reports: checks it read, and the calls that failed.
+type ReaderAnswer = (usize, Vec<String>);
+
 /// The sixteen processes of a load, on one `load`: writers of three rows
 /// under a batch of their own, readers of `check`. The handles are joined
 /// by the case.
 fn press(
     load: &'static Load,
 ) -> (
-    Vec<thread::JoinHandle<(Vec<u32>, Vec<String>)>>,
-    Vec<thread::JoinHandle<(usize, Vec<String>)>>,
+    Vec<thread::JoinHandle<WriterAnswer>>,
+    Vec<thread::JoinHandle<ReaderAnswer>>,
 ) {
     let rows = ROWS_PER_WRITE.to_string();
     let writers = (0..WRITERS)
