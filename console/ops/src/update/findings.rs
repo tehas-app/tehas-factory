@@ -28,7 +28,7 @@
 //!    with its new key or why it went, so a 0.30 instance is put right in one
 //!    edit before anything is installed. So is every line that switches on,
 //!    or sets a setting of, a feature this release is still building, such
-//!    as TEHAS_PLUGIN=on.
+//!    as TEHAS_LEAN=on.
 //! 3. The instance's models.json is there and holds JSON. It lists every model
 //!    the agents use (`tehas_core::models::used`) under the provider each uses, every key it
 //!    names is a word or a set token (tehas_core::models::keys_ok), and it lists
@@ -441,20 +441,15 @@ mod tests {
         let (d, vars) = instance(&[
             (
                 "instance.env",
-                "TEHAS_REPO=acme/widget\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS=floorplan\n",
+                "TEHAS_REPO=acme/widget\nTEHAS_LEAN=on\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS=floorplan\n",
             ),
             ("models.json", MODELS),
         ]);
         let file = format!("{}/instance.env", inst(&d));
-        let line = format!("tehas: TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out (see {file})");
+        let line = format!("tehas: TEHAS_LEAN is on and lean is still being built in this release: set it to off or take the line out (see {file})");
         let said = findings(vars, &me(), |_| Err(line.clone()));
-        assert_eq!(
-            said,
-            [
-                line.clone(),
-                format!("tehas: TEHAS_PLUGINS is set and plugins is still being built in this release: take the line out (see {file})"),
-            ]
-        );
+        // Plugins ship: their lines are no finding.
+        assert_eq!(said, [line]);
     }
 
     #[test]

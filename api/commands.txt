@@ -44,18 +44,18 @@ order clear --json
 order set --for --issues --json --only --reason --until
 pause --reason
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
-plugin --json building=plugins
-plugin call --args --json --login building=plugins
-plugin check --json building=plugins
-plugin hook building=plugins
-plugin log --hook building=plugins
-plugin review --json building=plugins
-plugin run building=plugins
-plugin skills --chat --json building=plugins
+plugin --json
+plugin call --args --json --login
+plugin check --json
+plugin hook
+plugin log --hook
+plugin review --json
+plugin run
+plugin skills --chat --json
 question --after --json
 refresh --json --pr
 resume
-setup --app-client-id:building=plugins --app-id --app-key-file --app-name --app-owner --app-secret-file:building=plugins --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo
+setup --app-client-id --app-id --app-key-file --app-name --app-owner --app-secret-file --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo
 start --clear --json
 state
 state check --json

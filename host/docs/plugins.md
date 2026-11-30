@@ -11,25 +11,26 @@ leaves. It runs on the factory's host, in a container of its own, outside
 every cycle. It gets nothing a person did not grant, by name, for that
 commit.
 
-## Not in a release yet
+## Not yet proven on a host
 
-`plugins` is a feature still being built. A release refuses
-`TEHAS_PLUGIN=on`, and any line of the other `TEHAS_PLUGIN*` settings, with
-exit 78. `tehas plugin` exits 78 too, except `tehas plugin check`. No release
-installs the runner, the gate or their units, and no plugin is fetched, built
-or run on a host. [Features](/features) says how far each part is built and
-what has been seen working.
+`plugins` is off unless `TEHAS_PLUGIN=on`. A release takes the switch and
+the other `TEHAS_PLUGIN*` settings; a missing or malformed one still stops
+every command with exit 78. With the feature off, `tehas plugin` exits 78,
+except `tehas plugin check`, and no release installs the runner, the gate or
+their units. No plugin has yet been fetched, built or run on a host.
+[Features](/features) says how far each part is built and what has been
+seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
-  `instance.env`.
+- Turn it on only on a host where you will watch it. Leave every
+  `TEHAS_PLUGIN*` line out of `instance.env` otherwise.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)).
 - You can try the reference plugin's driver by hand, outside tehas:
   [The reference plugin](#the-reference-plugin-floorplan).
-- The GitHub App and edge changes in [Before you turn it
-  on](#before-you-turn-it-on) can be made ahead.
+- Make the GitHub App and edge changes in [Before you turn it
+  on](#before-you-turn-it-on) first.
 
 The rest of this page says how a host works with the feature on, as the code
 of this release does it. The design is the plugin specification,
@@ -406,7 +407,8 @@ comes from.
 - [tehasbot](/tools-tehasbot): the units' commands.
 - [A GitHub App](/github-app): its permissions and the sign-in's client.
 - [The edge](/edge#plugins-views): the plugins' names and the gate's address.
-- [What the feature leaves visible](/contract#plugins) while it is building.
+- [What 2.x promises of plugins](/contract#plugins), and what the feature
+  leaves visible while it is off.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,

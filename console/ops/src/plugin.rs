@@ -1,6 +1,5 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins are a feature still being built: with it off the command says so
-//! and exits 78. `tehas plugin` reads the settings and what `tehas update`
+//! With the feature off the command says so and exits 78. `tehas plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `run` and `hook` ask
 //! for a run, which a unit makes (runs.rs); `log` prints the last one's log.
@@ -790,6 +789,17 @@ mod tests {
         assert_eq!(
             one(Err(Failed::Args("q: expected a string".into()))),
             (64, o(r#"{"api":1,"error":"q: expected a string"}"#), None)
+        );
+        // The samples beside api/plugin-call.schema.json are these lines.
+        let parsed = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let line = |got: Result<Value, Failed>| parsed(&one(got).1.unwrap());
+        assert_eq!(
+            line(Ok(serde_json::json!({"doc": "x"}))),
+            parsed(include_str!("../../../api/plugin-call.answer.json"))
+        );
+        assert_eq!(
+            line(Err(Failed::Refused("busy".into()))),
+            parsed(include_str!("../../../api/plugin-call.error.json"))
         );
         assert_eq!(
             call_said(&Err(Failed::Refused("busy".into())), false),

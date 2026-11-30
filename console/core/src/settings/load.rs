@@ -1405,68 +1405,51 @@ mod tests {
         format!("TEHAS_PLUGINS=floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{PIN}")
     }
 
-    /// A load with plugins turned on by the test variable.
-    fn plugged(extra: &[&str]) -> (Vars, Result<(), String>) {
-        let mut vars = start(&[(crate::features::TEST_VAR, "plugins")]);
-        let got = load(&mut vars, &mut Fake::with(extra), "1000");
-        (vars, got)
-    }
-    fn plugged_refused(extra: &[&str]) -> String {
-        plugged(extra).1.unwrap_err()
-    }
-
     #[test]
-    fn plugins_set_on_or_set_up_stop_a_release_load() {
-        assert_eq!(
-            refused(&["TEHAS_PLUGIN=on"]),
-            format!("TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out (see {FILE})")
-        );
+    fn plugins_set_on_or_set_up_load_in_a_release() {
+        let vars = loads(&["TEHAS_PLUGIN=on"]);
+        assert_eq!(vars.text("TEHAS_PLUGIN"), "1");
         let line = plugins_line();
-        assert_eq!(
-            refused(&[&line]),
-            format!("TEHAS_PLUGINS is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product");
-        assert_eq!(
-            refused(&[&grants]),
-            format!("TEHAS_PLUGIN_GRANTS_<NAME> is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
-        assert_eq!(
-            refused(&["TEHAS_PLUGIN_ACCESS=write"]),
-            format!("TEHAS_PLUGIN_ACCESS is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
+        let vars = loads(&[&line, &grants, "TEHAS_PLUGIN_ACCESS=write"]);
+        assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
         // Off, with its figures at the defaults, and an empty grants line.
         let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
         assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
         assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=2 cpus=2 disk=4");
         assert_eq!(vars.text("TEHAS_PLUGIN_MODEL_DAY"), "5000000");
         assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
-        // A malformed line is named as such before the feature.
-        assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])
+        // A malformed line still stops the load.
+        assert!(refused(&["TEHAS_PLUGIN=maybe"]).starts_with("TEHAS_PLUGIN is not valid"));
+        assert!(refused(&["TEHAS_PLUGIN=on", "TEHAS_PLUGIN_GRANTS_X=view"])
             .starts_with("TEHAS_PLUGIN_GRANTS_X is not valid: expected the plugin's whole commit"));
-        assert!(refused(&["TEHAS_PLUGINS=x"]).starts_with("TEHAS_PLUGINS is not valid"));
+        assert!(refused(&["TEHAS_PLUGIN=on", "TEHAS_PLUGINS=x"])
+            .starts_with("TEHAS_PLUGINS is not valid"));
     }
 
     #[test]
-    fn plugins_load_with_their_lines_where_a_test_turns_them_on() {
+    fn plugins_load_with_their_lines() {
         let line = plugins_line();
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} view product model:2000000 action:refresh hook:after:change.offered");
-        let (vars, got) = plugged(&[
+        let (vars, got) = run(&mut Fake::with(&[
             "TEHAS_PLUGIN=on",
             &line,
             &grants,
             "TEHAS_PLUGIN_ACCESS=write",
             "TEHAS_DOMAIN=example.org",
             "TEHAS_PLUGIN_LIMITS=memory=4 cpus=1 disk=8",
-        ]);
+        ]));
         assert_eq!(got, Ok(()));
         assert_eq!(vars.text("TEHAS_PLUGIN"), "1");
         assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=4 cpus=1 disk=8");
         // A plugin with no grants line, or grants for another commit, loads:
         // it is refused at the update, not here.
         let other = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={} product", "f".repeat(40));
-        assert_eq!(plugged(&["TEHAS_PLUGIN=on", &line]).1, Ok(()));
-        assert_eq!(plugged(&["TEHAS_PLUGIN=on", &line, &other]).1, Ok(()));
+        assert_eq!(run(&mut Fake::with(&["TEHAS_PLUGIN=on", &line])).1, Ok(()));
+        assert_eq!(
+            run(&mut Fake::with(&["TEHAS_PLUGIN=on", &line, &other])).1,
+            Ok(())
+        );
     }
 
     #[test]
@@ -1474,9 +1457,9 @@ mod tests {
         let line = plugins_line();
         let stray = format!("TEHAS_PLUGIN_GRANTS_MAP={PIN} product");
         let why = format!("TEHAS_PLUGIN_GRANTS_MAP names no plugin of TEHAS_PLUGINS: a grants line is TEHAS_PLUGIN_GRANTS_ and the plugin's name in upper case (see {FILE})");
-        assert_eq!(plugged_refused(&[&line, &stray]), why);
+        assert_eq!(refused(&[&line, &stray]), why);
         let lower = format!("TEHAS_PLUGIN_GRANTS_floorplan={PIN} product");
-        assert!(plugged_refused(&[&line, &lower])
+        assert!(refused(&[&line, &lower])
             .starts_with("TEHAS_PLUGIN_GRANTS_floorplan names no plugin of TEHAS_PLUGINS"));
     }
 
@@ -1484,11 +1467,11 @@ mod tests {
     fn a_plugin_named_with_a_secret_word_stops_the_load() {
         let line = format!("TEHAS_PLUGINS=token=https://h.example/x@{PIN}");
         assert_eq!(
-            plugged_refused(&[&line]),
+            refused(&[&line]),
             format!("TEHAS_PLUGINS is not valid: token is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_TOKEN: choose another name (see {FILE})")
         );
         let stray = format!("TEHAS_PLUGIN_GRANTS_KEY={PIN} product");
-        assert!(plugged_refused(&[&plugins_line(), &stray])
+        assert!(refused(&[&plugins_line(), &stray])
             .starts_with("TEHAS_PLUGIN_GRANTS_KEY names no plugin of TEHAS_PLUGINS"));
     }
 
@@ -1497,7 +1480,7 @@ mod tests {
         let line = plugins_line();
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product net:api.example.org");
         assert_eq!(
-            plugged_refused(&[&line, &grants]),
+            refused(&[&line, &grants]),
             format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: net:api.example.org is reserved for plugins v2 (see {FILE})")
         );
     }
@@ -1507,7 +1490,7 @@ mod tests {
         let line = plugins_line();
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product merge");
         assert_eq!(
-            plugged_refused(&[&line, &grants]),
+            refused(&[&line, &grants]),
             format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: merge is reserved: the merge is a person's, and no plugin is granted it in this release (see {FILE})")
         );
     }
@@ -1518,25 +1501,25 @@ mod tests {
         for cap in ["view", "action:refresh"] {
             let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product {cap}");
             assert_eq!(
-                plugged_refused(&[&line, &grants, "TEHAS_PLUGIN_ACCESS=write"]),
+                refused(&[&line, &grants, "TEHAS_PLUGIN_ACCESS=write"]),
                 format!("floorplan is granted {cap} and TEHAS_DOMAIN is not set: a plugin's view and its actions are served only at a name of the domain, behind a sign-in over https (see {FILE})")
             );
             assert_eq!(
-                plugged_refused(&[&line, &grants, "TEHAS_DOMAIN=example.org"]),
+                refused(&[&line, &grants, "TEHAS_DOMAIN=example.org"]),
                 format!("floorplan is granted {cap} and TEHAS_PLUGIN_ACCESS is not set: name the least permission on TEHAS_REPO that lets a person in, read, triage, write, maintain or admin (see {FILE})")
             );
-            let (_, got) = plugged(&[
+            let (_, got) = run(&mut Fake::with(&[
                 &line,
                 &grants,
                 "TEHAS_DOMAIN=demo.example.org",
                 "TEHAS_EDGE_ONE_LEVEL=on",
                 "TEHAS_PLUGIN_ACCESS=read",
-            ]);
+            ]));
             assert_eq!(got, Ok(()));
         }
         // Neither is needed by a plugin that shows nothing.
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product model:10");
-        assert_eq!(plugged(&[&line, &grants]).1, Ok(()));
+        assert_eq!(run(&mut Fake::with(&[&line, &grants])).1, Ok(()));
     }
 
     #[test]

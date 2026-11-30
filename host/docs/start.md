@@ -144,13 +144,13 @@ this is the order and where to stop.
 
 ### 3. Add a feature beside the factory
 
-Plugins are still being built, and no release runs one yet. A plugin is a
+Plugins are off by default and not yet proven on a host. A plugin is a
 program from a git repository pinned to a commit, run in a locked-down
 container outside the cycle, given nothing until a person grants each
 thing it asks for. [Plugins](/plugins) says how one is set up and what each
-grant gives. When a release ships them, this page says how to write one.
+grant gives.
 
-Until then, a program beside the factory can use what tehas-industry uses:
+Without one, a program beside the factory can use what tehas-industry uses:
 the factory's commands with `--json` ([The factory API](/api)), the
 read-only [MCP server](/mcp-server), and up to four menu items of its
 own pages through [the host bridge](/api#the-host-bridge). It reads

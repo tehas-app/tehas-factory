@@ -234,6 +234,13 @@ mod tests {
         );
         assert_eq!(j["name"], "demo");
         assert_eq!(j["left"], json!([LEFT]));
+        // The fields of api/plugin-check.schema.json's samples, in their order.
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../api/plugin-check.sample.json")).unwrap();
+        let keys =
+            |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&j), keys(&sample));
+        assert_eq!(sample["left"], json!([LEFT]));
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));

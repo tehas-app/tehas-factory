@@ -397,10 +397,9 @@ mod tests {
     #[test]
     fn a_first_install_enables_the_plugins_timer_and_gate_and_no_template() {
         let base = "tehas-dispatch.timer tehas-dispatch.path";
-        assert_eq!(units(&[("TEHAS_PLUGIN", "on")]), base);
-        let on = [("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")];
+        assert_eq!(units(&[("TEHAS_PLUGIN", "off")]), base);
         assert_eq!(
-            units(&on),
+            units(&[("TEHAS_PLUGIN", "on")]),
             format!("{base} tehas-plugin.timer tehas-plugin-gate.service")
         );
     }
@@ -428,10 +427,7 @@ mod tests {
         );
         // On, the timer is installed and no longer idle.
         assert_eq!(
-            featured(&get(&[
-                ("TEHAS_PLUGIN", "on"),
-                ("TEHAS_TEST_FEATURES", "plugins")
-            ])),
+            featured(&get(&[("TEHAS_PLUGIN", "on")])),
             [
                 "program tehas-plugin",
                 "program tehas-plugin-gate",

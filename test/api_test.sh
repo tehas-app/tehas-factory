@@ -71,8 +71,8 @@ t_contains "$(jq -r '.features | join(" ")' <<<"$t_out")" "refresh-pr"
 for gone in store-copy host-message-health refresh-pr-starts refresh-pr-lane refresh-pr-json; do
   t_eq "$gone $(jq --arg w "$gone" '.features | index($w)' <<<"$t_out")" "$gone null"
 done
-t_eq "$(jq -r '.features | last' <<<"$t_out")" "events"
-t_eq "$(jq -r '.features | length' <<<"$t_out")" 33
+t_eq "$(jq -r '.features | last' <<<"$t_out")" "plugins"
+t_eq "$(jq -r '.features | length' <<<"$t_out")" 34
 t_eq "$(jq -r '.features | index("host-bridge-tokens")' <<<"$t_out")" null
 # Every word of features is in the manual's example and has its own entry,
 # with what it is, in the manual's row of features.
@@ -329,13 +329,13 @@ t_eq "$(jq -c '.flags | keys_unsorted' "$T_ROOT/api/api.sample.json")" "$(jq -c 
 t_case "api.schema.json refuses a field it does not name, a flag that is no boolean and a word of another form"
 reset
 t_eq "$(jq '.zz = 1 | .flags.lean = "on" | .features += ["Two words"]' "$T_ROOT/api/api.sample.json" | fits_text "$(cat)")" \
-  "$(printf '%s\n' '.zz: not in the schema' '.features[33]: "Two words" does not match "^[a-z][a-z0-9-]*$"' '.flags.lean: string, not boolean')"
+  "$(printf '%s\n' '.zz: not in the schema' '.features[34]: "Two words" does not match "^[a-z][a-z0-9-]*$"' '.flags.lean: string, not boolean')"
 t_eq "$(jq 'del(.poll.last.ageMin) | .poll.hour.polls = -1' "$T_ROOT/api/api.sample.json" | fits_text "$(cat)")" \
   "$(printf '%s\n' '.poll.last: ageMin is missing' '.poll.hour.polls: -1 is under 0')"
 
 t_case "api.schema.json: a building feature's key is not required in flags"
 reset
-t_eq "$(jq 'del(.flags.plugins, .flags.lean)' "$T_ROOT/api/api.sample.json" | fits_text "$(cat)")" ""
+t_eq "$(jq 'del(.flags.lean)' "$T_ROOT/api/api.sample.json" | fits_text "$(cat)")" ""
 
 t_case "api --json: features is api/features.txt, word for word and in its order"
 reset
@@ -343,8 +343,8 @@ installed v0.10.2
 t_run "$api --json"
 t_eq "$t_rc" 0
 t_eq "$(jq -c '.features' <<<"$t_out")" "$(pinned_features)"
-# A building feature is a key of flags and never a word of the list.
-for name in $(jq -r '.flags | keys[]' <<<"$t_out"); do
+# A building feature, every key of flags but plugins, is never a word of the list.
+for name in $(jq -r '.flags | keys[] | select(. != "plugins")' <<<"$t_out"); do
   t_eq "$name $(grep -cx -- "$name" "$T_ROOT/api/features.txt")" "$name 0"
 done
 

@@ -819,7 +819,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("plugin", "plugins")]);
+        assert_eq!(marked, []);
         for (command, name) in marked {
             for r in pinned.iter().filter(|r| r.command == command) {
                 assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
@@ -829,7 +829,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 25] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 30] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -846,6 +846,11 @@ mod tests {
         ("order", None, &["order"]),
         ("order", Some("clear"), &["order"]),
         ("order", Some("set"), &["order"]),
+        ("plugin", None, &["plugin"]),
+        ("plugin", Some("call"), &["plugin-call"]),
+        ("plugin", Some("check"), &["plugin-check"]),
+        ("plugin", Some("review"), &["plugin-review"]),
+        ("plugin", Some("skills"), &["plugin-skills"]),
         ("question", None, &["question", "questions"]),
         ("refresh", None, &["refresh"]),
         ("start", None, &["start"]),
@@ -881,16 +886,12 @@ mod tests {
             assert!(fs::metadata(&file).is_ok(), "no {file}");
         }
         // Files the docs server serves or the release carries, no command's
-        // output, and those of plugins, which is still being built: its
-        // commands', its manifest's and its run's context.
+        // output: the plugins' manifest, a run's context and a hook's verdict.
         named.extend([
             "host-bridge",
             "settings-rules",
-            "plugin",
             "plugin-manifest",
             "plugin-context",
-            "plugin-review",
-            "plugin-skills",
             "plugin-verdict",
         ]);
         let mut found = Vec::new();

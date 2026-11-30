@@ -3,8 +3,10 @@
 # settings and roles of api/settings-rules.json, the labels of
 # host/labels.tsv and the fields of the --json objects of api/*.schema.json,
 # an array's items written `[]`. A feature still being built is not here, nor
-# are the flags api/commands.txt marks internal or the fields under those
-# host/docs/contract.md says may change. A name that was here before its
+# are the flags api/commands.txt marks internal, the fields under those
+# host/docs/contract.md says may change, or the commands, flags, settings and
+# schemas of plugins' 1.x mechanisms, which it says may change or go within
+# 2.x (OPEN_FEATURES in console/tests/surface.rs). A name that was here before its
 # feature became building stays, and a release refuses it while the feature
 # is building.
 #
@@ -726,3 +728,5 @@ flag limit set --json
 field answer.answer.plugin
 field answer.answer.plugin.commit
 field answer.answer.plugin.name
+field api.flags.plugins
+setting TEHAS_PLUGIN

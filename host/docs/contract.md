@@ -1213,42 +1213,48 @@ does once it ships.
 
 ### plugins
 
-Building since v1.2.0, and off in 2.0. 2.1 builds the plugin
-specification that is current at 2.1. Plugins stay outside 2.0's frozen
-surface, and the mechanisms of the 1.x plugin specifications are not
+Registered in v1.2.0, building through 2.0, and shipped from 2.1: a
+release takes `TEHAS_PLUGIN=on`, and the word `plugins` is in `features`.
+The switch `TEHAS_PLUGIN` and the key `plugins` of `flags` join the surface
+of 2.x. The mechanisms of the 1.x plugin specifications do not, and are not
 promised: a plugin's build and container, its settings, the gate, the
-manifest and its grants may change or go in 2.1. What 2.x promises plugins
-is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
-2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
-`plugins` is still being built.
+manifest and its grants may change or go within 2.x. `api/surface-2.0.txt`
+lists none of these:
 
-- `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
-  in `features`.
+- the command `tehas plugin` and its subcommands and flags;
+- the flags `--app-client-id` and `--app-secret-file` of `tehas setup`;
+- the settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+  `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
+  `TEHAS_PLUGIN_GATE_ADDR`;
+- the schemas `api/plugin.schema.json`, `api/plugin-call.schema.json`,
+  `api/plugin-check.schema.json`, `api/plugin-context.schema.json`,
+  `api/plugin-manifest.schema.json`, `api/plugin-review.schema.json`,
+  `api/plugin-skills.schema.json` and `api/plugin-verdict.schema.json`, and
+  their samples;
+- `live/plugins.json`, the plugins menu.
+
+What 2.x promises plugins is in [the rules for 2.x](#the-rules-for-2x) and
+in what 2.0 holds for 2.1, below. Off by default. A missing or malformed
+`TEHAS_PLUGIN*` line stops every command with exit 78, as every setting
+does. With the feature off:
+
+- `tehas api --json` has `"plugins": false` in `flags`.
 - The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
   `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
-  `TEHAS_PLUGIN_GATE_ADDR`
-  are in `api/settings-rules.json`, but they are not contract: a line that
-  gives one a value stops every command with exit 78 and names `plugins`.
+  `TEHAS_PLUGIN_GATE_ADDR` are checked when the settings load and read by
+  nothing else.
 - `tehas plugin` and its subcommands exit 78 and read nothing more,
   and `tehas update` fetches and builds no plugin. `tehas plugin check
-  <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
-  its text, and the list of `tehas help` does not name it.
-- `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
-  `api/plugin-verdict.schema.json` and
-  their samples are not contract until the release that ships the feature.
+  <dir>` runs: it reads a local folder and no settings.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
-  is on and a ready plugin is granted `menu`, so a release writes none. Its
-  shape is not contract until the release that ships the feature.
+  is on and a ready plugin is granted `menu`.
 - `tehas-plugin` and its units are not installed, `tehasbot plugin` runs
   nothing, and no plugin container starts.
 - The gate's program `tehas-plugin-gate` and its unit
-  `tehas-plugin-gate.service` are installed only while the feature is on, so
-  a release installs neither. The edge router sends the names `plugin-*` and
-  `plugins*` to the gate in every release; with no gate they answer 503.
-- The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
-  feature and are not contract until it ships.
+  `tehas-plugin-gate.service` are installed only while the feature is on.
+  The edge router sends the names `plugin-*` and `plugins*` to the gate in
+  every release; with no gate they answer 503.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -1583,6 +1589,16 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 3 | Not yet: a cycle is running, another index run holds its lock, or a poll held the dispatcher's lock for the whole wait; nothing was done |
 | 64 | An argument it does not know |
 | 78 | The settings are invalid, the checkout is no clone of `TEHAS_REPO`, or the host cannot run it; nothing was done |
+
+### tehas plugin
+
+| Status | When |
+| --- | --- |
+| 0 | Listed, asked, printed, checked, called, or reviewed and not refused |
+| 1 | The fetch, the read, GitHub or systemd failed, or the tool of a call did not answer |
+| 3 | Refused, with why: for run and hook, one is running, the plugin is not ready, or there is no such open bot pull request; for log, there is none; for call, busy, not granted or no access |
+| 64 | A bad argument, a name `TEHAS_PLUGINS` does not hold, or arguments a tool's params refuse |
+| 78 | The feature is off, or the settings are missing or malformed. `tehas plugin check` reads no settings |
 
 ### tehas setup
 

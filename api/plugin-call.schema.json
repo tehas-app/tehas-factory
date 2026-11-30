@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-call.schema.json",
+  "title": "tehas plugin call <name> <tool> --json",
+  "description": "What tehas plugin call --json prints, version 1: one object for every outcome but the feature off. answer is the tool's answer, one JSON object of at most 16 KiB, whose fields are the tool's own; error is why the call did not answer, with the exit status saying which kind (1 the tool did not answer, 3 refused, 64 arguments the tool's params refuse). Plugins' 1.x mechanisms are not promised, so a field may change or go within 2.x (host/docs/contract.md). The outer object is closed. The tests of console/core/src/plugin/schema.rs hold the samples beside this file to this schema.",
+  "type": "object",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": ["api", "answer"],
+      "additionalProperties": false,
+      "properties": {
+        "api": {"const": 1},
+        "answer": {"type": "object", "additionalProperties": {}}
+      }
+    },
+    {
+      "type": "object",
+      "required": ["api", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "api": {"const": 1},
+        "error": {"type": "string", "minLength": 1}
+      }
+    }
+  ],
+  "additionalProperties": {}
+}

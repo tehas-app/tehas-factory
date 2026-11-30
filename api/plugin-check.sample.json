@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "asks": ["product"],
+  "bases": [],
+  "dir": "floorplan",
+  "left": ["the bases' ONBUILD triggers: tehas plugin review and tehas update pull the bases and check them"],
+  "manifest_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "name": "floorplan",
+  "refusals": []
+}

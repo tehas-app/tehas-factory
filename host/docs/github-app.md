@@ -73,8 +73,8 @@ tehas setup --app-client-id <Client ID> --app-secret-file <file>
 ```
 
 Setup checks the rest as on any run, then writes the two files, mode 600.
-Remove the file you copied the secret into. Plugins are still being built in
-this release: nothing reads the two files until the gate runs.
+Remove the file you copied the secret into. Nothing reads the two files
+until the gate runs, which it does only while plugins are on.
 
 [tehas setup](/tools-setup#tehas-setup) lists every step. Setup ends with
 `tehas github check`.
