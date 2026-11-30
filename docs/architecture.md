@@ -288,6 +288,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's three other `createdAt` and `updatedAt` lines answer the snapshot's read as GitHub gave it, through the gh stub, and are GitHub's shape. A count here may only fall |
 | github-rest | 6, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 4, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, the keys of the row above. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
+| git-argv, docker-argv, systemd-calls | 274, 414 and 257 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 479) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. A written departure from R2's actor choice, `Actor::Operator` (`console/ports/src/account.rs` line 105); it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
 ### The bash that stays (T8)
@@ -363,6 +364,43 @@ the Rust test files of cycle (70) and of the console (8, and 1 in
 the console's are 5 shell stubs in its update tests (`tests/update.rs` 2,
 `update/mod.rs` 2, `update_checkout.rs` 1) and 4 paths a test holds to
 check against, `wake.rs` line 89 an expected path.
+
+### The commands that run outside the ports (git, Docker, systemd)
+
+TF-B56b, the trio PM's ruling of 2026-11-30. git, Docker and systemd are
+the three outside systems tehas calls directly that are not a supplier
+behind a port on purpose: git drives tehas's own local repositories, the
+repository being tehas's workspace and not someone's API (the code host
+port answers the code host, not the local object store); Docker is tehas's
+own sandbox, its container arguments made once in
+`console/core/src/sandbox.rs` and pinned by rule 4; systemd is the host's
+service manager, whose units `install.sh` installs. The three rows of
+`architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
+direct call of git, docker or systemctl anywhere in the counted files is
+a rise. The patterns were widened before landing, the PM's ruling of
+2026-11-30: a ratchet that misses calls is a false floor. The git row
+also matches `-C <dir>` before the verb, the docker row also matches
+`image`, `container` and `compose` after the program. From then on the
+patterns are frozen; the rest of the gaps are #3643's. The split by
+owner, an `allowed` entry naming what each owner owns, is 2.1 work
+(#3643); until then every match counts, tests and fakes included.
+
+The count per row is what the check itself counts on the landing head;
+its why in `architecture.toml` holds the per-area figures that sum to
+it, and the survey of 2026-11-30 at b7576b72f every match's file:line:
+
+| Row | Count | Main owners |
+| --- | --- | --- |
+| git-argv | 274 | the cycle's finish and conflict modules, the ops' update and checkout modules, core's depth and install, the xtask's tag task, the sandboxes' build scripts, `install.sh` and `bootstrap.sh` |
+| docker-argv | 414 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
+| systemd-calls | 257 | `install.sh`, which installs the units, the host control commands, dispatch's snapshot of `systemctl show`, and the ports' fake and test stubs that name the program without running it |
+
+Unit files are not counted: the rows read the files that run commands,
+so a unit's comment line naming docker does not count either.
+The one unit line that runs a command,
+`host/slice/tehas-slice-reload.service`'s
+`ExecStart=/usr/bin/systemctl daemon-reload`, stays out as a unit line
+and runs no other command (the PM's ruling of the same day).
 
 ### Typed seams that stay untyped (T7)
 
