@@ -103,14 +103,8 @@ fn bool_or_ignored<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<bool, D
         fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
             Ok(false)
         }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<bool, A::Error> {
-            while seq
-                .next_element::<serde::de::IgnoredAny>()?
-                .is_some()
-            {}
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
             Ok(false)
         }
         fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
