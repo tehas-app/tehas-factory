@@ -76,9 +76,7 @@ fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
         m.insert("at".into(), at.clone());
         m.insert(
             "url".into(),
-            json!(format!(
-                "https://api.github.com/repos/{repo}/issues/comments/{id}"
-            )),
+            json!(tehas_core::forge::issue_comment_url(repo, id)),
         );
         m.insert("text".into(), json!(cut(text)));
         return Some(Value::Object(m));
@@ -359,7 +357,7 @@ mod tests {
         assert_eq!(
             items(&b)[0],
             json!({"source": "issue-comment", "id": 7, "by": "alice", "at": "2026-11-03T09:00:00Z",
-                "url": "https://api.github.com/repos/acme/widget/issues/comments/7", "text": "x"})
+                "url": tehas_core::forge::issue_comment_url("acme/widget", 7), "text": "x"})
         );
     }
 
