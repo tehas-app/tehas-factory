@@ -415,20 +415,16 @@ fn the_tool_is_listed_with_a_schema_that_matches_the_answer() {
     // the same list as the schema, so one statement of the entry's keys
     // answers both.
     let want: BTreeSet<String> = outcomes_schema::spec("version")
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
+        .entries()
+        .map(|(k, _)| k.to_string())
         .collect();
     let got: BTreeSet<String> = entry.as_object().unwrap().keys().cloned().collect();
     assert_eq!(got, want);
     // The keys of the grouping the file does not hold are not served, and the
     // keys it does are: a spec of one grouping cannot describe the other.
     let week: BTreeSet<String> = outcomes_schema::spec("week")
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
+        .entries()
+        .map(|(k, _)| k.to_string())
         .collect();
     assert!(!week.contains("tehasVersion") && !week.contains("rukasVersion"));
     assert!(week.contains("week"));

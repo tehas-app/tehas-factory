@@ -7,6 +7,11 @@
 
 #![allow(dead_code)] // each test file uses a part of this module
 
+/// GitHub's words, so the stub gh answers the users-id question with the
+/// very word the tests read the calls against (tests/github_words).
+#[path = "../github_words/mod.rs"]
+pub mod github_words;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -79,7 +84,9 @@ fi
 "#;
 
 /// The gh stub's tail: the body's answer, or a user id, or a label's node id,
-/// or the repository's name, and an id for every login an answer names without one.
+/// or the repository's name, and an id for every login an answer names without
+/// one. The users-id case runs on `$t_users`, the question of github_words
+/// with a `*` for the login, which gh() writes ahead of this.
 const GH_TAIL: &str = r#"}
 t_got=$T/gh-out.$$
 exec 3<&0
@@ -92,7 +99,7 @@ t_rc=$?
 command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
+    $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
     "api "*) case "$*" in
         *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;;
@@ -316,9 +323,15 @@ impl Host {
     /// `uid`'s.
     pub fn gh(&self, body: &str) {
         let body = if body.is_empty() { ":" } else { body };
+        // The users-id case matches github_words' question with a `*` for
+        // the login. The case expands `$t_users`, so its `*` stays a match
+        // and the word is written once, in tests/github_words.
+        let users = github_words::user_id("*");
         write_exe(
             self.t.join("bin/gh"),
-            format!("#!/usr/bin/env bash\n{GH_HEAD}{GH_FAIL}t_answer() {{\n{body}\n{GH_TAIL}"),
+            format!(
+                "#!/usr/bin/env bash\n{GH_HEAD}{GH_FAIL}t_users='{users}'\nt_answer() {{\n{body}\n{GH_TAIL}"
+            ),
         )
         .unwrap();
         let _ = fs::remove_file(self.t.join("gh-fails"));
