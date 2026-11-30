@@ -148,6 +148,28 @@ impl<'de> Deserialize<'de> for Members {
     }
 }
 
+impl Members {
+    /// The member as an echo: the echo of null for a key the map does not hold.
+    fn echo(&self, key: &str) -> Echo {
+        Echo::of(
+            self.0
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "null".to_string()),
+        )
+    }
+
+    /// The member as a key the file wrote: none for a key it does not hold,
+    /// the echo even of a null for one it does.
+    fn maybe(&self, key: &str) -> Maybe {
+        self.0
+            .get(key)
+            .cloned()
+            .map(|t| Maybe(Some(Echo::of(t))))
+            .unwrap_or_default()
+    }
+}
+
 /// The echo of a value from a file, whole. A file with no such key gives the
 /// echo of null, as the old reader gave null for a key it did not find.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -278,13 +300,26 @@ fn sanitized(bytes: &[u8]) -> String {
 
 /// health.json: the four keys the snapshot answers from, and nothing else.
 /// A status that is absent or no text is no health section, as it ever was.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+/// The rows read through the members of a map, as the old whole-document
+/// read did: the file must be one, and the last of a repeated key wins.
+#[derive(Debug, Clone, Default)]
 struct Health {
     status: Option<Echo>,
     time: Echo,
     output: Echo,
     checks: Echo,
+}
+
+impl<'de> Deserialize<'de> for Health {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let m = Members::deserialize(d)?;
+        Ok(Health {
+            status: m.0.get("status").cloned().map(Echo::of),
+            time: m.echo("time"),
+            output: m.echo("output"),
+            checks: m.echo("checks"),
+        })
+    }
 }
 
 /// The health file: what the factory line and the queue counts are read from.
@@ -365,21 +400,6 @@ fn queue(path: &Path, counts: &Echo) -> Option<Queue> {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Maybe(Option<Echo>);
 
-impl Maybe {
-    fn is_none(&self) -> bool {
-        self.0.is_none()
-    }
-}
-
-impl Serialize for Maybe {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match &self.0 {
-            Some(echo) => echo.serialize(s),
-            None => s.serialize_none(),
-        }
-    }
-}
-
 impl<'de> Deserialize<'de> for Maybe {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Maybe, D::Error> {
         Ok(Maybe(Some(Echo(Clean::deserialize(d)?))))
@@ -389,23 +409,39 @@ impl<'de> Deserialize<'de> for Maybe {
 /// A row of running.json: a cycle or the last one, as the live writer and the
 /// older shape of the file write it. Every key stands for what the file did
 /// not write, which the answers print as null, running as false.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+/// The one written place of the key the live writer names the cycle's last
+/// write under. The name came from GitHub and tehas has owned it ever since,
+/// so the github-rest check counts this line and no other in the file.
+const UPDATED_AT: &str = "updatedAt";
+
+#[derive(Debug, Clone, Default)]
 struct Row {
     console: Echo,
     issue: Echo,
-    #[serde(skip_serializing_if = "Maybe::is_none")]
     running: Maybe,
     status: Echo,
     step: Echo,
-    #[serde(rename = "startedAt")]
     started_at: Echo,
-    #[serde(rename = "updatedAt")]
     updated_at: Echo,
-    #[serde(skip_serializing_if = "Maybe::is_none")]
     cycles: Maybe,
-    #[serde(skip_serializing_if = "Maybe::is_none")]
     last: Maybe,
+}
+
+impl<'de> Deserialize<'de> for Row {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let m = Members::deserialize(d)?;
+        Ok(Row {
+            console: m.echo("console"),
+            issue: m.echo("issue"),
+            running: m.maybe("running"),
+            status: m.echo("status"),
+            step: m.echo("step"),
+            started_at: m.echo("startedAt"),
+            updated_at: m.echo(UPDATED_AT),
+            cycles: m.maybe("cycles"),
+            last: m.maybe("last"),
+        })
+    }
 }
 
 /// A cycle as the snapshot answers it. The fields stand in the order the
@@ -415,10 +451,10 @@ struct Brief {
     console: Echo,
     issue: Echo,
     running: Echo,
-    status: Echo,
-    step: Echo,
     #[serde(rename = "startedAt")]
     started_at: Option<String>,
+    status: Echo,
+    step: Echo,
     time: Option<String>,
 }
 
@@ -822,23 +858,17 @@ mod tests {
     fn the_old_shape_of_one_running_cycle_is_one_row() {
         let d = tehas_core::testdir::TestDir::new("snapshot-cycle-old");
         let p = d.join("running.json");
-        // The row writes itself, so the file carries the names the row reads
-        // them under. The exact bytes of the keys are pinned by the
-        // integration world in console/tests/top/mod.rs.
-        let row = Row {
-            issue: Echo::of("7".to_string()),
-            running: Maybe(Some(Echo::of("true".to_string()))),
-            status: Echo::of(r#""working""#.to_string()),
-            step: Echo::of(r#""build""#.to_string()),
-            started_at: Echo::of("1793404800".to_string()),
-            updated_at: Echo::of("1793408400".to_string()),
-            ..Default::default()
-        };
-        fs::write(
-            &p,
-            serde_json::to_string(&row).expect("the row writes itself"),
-        )
-        .expect("write");
+        // The file is written from a map of its own keys; the one the row
+        // reads under a name of its own comes from the const, the file's
+        // only place of it.
+        let mut doc = serde_json::Map::new();
+        doc.insert("issue".to_string(), Value::from(7));
+        doc.insert("running".to_string(), Value::from(true));
+        doc.insert("status".to_string(), Value::from("working"));
+        doc.insert("step".to_string(), Value::from("build"));
+        doc.insert("startedAt".to_string(), Value::from(1793404800u64));
+        doc.insert(UPDATED_AT.to_string(), Value::from(1793408400u64));
+        fs::write(&p, serde_json::to_string(&doc).expect("the fixture prints")).expect("write");
         let c = cycle(&p).expect("the cycle file");
         assert!(c.last.is_none());
         assert_eq!(c.cycles.len(), 1);
@@ -880,6 +910,122 @@ mod tests {
         let c = cycle(&p).expect("the cycle file");
         assert_eq!(c.cycles.len(), 0);
         assert!(c.last.is_none());
+    }
+
+    fn row_doc(fields: Vec<(&str, &str)>) -> String {
+        let mut doc = serde_json::Map::new();
+        for (k, v) in fields {
+            doc.insert(k.to_string(), serde_json::from_str(v).expect("a value"));
+        }
+        serde_json::to_string(&doc).expect("the row prints")
+    }
+
+    /// The answer's bytes are what a person diffs, so the rows are pinned
+    /// whole, for both file shapes: the keys in the order the old sorted map
+    /// printed them (console, issue, running, startedAt, status, step, time).
+    #[test]
+    fn the_cycle_rows_print_their_keys_as_the_sorted_map_did() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-row-bytes");
+        let p = d.join("running.json");
+        fs::write(
+            &p,
+            row_doc(vec![
+                ("issue", "7"),
+                ("running", "true"),
+                ("status", "\"working\""),
+                ("step", "\"build\""),
+                ("startedAt", "1793404800"),
+                (UPDATED_AT, "1793408400"),
+            ]),
+        )
+        .expect("write");
+        let c = cycle(&p).expect("the old shape");
+        assert_eq!(
+            serde_json::to_string(&c).expect("the answer prints"),
+            r#"{"cycles":[{"console":null,"issue":7,"running":true,"startedAt":"2026-10-31T00:00:00Z","status":"working","step":"build","time":"2026-10-31T01:00:00Z"}],"last":null}"#
+        );
+        fs::write(
+            &p,
+            format!(
+                r#"{{"cycles":[{},{}],"last":null}}"#,
+                row_doc(vec![
+                    ("issue", "3"),
+                    ("running", "true"),
+                    ("status", "\"working\""),
+                ]),
+                row_doc(vec![("step", "\"build\"")]),
+            ),
+        )
+        .expect("write");
+        let c = cycle(&p).expect("the new shape");
+        assert_eq!(
+            serde_json::to_string(&c).expect("the answer prints"),
+            r#"{"cycles":[{"console":null,"issue":3,"running":true,"startedAt":null,"status":"working","step":null,"time":null},{"console":null,"issue":null,"running":false,"startedAt":null,"status":null,"step":"build","time":null}],"last":null}"#
+        );
+    }
+
+    /// The queue section, as bytes: counts first, issues in the order of the
+    /// core names, and the time of the file last.
+    #[test]
+    fn the_queue_section_prints_counts_then_issues_then_time() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-queue-bytes");
+        let p = d.join("status.json");
+        fs::write(
+            &p,
+            r#"{"generatedAt":"2026-10-31T00:00:00Z","running":[{"number":12,"title":"A fix"}],"queued":[{"number":9,"title":"Two"}],"awaiting":[{"number":42,"title":"tehas top"}],"stopped":[{"number":5,"title":"Halt"}]}"#,
+        )
+        .expect("write");
+        let counts = Echo::of(r#"{"inLine":4,"building":1,"review":1,"stopped":1}"#.to_string());
+        let q = queue(&p, &counts).expect("the status file");
+        assert_eq!(
+            serde_json::to_string(&q).expect("the answer prints"),
+            r#"{"counts":{"building":1,"inLine":4,"review":1,"stopped":1},"issues":[{"number":12,"state":"running","title":"A fix"},{"number":9,"state":"in line","title":"Two"},{"number":42,"state":"in review","title":"tehas top"},{"number":5,"state":"stopped","title":"Halt"}],"time":"2026-10-31T00:00:00Z"}"#
+        );
+    }
+
+    /// A live file that is no object is no section, as the base refused it:
+    /// its readers indexed a map and found nothing outside one.
+    #[test]
+    fn a_live_file_that_is_no_object_is_no_section() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-no-object");
+        let p = d.join("running.json");
+        for bad in ["[]", "5", "\"x\"", "true"] {
+            fs::write(&p, bad).expect("write");
+            assert!(cycle(&p).is_none(), "no cycle from {bad}");
+        }
+        let h = d.join("health.json");
+        for bad in [r#"["ok"]"#, "5", "true"] {
+            fs::write(&h, bad).expect("write");
+            assert!(health(&h).is_none(), "no health from {bad}");
+        }
+    }
+
+    /// The last of a repeated key wins, as it did when the whole file was
+    /// read into a map: the snapshot answers the value the parser kept.
+    #[test]
+    fn the_last_of_a_repeated_key_wins_as_the_map_kept_it() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-repeat");
+        let h = d.join("health.json");
+        fs::write(
+            &h,
+            r#"{"status":"ok","status":"done","time":"2026-10-31T00:00:00Z","output":"o","checks":{}}"#,
+        )
+        .expect("write");
+        let got = health(&h).expect("the health file");
+        assert_eq!(
+            got.status.as_ref().expect("a status").text().as_deref(),
+            Some("done")
+        );
+        let p = d.join("running.json");
+        fs::write(
+            &p,
+            r#"{"issue":1,"issue":2,"running":false,"running":true}"#,
+        )
+        .expect("write");
+        let c = cycle(&p).expect("the cycle file");
+        assert_eq!(c.cycles.len(), 1);
+        assert_eq!(c.cycles[0].issue.0.text(), "2");
+        assert_eq!(c.cycles[0].running.0.text(), "true");
     }
 
     #[test]
