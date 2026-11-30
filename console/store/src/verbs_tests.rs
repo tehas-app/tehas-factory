@@ -50,6 +50,19 @@ pub fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
+/// The label of a port word, such as `Act::Plan`, as `host/labels.tsv`
+/// names it: the table owns the word, so the tests write no label of their
+/// own (R1).
+pub fn label_of(word: &str) -> String {
+    include_str!("../../../host/labels.tsv")
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 4 && f[3] == word).then(|| f[0].to_string())
+        })
+        .unwrap_or_else(|| panic!("the table names {word}"))
+}
+
 /// A call as main() makes it: a usage error is 64 with its line.
 pub fn call_at(home: &Path, now: i64, args: &[&str]) -> Result<Value, (u8, String)> {
     call_word_at(home, now, args, args[0])
