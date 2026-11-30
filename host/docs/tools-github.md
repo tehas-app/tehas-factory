@@ -199,10 +199,15 @@ names no operation reads and is not logged, and only a `mutation` adds a line
 of kind `api POST`. An idle poll of the dispatcher asks nothing but queries, so
 it writes nothing. See [GitHub App identity](/github-app).
 
-A write that GitHub refuses for a rate limit (`HTTP 429`, or `HTTP 403` with
-`rate limit`) is sent once more after 60 seconds (`TEHAS_GH_RETRY_WAIT`), as in
-the container, and only that call: gh shows no `Retry-After`, and GitHub asks
-for a minute when it names none. Both attempts are lines of the log. A write
+A write that GitHub refuses for a rate limit is sent once more after 60
+seconds (`TEHAS_GH_RETRY_WAIT`), and only that call: gh shows no `Retry-After`,
+and GitHub asks for a minute when it names none. A rate limit here is a failed
+call whose error stream says `HTTP 429`, or `HTTP 403` together with the words
+`rate limit` in any case (`secondary rate limit` among them). The words with
+no 403 or 429, such as a GraphQL limit, are not sent again: a write of several
+steps sent again can make a second issue. The shim in the container reads a
+limit the same way, except that there the words must come after the 403 in
+the stream, as gh prints them. Both attempts are lines of the log. A write
 that reads standard input is sent once. So is a write typed at a terminal:
 gh's output stays the terminal, so `gh pr create` and the other commands that
 ask still ask, and a rate limit shows at once. Nothing is shared between

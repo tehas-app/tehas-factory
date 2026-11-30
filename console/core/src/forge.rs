@@ -286,21 +286,38 @@ pub fn says_not_found(why: &str) -> bool {
     find_http(&w).is_some_and(|i| &w.as_bytes()[i + 5..i + 8] == b"404")
 }
 
-/// What a failed gh call's answer says of its error: ": " and the first of a
-/// fixed list of words in what gh printed, else the exit status. The list is
-/// the one the bash dispatcher's `gh_json` grepped and the dispatcher's
-/// `gh_why` holds, so a caller logs the reason the poll logs. Only these words, or a
-/// status: the rest of gh's answer is written by a host and may name one, or
-/// carry a token.
+/// Where gh's error stream names a rate limit, plain or secondary, in any
+/// case: the leftmost such words, as gh wrote them. The one reading of a
+/// limit's words: both digests of a failed gh call (`why`, `call::gh_why`)
+/// and the retry rule ask it before any status, so a limit is read whichever
+/// line or status carries it.
+pub fn limit_said(err: &str) -> Option<&str> {
+    const WORDS: &str = "rate limit";
+    const SECONDARY: &[u8] = b"secondary ";
+    let low = err.to_ascii_lowercase();
+    let i = low.find(WORDS)?;
+    // Bytes, not a str slice: what precedes the words may not be ASCII.
+    let from = i
+        .checked_sub(SECONDARY.len())
+        .filter(|&s| &low.as_bytes()[s..i] == SECONDARY)
+        .unwrap_or(i);
+    Some(&err[from..i + WORDS.len()])
+}
+
+/// What a failed gh call's answer says of its error: ": " and a limit's words
+/// anywhere in it ([`limit_said`]), else the first of a fixed list of words
+/// in what gh printed, else the exit status. The list is the one the
+/// dispatcher's `gh_why` holds, so a caller logs the reason the poll logs.
+/// Only these words, or a status: the rest of gh's answer is written by a
+/// host and may name one, or carry a token.
 pub fn why(err: &str, code: Option<i32>) -> String {
-    // Longest first where two could match the same word, so a secondary limit
-    // is not reported as a plain one where they start alike.
-    const WORDS: [&str; 8] = [
-        "secondary rate limit",
+    if let Some(w) = limit_said(err) {
+        return format!(": {}", w.to_ascii_lowercase());
+    }
+    const WORDS: [&str; 6] = [
         "unexpected EOF",
         "connection reset",
         "connection refused",
-        "rate limit",
         "timed out",
         "timeout",
         "no such host",
@@ -309,8 +326,7 @@ pub fn why(err: &str, code: Option<i32>) -> String {
         let low = line.to_ascii_lowercase();
         // The first line that says anything is the one quoted, and within it
         // the LEFTMOST word of the list, as grep -oE and the dispatcher's
-        // regex answer: the first entry of the list would report "rate limit"
-        // for a line whose only match is a secondary limit later on. Only
+        // regex answer. Only
         // these words, so the rest of gh's answer - a host's address, a token
         // - stays out. The text is cut from `low`, the string that was
         // searched, so the byte offsets of `find` are its own.
@@ -368,6 +384,53 @@ mod tests {
             assert_eq!(super::why(err, Some(1)), ": gh exited 1", "{err}");
         }
         assert_eq!(super::why("", Some(4)), ": gh exited 4");
+    }
+
+    /// gh prints an HTTPError status first, and its message may go on a
+    /// line of its own: the limit is read wherever it is, before the status.
+    #[test]
+    fn a_limit_is_read_before_any_status_in_the_whole_stream() {
+        for (err, said) in [
+            (
+                "HTTP 403: API rate limit exceeded for installation ID 1. (url)",
+                ": rate limit",
+            ),
+            (
+                "HTTP 403: Forbidden (url)\nAPI Rate Limit exceeded",
+                ": rate limit",
+            ),
+            (
+                "timed out\nYou have exceeded a SECONDARY rate limit",
+                ": secondary rate limit",
+            ),
+            (
+                "HTTP 403: Resource not accessible by integration",
+                ": HTTP 403",
+            ),
+        ] {
+            assert_eq!(super::why(err, Some(1)), said, "{err}");
+        }
+    }
+
+    #[test]
+    fn a_limit_is_said_in_gh_case_plain_or_secondary() {
+        use super::limit_said;
+        assert_eq!(limit_said("API Rate Limit exceeded"), Some("Rate Limit"));
+        assert_eq!(
+            limit_said("a Secondary RATE LIMIT"),
+            Some("Secondary RATE LIMIT")
+        );
+        assert_eq!(
+            limit_said("HTTP 403\nsecondary rate limit"),
+            Some("secondary rate limit")
+        );
+        assert_eq!(
+            limit_said("\u{212a}secondary rate limit"),
+            Some("secondary rate limit")
+        );
+        assert_eq!(limit_said("\u{212a} rate limit"), Some("rate limit"));
+        assert_eq!(limit_said("x-ratelimit-remaining: 0"), None);
+        assert_eq!(limit_said("HTTP 403: Forbidden"), None);
     }
 
     #[test]
