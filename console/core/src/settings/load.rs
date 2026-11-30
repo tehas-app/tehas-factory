@@ -82,6 +82,7 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_GITHUB_API",
     "TEHAS_GITHUB_APP_KEY",
     "TEHAS_GITHUB_RENEW_EVERY",
+    "TEHAS_MANAGER_NAME",
     "TEHAS_MANAGER_VERSION",
     "TEHAS_MCP",
     "TEHAS_MCP_KEYS",
@@ -1887,6 +1888,7 @@ mod tests {
             ("TEHAS_MODEL_KEY_FLEET", "t0"),
             ("PI_RUKAS_FOLLOW", "release"),
             ("TEHAS_MANAGER_VERSION", "v0.9.0"),
+            ("TEHAS_MANAGER_NAME", "industry"),
         ]);
         let before = vars.clone();
         assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
@@ -1897,6 +1899,7 @@ mod tests {
         assert_eq!(vars.text("TEHAS_MODEL_KEY_FLEET"), "t0");
         assert_eq!(vars.text("PI_RUKAS_FOLLOW"), "release");
         assert_eq!(vars.text("TEHAS_MANAGER_VERSION"), "v0.9.0");
+        assert_eq!(vars.text("TEHAS_MANAGER_NAME"), "industry");
         let text = String::from_utf8(script(&before, &vars)).unwrap();
         assert!(text.contains("unset -v PI_ENSEMBLE_DEBUG\n"), "{text}");
         assert!(!text.contains("TEHAS_WORK_CMD"), "{text}");

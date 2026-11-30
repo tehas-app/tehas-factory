@@ -319,7 +319,7 @@ fn a_models_json_key_unset_without_env_fails() {
 fn a_models_json_key_held_redacted_in_the_env_file_is_set() {
     let (dir, host) = keyed(
         "key-redacted",
-        "# the host's\nexport TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP=<redacted>\nTEHAS_MANAGER_VERSION=v1.0.0\n",
+        "# the host's\nexport TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP=<redacted>\nTEHAS_MANAGER_VERSION=v1.0.0\nTEHAS_MANAGER_NAME=industry\n",
     );
     let r = check_with_env(&dir, &host);
     assert_eq!(r.rc, 0, "{}{}", r.out, r.err);
