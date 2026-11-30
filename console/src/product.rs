@@ -900,7 +900,7 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
 fn not_opened(said: &str) -> String {
     format!(
         "tehas init-product: the pull request of {HEAD} was not opened ({})",
-        tehas_core::retry::outcome_of(said, tehas_ports::Sent::Maybe).line()
+        tehas_core::retry::outcome_of(said, tehas_ports::Sent::Maybe, time::now()).line()
     )
 }
 
