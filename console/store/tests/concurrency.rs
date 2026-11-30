@@ -365,6 +365,10 @@ type WriterAnswer = (Vec<u32>, Vec<String>);
 /// What a reader process reports: checks it read, and the calls that failed.
 type ReaderAnswer = (usize, Vec<String>);
 
+/// What joining a load's processes gives: the rows its writers wrote, the
+/// fewest calls any one process got through by kind, and the failure notes.
+type Gathered = (BTreeSet<(i64, String)>, (usize, usize), Vec<String>);
+
 /// The sixteen processes of a load, on one `load`: writers of three rows
 /// under a batch of their own, readers of `check`. The handles are joined
 /// by the case.
@@ -415,7 +419,7 @@ fn press(
 fn gather(
     writers: Vec<thread::JoinHandle<WriterAnswer>>,
     readers: Vec<thread::JoinHandle<ReaderAnswer>>,
-) -> (BTreeSet<(i64, String)>, (usize, usize), Vec<String>) {
+) -> Gathered {
     let mut want = BTreeSet::new();
     let mut fewest = (usize::MAX, usize::MAX);
     let mut failed = Vec::new();
