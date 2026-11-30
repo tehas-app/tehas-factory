@@ -1,5 +1,6 @@
-# The gh of the preview tests, the body test/preview_lib.sh gives `t_stub gh`:
-# it answers from fixture files under $T/fx. A file <name>.rc is an exit status.
+# The gh of the preview tests, the body console/tests/preview/mod.rs gives
+# host(): it answers from fixture files under $T/fx. A file <name>.rc is an
+# exit status.
 
 # The repository itself: gh-down models the pull request calls failing, repo-fails
 # the repository check failing (a token that lost access gets a 404 for everything),
