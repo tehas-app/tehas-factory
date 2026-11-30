@@ -85,7 +85,7 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
       repository: {databaseId: 111, nameWithOwner: "acme/widget"}};
   ($items | map(select(((.w.state // "open") | ascii_downcase) == "open")
     | select((.i.state // "OPEN") != "CLOSED"))) as $open |
-  {data: {repository: {databaseId: 111, nameWithOwner: $repo.nameWithOwner,
+  {data: {repository: {databaseId: 111, nameWithOwner: $repo.full_name,
     issues: {totalCount: ($open | length),
       pageInfo: {hasNextPage: false, endCursor: null},
       nodes: [$open[] | . as $i |

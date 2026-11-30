@@ -1,3 +1,20 @@
 # The person named here is asked for review on every pull request. Whether a
 # merge waits for that review is the ruleset on main's call, not this file's.
 * @janit
+
+# The gate files (the plugin spec 2.0.0 part 9; tehas-standard v3 §11).
+# scripts/check-repo-settings.py checks that each keeps its own owned line.
+api/plugins-blessed* @janit
+api/plugins-signers* @janit
+api/plugins-default* @janit
+api/plugins-review-account* @janit
+.github/CODEOWNERS @janit
+.github/merge-train.json @janit
+.github/workflows/merge-train.yml @janit
+.github/workflows/release.yml @janit
+.github/workflows/repo-settings.yml @janit
+.github/workflows/verify.yml @janit
+scripts/check-repo-settings.py @janit
+scripts/check_repo_settings_test.py @janit
+scripts/merge-train.py @janit
+scripts/merge_train_test.py @janit

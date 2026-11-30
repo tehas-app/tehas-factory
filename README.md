@@ -167,15 +167,46 @@ repository, reaches the network only for the pinned tools it downloads and the
 advisory queries, and uses no secret. A newer push to a pull request
 cancels the older run; runs on main are not cancelled.
 
+On a pull request into `refactor/coding-standard-v2`, the `merge-train`
+workflow posts the required `merge-train` status once an allowed account
+([`.github/merge-train.json`](.github/merge-train.json)) labels the current
+head `merge-train: go`, the head contains the branch's tip and every other
+check has passed. It never runs the pull request's code. A later event of
+the pull request reads it all again and turns its success into failure when
+a check failed on a re-run, the tip is no longer in the head, the label
+came off or was applied again on another head, or the pull request was
+closed, made a draft or moved to another base. A push turns its success
+on the head the push replaced into failure, so no success outlives its
+head. When an answer cannot be read it posts no success, and a run that
+would take a success back posts failure instead. Its limits: nothing runs
+when the branch moves or a check is run again, so with the ruleset's
+strict status policy on, a moved tip also needs the branch brought up to
+date; and a dispatch, to look again, works only once the workflow is on
+the default branch. Until then, remove the label and apply it again. The
+label events the API lists can lag a few seconds behind, so a quick
+re-application by an account not allowed may be seen only on the next
+event. The status is trusted by its context and its poster, so another
+workflow of the repository could post it too (#3559).
+
 To release and deploy:
 
 ```
+GITHUB_TOKEN="$(gh auth token)" python3 -I scripts/check-repo-settings.py --bypass \
+  --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 scripts/tag-release.sh              # tag the head of main as the next patch and push the tag
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-Both run unattended. Both fetch the remote's tags by force, so a tag the remote
-re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
+The first command checks that no branch ruleset names a bypass actor, and
+fails when no ruleset names the default branch. CI's token cannot read the
+bypass lists, so the repo-settings check in CI leaves them out, and the owner
+runs this with their own gh login before a release, from a clean checkout of
+main: the token goes to the checker in that tree, in the environment, not on
+the command line. Check that the ok line names this repository: in a fork, `gh repo view`
+may name the fork.
+
+`tag-release.sh` and `tag-deploy.sh` run unattended. Both fetch the remote's
+tags by force, so a tag the remote re-points is taken rather than refused, and a fetch that fails says so. `tag-release.sh` gates the head of main before
 it tags (a green `release-gate` run on that commit, on the speed lane, or `--local-gate` to run the gate here), does nothing when the head is already tagged, and prints the tag on
 stdout; `--minor`, `--major`, `--message`, `--no-verify` and `--dry-run` are
 there too. Before it tags, it removes the polyfills the newest pi-rukas no
