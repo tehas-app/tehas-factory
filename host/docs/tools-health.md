@@ -241,9 +241,12 @@ error`, `GitHub refused the call`, `GitHub did not answer in time`, `GitHub
 could not be reached`, `GitHub's answer could not be read`, or `a call to
 GitHub failed`. The log line of the poll and of the tidy's search still
 names gh's words; a read through the tickets port, such as status's read of the
-shipped issues and the tidy's read of what closed its issues, names the port's
-outcome, and its kind here is read from those words: `GitHub did not answer in
-time` for a timeout, `a call to GitHub failed` for the rest. A read cleared by its retry is not on it. `checks.cycles` has the
+shipped issues and of the issues in work, names the port's
+outcome, and its kind here is named from that answer: a spent budget is
+`GitHub's rate limit was reached`, a timeout `GitHub did not answer in time`,
+and so for the seven lines above. The tidy's search is the reader left: its
+kind is still read out of the logged words, `a call to GitHub failed` for the
+words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
 issue, status, step and times of every running cycle; `checks.cycle` is the
 first of them, or the cycle that finished last when none is running.
 `checks.plans` has the issue, the turn, `startedAt` and `state` of every

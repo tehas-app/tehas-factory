@@ -26,15 +26,22 @@ pub fn path(home: &Path) -> PathBuf {
     Home::new(home).state(State::GithubFailures)
 }
 
-/// The line the health check shows for a kind of failure.
+/// The line the health check shows for a kind of failure. The six known
+/// kinds are the ports' fixed lines for an answer of that kind; a call
+/// that holds the answer asks [`tehas_ports::Outcome::health_line`]
+/// instead of naming a kind. `Other` is the line of words the classifier
+/// does not know, which no answer gives.
 pub fn line(fault: Fault) -> &'static str {
+    use tehas_ports::{
+        HEALTH_DOWN, HEALTH_LIMIT, HEALTH_REFUSED, HEALTH_SERVER, HEALTH_SLOW, HEALTH_UNREAD,
+    };
     match fault {
-        Fault::Limit => "GitHub's rate limit was reached",
-        Fault::Server => "GitHub failed with a server error",
-        Fault::Refused => "GitHub refused the call",
-        Fault::Slow => "GitHub did not answer in time",
-        Fault::Down => "GitHub could not be reached",
-        Fault::Unread => "GitHub's answer could not be read",
+        Fault::Limit => HEALTH_LIMIT,
+        Fault::Server => HEALTH_SERVER,
+        Fault::Refused => HEALTH_REFUSED,
+        Fault::Slow => HEALTH_SLOW,
+        Fault::Down => HEALTH_DOWN,
+        Fault::Unread => HEALTH_UNREAD,
         Fault::Other => "a call to GitHub failed",
     }
 }
@@ -52,32 +59,11 @@ pub fn note_label(home: &Path, now: i64, label: &str) {
     append(home, now, label);
 }
 
-/// The line health shows for a ports answer, named from the answer itself:
-/// the kind it is comes from `Outcome`'s parts and never from its words.
-/// The same classes [`note`] reads out of a logged line, chosen directly.
-pub fn line_of(outcome: &tehas_ports::Outcome) -> &'static str {
-    use tehas_ports::{Outcome, Passing};
-    match outcome {
-        Outcome::Spent { .. } => line(Fault::Limit),
-        Outcome::Unavailable {
-            why: Passing::Timeout,
-            ..
-        } => line(Fault::Slow),
-        Outcome::Unavailable {
-            why: Passing::Unreachable,
-            ..
-        } => line(Fault::Down),
-        Outcome::Unavailable { .. } => line(Fault::Server),
-        Outcome::Forbidden | Outcome::Refused(_) => line(Fault::Refused),
-        _ => line(Fault::Unread),
-    }
-}
-
 /// Keep one failed call at `now` whose kind the ports answer names, so the
 /// record holds the class the adapter gave and not a class read back out of
 /// the words the log line keeps.
 pub fn note_outcome(home: &Path, now: i64, outcome: &tehas_ports::Outcome) {
-    append(home, now, line_of(outcome));
+    append(home, now, outcome.health_line());
 }
 
 fn append(home: &Path, now: i64, label: &str) {
@@ -270,9 +256,8 @@ mod tests {
             ),
             (Outcome::SignedOut, "GitHub's answer could not be read"),
         ];
-        for (i, (o, want)) in answers.iter().enumerate() {
+        for (i, (o, _)) in answers.iter().enumerate() {
             note_outcome(&h, 1000 + i as i64, o);
-            assert_eq!(line_of(o), *want, "{o:?}");
         }
         let text = fs::read_to_string(path(&h)).unwrap();
         let kept: Vec<&str> = text
