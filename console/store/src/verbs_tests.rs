@@ -728,27 +728,27 @@ fn a_constraint_failure_is_exit_1_conflict_not_78() {
 
 #[test]
 fn files_are_read_before_the_write_lock() {
-    // The second half waits a held lock out on purpose, so its sleeps are
-    // fractions of the bound this process has rather than fixed milliseconds:
-    // the verb must still be waiting when the file changes, at either bound.
+    // The verb must judge the file before it asks for the write lock: the
+    // bytes it answered with are the bytes it read, not the bytes that are
+    // there when it gets the lock. The case timed all of that with sleeps
+    // of a quarter of the write bound, and #3476 caught the thread that
+    // changed the file and let go of the lock descheduled past its window:
+    // the verb met its bound and gave its designed `busy` answer, a false
+    // red made by the runner rather than by the store. Now the store itself
+    // says when it starts waiting on the lock (the debug build writes a
+    // line per first look when TEHAS_STORE_TEST_BUSY_REPORT asks), and the
+    // change and the release follow that word: no sleep for a scheduler to
+    // stretch and no bound for it to exhaust. The verb runs as a host runs
+    // it, a child that pays the installed pair; the parent lets go the
+    // moment it has read the line.
+    use std::io::{BufRead, BufReader, Read};
     let home = home("files-first");
     let (_lock, attempt) = start(&home, 7);
     let result = write_file(&home, "result.json", b"not json");
     let holder = writer_lock(&home);
-    // While the verb waits for the lock the file becomes a good result. The
-    // verb judged it before it asked for the lock, so the old bytes count.
-    let quarter = db::write_bound() / 4;
-    let path = result.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(quarter);
-        fs::write(&path, br#"{"schemaVersion":3}"#).unwrap();
-        std::thread::sleep(quarter);
-        drop(holder);
-    });
     let a = attempt.to_string();
-    let v = ok(
-        &home,
-        &[
+    let mut child = std::process::Command::new(crate::tests::store_binary())
+        .args([
             "cycle-end",
             "7",
             "--attempt",
@@ -757,9 +757,57 @@ fn files_are_read_before_the_write_lock() {
             "closed",
             "--result",
             result.to_str().unwrap(),
-        ],
-    );
-    t.join().unwrap();
+        ])
+        .env_clear()
+        .env("TEHAS_HOME", home.path())
+        .env("TEHAS_STORE_TEST_BUSY_REPORT", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The store's own word that it sits on the lock. It asks for the lock
+    // after it has read the file, so once this line is read the old bytes
+    // are judged, whatever the scheduler does between.
+    let mut waiting = false;
+    {
+        let err = child.stderr.take().unwrap();
+        let mut reader = BufReader::new(err);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 {
+            if line.starts_with("store debug: busy retry") {
+                waiting = true;
+                break;
+            }
+            line.clear();
+        }
+    }
+    if !waiting {
+        let status = child.wait().unwrap();
+        let mut out = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            stdout.read_to_string(&mut out).unwrap();
+        }
+        panic!("cycle-end answered {status:?} without saying it waited for the write lock: {out}");
+    }
+    // While the verb waits for the lock the file becomes a good result. The
+    // verb judged it before it asked for the lock, so the old bytes count;
+    // a verb that judged it after the lock would answer with these.
+    fs::write(&result, br#"{"schemaVersion":3}"#).unwrap();
+    drop(holder);
+    let status = child.wait().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "cycle-end: {status:?} {out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["api"], 1);
+    assert_eq!(v["verb"], "cycle-end");
+    assert_eq!(v["ok"], true);
     assert_eq!(v["result"], "unreadable");
     assert_eq!(count(&home, "cycle_results"), 0);
     // A brief that cannot be used is refused without waiting for the lock.
