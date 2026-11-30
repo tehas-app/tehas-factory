@@ -2379,6 +2379,9 @@ mod tests {
             ("https://0x7f000001", "an IP literal"),
             ("https://0x7f.1", "an IP literal"),
             ("https://example.0x1", "an IP literal"),
+            // Octal and a single decimal number are IPv4 to a WHATWG parser.
+            ("https://0177.0.0.1", "an IP literal"),
+            ("https://2130706433", "an IP literal"),
             ("https://example.0X", "an IP literal"),
             ("https://example.1.", "an IP literal"),
             ("https://:443", "no host"),
