@@ -4,4 +4,4 @@
 
 ### Adopter action
 
-A hand-built one needs Rust 1.100 or newer.
+A host built by hand, without bootstrap.sh, needs Rust 1.100 or newer; a bootstrapped host has nothing to do.
