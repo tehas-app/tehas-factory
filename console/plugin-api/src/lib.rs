@@ -1,6 +1,17 @@
 //! The host side of the plugins' world, `tehas:plugin@2.0.0`, written once in
 //! `api/wit/plugin.wit` (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
-//! part 5). `bindings` is what wasmtime generates from it. The laws of that
-//! WIT are in `tests/wit_laws.rs`.
+//! part 5, and the floating file's part 5).
+//!
+//! - `bindings`: what wasmtime generates from the WIT.
+//! - `port`: one trait for each interface, which the operator and the fakes
+//!   implement.
+//! - `grant`: a run's grants and the rules of its paths and arguments.
+//! - `host`: the imports, each call held to `grant` before its port.
+//!
+//! The laws of the WIT are in `tests/wit_laws.rs`, those of the grants in
+//! `tests/grant_laws.rs`.
 
 pub mod bindings;
+pub mod grant;
+pub mod host;
+pub mod port;
