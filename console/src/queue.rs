@@ -53,12 +53,14 @@
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
 //! the list of issues or the read of the issues closed in the events' window
-//! failed, the lists of work (`queueAt`, `running`, `queued`,
-//! `awaiting`, `stopped`, `planned`, `planning`) are the file's before, and
+//! failed, the lists of work (`queueAt`, `running`, `queued`, `awaiting`,
+//! `stopped`, `planned`, `planning`) are the file's before, and
 //! when the read of what closed them failed, `completedAt`, `completed` and
 //! `completedCount` are; when neither the control issue's labels nor its
 //! events could be read, `pause.label` and `pause.lifted` are. `stale` names
-//! each part kept so: `queue`, `completed` or `pause`.
+//! each part kept so: `queue`, `completed` or `pause`. A closed read that
+//! was cut or does not read keeps nothing, as it fails the same way on
+//! every run: it is a WARN line alone, and the run names no closed events.
 //!
 //! Prints nothing but analytics warnings and WARN lines, on standard error. Exit 0 even when GitHub is down. Exit 78, before
 //! GitHub is asked or anything is written, when a setting it needs is not set,
@@ -831,32 +833,42 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // The closed tickets of the events' window, the candidates of the
     // closed-but-not-completed events. As the search did, only tickets
     // carrying one of the watched marks count, and the newest moved first.
-    let closed = attempt(
-        home,
-        &format!(
-            "the issues closed since {}",
-            time::iso(time::now() - EVENT_WINDOW)
-        ),
-        Some("queue"),
-        &mut *reads,
-        |t| {
-            t.closed_since(
-                At::new(time::now() - EVENT_WINDOW),
-                Bound::from(CLOSED_BOUND),
-            )
-        },
-    )
-    .map(|whole| {
-        let mut kept: Vec<ClosedTicket> = whole
-            .into_items()
-            .into_iter()
-            .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
-            .collect();
-        kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
-        kept
-    });
-    // A closed read that failed keeps the lists of work too: the run then
-    // records no events, so the next run still sees the issue leave them.
+    let since = time::now() - EVENT_WINDOW;
+    let closed = match reads.closed_since(At::new(since), Bound::from(CLOSED_BOUND)) {
+        Ok(whole) => {
+            let mut kept: Vec<ClosedTicket> = whole
+                .into_items()
+                .into_iter()
+                .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
+                .collect();
+            kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
+            Some(kept)
+        }
+        // A cut or unreadable answer comes back the same on every run, so it
+        // keeps nothing: the lists are this run's and it names no closed
+        // events.
+        Err(outcome @ Outcome::Unread(_)) => {
+            log(&format!(
+                "WARN status: the issues closed since {} were not read: {}, no closed events this run",
+                time::iso(since),
+                outcome.line()
+            ));
+            Some(Vec::new())
+        }
+        // Any other failure passes: the lists are kept and the run records
+        // no events, so the next run still sees the issue leave them.
+        Err(outcome) => {
+            let line = format!(
+                "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
+                time::iso(since),
+                outcome.line()
+            );
+            let line = tehas_core::text::trim(&line);
+            log(&line);
+            github_fails::note(home, time::now(), &line);
+            None
+        }
+    };
     if open.is_none() || closed.is_none() {
         stale.push("queue");
     }

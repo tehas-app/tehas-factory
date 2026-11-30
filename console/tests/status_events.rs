@@ -11,14 +11,14 @@ use tehas_core::home::Live;
 /// closed tickets from the fixtures, the control issue unlabelled, the
 /// epics read empty, and the count saying none. A file `closed-once` fails
 /// the next read of the closed tickets, which in a run is the events' one,
-/// with an answer the retry does not ask again.
+/// as a call that failed with no word the retry asks again on.
 const GH: &str = r####"case "$*" in
   "api -X POST repos/"*"/labels "*) ;;
   "api repos/"*"/events"*) echo "[]" ;;
   "api repos/acme/widget/issues/"[0-9]*)
     echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
   "api graphql"*"filterBy: {states: [CLOSED], since: "*)
-    if [ -e "$T/closed-once" ]; then rm "$T/closed-once"; echo '{"errors": [{"message": "boom"}]}'
+    if [ -e "$T/closed-once" ]; then rm "$T/closed-once"; exit 1
     else cat "$T/shipped.json"; fi ;;
   "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
   "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
@@ -330,11 +330,11 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     let v = e.w.live_json("status.json");
-    // The events' read of the closed issues asks the same page and fails
-    // with it: the lists are the file's before.
+    // The events' read asks the same page: an answer with errors does not
+    // read, so it keeps nothing and the lists are this run's.
     assert_eq!(
         serde_json::json!([e.awaiting(), v["stale"]]),
-        serde_json::json!([0, ["queue", "completed"]])
+        serde_json::json!([1, ["completed"]])
     );
     assert_eq!(e.events(), "");
 }

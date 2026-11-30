@@ -875,6 +875,32 @@ fn a_failed_read_of_the_closed_issues_keeps_the_lists_of_work_and_not_the_comple
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
 }
 
+/// One closed issue with more closing references than the read holds cuts
+/// the events' read on every run, for days: the lists of work are still
+/// this run's, and only the closed events go unread.
+#[test]
+fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_work() {
+    let w = World::new("closed-cut");
+    let cut = closed(9, "2099-01-02T00:00:00Z", "", "tehas:ready").replace(
+        r#""closedByPullRequestsReferences": {"totalCount": 0"#,
+        r#""closedByPullRequestsReferences": {"totalCount": 21"#,
+    );
+    assert!(cut.contains(r#"{"totalCount": 21"#));
+    w.fx("closed.json", &closed_page(&[cut]));
+    let r = w.status();
+    ok(&r);
+    has(&r.out, "WARN status: the issues closed since ");
+    assert_eq!(sc(&w, ".stale"), "null");
+    issues(&w, &[issue(7, "tehas:running", "OPEN")]);
+    let r = w.status();
+    ok(&r);
+    has(&r.out, "WARN status: the issues closed since ");
+    assert_eq!(sc(&w, ".running | map(.number)"), "[7]");
+    assert_eq!(sc(&w, ".queued"), "[]");
+    assert_eq!(sc(&w, ".stale"), "null");
+    assert_eq!(hr(&w, ".status"), "pass");
+}
+
 #[test]
 fn an_answer_of_what_closed_these_issues_that_is_no_list_keeps_the_completed_part() {
     let w = World::new("shipped-no-list");
