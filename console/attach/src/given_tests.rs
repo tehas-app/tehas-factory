@@ -423,3 +423,30 @@ fn said_names_what_was_given_and_what_was_left_out() {
     let none = json!({"images": [], "leftOut": []});
     assert_eq!(said_of_doc(none).unwrap(), None);
 }
+
+#[test]
+fn the_ordered_leaves_print_as_jq_printed_their_values() {
+    for (json, printed) in [
+        ("null", "null"),
+        ("true", "true"),
+        ("3", "3"),
+        ("-2.5", "-2.5"),
+        ("\"hi\"", "\"hi\""),
+        ("\"a\u{7f}b\"", "\"a\\u007fb\""),
+    ] {
+        let leaf: Ordered = serde_json::from_str(json).unwrap();
+        assert_eq!(leaf.to_string(), printed, "{json}");
+    }
+}
+
+#[test]
+fn shown_gives_a_string_unquoted_and_the_rest_as_json() {
+    let doc: Ordered =
+        serde_json::from_str(r#"{"s":"hi","n":3,"b":true,"u":null,"t":[1,{"k":2}]}"#).unwrap();
+    assert_eq!(doc.shown("s"), "hi");
+    assert_eq!(doc.shown("n"), "3");
+    assert_eq!(doc.shown("b"), "true");
+    assert_eq!(doc.shown("u"), "null");
+    assert_eq!(doc.shown("t"), "[1,{\"k\":2}]");
+    assert_eq!(doc.shown("absent"), "null");
+}

@@ -34,17 +34,50 @@ pub fn open(kind: &str) -> &'static str {
     .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
 }
 
+/// The fields the row of `kind` marks optional: each clause of its fields
+/// column names its field first, a `?` after the name.
+fn optional(kind: &str) -> Vec<&'static str> {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/markers.tsv"
+    ))
+    .lines()
+    .filter(|l| !l.starts_with('#') && !l.is_empty())
+    .find(|l| l.split('\t').next() == Some(kind))
+    .map(|l| {
+        l.split('\t')
+            .nth(3)
+            .unwrap_or("")
+            .split(';')
+            .filter_map(|clause| clause.trim().split(' ').next()?.strip_suffix('?'))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The marker of `kind` as its row writes it, each `{name}` of `fields`
-/// given its value. A field not given is left out with the space before it.
+/// given its value. A field the row marks optional (`name?`) and not given
+/// is left out with the space before it; a field not marked optional panics
+/// when not given, so a misspelt name cannot pass a `lacks` check vacuously.
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
+    let opt = optional(kind);
     open(kind)
         .split(' ')
         .filter_map(|w| {
             let w = fields
                 .iter()
                 .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
-            (!w.contains('{')).then_some(w)
+            if w.contains('{') {
+                let name = &w[w.find('{').unwrap() + 1..w.find('}').unwrap()];
+                assert!(
+                    opt.contains(&name),
+                    "host/markers.tsv row {kind}: field {name} is not optional and not given"
+                );
+                None
+            } else {
+                Some(w)
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -54,5 +87,6 @@ pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn ask_words(kind: &str) -> String {
     let m = marker("Question", &[("kind", kind), ("issue", "0"), ("turn", "0")]);
-    m[5..m.find(" issue=").unwrap()].to_string()
+    let body = m.strip_prefix("<!-- ").unwrap_or(&m);
+    body[..body.find(" issue=").unwrap()].to_string()
 }

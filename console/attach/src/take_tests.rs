@@ -737,9 +737,9 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
         Vec::new(),
         Some(Vec::new()),
         lefts,
-        Some(Ordered::Plain(Value::Null)),
+        Some(Ordered::Null),
         json!(7),
-        Ordered::Plain(Value::Null),
+        Ordered::Null,
         Some(Ordered::map([("file", Ordered::text("comments.json"))])),
     );
     let text = m.pretty();
@@ -774,7 +774,7 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
         Vec::new(),
         None,
         json!(7),
-        Ordered::Plain(Value::Null),
+        Ordered::Null,
         None,
     );
     assert_eq!(

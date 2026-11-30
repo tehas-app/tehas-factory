@@ -24,7 +24,6 @@ fn labels_gh() -> String {
   "label create "*) [ -z "${{GH_MADE:-}}" ] || touch "$GH_MADE/$3" ;;
   "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1 ;;
   *"nodes {{ name color description }}"*) cat '{}' ;;
-  *"{{ databaseId nameWithOwner }} }}"*) ;;
   "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
 esac"#,
         none.display()
@@ -94,7 +93,7 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
         w.gh()
             .lines()
             .filter(|l| {
-                l.split_once("--repo acme/widget")
+                l.split_once("--repo acme/widget ")
                     .is_some_and(|(_, rest)| rest.contains("--force"))
             })
             .count(),
@@ -361,11 +360,11 @@ fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
     events(&w, &labelled(&["alice", "mallory"]));
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
-    lacks(&r.out, "does not count");
+    assert_eq!(r.out, "");
     events(&w, "[]");
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
-    lacks(&r.out, "does not count");
+    assert_eq!(r.out, "");
 }
 
 #[test]
