@@ -162,11 +162,11 @@ fn a_serving_preview_that_goes_over_the_limit_has_its_notice_say_there_is_none()
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "over-limit");
     assert_eq!(writes_lines(&w), "2");
-    let said: Vec<&str> = writes(&w)
+    let said = writes(&w)
         .lines()
         .filter(|l| l.contains(&a[..7]))
-        .collect();
-    let said = said.join("\n");
+        .collect::<Vec<&str>>()
+        .join("\n");
     has(&said, "api -X PATCH repos/acme/widget/pulls/12");
     has(&said, "<!-- tehas-preview -->");
     has(
