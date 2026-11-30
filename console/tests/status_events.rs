@@ -32,6 +32,9 @@ esac"####;
 const ANALYTICS: &str = r####"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && echo "{\"api\":1,\"days\":30}" >"$3/sessions.jsonl"; }
 [ "$1" != outcomes ] || { mkdir -p "$3" && chmod 700 "$3" && echo "{\"api\":1,\"by\":\"version\"}" >"$3/outcomes.jsonl"; }"####;
 
+/// The label of an issue in line.
+const READY: &str = "tehas:ready";
+
 struct Ev {
     w: World,
     now: i64,
@@ -52,10 +55,7 @@ impl Ev {
 
     fn reset(&self) {
         self.w.reset();
-        self.open(&[
-            self.issue(3, "tehas:ready"),
-            self.issue(5, "tehas:awaiting-merge"),
-        ]);
+        self.open(&[self.issue(3, READY), self.issue(5, "tehas:awaiting-merge")]);
         self.done(&[]);
         self.w.stub_analytics(ANALYTICS);
     }
@@ -342,10 +342,9 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
 #[test]
 fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on_the_next_run() {
     let e = Ev::new("closed-failed");
-    e.open(&[e.issue(3, "tehas:ready"), e.issue(8, "tehas:running")]);
     e.w.status();
-    e.open(&[e.issue(8, "tehas:running")]);
-    e.done(&[e.closed(3, "tehas:ready", 120)]);
+    e.open(&[]);
+    e.done(&[e.closed(3, READY, 120)]);
     e.w.fx("closed-once", "");
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
