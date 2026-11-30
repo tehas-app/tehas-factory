@@ -1,13 +1,15 @@
-//! `tehas dev` where it reaches no GitHub: the clone a manual session works
-//! in, whose name its commits carry, what its container is given, and the
-//! slice it is started in. A stub docker records its arguments, one per line,
-//! and exits at once, so no session runs; gh is not a stub, so a call to it
-//! fails the case. What the container is given is pinned here as strictly as
+//! `tehas dev`: the clone a manual session works in, whose name its commits
+//! carry, what its container is given, the slice it is started in, the
+//! issue's images it is given with `--issue`, and the lock of the session.
+//! A stub docker records its arguments, one per line, and exits at once, so
+//! no session runs. Where a case reaches no GitHub, gh is not a stub, so a
+//! call to it fails the case; the cases of the issue's images read the issue
+//! and its label events through a stub gh that answers those two reads, fetch
+//! images through a stub curl, and run the real attachment checker of
+//! console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
-//! Moved from test/dev_test.sh, whose cases of an issue's attachments stay
-//! there while their gh stub stands for console/src/attach.rs, with the cases
-//! of the session's lock after them.
+//! Moved from test/dev_test.sh, which is gone with this port.
 
 mod common;
 #[path = "../cycle/tests/docker_args/mod.rs"]
@@ -15,11 +17,12 @@ mod docker_args;
 
 use common::*;
 use docker_args::*;
+use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 use tehas_core::home::{Live, TokenDir};
 use tehas_core::testing::link_exe;
@@ -100,6 +103,46 @@ const ENV: &[&str] = &[
     "TERM=xterm-256color",
     "COLORTERM=truecolor",
     "SECRET_THING=leak",
+];
+
+/// The answers of the gh of the image cases: the issue's text, and the
+/// events that say who applied its last tehas:ready. Each reads a fixture
+/// the case writes.
+const ATTACH_GH: &str = r#"case "$1 $2" in
+  "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
+  "api repos/acme/widget/issues/7/events?per_page=100") cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
+esac"#;
+
+/// The curl of the image cases: a fetch of an address the case placed in
+/// `$T/fx/net` copies it to the `-o` file and names its type; any other
+/// address ends as curl's 22, for a file that is not there.
+const CURL_NET: &str = r#"out="" url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift ;;
+    -H | --max-filesize | --proto | --proto-redir | --max-redirs | --max-time | -w) shift ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
+[ -f "$T/fx/net/$key" ] || exit 22
+cp "$T/fx/net/$key" "$out"
+printf application/octet-stream"#;
+
+/// As DOCKER, but one call only, and it says whether its fd 9 is open: the
+/// lock of the session must not reach docker.
+const FRANK_DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+if [ "$1" = image ]; then cat "$T/image.label" 2>/dev/null; exit; fi
+[ ! -e /proc/self/fd/9 ] || echo open >"$T/calls/docker.fd9"
+printf "%s\n" "$@" >"$T/calls/docker.args.1""#;
+
+/// The address prefix of an issue's images.
+const ASSETS: &str = "https://github.com/user-attachments/assets";
+
+/// The bytes of an image the sniffer accepts.
+const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', b'P', b'N', b'G', b'D', b'A', b'T', b'A',
 ];
 
 /// A host with the root step done, a product checkout of acme/widget, Pi's
@@ -192,6 +235,103 @@ fn read(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p.as_ref()).unwrap_or_default()
 }
 
+/// A program on the PATH, as `command -v` would name it, or nothing.
+fn on_path(name: &str) -> bool {
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .any(|d| Path::new(d).join(name).is_file())
+}
+
+/// A process that holds the flock of a file until it is released, as the
+/// shell's t_hold left it: the holder becomes a sleep, so killing it frees
+/// the lock at once.
+struct Holder {
+    child: Mutex<Option<std::process::Child>>,
+    pid: u32,
+}
+
+fn hold(path: &Path) -> Holder {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "exec 9>{} && flock 9 && exec sleep 600",
+            quote(&path.display().to_string())
+        ))
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    for _ in 0..1500 {
+        let free = Command::new("flock")
+            .arg("-n")
+            .arg(path)
+            .arg("true")
+            .status()
+            .unwrap()
+            .success();
+        if !free {
+            return Holder {
+                child: Mutex::new(Some(child)),
+                pid,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A holder that never took the lock is ended and reaped before the case
+    // gives up on it: no zombie is left behind.
+    let _ = child.kill();
+    let _ = child.wait();
+    panic!("the holder never took the lock of {}", path.display());
+}
+
+impl Holder {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The login `ps` names for the holder, as the shell asked for it.
+    fn user(&self) -> String {
+        let out = Command::new("ps")
+            .args(["-o", "user=", "-p", &self.pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// End the holder and reap it, once. The kill only ever names this
+    /// child's own process.
+    fn release(&self) {
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            if child.try_wait().unwrap().is_none() {
+                let _ = Command::new("kill").arg(self.pid.to_string()).status();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Tell the holder of `path` to go once `seen` of the log at `err` has its
+/// line: what the session waits for, not a guess at how long the wait takes.
+fn free_when(err: PathBuf, pid: u32, word: &str) -> std::thread::JoinHandle<()> {
+    let word = word.to_string();
+    std::thread::spawn(move || {
+        for _ in 0..1200 {
+            if read(&err).contains(&word) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    })
+}
+
 impl Dev {
     fn new(name: &str) -> Dev {
         static CYCLE: Once = Once::new();
@@ -227,7 +367,7 @@ impl Dev {
                 &checkout.to_string_lossy(),
             ],
         );
-        w.stub("docker", DOCKER);
+        w.stub(DOCKER_BIN, DOCKER);
         // The command beside the console, as a host has it: the session is
         // the console's (console/src/dev.rs), with tehas-cycle beside it.
         symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
@@ -436,8 +576,107 @@ exit $?"#,
     fn refused(&self, r: &Run) {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0);
-        lacks(&self.w.calls("docker"), "run ");
+        lacks(&self.w.calls(DOCKER_BIN), "run ");
         assert_eq!(self.devs_with("zed"), Vec::<String>::new());
+    }
+
+    /// The attachment checker beside the console, as install.sh leaves it
+    /// (t_attach_home).
+    fn attach_home(&self) {
+        static ATTACH: Once = Once::new();
+        let bin = self.w.home.join("libexec/attach");
+        let _ = fs::remove_file(&bin);
+        link_exe(built("attach", &ATTACH), &bin).unwrap();
+    }
+
+    /// The host an issue's images are read on: the instance gives images and
+    /// names one of its own, gh answers the two reads of issue 7, curl
+    /// serves `$T/fx/net`, and the attachment checker is installed.
+    fn attach_on(&self) {
+        self.again();
+        self.slice_good();
+        let _ = fs::remove_dir_all(self.t().join("fx"));
+        let _ = fs::remove_file(self.t().join("image.label"));
+        let _ = fs::remove_dir_all(self.devs.join("main.images"));
+        let _ = fs::remove_file(self.devs.join("main.author"));
+        self.w.stub(DOCKER_BIN, DOCKER);
+        self.w.gh_stub(ATTACH_GH);
+        self.w.stub("curl", CURL_NET);
+        self.attach_home();
+        self.env(&["GH_TOKEN=test-token"]);
+        self.w.minimal(&[
+            "TEHAS_WORK_IMAGES=1",
+            "PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere",
+        ]);
+    }
+
+    /// The image at `link`, as the curl stub will serve it.
+    fn net(&self, link: &str, bytes: &[u8]) {
+        let key: String = link
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let p = self.t().join(format!("fx/net/{key}"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, bytes).unwrap();
+    }
+
+    /// Issue 7's text, and who wrote it.
+    fn issue_is(&self, body: &str, who: &str) {
+        let v = json!({"number": 7, "body": body, "author_association": who});
+        self.w.fx("fx/issue.json", &format!("{v}\n"));
+    }
+
+    /// The last tehas:ready on issue 7 was applied by `who`.
+    fn labelled_by(&self, who: &str) {
+        let v = json!([{
+            "event": "labeled",
+            "label": {"name": label_of("Act::Approve")},
+            "actor": {"login": who},
+            "created_at": "2026-10-11T00:00:00Z",
+        }]);
+        self.w.fx("fx/events.json", &format!("{v}\n"));
+    }
+
+    /// Where the images of the session `main` are.
+    fn images_dir(&self) -> PathBuf {
+        self.devs.join("main.images")
+    }
+
+    /// The session's docker line has these `-e` names and nothing else,
+    /// `more` beside the ones every session gets.
+    #[track_caller]
+    fn env_names_are(&self, more: &[&str]) {
+        let mut want: Vec<String> = WANT_ENV.iter().map(|s| s.to_string()).collect();
+        want.extend(more.iter().map(|s| s.to_string()));
+        let got: Vec<String> = self
+            .after("-e")
+            .iter()
+            .map(|e| e.split('=').next().unwrap().to_string())
+            .collect();
+        assert_eq!(sorted(got), sorted(want));
+    }
+
+    /// How many `-e` words start with this variable's name.
+    fn passed_count(&self, name: &str) -> usize {
+        self.after("-e")
+            .iter()
+            .filter(|e| e.starts_with(&format!("{name}=")))
+            .count()
+    }
+
+    /// tehas dev with these words, its standard error to `$T/dev.err`: what
+    /// waits and refusals say goes there.
+    fn dev_to_err(&self, words: &[&str]) -> Run {
+        let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
+        let cmd = self.t().join("tree/bin/tehas");
+        let r = self.w.sh(&format!(
+            "{} dev {} 2>\"$T/dev.err\"",
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
+        r
     }
 }
 
@@ -553,7 +792,7 @@ fn without_pis_settings_no_container_starts_and_no_clone_is_made() {
         &r.out,
         &format!("no {}: run install.sh", settings.display()),
     );
-    assert_eq!(d.w.calls("docker"), "");
+    assert_eq!(d.w.calls(DOCKER_BIN), "");
     assert_eq!(d.containers(), 0);
     assert!(!d.devs.exists());
 }
@@ -640,11 +879,11 @@ fn the_slice_is_read_once_and_the_session_is_told_its_room() {
     assert!(
         d.w.calls("timeout")
             .lines()
-            .any(|l| l.starts_with("10 docker info ")),
+            .any(|l| l.starts_with(&format!("10 {DOCKER_BIN} info "))),
         "{}",
         d.w.calls("timeout")
     );
-    assert_eq!(count_lines(&d.w.calls("docker"), "info "), 1);
+    assert_eq!(count_lines(&d.w.calls(DOCKER_BIN), "info "), 1);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
     assert_eq!(d.after("-w"), [d.clone.display().to_string()]);
     assert_eq!(d.after("--name"), ["tehas-dev-main"]);
@@ -971,7 +1210,7 @@ fn running_cycles_are_announced_and_the_session_starts() {
 fn the_sessions_exit_status_is_passed_on() {
     let d = Dev::new("exit");
     d.w.stub(
-        "docker",
+        DOCKER_BIN,
         "[ \"$1\" != info ] || { cat \"$T/docker.info\"; exit; }\nexit 7",
     );
     assert_eq!(d.dev(&[]).rc, 7);
@@ -1120,7 +1359,7 @@ fn a_session_whose_build_output_docker_would_have_to_make_is_refused() {
     // this command made it and Docker was not left to. The comparison is only
     // as sharp as the clock: the tree is put a minute behind before the run.
     d.again();
-    d.w.stub("docker", GUARD);
+    d.w.stub(DOCKER_BIN, GUARD);
     let state = d.devs.join("bob2.state");
     let target = state.join("target");
     fs::remove_dir_all(&target).unwrap();
@@ -1187,4 +1426,280 @@ fn a_reserve_above_the_ceiling_is_refused() {
         &r.out,
         "tehas dev: TEHAS_CYCLE_RESERVE=3g is more than a container may use here (2048m",
     );
+}
+
+// --- The issue's images -------------------------------------------------------
+
+#[test]
+fn with_an_issue_the_session_gets_the_issue_images_read_only_and_the_variable_that_names_them() {
+    let d = Dev::new("issue-images");
+    d.attach_on();
+    d.net(&format!("{ASSETS}/1111"), PNG);
+    d.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "OWNER");
+    // The image reads the manifest, so the session is given them: the label
+    // the image carries, 40 bytes and 1.
+    d.w.fx("image.label", &format!("{}|1\n", "a".repeat(40)));
+    let r = d.dev(&["--issue", "7"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    let imgs = d.images_dir();
+    let mut want = d.mounts();
+    want.push(format!("{}:{}:ro", imgs.display(), imgs.display()));
+    assert_eq!(sorted(d.after("-v")), sorted(want));
+    assert_eq!(d.passed_count("PI_ENSEMBLE_EXTRA_IMAGE_DIRS"), 1);
+    assert_eq!(
+        d.passed("PI_ENSEMBLE_EXTRA_IMAGE_DIRS"),
+        imgs.display().to_string()
+    );
+    d.env_names_are(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS"]);
+    let args = d.session_args();
+    let valued = format!("--name {DOCKER_OPTS} --user -w -v -e");
+    assert_eq!(
+        unknown_options(&args, &image(), &valued, "--rm -it --init"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        names(&imgs, |_| true),
+        ["image-1.png".to_string(), "manifest.json".to_string()]
+    );
+    has(
+        &r.out,
+        "tehas dev: Tehas gave this session 1 image from the issue text.",
+    );
+    let _ = fs::remove_file(d.t().join("image.label"));
+    lacks(&d.session_args().join("\n"), "/elsewhere");
+}
+
+#[test]
+fn without_an_issue_the_session_gets_neither_and_the_instances_image_directory_is_not_passed_on() {
+    let d = Dev::new("no-issue-images");
+    d.attach_on();
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(sorted(d.after("-v")), d.mounts());
+    assert_eq!(d.passed_count("PI_ENSEMBLE_EXTRA_IMAGE_DIRS"), 0);
+    d.env_names_are(&[]);
+}
+
+#[test]
+fn an_outsiders_issue_gives_its_images_only_when_an_allowed_account_applied_the_last_ready() {
+    let d = Dev::new("outsider-images");
+    for (who, got) in [("alice", "1"), ("mallory", "0")] {
+        d.attach_on();
+        d.net(&format!("{ASSETS}/1111"), PNG);
+        d.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "NONE");
+        d.labelled_by(who);
+        let r = d.dev(&["--issue", "7"]);
+        assert_eq!(r.rc, 0, "{who}: {}", r.out);
+        let manifest = read(d.images_dir().join("manifest.json"));
+        assert_eq!(jq(".images | length", &manifest), got, "{who}: {manifest}");
+    }
+}
+
+#[test]
+fn an_image_that_cannot_be_fetched_starts_no_session() {
+    let d = Dev::new("image-gone");
+    d.attach_on();
+    d.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
+    let r = d.dev(&["--issue", "7"]);
+    assert_eq!(r.rc, 4, "{}", r.out);
+    assert_eq!(d.containers(), 0);
+    has(
+        &r.out,
+        &format!("tehas dev: {ASSETS}/9999 could not be fetched, not starting a session"),
+    );
+    assert!(!d.images_dir().exists());
+}
+
+#[test]
+fn an_issue_on_an_instance_that_gives_no_images_starts_nothing() {
+    let d = Dev::new("no-images-instance");
+    d.attach_on();
+    d.w.minimal(&[]);
+    let r = d.dev(&["--issue", "7"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert_eq!(d.containers(), 0);
+    assert_eq!(format!("{}{}", d.w.gh(), d.w.calls("curl")), "");
+}
+
+#[test]
+fn a_fault_stops_before_github_is_called_and_before_anything_is_written() {
+    // A fault that is told before GitHub is asked: nothing is fetched, no
+    // container starts, and no images directory is left.
+    #[track_caller]
+    fn nothing_fetched(d: &Dev, r: &Run, rc: i32) {
+        assert_eq!(r.rc, rc, "{}", r.out);
+        assert_eq!(d.containers(), 0);
+        assert_eq!(format!("{}{}", d.w.gh(), d.w.calls("curl")), "");
+        assert_eq!(d.devs_with(".images"), Vec::<String>::new());
+    }
+    let d = Dev::new("fault-before-github");
+    d.attach_on();
+    d.slice_show(&[
+        "FragmentPath=",
+        "ActiveState=inactive",
+        "MemoryMax=infinity",
+    ]);
+    let r = d.dev(&["--issue", "7"]);
+    nothing_fetched(&d, &r, 78);
+    has(
+        &r.out,
+        "tehas dev: no slice file on this host (sudo ./bootstrap.sh slice)",
+    );
+    d.attach_on();
+    d.slice_good();
+    write(d.devs.join("notes/file.txt"), "keep\n");
+    let r = d.dev(&["notes", "--issue", "7"]);
+    nothing_fetched(&d, &r, 78);
+    has(&r.out, "not a clone");
+    let _ = fs::remove_dir_all(d.devs.join("notes"));
+    d.attach_on();
+    write(d.devs.join("main.author"), "not an author\n");
+    let r = d.dev(&["--issue", "7"]);
+    nothing_fetched(&d, &r, 64);
+    has(&r.out, "main.author");
+}
+
+#[test]
+fn an_issue_without_a_number_is_refused() {
+    let d = Dev::new("issue-bad");
+    for bad in [
+        vec!["--issue"],
+        vec!["--issue", "x"],
+        vec!["--issue", "07"],
+        vec!["--issue", ""],
+    ] {
+        d.attach_on();
+        let r = d.dev(&bad);
+        assert_eq!(r.rc, 64, "{bad:?}: {}", r.out);
+        assert_eq!(d.containers(), 0);
+    }
+}
+
+// --- The git identity, and the lock of the session ----------------------------
+
+#[test]
+fn no_git_identity_at_all_starts_no_container() {
+    let d = Dev::new("no-identity");
+    d.w.fx("home/.gitconfig", "");
+    let r = d.dev(&["bob"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "user.name");
+    assert_eq!(d.containers(), 0);
+}
+
+#[test]
+fn a_clone_whose_lock_another_holds_waits_for_it_and_then_starts_its_session() {
+    let d = Dev::new("lock-wait");
+    d.again();
+    d.env(&["GH_TOKEN=test-token"]);
+    let lock = d.w.at().dev_lock("erin");
+    // What the session's container sees: the lock is held while it starts.
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{DOCKER}\nflock -n '{}' true || echo held >\"$T/calls/docker.lock\"",
+            lock.display()
+        ),
+    );
+    let h = hold(&lock);
+    // The lock comes free once the command says it is waiting, not after a
+    // guess at how long the wait takes.
+    let killer = free_when(d.t().join("dev.err"), h.pid(), "waiting");
+    let r = d.dev_to_err(&["erin"]);
+    killer.join().unwrap();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&read(d.t().join("dev.err")), "is held");
+    assert_eq!(d.containers(), 1);
+    let target = format!("{}/erin.state/target:{}", d.devs.display(), TARGET);
+    has(&d.session_args().join("\n"), &target);
+    assert_eq!(under(&d.devs.join("erin.state/target")), 0);
+    // The lock of the session is the clone's own, named by its clone, held
+    // for the session's life, and beside the locks of the cycles rather than
+    // among them.
+    assert_eq!(read(d.t().join("calls/docker.lock")).trim_end(), "held");
+    assert!(!d.w.at().cycles_dir().join("erin.lock").exists());
+    h.release();
+}
+
+#[test]
+fn the_build_output_taken_during_the_wait_is_made_again_and_docker_is_not_given_the_lock() {
+    let d = Dev::new("lock-target");
+    d.again();
+    d.env(&["GH_TOKEN=test-token"]);
+    d.slice_good();
+    d.w.stub(DOCKER_BIN, FRANK_DOCKER);
+    let lock = d.w.at().dev_lock("frank");
+    // The order the case is about: the command waits on the lock, the cleaner
+    // takes the build output away during that wait, and the lock comes free
+    // afterwards. Each of the three is told by a marker rather than by a
+    // count of looks: the lock the holder has taken, the target the command
+    // made, and the target the case removed.
+    let h = hold(&lock);
+    let target = d.devs.join("frank.state/target");
+    let pid = h.pid();
+    let cleaner = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if target.is_dir() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = fs::remove_dir(&target);
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    });
+    let r = d.dev(&["frank"]);
+    cleaner.join().unwrap();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    assert_eq!(
+        fs::metadata(d.devs.join("frank.state/target"))
+            .unwrap()
+            .uid()
+            .to_string(),
+        id("-u")
+    );
+    assert_eq!(read(d.t().join("calls/docker.fd9")), "");
+    h.release();
+}
+
+#[test]
+fn a_lock_that_is_not_free_in_time_starts_no_session_and_says_who_holds_it() {
+    let d = Dev::new("lock-timeout");
+    d.again();
+    d.env(&["TEHAS_DEV_LOCK_WAIT=1", "GH_TOKEN=test-token"]);
+    d.slice_good();
+    // The holder is the sleep the case left behind, so the line names that
+    // account: the person running the other session.
+    let lock = d.w.at().dev_lock("erin");
+    let h = hold(&lock);
+    let (fuser, ps) = (on_path("fuser"), on_path("ps"));
+    let holder_user = h.user();
+    // The case waits one second of the five minutes the command asks.
+    let r = d.dev(&["erin"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert_eq!(d.containers(), 0);
+    lacks(&d.w.calls(DOCKER_BIN), "run ");
+    has(&r.out, &format!("{} is held", lock.display()));
+    has(&r.out, "waiting 1 seconds for it");
+    // fuser and ps are no part of what the gate needs. Without them the line
+    // stops at "is held".
+    if fuser && ps {
+        has(&r.out, &format!("is held by {holder_user}"));
+        lacks(&r.out, "console");
+    }
+    assert!(!d.devs.join("erin").exists());
+    // The refusal neither makes the clone nor takes what an earlier session
+    // of it left: the lock is asked for before the tree is made, and nothing
+    // is removed on the way to the refusal.
+    fs::create_dir_all(d.devs.join("erin")).unwrap();
+    write(d.devs.join("erin.state/target/debug/console"), "built\n");
+    let r = d.dev(&["erin"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert!(!d.devs.join("erin/.git").exists());
+    assert_eq!(
+        read(d.devs.join("erin.state/target/debug/console")),
+        "built\n"
+    );
+    h.release();
 }

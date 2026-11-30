@@ -70,10 +70,14 @@ case "$*" in
     [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
 esac"####;
 
+/// The name of the docker program the tests stub and read the calls of.
+/// The harness owns the name; a case says `DOCKER_BIN`.
+pub const DOCKER_BIN: &str = "docker";
+
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.
-    ("docker", "exit 1"),
+    (DOCKER_BIN, "exit 1"),
     // The failed tehas units: $T/failed-units, and SYSTEMCTL_RC.
     (
         "systemctl",
@@ -275,14 +279,11 @@ impl World {
             always: RefCell::new(vec![]),
         };
         for name in tehas_core::testing::DENIED {
-            write_exe(
-                w.t.join("deny").join(name),
-                format!(
-                    "#!{}\necho \"{name} $*\" >>\"$T/denied\"\necho \"no stub stands in for {name}\" >&2\nexit 97\n",
-                    w.bash
-                ),
-            )
-            .unwrap();
+            let text = format!(
+                "#!{}\necho \"{name} $*\" >>\"$T/denied\"\necho \"no stub stands in for {name}\" >&2\nexit 97\n",
+                w.bash
+            );
+            write_exe(w.t.join("deny").join(name), w.pin(text)).unwrap();
         }
         w.gh_stub(GH);
         for (name, body) in STUBS {
@@ -492,14 +493,29 @@ impl World {
         c
     }
 
+    /// The `$T` of a stub: assigned after the shebang rather than read at
+    /// run time. A host may drop variables from a child's environment -- the
+    /// code host adapter runs curl with one of its own, and attach runs its
+    /// verb under `timeout` with `env_clear` (#3661) -- and every path a stub
+    /// writes is under the test directory of whoever made it. Assigned as
+    /// its own line rather than replaced in the text, so that a body's
+    /// `$TEHAS_*` or `$TMPDIR` keep their meaning.
+    fn pin(&self, script: String) -> String {
+        let dir = self.t.path().display().to_string();
+        match script.split_once('\n') {
+            Some((head, rest)) => format!("{head}\nT='{dir}'\n{rest}"),
+            None => format!("{script}\nT='{dir}'\n"),
+        }
+    }
+
     /// A stub program on the PATH of a run that records its arguments, then
     /// runs `body`. A body that starts with `#!` is the whole program. The
     /// body's exit status and standard error go to `$T/stub.log` too, in one
     /// write, which a failing case prints; a call with no line there did not
-    /// finish. A body killed by signal `n` makes the stub exit 128+n. After the
-    /// body only builtins and one `rm` run, as a starved runner is the case
-    /// for it. The `rm` is what tells a stub that finished from one that was
-    /// killed: only the killed one leaves its `stub-err.` file.
+    /// finish. A body killed by signal `n` makes the stub exit 128+n. After
+    /// the body only builtins and one `rm` run, as a starved runner is the
+    /// case for it. The `rm` is what tells a stub that finished from one
+    /// that was killed: only the killed one leaves its `stub-err.` file.
     pub fn stub(&self, name: &str, body: &str) {
         let text = if body.starts_with("#!") {
             body.to_string()
@@ -514,6 +530,7 @@ impl World {
                 self.bash
             )
         };
+        let text = self.pin(text);
         write_exe(self.t.join("bin").join(name), text).unwrap();
     }
 
@@ -530,6 +547,7 @@ impl World {
             "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\nt_users='{users}'\n{GH_TAIL}",
             self.bash
         );
+        let text = self.pin(text);
         write_exe(self.t.join("bin/gh"), text).unwrap();
     }
 
