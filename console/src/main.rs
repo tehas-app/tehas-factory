@@ -671,6 +671,12 @@ mod wiring {
             .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
     }
 
+    /// A mark as the adapter spells it, for a command that writes its label
+    /// itself: the tidy's search and edit.
+    pub(crate) fn mark_name(mark: &Mark) -> String {
+        tehas_github::table::mark_name(mark)
+    }
+
     /// The mark a label name given on a command line is: one of tehas's
     /// words, or a project's own mark. None for a name no mark can have.
     pub(crate) fn mark_of(label: &str) -> Option<Mark> {
@@ -832,7 +838,13 @@ fn main() -> ExitCode {
             Some("state") => return ExitCode::from(state::main(&given[1..])),
             Some("status") => return ExitCode::from(status::main(&given[1..])),
             Some("shipped") => return ExitCode::from(shipped::main(&given[1..])),
-            Some("tidy") => return ExitCode::from(tidy::main(&given[1..], &wiring::tickets_over)),
+            Some("tidy") => {
+                return ExitCode::from(tidy::main(
+                    &given[1..],
+                    &wiring::tickets_over,
+                    &wiring::mark_name,
+                ))
+            }
             Some("pins") => {
                 return ExitCode::from(pins::main(&given[1..], &wiring::anon_code_host))
             }
