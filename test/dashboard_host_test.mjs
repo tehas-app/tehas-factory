@@ -63,7 +63,7 @@ test("a list shows the first ten rows, its count, the time and a link to the res
   assert.equal(emptyText("stopped"), "Nothing is stopped.");
   // A list the element does not know of is the queue, not a key of the file.
   assert.equal(issuesModel(status(), { list: "__proto__" }, NOW).name, "queued");
-  assert.equal(emptyText("__proto__"), "Nothing is waiting. Label an issue tehas:ready.");
+  assert.equal(emptyText("__proto__"), "Nothing is waiting. Run tehas start <issue>.");
 });
 
 test("a link of the queue file that is not a web address is not drawn as one", () => {
