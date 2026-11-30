@@ -374,6 +374,32 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
 
+The seventeen of the plugin's manifest and its tool params are named
+floors: tehas-a4's arguments of 2026-11-26, listed item by item here on
+the PM's ask of 2026-11-30, for the ruling.
+
+- `console/core/src/plugin/params.rs` 9: `rules` and `check` are the two
+  entries, and they judge the schema a manifest brings and the arguments
+  of any call. Both documents are a plugin's author's JSON, whole and
+  not yet known good. `walk` and `fits` are their descents: each reads a
+  document it is about to refuse, and a typed read would refuse it
+  before any of the words is made. `types` reads the `type` of any node,
+  `is_type` answers the seven types of JSON for a value, and `order`
+  compares serde_json's three kinds of number as the bound test over
+  2^53 pins them. `find_doc` and `every_keyword` are the tests' own
+  sample documents: the spec's tool, and every keyword at once.
+- `console/core/src/plugin/manifest.rs` 8: `full` and `schema` read the
+  samples under `api/`, `with`, `text_only` and `tooled` edit a sample
+  into the document of a case, and `refusals`, `refusals_of_specs` and
+  `refusals_of_docs` hand the document back to `read` as bytes and
+  answer its refusal words. They build the manifest as a plugin's author
+  writes it, broken on purpose: nulls where a list is expected, entries
+  that are no object, keys that are missing. The reader's interface is
+  bytes, and a test that could only hand it well-formed documents could
+  not test a refusal at all. The wire of the reader is typed by the
+  serde structs of that file, so what is left here is the tests' side
+  of it, of the kind of the contract tests that walk any answer below.
+
 Not in this floor: the rest of these files. The MCP tools' answers
 (`status`, `issues`, `console`, `stats`, the sessions' `list`, `one`,
 `failures` and `issue`, `park`, `events`, `logs`), the listing of a
