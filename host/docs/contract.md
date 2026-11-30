@@ -13,7 +13,7 @@ it does not name public is internal and may change in any release.
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
 adopter does. What is still to land before 2.0 is tagged is in
-[Pending for 2.0](#pending-for-20), and moves to the first list as it lands.
+Pending for 2.0, and moves to the first list as it lands.
 
 ## Public and internal
 
