@@ -707,10 +707,23 @@ fn record(analytics: &Analytics, changes: &[Change]) {
     }
 }
 
-/// What one read-only start left: the record file's own text. Its fields
-/// are the cycle's, so the snapshot passes them on unchanged and nothing
-/// here reads them.
-struct StartRecord(String);
+/// What one read-only start left: the record as `read_only::results`
+/// answered it, the fields of the start's file with the workspace and
+/// change that `results` adds. Its fields are the cycle's, so the snapshot
+/// passes them on unchanged and nothing here reads them.
+struct StartRecord {
+    text: String,
+}
+
+impl StartRecord {
+    /// The one way a record is made: the text of a read answer. Raw text
+    /// on its own can never empty or extend the list of starts.
+    fn of(answer: &serde_json::Value) -> StartRecord {
+        StartRecord {
+            text: answer.to_string(),
+        }
+    }
+}
 
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
 /// with what each of its starts left: `readOnly: {on, starts}`. An instance
@@ -721,7 +734,7 @@ fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
     };
     let joined = starts
         .iter()
-        .map(|r| r.0.as_str())
+        .map(|r| r.text.as_str())
         .collect::<Vec<_>>()
         .join(",");
     let starts = J::parse(&format!("[{joined}]")).unwrap_or(J::Arr(vec![]));
@@ -1012,7 +1025,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         tehas_core::read_only::results(home, &work)
             .into_iter()
-            .map(|r| StartRecord(r.to_string()))
+            .map(|r| StartRecord::of(&r))
             .collect()
     });
     let snapshot = with_read_only(snapshot, starts);
@@ -1184,10 +1197,12 @@ mod tests {
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
         let s = obj(vec![("paused", J::Bool(false))]);
         assert_eq!(with_read_only(s.clone(), None), s);
-        let start = StartRecord(
-            r#"{"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
-            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}"#
-                .to_string(),
+        let start = StartRecord::of(
+            &serde_json::from_str(
+                r#"{"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
+            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}"#,
+            )
+            .unwrap(),
         );
         let r = with_read_only(s, Some(vec![start]));
         assert_eq!(r.at(&["readOnly", "on"]), &J::Bool(true));
@@ -1205,8 +1220,9 @@ mod tests {
         let s = obj(vec![]);
         let r = with_read_only(
             s,
-            Some(vec![StartRecord(
-                r#"{"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}"#.to_string(),
+            Some(vec![StartRecord::of(
+                &serde_json::from_str(r#"{"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}"#)
+                    .unwrap(),
             )]),
         );
         let w = &r.get("readOnly").get("starts").items()[0];
