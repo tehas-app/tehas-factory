@@ -757,10 +757,7 @@ fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
             .flat_map(|n| held_paths(&sample_text(s.name, n)))
             .collect();
         assert!(!held.is_empty(), "no sample of {} holds a field", s.name);
-        let wanted: BTreeSet<String> = paths
-            .into_iter()
-            .filter(|p| p != "limit.until")
-            .collect();
+        let wanted: BTreeSet<String> = paths.into_iter().filter(|p| p != "limit.until").collect();
         assert_eq!(lacking(&wanted, &held), "", "{}", s.name);
     }
 }
