@@ -330,12 +330,13 @@ impl Load {
     /// One process of the load: round n asks `args(n)` and is named
     /// `who(n)` when anything is noted or lost. It goes on until the load
     /// ends and its floor is met, as `load_goes_on` says. A writer's waited
-    /// busy is asked again once, as `said_busy` and `BUSY_ROOM` tell, and
-    /// the call stands as one note that carries the waits of both its
-    /// answers; a reader's busy is a finding at once, for `BUSY_ROOM` is
-    /// one per writer. What the case will not forgive is a write lost, a
-    /// process that never gets its turn, or a store that reads wrong: the
-    /// floor, the rows and the check decide those.
+    /// busy is asked again once, as `said_busy` and `BUSY_ROOM` tell: the
+    /// busy answer is noted as retried and judged by that count, and the
+    /// second asking stands as any other call, judged on its own waits; a
+    /// reader's busy is a finding at once, for `BUSY_ROOM` is one per
+    /// writer. What the case will not forgive is a write lost, a process
+    /// that never gets its turn, or a store that reads wrong: the floor,
+    /// the rows and the check decide those.
     fn process(
         &self,
         writer: bool,
@@ -349,15 +350,20 @@ impl Load {
             let a = args(n);
             let refs: Vec<&str> = a.iter().map(String::as_str).collect();
             self.asks.fetch_add(1, Ordering::SeqCst);
+            // Taken in the parent: its elapsed covers spawn and startup as
+            // well as the call, so it is a lower bound on what the child
+            // itself waited. The wait lines of the answer (met_lock) carry
+            // the truth of the child's own waiting; this only rejects the
+            // busy that came in milliseconds.
             let began = Instant::now();
             let asked = run(&self.home, &refs);
             let asked_waits = met_lock(&asked);
-            // Ask a waited busy of a writer once, and let the call be one
-            // note: its waits are those of the asking and of the answer
-            // together, and the answer is judged as any other, by the bounds
-            // below. The designed busy sat the store's own bound to arrive,
-            // so an early busy is no such answer; a reader's busy is a
-            // finding at once.
+            // Ask a waited busy of a writer once. The busy answer is the
+            // note the bound explains, counted against BUSY_ROOM; the
+            // second asking stands as any other call, noted and judged on
+            // its own waits by the bounds below. The designed busy sat the
+            // store's own bound to arrive, so an early busy is no such
+            // answer; a reader's busy is a finding at once.
             let retried = writer
                 && !asked.status.success()
                 && said_busy(&asked)
@@ -365,9 +371,8 @@ impl Load {
                 && began.elapsed() >= self.write_bound;
             let out = if retried {
                 self.busy_fails.fetch_add(1, Ordering::SeqCst);
-                let answer = run(&self.home, &refs);
-                self.note(&who(n), &a, &asked, asked_waits + met_lock(&answer), true);
-                answer
+                self.note(&who(n), &a, &asked, asked_waits, true);
+                run(&self.home, &refs)
             } else {
                 asked
             };
@@ -377,7 +382,7 @@ impl Load {
                 if done.len() == FLOOR {
                     self.short.fetch_sub(1, Ordering::SeqCst);
                 }
-                if !retried && waits > 0 {
+                if waits > 0 {
                     self.note(&who(n), &a, &out, waits, false);
                 }
             } else {
@@ -540,11 +545,12 @@ fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() 
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"integrity\":\"ok\""));
 }
 
-/// The least seconds the hostile holder of the case below keeps the write
-/// lock: past the five the installed busy handler waits, so a call that
-/// meets it answers `busy` to its bound the way the starved holder of #3476
-/// did. The holder is kept longer when needed, until such a busy has been
-/// met; this figure bounds the wait for one.
+/// The floor of the poll's window in the case below: past the five the
+/// installed busy handler waits, so a call that meets the holder answers
+/// `busy` to its bound the way the starved holder of #3476 did, and the
+/// window covers one such wait. The holder lets go at the first busy the
+/// load meets, whenever that comes: the figure bounds the waiting for one,
+/// not the holding.
 const HELD: Duration = Duration::from_secs(6);
 
 #[test]
