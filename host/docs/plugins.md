@@ -168,6 +168,37 @@ What to weigh:
 - **`hook:after:change.offered`.** The status's summary, 140 characters, is public to
   every reader of the repository. The findings stay behind the sign-in.
 
+### A skill's file
+
+A skill is a Markdown file under `skills/`, at most 2048 bytes. It opens
+with a frontmatter that says the line a chat shows for it and the chats it
+shows in:
+
+```
+---
+description: Interview the person, one question at a time
+chats: [obeya, wizard]
+---
+```
+
+- Each line is `key: value`, with a space after the colon. `key:value`
+  is not read as a key.
+- `description` is one line of at most 120 characters, not blank. Quote it
+  with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
+  as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
+  A quoted value holds no backslash and no inner quote of its own kind.
+  Quote a value YAML reads as a null, a bool or a number, such as `~`,
+  `null`, `yes`, `off` or `123`: plain, it is refused.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
+  with no empty item. A skill with no `chats` shows in no chat; the plugin
+  is not refused. An empty list, `chats: []`, is refused.
+- Any other key, a missing `description`, or an unknown chat refuses the
+  plugin at `tehas update`, and the reason names the field.
+
+A chat gets only the text after the frontmatter. That text keeps the
+rules a skill always had: no `#` or `##` heading and no HTML comment
+outside a fenced block.
+
 ### The build
 
 The image is built at `tehas update` from the pinned commit and nothing

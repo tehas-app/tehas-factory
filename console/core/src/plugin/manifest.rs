@@ -191,20 +191,6 @@ pub struct Adapter {
     pub credential: String,
 }
 
-/// A skill: text in the repository for the chats it names. 1.x wrote a
-/// skill's about and its chats in the manifest; 2.2 holds them in the file's
-/// own frontmatter, so a 2.x manifest carries the path alone, in
-/// [`Manifest::skills`]. This is what `tehas plugin skills` reads until the
-/// host reads the frontmatter too (#3371).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skill {
-    pub id: String,
-    pub about: String,
-    /// The file in the repository, read at the pinned commit.
-    pub path: String,
-    pub chats: Vec<String>,
-}
-
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
 /// alone: the 2.2 table has no `tools` field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,12 +208,12 @@ pub struct Tool {
 /// and which this reader therefore never sets: each is refused as an unknown
 /// field before anything is read from it.
 ///
-/// They stay because the gate, the runner and `tehas plugin skills` still
-/// read them. Taking the image build, `tehas plugin call`, the skills
-/// listing and the needs graph out is the contract step that follows this
-/// reader (R9), not a part of it, and pulling that forward would put several
-/// commands' output schemas into a manifest change. Nothing can reach these
-/// fields: a manifest that names one of them is refused for naming it.
+/// They stay because the gate and the runner still read them. Taking the
+/// image build, `tehas plugin call` and the needs graph out is the contract
+/// step that follows this reader (R9), not a part of it, and pulling that
+/// forward would put several commands' output schemas into a manifest
+/// change. Nothing can reach these fields: a manifest that names one of them
+/// is refused for naming it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct V1 {
     pub license: Option<String>,
@@ -237,8 +223,6 @@ pub struct V1 {
     pub tools: Vec<Tool>,
     /// The plugins it needed, and what it wanted from each.
     pub needs: Vec<Need>,
-    /// The skills as 1.x wrote them, with their about and their chats.
-    pub skills: Vec<Skill>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,7 +244,9 @@ pub struct Manifest {
     pub timeout: Option<u64>,
     pub actions: Vec<Action>,
     pub views: Vec<View>,
-    /// The skill files, each a path under `skills/`.
+    /// The skill files, each a path under `skills/`. A skill's about and its
+    /// chats are in the file's own frontmatter (#3371), read by
+    /// [`super::skill::read`].
     pub skills: Vec<String>,
     pub hooks: Vec<Hook>,
     pub wasm: Vec<Module>,
@@ -419,7 +405,8 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
 }
 
 /// The id a skill's path names: the folder of `skills/<id>/<file>.md`.
-fn skill_id(path: &str) -> Option<&str> {
+/// A skill is asked and granted as `skill:<id>`.
+pub fn skill_id(path: &str) -> Option<&str> {
     path.rsplit('/').nth(1)
 }
 
@@ -435,27 +422,40 @@ fn is_spec(s: &str) -> bool {
     digits(revision) && numbers.split('.').count() == 3 && numbers.split('.').all(digits)
 }
 
-/// An exact origin, as 5.1 :838-840 gives it: https, a lowercase A-label
-/// host, and nothing else. 10.1 :1353-1355 refuses three more that a pattern
-/// of this shape cannot say, so they are refused here as well.
-fn is_origin(s: &str) -> bool {
-    let Some(host) = s.strip_prefix("https://") else {
-        return false;
+/// The rule of 10.1's vetting an origin breaks, or None for an exact origin:
+/// https, a lowercase A-label host, and nothing else (5.1). The first rule
+/// broken is named, reading the URL from its scheme to its end.
+fn origin_fault(s: &str) -> Option<&'static str> {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return Some("not https");
     };
-    if host.is_empty()
-        || host.contains('/')
-        || host.contains(':')
-        || host.contains('@')
-        || host.ends_with('.')
-    {
-        return false;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(end);
+    match tail.chars().next() {
+        Some('/') => return Some("a path"),
+        Some('?') => return Some("a query"),
+        Some('#') => return Some("a fragment"),
+        _ => {}
+    }
+    if host.contains('@') {
+        return Some("user information");
     }
     // An address literal is not a name: it has no label for a pattern to
-    // match, and a person approves a name, not a number.
-    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return false;
+    // match, and a person approves a name, not a number. A WHATWG parser
+    // reads a host whose last label is a number as IPv4, so `0x7f.1` is one.
+    if host.starts_with('[') || ends_in_a_number(host) {
+        return Some("an IP literal");
     }
-    host.split('.').all(|label| {
+    if host.split(':').next().is_some_and(str::is_empty) {
+        return Some("no host");
+    }
+    if host.contains(':') {
+        return Some("a port");
+    }
+    if host.ends_with('.') {
+        return Some("a trailing dot");
+    }
+    let a_label = |label: &str| {
         let b = label.as_bytes();
         !b.is_empty()
             && b.len() <= 63
@@ -463,7 +463,21 @@ fn is_origin(s: &str) -> bool {
             && b[b.len() - 1].is_ascii_alphanumeric()
             && b.iter()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-    })
+    };
+    (!host.split('.').all(a_label)).then_some("not a lowercase A-label")
+}
+
+/// Whether a WHATWG parser reads `host` as IPv4: its last label, after one
+/// trailing dot, is all digits, or `0x` or `0X` and hex digits or nothing.
+fn ends_in_a_number(host: &str) -> bool {
+    let name = host.split(':').next().unwrap_or(host);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    hex || (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A sha256, lower case, as part 3 writes one.
@@ -1110,14 +1124,15 @@ fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
             &format!("{at}."),
             out,
         );
-        let url = need(o, "url", &at, out).and_then(|v| match v.as_str() {
-            Some(s) if is_origin(s) => Some(s.to_string()),
-            _ => {
-                out.say(format!(
-                    "{at}.url: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
-                ));
-                None
-            }
+        let url = need(o, "url", &at, out).and_then(|v| {
+            let fault = v.as_str().map_or(Some("not a string"), origin_fault);
+            let Some(rule) = fault else {
+                return v.as_str().map(str::to_string);
+            };
+            out.say(format!(
+                "{at}.url: {rule}: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+            ));
+            None
         });
         let credential = need(o, "credential", &at, out).and_then(|v| {
             v.as_bool().or_else(|| {
@@ -2333,9 +2348,9 @@ mod tests {
         assert!(a.origins[0].credential);
     }
 
-    /// An origin is an exact name. The three a pattern of that shape cannot
-    /// say, 10.1 refuses and the reader refuses too; the lookalike a person
-    /// meant is read.
+    /// An origin is an exact name. Each refusal 10.1 lists is its own case,
+    /// and each names the field and the rule it broke, so no case passes on
+    /// another rule. The names a person meant are read.
     #[test]
     fn an_origin_is_an_exact_name() {
         let origin = |url: &str| {
@@ -2345,19 +2360,46 @@ mod tests {
                 json!({"api": {"url": url, "credential": false, "methods": ["GET"], "body": "none"}}),
             )
         };
-        refuses(&origin("https://1.2.3.4"), "expected an exact origin");
-        refuses(
-            &origin("https://api.example.com./"),
-            "expected an exact origin",
-        );
-        refuses(
-            &origin("https://user@api.example.com"),
-            "expected an exact origin",
-        );
-        refuses(
-            &origin("https://API.example.com"),
-            "expected an exact origin",
-        );
+        let cases = [
+            ("http://api.example.com", "not https"),
+            ("api.example.com", "not https"),
+            ("HTTPS://api.example.com", "not https"),
+            ("https://api.example.com:443", "a port"),
+            ("https://user@api.example.com", "user information"),
+            ("https://user:pw@api.example.com", "user information"),
+            ("https://api.example.com/", "a path"),
+            ("https://api.example.com/x", "a path"),
+            ("https://api.example.com./", "a path"),
+            ("https://api.example.com?x=1", "a query"),
+            ("https://api.example.com#x", "a fragment"),
+            ("https://1.2.3.4", "an IP literal"),
+            ("https://[::1]", "an IP literal"),
+            // A WHATWG parser reads a host whose last label is a number
+            // as an IPv4 address: 0x7f000001 is 127.0.0.1.
+            ("https://0x7f000001", "an IP literal"),
+            ("https://0x7f.1", "an IP literal"),
+            ("https://example.0x1", "an IP literal"),
+            // Octal and a single decimal number are IPv4 to a WHATWG parser.
+            ("https://0177.0.0.1", "an IP literal"),
+            ("https://2130706433", "an IP literal"),
+            ("https://example.0X", "an IP literal"),
+            ("https://example.1.", "an IP literal"),
+            ("https://:443", "no host"),
+            ("https://api.example.com.", "a trailing dot"),
+            ("https://", "no host"),
+            ("https://API.example.com", "not a lowercase A-label"),
+            ("https://bücher.example", "not a lowercase A-label"),
+            ("https://*.example.com", "not a lowercase A-label"),
+            ("https://api_x.example.com", "not a lowercase A-label"),
+            ("https://-api.example.com", "not a lowercase A-label"),
+            ("https://api..example.com", "not a lowercase A-label"),
+        ];
+        for (url, rule) in cases {
+            let errs = refuses(&origin(url), &format!("origins[api].url: {rule}"));
+            assert_eq!(errs.len(), 1, "{url}: {errs:?}");
+        }
+        let m = reads(&origin("https://xn--bcher-kva.example"));
+        assert_eq!(m.origins[0].url, "https://xn--bcher-kva.example");
         let m = reads(&origin("https://api.example.com"));
         assert_eq!(m.origins[0].body, Body::None);
         let m = reads(&origin("https://api.example.gov.uk"));

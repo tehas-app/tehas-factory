@@ -25,7 +25,7 @@ use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{self, Pin};
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant] [--json] | tehas plugin run <name> | tehas plugin hook <name> <pr> | tehas plugin log <name> [--hook <pr>] | tehas plugin check <dir> [--json] | tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin run <name> | tehas plugin hook <name> <pr> | tehas plugin log <name> [--hook <pr>] | tehas plugin check <dir> [--json] | tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -870,6 +870,15 @@ mod tests {
                 json: true
             })
         );
+        assert_eq!(
+            words_of(&["skills", "--chat", "plugin"]),
+            Ok(Words::Skills {
+                chat: Some("plugin".into()),
+                json: false
+            })
+        );
+        let chats = tehas_core::plugin::manifest::CHATS.join("|");
+        assert!(USAGE.contains(&format!("[--chat {chats}]")), "{USAGE}");
         assert_eq!(words_of(&["skills", "--chat", "slack"]), Err(64));
         assert_eq!(words_of(&["skills", "--chat"]), Err(64));
         assert_eq!(words_of(&["skills", "floorplan"]), Err(64));
