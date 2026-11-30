@@ -296,6 +296,92 @@ fn a_bot_account_read_that_fails_stays_its_failure() {
     }
 }
 
+/// gh's error stream for a 403 limit, status first as gh prints an
+/// HTTPError, through each runner's digest: `Bounded`'s `why` and the relay
+/// runner's `gh_why`. Each is the recorded `gh api` sample edited to that
+/// form, once on one line and once with the words on a line of their own.
+#[test]
+fn a_403_rate_limit_from_gh_is_spent_on_either_runner() {
+    let sample =
+        std::fs::read_to_string(here().join("tests/samples/change-read/read-rate-limited.stderr"))
+            .unwrap();
+    let words = sample
+        .trim_end()
+        .strip_prefix("gh: ")
+        .and_then(|w| w.strip_suffix(" (HTTP 403)"))
+        .unwrap();
+    let url = "(https://api.github.com/users/901)";
+    let spent = Err(Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(replay_now() + 60),
+    });
+    let forbidden =
+        "HTTP 403: Resource not accessible by integration (https://api.github.com/users/901)";
+    for (raw, want) in [
+        (format!("HTTP 403: {words} {url}"), &spent),
+        (format!("HTTP 403: Forbidden {url}\n{words}"), &spent),
+        (forbidden.to_string(), &Err(Outcome::Forbidden)),
+    ] {
+        for why in [
+            tehas_core::forge::why(&raw, Some(1)),
+            format!("gh exited 1{}", tehas_core::call::gh_why(&raw)),
+        ] {
+            let stub = Stub {
+                answers: vec![Err(why.clone()), Err(why.clone())],
+                asked: Asked::default(),
+            };
+            let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
+            assert_eq!(&gh.standing(&AccountId::new("901")), want, "{raw} as {why}");
+        }
+    }
+}
+
+/// A 5xx, a time-out or a broken connection with a limit's words on another
+/// line, through each runner's digest: the call may have been sent, so it is
+/// `Unavailable { sent: Maybe }`, which the journal keeps `unknown` for a
+/// read to settle, never `Spent`, which it keeps as a plain failure.
+#[test]
+fn a_call_that_may_have_been_sent_is_not_spent_for_a_limit_said_with_it() {
+    let words = "API rate limit exceeded for installation ID 1.";
+    let url = "(https://api.github.com/users/901)";
+    let maybe = |why| {
+        Err(Outcome::Unavailable {
+            why,
+            sent: Sent::Maybe,
+        })
+    };
+    for (raw, want) in [
+        (
+            format!("HTTP 502: Bad Gateway {url}\n{words}"),
+            maybe(Passing::Server),
+        ),
+        (
+            format!("{words}\nHTTP 502: Bad Gateway {url}"),
+            maybe(Passing::Server),
+        ),
+        (
+            format!("Post {url}: net/http: request timed out\n{words}"),
+            maybe(Passing::Timeout),
+        ),
+        (
+            format!("{words}\nread tcp: connection reset by peer"),
+            maybe(Passing::Unreachable),
+        ),
+    ] {
+        for why in [
+            tehas_core::forge::why(&raw, Some(1)),
+            format!("gh exited 1{}", tehas_core::call::gh_why(&raw)),
+        ] {
+            let stub = Stub {
+                answers: vec![Err(why.clone()), Err(why.clone())],
+                asked: Asked::default(),
+            };
+            let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
+            assert_eq!(gh.standing(&AccountId::new("901")), want, "{raw} as {why}");
+        }
+    }
+}
+
 /// The standing of the permission answer `permission`, given as the answer
 /// about the account 124.
 fn standing_answered(permission: &str) -> Got<Standing> {
