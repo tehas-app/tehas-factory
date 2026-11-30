@@ -1215,7 +1215,7 @@ same, so that the directory a tool writes the most into is the bounded one;
 the rest of the writable layer stays unbounded. The process table is bounded by
 `--pids-limit`, in the table above.
 
-`console/cycle/tests/work_container.rs`, `test/plan_test.sh` and `test/dev_test.sh` pin each of
+`console/cycle/tests/work_container.rs`, `test/plan_test.sh` and `console/tests/dev.rs` pin each of
 these words on the `docker run` line of their own container, and
 `console/cycle/tests/work_caps.rs` pins the function that prints them. Whether a whole
 cycle still builds, tests and drives a headless browser with them is not yet
@@ -2194,7 +2194,7 @@ for it with these differences:
 | Where its build output goes | `~/tehas/dev/<name>.state/target`, mounted read-write and named by `CARGO_TARGET_DIR`. A session's build output is kept with its clone, and the cleaner takes it only low on disk and untouched for `TEHAS_CLEAN_AFTER` hours - of a clone no session holds, never anything else under `<name>.state`; [tehas dev](/tools-dev#tehas-dev) says who clears it by hand |
 | What the host runs from the clone | Nothing. The host runs git there once, to make it, and never again                                           |
 
-`test/dev_test.sh` pins the session's `docker run` the same way. Both commands
+`console/tests/dev.rs` pins the session's `docker run` the same way. Both commands
 take the mounts and variables from `console/core/src/sandbox.rs`, so they cannot differ by
 accident.
 

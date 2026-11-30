@@ -28,8 +28,9 @@ Exit status: the session's own, as docker reports it, or
                no images; no container was started.
 
 The container is a cycle's container with a terminal: the same image, limits,
-mounts and variables as a cycle is given, and pinned by test/dev_test.sh. It differs in the tree it works
-in, in git's identity, in TERM and COLORTERM, and in having no cid file. Not
+mounts and variables as a cycle is given, and pinned by
+console/tests/dev.rs. It differs in the tree it works in, in git's identity,
+in TERM and COLORTERM, and in having no cid file. Not
 the Docker socket, SSH keys, ~/.config/tehas or the rest of the host
 environment.
 
