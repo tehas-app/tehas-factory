@@ -5,6 +5,7 @@
 
 use crate::args::{Arg, Args};
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
+use crate::spec::Spec;
 use crate::tools::{self, Dirs, Links, ToolError};
 use regex::Regex;
 use serde::Deserialize;
@@ -512,10 +513,6 @@ fn one_of(args: &Args, key: &str, allowed: &[&str]) -> Result<Option<String>, To
     }
 }
 
-fn spec(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
-}
-
 fn open(dirs: &Dirs) -> Result<Snapshot, ToolError> {
     Snapshot::open(&dirs.sessions, tools::now())
 }
@@ -910,9 +907,14 @@ pub const ATTEMPT_KEYS: [&str; 11] = [
     "parkReason",
 ];
 
-pub(crate) fn issue_spec() -> Value {
-    let mut s = Map::new();
-    for k in [
+pub(crate) fn issue_spec() -> Spec {
+    // `id` and `prUrl` are named by the schema and written here, so they are
+    // named in the allowlist too: `pick` never sees either, as both come from
+    // outside the record.
+    let attempt = Spec::keys(&ATTEMPT_KEYS)
+        .with("id", Spec::Keep)
+        .with("prUrl", Spec::Keep);
+    Spec::keys(&[
         "issue",
         "issueUrl",
         "stage",
@@ -920,17 +922,9 @@ pub(crate) fn issue_spec() -> Value {
         "firstSeen",
         "lastSeen",
         "outcome",
-    ] {
-        s.insert(k.into(), json!(true));
-    }
-    s.insert("running".into(), json!({"step": true, "status": true}));
-    let mut attempt = spec(&ATTEMPT_KEYS);
-    // Named by the schema and written here, so they are named in the allowlist
-    // too: `pick` never sees either, as both come from outside the record.
-    attempt["id"] = json!(true);
-    attempt["prUrl"] = json!(true);
-    s.insert("attempts".into(), json!([attempt]));
-    Value::Object(s)
+    ])
+    .with("running", Spec::keys(&["step", "status"]))
+    .with("attempts", Spec::each(attempt))
 }
 
 /// What `factory_issue` takes: the issue's number.
