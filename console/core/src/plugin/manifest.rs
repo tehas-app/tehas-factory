@@ -441,17 +441,16 @@ fn origin_fault(s: &str) -> Option<&'static str> {
         return Some("user information");
     }
     // An address literal is not a name: it has no label for a pattern to
-    // match, and a person approves a name, not a number.
-    if host.starts_with('[')
-        || (!host.is_empty() && host.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-    {
+    // match, and a person approves a name, not a number. A WHATWG parser
+    // reads a host whose last label is a number as IPv4, so `0x7f.1` is one.
+    if host.starts_with('[') || ends_in_a_number(host) {
         return Some("an IP literal");
+    }
+    if host.split(':').next().is_some_and(str::is_empty) {
+        return Some("no host");
     }
     if host.contains(':') {
         return Some("a port");
-    }
-    if host.is_empty() {
-        return Some("no host");
     }
     if host.ends_with('.') {
         return Some("a trailing dot");
@@ -466,6 +465,19 @@ fn origin_fault(s: &str) -> Option<&'static str> {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
     };
     (!host.split('.').all(a_label)).then_some("not a lowercase A-label")
+}
+
+/// Whether a WHATWG parser reads `host` as IPv4: its last label, after one
+/// trailing dot, is all digits, or `0x` or `0X` and hex digits or nothing.
+fn ends_in_a_number(host: &str) -> bool {
+    let name = host.split(':').next().unwrap_or(host);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    hex || (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A sha256, lower case, as part 3 writes one.
@@ -2362,6 +2374,14 @@ mod tests {
             ("https://api.example.com#x", "a fragment"),
             ("https://1.2.3.4", "an IP literal"),
             ("https://[::1]", "an IP literal"),
+            // A WHATWG parser reads a host whose last label is a number
+            // as an IPv4 address: 0x7f000001 is 127.0.0.1.
+            ("https://0x7f000001", "an IP literal"),
+            ("https://0x7f.1", "an IP literal"),
+            ("https://example.0x1", "an IP literal"),
+            ("https://example.0X", "an IP literal"),
+            ("https://example.1.", "an IP literal"),
+            ("https://:443", "no host"),
             ("https://api.example.com.", "a trailing dot"),
             ("https://", "no host"),
             ("https://API.example.com", "not a lowercase A-label"),
