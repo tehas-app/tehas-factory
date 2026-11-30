@@ -4,7 +4,8 @@
 //! is the pool spent until the time GitHub gave, or for [`FLOOR`] past now
 //! when it gave none or one already past, and never for more than [`CAP`]
 //! past now. Any other
-//! answer is the outcome its path reads.
+//! answer is the outcome its path reads. [`said`] is the one reading of
+//! gh's words, for the adapter and the host's gh shim alike.
 
 use tehas_ports::{At, Outcome, Pool};
 
@@ -19,6 +20,13 @@ const FLOOR: i64 = 60;
 /// The longest a limit holds its budget out, whatever the server says: a
 /// reset or `retry-after` far off would hold a pool as long as it said.
 const CAP: i64 = 60 * 60;
+
+/// Whether gh's words name a limit: a 429, or GitHub's words of a primary
+/// or secondary limit in any case, whatever other status they carry.
+pub(crate) fn said(words: &str) -> bool {
+    let low = words.to_ascii_lowercase();
+    low.contains("rate limit") || low.contains("http 429")
+}
 
 /// `pool` spent at `now`, until `until` (a reset time, or now plus a
 /// `retry-after`), or the floor past now with none or one at or before
@@ -59,6 +67,27 @@ mod tests {
         match o {
             Outcome::Spent { until, .. } => until.secs(),
             o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn a_limit_is_said_by_a_429_or_its_words_in_any_case() {
+        for words in [
+            ": HTTP 429",
+            ": rate limit",
+            ": HTTP 403: API rate limit exceeded",
+            "gh exited 1: Secondary Rate Limit",
+            "HTTP 403: Forbidden\nAPI RATE LIMIT exceeded",
+        ] {
+            assert!(said(words), "{words}");
+        }
+        for words in [
+            ": HTTP 403",
+            ": HTTP 403: x-ratelimit-remaining: 0",
+            "HTTP 403: Resource not accessible by integration",
+            ": HTTP 404",
+        ] {
+            assert!(!said(words), "{words}");
         }
     }
 

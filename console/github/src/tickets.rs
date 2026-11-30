@@ -385,6 +385,10 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         why,
         sent: Sent::Maybe,
     };
+    // A limit is spent whatever status carries it, a 403 among them.
+    if rate::said(why) {
+        return rate::spent(Pool::Calls, now, None);
+    }
     let status = why.match_indices("HTTP ").find_map(|(i, _)| {
         why.get(i + 5..i + 8)
             .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
@@ -392,12 +396,10 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
     match status {
         Some("401") => Outcome::SignedOut,
         Some("410") => Outcome::NotFound,
-        Some("429") => rate::spent(Pool::Calls, now, None),
         Some("403") => Outcome::Forbidden,
         // GitHub refusing the input: nothing was made.
         Some("422") => Outcome::Refused(Refusal::Invalid),
         Some(s) if s.starts_with('5') => maybe(Passing::Server),
-        _ if why.contains("rate limit") => rate::spent(Pool::Calls, now, None),
         _ if why.contains("timed out")
             || why.contains("timeout")
             || why.contains("bound")
@@ -468,6 +470,28 @@ mod tests {
             let got = outcome(&ForgeError::new("gh api", why), 1_000);
             assert_eq!(got, spent, "{why}");
         }
+    }
+
+    /// A limit is read before a 403 is read as a refusal, and in any case.
+    #[test]
+    fn a_limit_on_a_403_or_in_capitals_is_spent() {
+        let spent = Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(60),
+        };
+        for why in [
+            ": HTTP 403: API rate limit exceeded",
+            "gh exited 1: HTTP 403: secondary rate limit",
+            ": Rate Limit",
+            "gh exited 1: Secondary Rate Limit",
+        ] {
+            assert_eq!(of(why), spent, "{why}");
+        }
+        assert_eq!(of(": HTTP 403"), Outcome::Forbidden);
+        assert_eq!(
+            of(": HTTP 403: x-ratelimit-remaining: 0"),
+            Outcome::Forbidden
+        );
     }
 
     #[test]

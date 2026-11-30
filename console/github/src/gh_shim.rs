@@ -324,12 +324,9 @@ pub(crate) fn refused(w: &Write) -> String {
 }
 
 /// GitHub refused the call for a rate limit: gh failed and its error stream
-/// says 429, or 403 and "rate limit", which GitHub puts on lines of their own.
-/// As host/sandbox/gh-shim reads it.
+/// names a limit, as the adapter reads one (`rate::said`).
 pub(crate) fn rate_limited(rc: i32, stderr: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(stderr).to_lowercase();
-    rc != 0
-        && (text.contains("http 429") || text.contains("http 403") && text.contains("rate limit"))
+    rc != 0 && crate::rate::said(&String::from_utf8_lossy(stderr))
 }
 
 /// A call that reads standard input, which a second attempt could not read.
@@ -829,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_limit_is_a_failed_429_or_a_403_that_says_so() {
+    fn a_rate_limit_is_a_failed_call_that_names_one() {
         assert!(rate_limited(1, b"HTTP 429: Too Many Requests"));
         assert!(rate_limited(
             1,
@@ -842,6 +839,10 @@ mod tests {
         assert!(!rate_limited(
             1,
             b"HTTP 403: Resource not accessible by integration"
+        ));
+        assert!(rate_limited(
+            1,
+            b"GraphQL: API rate limit exceeded for installation ID 1"
         ));
         assert!(!rate_limited(1, b"HTTP 404: Not Found"));
         assert!(!rate_limited(0, b"HTTP 429"));

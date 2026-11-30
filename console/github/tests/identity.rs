@@ -296,6 +296,34 @@ fn a_bot_account_read_that_fails_stays_its_failure() {
     }
 }
 
+/// A rate limit is a spent budget whatever status carries it and in any
+/// case. No recording holds a 403 that names a limit, so each failure is
+/// a recorded one edited: the 403 given the limit's words, and the limit
+/// in gh's own case, as the relay's runner keeps it.
+#[test]
+fn a_rate_limit_is_spent_whatever_status_or_case_it_comes_in() {
+    let forbidden = recorded("me-forbidden.fail");
+    let limit = recorded("me-rate-limit.fail");
+    let spent = Err(Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(replay_now() + 60),
+    });
+    for why in [
+        forbidden.replace("403", "403: rate limit"),
+        forbidden.replace("403", "403: API Rate Limit exceeded"),
+        limit.replace("rate limit", "Secondary Rate Limit"),
+        format!("gh exited 1{}", limit.replace("rate limit", "Rate Limit")),
+    ] {
+        let why = why.trim_end().to_string();
+        let stub = Stub {
+            answers: vec![Err(why.clone()), Err(why.clone())],
+            asked: Asked::default(),
+        };
+        let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
+        assert_eq!(gh.standing(&AccountId::new("901")), spent, "{why}");
+    }
+}
+
 /// The standing of the permission answer `permission`, given as the answer
 /// about the account 124.
 fn standing_answered(permission: &str) -> Got<Standing> {
