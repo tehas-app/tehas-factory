@@ -244,7 +244,8 @@ names gh's words; a read through the tickets port, such as status's read of the
 shipped issues and of the issues in work, names the port's
 outcome, and its kind here is named from that answer: a spent budget is
 `GitHub's rate limit was reached`, a timeout `GitHub did not answer in time`,
-and so for the seven lines above. The tidy's search is the reader left: its
+and so for the six lines above: `a call to GitHub failed` is the classifier's
+own line, which no answer gives. The tidy's search is the reader left: its
 kind is still read out of the logged words, `a call to GitHub failed` for the
 words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
 issue, status, step and times of every running cycle; `checks.cycle` is the

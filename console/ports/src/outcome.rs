@@ -204,45 +204,7 @@ pub enum Unread {
     Unknown,
 }
 
-/// The fixed lines the host's record of failed calls shows, one per kind
-/// ([`Outcome::health_line`], `github_fails`, host/docs/tools-health.md).
-/// The one owner of the words; a caller that holds an answer asks the
-/// method, and only the classifier of logged gh words names a kind
-/// directly.
-pub const HEALTH_LIMIT: &str = "GitHub's rate limit was reached";
-/// See [`HEALTH_LIMIT`].
-pub const HEALTH_SERVER: &str = "GitHub failed with a server error";
-/// See [`HEALTH_LIMIT`].
-pub const HEALTH_REFUSED: &str = "GitHub refused the call";
-/// See [`HEALTH_LIMIT`].
-pub const HEALTH_SLOW: &str = "GitHub did not answer in time";
-/// See [`HEALTH_LIMIT`].
-pub const HEALTH_DOWN: &str = "GitHub could not be reached";
-/// See [`HEALTH_LIMIT`].
-pub const HEALTH_UNREAD: &str = "GitHub's answer could not be read";
-
 impl Outcome {
-    /// The kind of this answer as the host's record of failed calls names
-    /// it: from the answer's parts, never from its words. The classes
-    /// `github_fails::note` reads out of a logged gh line, chosen directly.
-    /// [`Outcome::line`] is the report's line, which says more.
-    pub fn health_line(&self) -> &'static str {
-        match self {
-            Outcome::Spent { .. } => HEALTH_LIMIT,
-            Outcome::Unavailable {
-                why: Passing::Timeout,
-                ..
-            } => HEALTH_SLOW,
-            Outcome::Unavailable {
-                why: Passing::Unreachable,
-                ..
-            } => HEALTH_DOWN,
-            Outcome::Unavailable { .. } => HEALTH_SERVER,
-            Outcome::Forbidden | Outcome::Refused(_) => HEALTH_REFUSED,
-            _ => HEALTH_UNREAD,
-        }
-    }
-
     /// Whether the site, not the request, is at fault: it gave no answer in
     /// time, could not be reached, failed itself or spent the budget. A
     /// refusal, a missing item, a lost write, a forbidden call, a signed-out
@@ -415,59 +377,6 @@ mod tests {
         }
         for o in own {
             assert!(!o.sites_fault(), "{o:?} is the request's own");
-        }
-    }
-
-    #[test]
-    fn the_health_line_of_an_answer_names_its_kind() {
-        // The record of failed calls shows one fixed line per kind, named
-        // from the answer's parts. The broken answer shares the server
-        // line: the site answered, and the record says the site failed.
-        let kinds = [
-            (
-                Outcome::Spent {
-                    pool: Pool::Calls,
-                    until: At::new(0),
-                },
-                HEALTH_LIMIT,
-            ),
-            (
-                Outcome::Unavailable {
-                    why: Passing::Timeout,
-                    sent: Sent::No,
-                },
-                HEALTH_SLOW,
-            ),
-            (
-                Outcome::Unavailable {
-                    why: Passing::Unreachable,
-                    sent: Sent::Maybe,
-                },
-                HEALTH_DOWN,
-            ),
-            (
-                Outcome::Unavailable {
-                    why: Passing::Server,
-                    sent: Sent::Maybe,
-                },
-                HEALTH_SERVER,
-            ),
-            (
-                Outcome::Unavailable {
-                    why: Passing::Broken,
-                    sent: Sent::No,
-                },
-                HEALTH_SERVER,
-            ),
-            (Outcome::Forbidden, HEALTH_REFUSED),
-            (Outcome::Refused(Refusal::Invalid), HEALTH_REFUSED),
-            (Outcome::NotFound, HEALTH_UNREAD),
-            (Outcome::SignedOut, HEALTH_UNREAD),
-            (Outcome::Conflict(Lost::Changed), HEALTH_UNREAD),
-            (Outcome::Unread(Unread::Malformed), HEALTH_UNREAD),
-        ];
-        for (o, want) in kinds {
-            assert_eq!(o.health_line(), want, "{o:?}");
         }
     }
 }

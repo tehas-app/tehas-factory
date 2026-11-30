@@ -26,23 +26,42 @@ pub fn path(home: &Path) -> PathBuf {
     Home::new(home).state(State::GithubFailures)
 }
 
-/// The line the health check shows for a kind of failure. The six known
-/// kinds are the ports' fixed lines for an answer of that kind; a call
-/// that holds the answer asks [`tehas_ports::Outcome::health_line`]
-/// instead of naming a kind. `Other` is the line of words the classifier
-/// does not know, which no answer gives.
+/// The line the health check shows for a kind of failure.
 pub fn line(fault: Fault) -> &'static str {
-    use tehas_ports::{
-        HEALTH_DOWN, HEALTH_LIMIT, HEALTH_REFUSED, HEALTH_SERVER, HEALTH_SLOW, HEALTH_UNREAD,
-    };
     match fault {
-        Fault::Limit => HEALTH_LIMIT,
-        Fault::Server => HEALTH_SERVER,
-        Fault::Refused => HEALTH_REFUSED,
-        Fault::Slow => HEALTH_SLOW,
-        Fault::Down => HEALTH_DOWN,
-        Fault::Unread => HEALTH_UNREAD,
+        Fault::Limit => "GitHub's rate limit was reached",
+        Fault::Server => "GitHub failed with a server error",
+        Fault::Refused => "GitHub refused the call",
+        Fault::Slow => "GitHub did not answer in time",
+        Fault::Down => "GitHub could not be reached",
+        Fault::Unread => "GitHub's answer could not be read",
         Fault::Other => "a call to GitHub failed",
+    }
+}
+
+/// The line the health check shows for a kind a ports answer names, read
+/// from the answer's parts, never from its words. The classes are its own,
+/// not those `line` gives for a logged line: a missing item, a signed-out
+/// actor and a lost write are the request's own, and the record shows them
+/// as an answer that could not be read; a `Broken` answer takes the server
+/// line on purpose, though `Outcome::sites_fault` calls it the request's
+/// own, and `Other` is the words classifier's, which no answer gives.
+/// [`tehas_ports::Outcome::line`] is the report's line, which says more.
+pub fn line_of(outcome: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::{Outcome, Passing};
+    match outcome {
+        Outcome::Spent { .. } => "GitHub's rate limit was reached",
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => "GitHub did not answer in time",
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            ..
+        } => "GitHub could not be reached",
+        Outcome::Unavailable { .. } => "GitHub failed with a server error",
+        Outcome::Forbidden | Outcome::Refused(_) => "GitHub refused the call",
+        _ => "GitHub's answer could not be read",
     }
 }
 
@@ -63,7 +82,7 @@ pub fn note_label(home: &Path, now: i64, label: &str) {
 /// record holds the class the adapter gave and not a class read back out of
 /// the words the log line keeps.
 pub fn note_outcome(home: &Path, now: i64, outcome: &tehas_ports::Outcome) {
-    append(home, now, outcome.health_line());
+    append(home, now, line_of(outcome));
 }
 
 fn append(home: &Path, now: i64, label: &str) {
@@ -268,6 +287,69 @@ mod tests {
             kept,
             answers.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn the_health_line_of_an_answer_names_its_kind() {
+        // The record of failed calls shows one fixed line per kind, named
+        // from the answer's parts. The broken answer shares the server
+        // line: the site answered, and the record says the site failed.
+        use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent, Unread};
+        let kinds = [
+            (
+                Outcome::Spent {
+                    pool: Pool::Calls,
+                    until: tehas_ports::At::new(0),
+                },
+                "GitHub's rate limit was reached",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                },
+                "GitHub did not answer in time",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::Maybe,
+                },
+                "GitHub could not be reached",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+                "GitHub failed with a server error",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Broken,
+                    sent: Sent::No,
+                },
+                "GitHub failed with a server error",
+            ),
+            (Outcome::Forbidden, "GitHub refused the call"),
+            (
+                Outcome::Refused(Refusal::Invalid),
+                "GitHub refused the call",
+            ),
+            (Outcome::NotFound, "GitHub's answer could not be read"),
+            (Outcome::SignedOut, "GitHub's answer could not be read"),
+            (
+                Outcome::Conflict(tehas_ports::Lost::Changed),
+                "GitHub's answer could not be read",
+            ),
+            (
+                Outcome::Unread(Unread::Malformed),
+                "GitHub's answer could not be read",
+            ),
+        ];
+        for (o, want) in kinds {
+            assert_eq!(line_of(&o), want, "{o:?}");
+        }
     }
 
     #[test]
