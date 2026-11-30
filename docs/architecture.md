@@ -741,6 +741,14 @@ T5's last steps, before the beta.
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
+The max today is **181** (TF-B54, 2026-11-30): the pattern took clauses
+for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields of names
+ending in status or code, and `HTTP {}` format strings, and counts 20
+the old pattern missed (core 14, ops 5, dispatch 1); the max moved
+because the pattern now sees more, not because code added calls. The
+198 above stands as the alpha.1 history. console/src/top.rs is allowed:
+its 401 and 201 are the clamped test's terminal columns and rows.
+
 Cause: gh's error text, which names GitHub's HTTP statuses, is still
 read outside the adapter to classify a failure, and most of the count is
 the tests of that reading: core's retry and fault classifiers
@@ -816,7 +824,7 @@ Each check's count at the fork (v1.4.0, a0aa16a5), as `architecture.toml` measur
 | raw-statuses | 259 |
 | tests-stub-gh | 419 |
 
-Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (165, 94 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
+Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (181, 78 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
 
 ## Grades
 
