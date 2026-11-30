@@ -613,7 +613,8 @@ events, question and text modules (`events.rs` 34, `text.rs` 25,
 `question.rs` 17) and its label pins (`label_pins.rs` 44) read and pin the
 words; ops' tidy (`tidy.rs` 96), the console's queue and status, the
 store's approval and plan records, mcp's decisions and the front pages'
-issues model and `epics-view.js` name them too. The move is onto the ports' acts and marks,
+issues model name them too. F1-4 took out the plan records' tests and 8 of
+mcp's decisions. `epics-view.js`'s match is a CSS class, no label. The move is onto the ports' acts and marks,
 with the tests on the ports' fakes. End: T2's remaining lane with T4's,
 before the beta.
 

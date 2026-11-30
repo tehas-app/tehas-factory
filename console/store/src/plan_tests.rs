@@ -7,6 +7,27 @@ use std::fs::File;
 use std::path::Path;
 use tehas_core::home::Home;
 
+/// The label of a port word, such as `Act::Plan`, as `host/labels.tsv`
+/// names it: the table owns the word, so these tests write no label of their
+/// own (R1).
+fn label_of(word: &str) -> String {
+    include_str!("../../../host/labels.tsv")
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 4 && f[3] == word).then(|| f[0].to_string())
+        })
+        .unwrap_or_else(|| panic!("the table names {word}"))
+}
+
+fn plan_label() -> String {
+    label_of("Act::Plan")
+}
+
+fn refine_label() -> String {
+    label_of("Act::Refine")
+}
+
 fn brief(home: &Path, text: &str) -> String {
     write_file(home, "brief.md", text.as_bytes())
         .to_str()
@@ -24,7 +45,7 @@ fn begin(home: &Path, issue: i64) -> Value {
             "--by",
             "alice",
             "--label",
-            "tehas:plan",
+            &plan_label(),
             "--brief-file",
             &b,
         ],
@@ -106,7 +127,7 @@ fn plan_begin_opens_a_running_first_turn() {
         v["planning"],
         json!({"issue":10,"session":null,"turns":0,"options":[],"pending":false,"pending_outcome":null,
                "failed":false,"running":true,"started_at":NOW,"comment_id":null,"lost":false,
-               "by":"alice","label":"tehas:plan","brief":"the brief","turn_rc":null,"opened_at":NOW,
+               "by":"alice","label":plan_label(),"brief":"the brief","turn_rc":null,"opened_at":NOW,
                "ended_at":null,"auto":false,"answers":[],"filed":[],"answer":null,
                "notes":{"millwright_refused":[],"held":[]}})
     );
@@ -118,13 +139,20 @@ fn plan_begin_states_its_preconditions_and_arguments() {
     let home = home("plan-begin-pre");
     let b = brief(&home, "x");
     for args in [
-        &["plan-begin", "11", "--by", "alice", "--label", "tehas:plan"][..],
+        &[
+            "plan-begin",
+            "11",
+            "--by",
+            "alice",
+            "--label",
+            &plan_label(),
+        ][..],
         &["plan-begin", "11", "--by", "alice", "--brief-file", &b][..],
         &[
             "plan-begin",
             "11",
             "--label",
-            "tehas:plan",
+            &plan_label(),
             "--brief-file",
             &b,
         ][..],
@@ -134,7 +162,7 @@ fn plan_begin_states_its_preconditions_and_arguments() {
             "--by",
             "alice",
             "--label",
-            "tehas:plan",
+            &plan_label(),
             "--brief-file",
             "brief.md",
         ][..],
@@ -160,7 +188,7 @@ fn plan_begin_states_its_preconditions_and_arguments() {
                     "--by",
                     "a",
                     "--label",
-                    "tehas:plan",
+                    &plan_label(),
                     "--brief-file",
                     f.to_str().unwrap()
                 ]
@@ -184,7 +212,7 @@ fn plan_begin_refuses_a_running_session() {
                 "--by",
                 "bob",
                 "--label",
-                "tehas:refine",
+                &refine_label(),
                 "--brief-file",
                 &brief(&home, "y")
             ]
@@ -208,7 +236,7 @@ fn plan_begin_refuses_a_lost_session_not_yet_closed() {
                 "--by",
                 "bob",
                 "--label",
-                "tehas:plan",
+                &plan_label(),
                 "--brief-file",
                 &brief(&home, "y")
             ]
@@ -633,7 +661,7 @@ fn a_finished_turn_records_its_session_options_filed_and_outcome_file() {
             NOW,
             0,
             "alice",
-            "tehas:plan",
+            plan_label().as_str(),
             r#"["https://github.com/o/r/issues/7"]"#
         )
     );
@@ -1393,7 +1421,7 @@ fn an_automatic_refine_is_auto_on_the_session_and_each_turn_of_it() {
             "--by",
             "alice",
             "--label",
-            "tehas:refine",
+            &refine_label(),
             "--brief-file",
             &b,
             "--auto",
@@ -1419,7 +1447,7 @@ fn plan_begin_takes_auto_with_a_refine_only() {
         "--by",
         "alice",
         "--label",
-        "tehas:plan",
+        &plan_label(),
         "--brief-file",
         "/b",
         "--auto",
@@ -1439,17 +1467,20 @@ fn a_view_is_the_record_file_key_for_key_and_in_its_order() {
     let planning = json!({
         "session": "s", "turns": 2, "options": ["a"], "pending": false, "failed": false,
         "running": true, "started_at": 1792497600, "comment_id": 5, "lost": true,
-        "by": "alice", "label": "tehas:plan",
+        "by": "alice", "label": plan_label(),
         "answers": [{"turn": 2, "by": "bob", "millwright": true}],
         "filed": ["u"], "notes": {"millwright_refused": [1], "held": [2]}
     });
     assert_eq!(
         crate::plan::view_of(&planning).unwrap(),
-        concat!(
-            r#"{"session":"s","turns":2,"options":["a"],"pending":false,"failed":false,"#,
-            r#""running":true,"startedAt":"2026-10-20T12:00:00Z","comment":5,"lost":true,"#,
-            r#""by":"alice","label":"tehas:plan","answers":[{"turn":2,"by":"bob","millwright":true}],"#,
-            r#""filed":["u"],"millwright_refused":[1],"held":[2]}"#
+        format!(
+            concat!(
+                r#"{{"session":"s","turns":2,"options":["a"],"pending":false,"failed":false,"#,
+                r#""running":true,"startedAt":"2026-10-20T12:00:00Z","comment":5,"lost":true,"#,
+                r#""by":"alice","label":"{}","answers":[{{"turn":2,"by":"bob","millwright":true}}],"#,
+                r#""filed":["u"],"millwright_refused":[1],"held":[2]}}"#
+            ),
+            plan_label()
         )
     );
 }
