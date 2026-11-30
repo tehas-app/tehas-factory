@@ -360,7 +360,7 @@ fn every_container_is_removed_with_its_volumes_a_replace_a_stop_a_purge_and_a_sw
     preview(&w, "");
     let sha = leftover_sha(83);
     left(&w, "83", &sha);
-    pull(&w, 83, &sha);
+    pull_gone(&w, 83, &sha);
     close(&w, 83);
     put(
         &w,
