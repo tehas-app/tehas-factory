@@ -346,13 +346,15 @@ fn tidy(
     let page = PAGE.to_string();
     let mut budget = Budget::new();
     let home = Path::new(&settings.home);
-    let mut failed = |line: String| {
+    let mut failed = |line: String, outcome: Option<&Outcome>| {
         say(&line);
-        github_fails::note(home, time::now(), &line);
-    };
-    let mut failed_answer = |line: String, outcome: &Outcome| {
-        say(&line);
-        github_fails::note_outcome(home, time::now(), outcome);
+        match outcome {
+            // A read through the ports knows its own class: record it, as
+            // the status snapshot does.
+            Some(outcome) => github_fails::note_outcome(home, time::now(), outcome),
+            // The search runs gh: its kind is still read from the words.
+            None => github_fails::note(home, time::now(), &line),
+        }
     };
     let found = read(
         gh,
@@ -376,9 +378,10 @@ fn tidy(
     let found = match found {
         Ok(found) => found,
         Err(why) => {
-            failed(format!(
-                "WARN: tidy: the search for closed issues with state labels failed{why}"
-            ));
+            failed(
+                format!("WARN: tidy: the search for closed issues with state labels failed{why}"),
+                None,
+            );
             return 1;
         }
     };
@@ -404,12 +407,12 @@ fn tidy(
     let merged = match merged {
         Ok(m) => Some(m),
         Err(outcome) => {
-            failed_answer(
+            failed(
                 format!(
                     "WARN: tidy: the read of what closed these issues failed: {}, {shipped} was not added for {asked} issues",
                     outcome.line()
                 ),
-                &outcome,
+                Some(&outcome),
             );
             None
         }
