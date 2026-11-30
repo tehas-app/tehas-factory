@@ -60,6 +60,7 @@ t_stub gh 'case "$1 $2" in
     done
     echo "{\"data\":{\"repository\":{\"databaseId\":7001$nodes}}}" ;;
 esac'
+mkdir -p "$T/home/tehas/shim" && printf '#!/bin/sh\nexec gh "$@"\n' >"$T/home/tehas/shim/gh" && chmod +x "$T/home/tehas/shim/gh"
 reset() {
   rm -f "$T"/calls/* "$fx"/*
   rm -rf "$T/home/tehas/state"

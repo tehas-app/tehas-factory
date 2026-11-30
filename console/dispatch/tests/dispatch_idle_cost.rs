@@ -106,6 +106,7 @@ fn idle_poll(w: &World) -> common::Run {
 #[test]
 fn an_idle_poll_of_a_full_host_makes_no_write_to_github() {
     let w = World::new("idle-cost");
+    tehas_core::testing::install_gh_shim(&w.home).unwrap();
     world(&w, 500, 50, 5);
     let r = idle_poll(&w);
     assert_eq!(r.rc, 0, "{}", r.out);

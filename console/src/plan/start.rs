@@ -167,17 +167,19 @@ fn chose_file(keep: &str, answer: &str) -> bool {
 fn file_plan(w: &Words) -> u8 {
     let home = var("TEHAS_HOME");
     let path = var("PATH");
-    let ports = crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh()).and_then(
-        |program| {
-            crate::wiring::blueprints(
-                &var("TEHAS_REPO"),
-                &program,
-                call::GH_BOUND,
-                Path::new(&home),
-            )
-            .ok()
-        },
-    );
+    let program = match crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh()) {
+        Ok(program) => program,
+        Err(why) => return refuse(format!("tehas plan: {why}")),
+    };
+    let ports = program.and_then(|program| {
+        crate::wiring::blueprints(
+            &var("TEHAS_REPO"),
+            &program,
+            call::GH_BOUND,
+            Path::new(&home),
+        )
+        .ok()
+    });
     let filed = match ports {
         Some((mut read, mut write)) => {
             file::file(Path::new(&w.keep), &w.session, &mut *read, &mut *write)
@@ -802,5 +804,19 @@ mod tests {
             serde_json::from_str(&failed("abc", "the plan was not filed: refused")).unwrap();
         assert_eq!(doc["session"], "abc");
         assert_eq!(doc["why"], "the plan was not filed: refused");
+    }
+
+    /// A home whose shim of the host's program cannot be run is a stop that
+    /// names it, before any turn of filing runs (#3694, hard rule 2). The
+    /// words of the stop are the Display of MissingShim, tested beside its
+    /// source in ops/src/forge.rs; the command paths print it in the tests
+    /// of labels, tidy, plugin hook and tehas-plugin.
+    #[test]
+    fn a_home_whose_shim_cannot_be_run_stops_the_filing_exit_78() {
+        let dir = tehas_core::testdir::TestDir::new("plan-start-shim");
+        env::set_var("TEHAS_HOME", dir.path());
+        let rc = file_plan(&Words::default());
+        env::remove_var("TEHAS_HOME");
+        assert_eq!(rc, 78);
     }
 }

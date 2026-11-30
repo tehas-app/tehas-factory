@@ -11,7 +11,7 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{gh_program, repo, repo_shaped, CALL_BOUND};
+use crate::forge::{gh_program, repo, repo_shaped, MissingShim, CALL_BOUND};
 use std::env;
 use std::num::NonZeroU64;
 use tehas_core::events::{allowed_in, mark_actor};
@@ -47,13 +47,22 @@ pub fn allowed(tickets: &mut dyn Tickets, issue: &str, mark: Option<&Mark>, list
 }
 
 /// The tickets handle of this host: the repository's, through the
-/// instance's gh. None when either is missing.
-fn handle() -> Option<Box<dyn tehas_ports::TicketWrites>> {
-    let repository = repo().filter(|r| repo_shaped(r))?;
+/// instance's gh. None when either is missing; the error is a home whose
+/// shim cannot be run, which is a setting's failure, not a missing handle.
+fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, MissingShim> {
+    let Some(repository) = repo().filter(|r| repo_shaped(r)) else {
+        return Ok(None);
+    };
     let path = env::var("PATH").unwrap_or_default();
     let home = env::var("TEHAS_HOME").ok();
-    let program = gh_program(home.as_deref(), &path, crate::wiring::host_gh())?;
-    Some(crate::wiring::tickets(&repository, &program, CALL_BOUND))
+    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())? else {
+        return Ok(None);
+    };
+    Ok(Some(crate::wiring::tickets(
+        &repository,
+        &program,
+        CALL_BOUND,
+    )))
 }
 
 /// `console label allowed`, for a command of this program.
@@ -61,8 +70,13 @@ pub fn allowed_issue(issue: &str, mark: Option<&Mark>) -> u8 {
     if issue.parse::<u64>().is_err() {
         return 2;
     }
-    let Some(mut tickets) = handle() else {
-        return 2;
+    let mut tickets = match handle() {
+        Ok(Some(tickets)) => tickets,
+        Ok(None) => return 2,
+        Err(why) => {
+            eprintln!("console label: {why}");
+            return 78;
+        }
     };
     let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
     allowed(&mut *tickets, issue, mark, &list)
