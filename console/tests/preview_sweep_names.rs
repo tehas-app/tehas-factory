@@ -182,7 +182,7 @@ fn a_name_that_only_has_the_serving_name_inside_it_is_a_second_container() {
             cid("c0de08")
         ),
     );
-    let r = preview(&w, "--sweep");
+    preview(&w, "--sweep");
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de07")));
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de08")));
     assert_eq!(container_of(&w, "64"), a);
