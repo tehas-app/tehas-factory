@@ -735,9 +735,7 @@ impl<'de> serde::de::Deserialize<'de> for StartRecord {
 /// as the read that predates this type left it when a record said nothing
 /// it could read. The list reads back through the record type, so raw text
 /// is no way in.
-fn start_records<'de, D: serde::de::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<StartRecord>, D::Error> {
+fn start_records<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<Vec<StartRecord>, D::Error> {
     <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
 }
 
@@ -1258,17 +1256,19 @@ mod tests {
         // As the read that predates this type left it: an answer no record
         // can be made from leaves no list of starts, not one record less.
         let good = serde_json::json!({"issue": 7});
-        assert_eq!(start_records(serde_json::json!([good.clone()])).unwrap().len(), 1);
+        assert_eq!(
+            start_records(serde_json::json!([good.clone()]))
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             start_records(serde_json::json!([good.clone(), good.clone()]))
                 .unwrap()
                 .len(),
             2
         );
-        assert!(
-            start_records(serde_json::json!([good.clone(), serde_json::json!("[]")]))
-                .is_err()
-        );
+        assert!(start_records(serde_json::json!([good.clone(), serde_json::json!("[]")])).is_err());
         assert!(start_records(serde_json::json!([[1, 2]])).is_err());
         assert!(start_records(serde_json::json!([])).unwrap().is_empty());
     }
