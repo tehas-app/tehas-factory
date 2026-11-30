@@ -1,8 +1,7 @@
 tehas plugin: the plugins of this factory, as its settings set them.
 
-Still being built in this release: TEHAS_PLUGIN=on, or a line of a plugin
-setting, stops every command with 78, and with the feature off this command
-exits 78.
+Plugins are off unless TEHAS_PLUGIN=on. With the feature off this command
+exits 78, except check.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]

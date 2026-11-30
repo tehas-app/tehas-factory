@@ -1,5 +1,5 @@
-//! Plugins, a feature still being built (docs/specs/2026-11-21-plugins.md):
-//! programs from pinned git repositories. Here are the grammar of their
+//! Plugins (docs/specs/2026-11-21-plugins.md): programs from pinned git
+//! repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
 //! reader and `tehas plugin` share, and the parts of a run that are rules:
 //! the Dockerfile's, the reader of `/out`, a run as data, the fetch's and

@@ -36,7 +36,8 @@
     "question",
     "cycle-ids",
     "questions",
-    "events"
+    "events",
+    "plugins"
   ],
   "flags": {
     "lean": false,

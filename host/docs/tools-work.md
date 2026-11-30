@@ -421,7 +421,7 @@ by the sha256 of their `sha256sum` lines, stop the start with
 `state/cycles/<issue>.plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files.
 `tehasbot cycle` reads the note and parks the issue on the reason
 `plugin-files-changed`, not on the reason of any other exit 4. No plugin files records yet:
-plugins are still being built.
+`issue:draft` is still refused.
 
 When the record has a `retry_context`, `tehas work` writes it to
 `comments.json` in the same directory and names it in the manifest as

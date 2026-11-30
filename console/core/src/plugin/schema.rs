@@ -313,6 +313,52 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
 }
 
 #[test]
+fn the_samples_of_tehas_plugin_check_fit_its_schema() {
+    let s = api("plugin-check.schema.json");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-check.schema.json"
+    );
+    closed(&s);
+    for name in ["sample", "refused"] {
+        assert!(
+            fits(&api(&format!("plugin-check.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    let mut more = api("plugin-check.sample.json");
+    more["label"] = json!("Floorplan");
+    assert!(!fits(&more, &s));
+    let mut short = api("plugin-check.sample.json");
+    short["manifest_sha256"] = json!("abc");
+    assert!(!fits(&short, &s));
+    let mut none = api("plugin-check.sample.json");
+    none["left"] = json!([]);
+    assert!(!fits(&none, &s));
+}
+
+#[test]
+fn the_samples_of_tehas_plugin_call_fit_its_schema() {
+    let s = api("plugin-call.schema.json");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-call.schema.json"
+    );
+    closed(&s);
+    for name in ["answer", "error"] {
+        assert!(
+            fits(&api(&format!("plugin-call.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    assert!(!fits(&json!({"api": 1, "answer": {}, "error": "x"}), &s));
+    assert!(!fits(&json!({"api": 1, "answer": "x"}), &s));
+    assert!(!fits(&json!({"api": 1, "error": ""}), &s));
+    assert!(!fits(&json!({"api": 2, "error": "busy"}), &s));
+    assert!(!fits(&json!({"api": 1}), &s));
+}
+
+#[test]
 fn a_keyword_the_check_does_not_know_fails() {
     let got = std::panic::catch_unwind(|| fits(&json!(1), &json!({"oneOf": []})));
     assert!(got.is_err());

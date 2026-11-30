@@ -29,14 +29,7 @@ const BUILDING_FIELDS: &[(&str, &str)] = &[];
 
 /// Schemas of api/ that are a building feature's whole, with the feature:
 /// none of their fields is on the surface until it ships.
-const BUILDING_SCHEMAS: &[(&str, &str)] = &[
-    ("plugin", "plugins"),
-    ("plugin-manifest", "plugins"),
-    ("plugin-context", "plugins"),
-    ("plugin-review", "plugins"),
-    ("plugin-skills", "plugins"),
-    ("plugin-verdict", "plugins"),
-];
+const BUILDING_SCHEMAS: &[(&str, &str)] = &[];
 
 /// Fields whose own fields may change: one driver's steps.
 /// The field itself is public, what is under it is not.
@@ -464,6 +457,11 @@ fn the_reads_leave_out_what_is_not_public() {
     let got: Vec<&str> = out.iter().map(String::as_str).collect();
     assert_eq!(
         got,
-        ["role OPS", "setting TEHAS_HOME", "setting TEHAS_REPO"]
+        [
+            "role OPS",
+            "setting TEHAS_HOME",
+            "setting TEHAS_PLUGINS",
+            "setting TEHAS_REPO"
+        ]
     );
 }
