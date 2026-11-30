@@ -6,7 +6,7 @@
 name = "store"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version.workspace = true
 publish = false
 
 # The verbs are a library as well, so the console calls the store in its own

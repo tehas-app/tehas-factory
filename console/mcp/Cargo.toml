@@ -4,7 +4,7 @@
 name = "tehas-mcp"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version.workspace = true
 publish = false
 # The one test target below is listed by hand and nothing else under tests/ is
 # discovered: each of the nine suite files is a module of tests/main.rs, and

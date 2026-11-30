@@ -16,14 +16,16 @@
 members = ["analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-gate", "ports", "review-render", "store", "wiki-collect", "wiki-render", "xtask"]
 default-members = [".", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-gate", "ports", "review-render", "store", "wiki-collect", "wiki-render", "xtask"]
 
+[workspace.package]
+# The toolchain floor for the workspace: the version host/versions.env
+# installs, so a host, the sandbox image and CI build with one compiler.
+rust-version = "1.100"
+
 [package]
 name = "console"
 version = "0.1.0"
 edition = "2021"
-# The toolchain floor for the workspace: the version host/versions.env
-# installs, so a host, the sandbox image and CI build with one compiler.
-# 1.100 also stabilises the Allocator trait.
-rust-version = "1.100"
+rust-version.workspace = true
 publish = false
 
 [dependencies]
