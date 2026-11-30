@@ -9,6 +9,7 @@
 //! say which); every stub records its calls in `calls/<name>`.
 
 pub mod replies;
+pub mod words;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
