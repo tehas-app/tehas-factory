@@ -7,19 +7,6 @@ use std::fs::File;
 use std::path::Path;
 use tehas_core::home::Home;
 
-/// The label of a port word, such as `Act::Plan`, as `host/labels.tsv`
-/// names it: the table owns the word, so these tests write no label of their
-/// own (R1).
-fn label_of(word: &str) -> String {
-    include_str!("../../../host/labels.tsv")
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            (f.len() == 4 && f[3] == word).then(|| f[0].to_string())
-        })
-        .unwrap_or_else(|| panic!("the table names {word}"))
-}
-
 fn plan_label() -> String {
     label_of("Act::Plan")
 }

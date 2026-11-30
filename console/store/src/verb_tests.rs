@@ -2,6 +2,7 @@
 //! client meant: the client's words are held to the store's grammar here, so
 //! the two cannot drift.
 
+use crate::verbs_tests::label_of;
 use crate::{answer, approval, cycle, db, order, park, plugin, poll, upkeep, verbs};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,13 +21,7 @@ const HEAD: &str = "76543210fedcba9876543210fedcba9876543210";
 /// word: the sample asks the table for it, so the store's test writes no
 /// label of its own (R1, T2).
 fn refine_label() -> String {
-    include_str!("../../../host/labels.tsv")
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            (f.len() == 4 && f[3] == "Act::Refine").then(|| f[0].to_string())
-        })
-        .expect("the table names the refine label")
+    label_of("Act::Refine")
 }
 
 /// Samples of the variants; together they cover every arm of `arm`.
