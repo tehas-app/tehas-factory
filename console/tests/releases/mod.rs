@@ -5,8 +5,8 @@
 
 #![allow(dead_code)] // each test file uses a part of this module
 
+use crate::common::github_words::API;
 use crate::common::{root, s, Host};
-use crate::github_words::API;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

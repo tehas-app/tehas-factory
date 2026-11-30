@@ -17,9 +17,8 @@ use common::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Once;
 use tehas_core::home::Live;
 use tehas_core::testdir::TestDir;
@@ -40,10 +39,6 @@ fn schema_file() -> PathBuf {
     api("status.schema.json")
 }
 
-fn read(p: &Path) -> String {
-    fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-}
-
 fn sample_file(name: &str) -> String {
     maybe_write();
     read(&api(&format!("status.{name}.json")))
@@ -51,24 +46,6 @@ fn sample_file(name: &str) -> String {
 
 fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
-}
-
-/// jq with these arguments of `input`, its standard output.
-fn jq_args(args: &[&str], input: &str) -> String {
-    let mut child = Command::new("jq")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// The sample as the console makes it, as committed.
@@ -79,7 +56,11 @@ fn sample(name: &str) -> String {
         .arg(NOW)
         .output()
         .unwrap();
-    jq_args(&["."], &String::from_utf8_lossy(&out.stdout))
+    // The newline jq_checked takes back: the file's text ends with it.
+    format!(
+        "{}\n",
+        jq_checked(&["."], &String::from_utf8_lossy(&out.stdout))
+    )
 }
 
 /// The samples are written again once per run when TEHAS_SAMPLES_WRITE asks.
@@ -96,7 +77,7 @@ fn maybe_write() {
 
 /// The lines test/schema.jq prints for `value` against the schema at `schema`.
 fn check_with(schema: &Path, value: &str) -> String {
-    jq_args(
+    jq_checked(
         &[
             "-r",
             "--slurpfile",
@@ -107,8 +88,6 @@ fn check_with(schema: &Path, value: &str) -> String {
         ],
         value,
     )
-    .trim_end_matches('\n')
-    .to_string()
 }
 
 fn check(value: &str) -> String {
