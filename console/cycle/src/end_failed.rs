@@ -13,7 +13,7 @@
 
 use crate::runner::{Entry, Progress};
 use tehas_core::end_fault::EndFault;
-use tehas_ports::{Outcome, Passing};
+use tehas_ports::Outcome;
 
 /// Why a write of the report failed: gh's words, of a write that still goes
 /// with gh, or the site's answer, of one that goes through the ports.
@@ -21,19 +21,6 @@ use tehas_ports::{Outcome, Passing};
 pub enum Failure {
     Said(String),
     Answered(Outcome),
-}
-
-/// Whether an answer was the site's fault: no answer in time, none at all,
-/// its own failure, or a spent budget. A refusal or a missing item is the
-/// request's own.
-fn sites_fault(o: &Outcome) -> bool {
-    matches!(
-        o,
-        Outcome::Unavailable {
-            why: Passing::Timeout | Passing::Unreachable | Passing::Server,
-            ..
-        } | Outcome::Spent { .. }
-    )
 }
 
 /// The step pi-rukas pushes and opens its pull request in.
@@ -68,7 +55,7 @@ pub fn of(l: &Left, now: i64) -> Option<EndFault> {
         let fault = match failed {
             Failure::Said(said) => EndFault::new(l.issue, l.attempt, "handoff", said, now),
             Failure::Answered(o) => EndFault {
-                github: sites_fault(o),
+                github: o.sites_fault(),
                 why: o.line().to_string(),
                 ..EndFault::new(l.issue, l.attempt, "handoff", "", now)
             },
@@ -189,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_handoff_the_site_did_not_take_is_its_fault_and_one_it_refused_is_not() {
-        use tehas_ports::{Refusal, Sent};
+        use tehas_ports::{Passing, Refusal, Sent};
         let r = result(r#"{"message":"git push: connection refused"}"#);
         let failed = Failure::Answered(Outcome::Unavailable {
             why: Passing::Server,
