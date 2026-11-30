@@ -50,8 +50,9 @@
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
-# names it on its last line, "log: <path>": a failure's lines show only the
-# tail of a step.
+# names it on its last line, "log: <path>": a failure's lines show the tail of
+# a step, and a failing run of the workspace's tests its per-test blocks and
+# failures list as well, capped at 200 lines.
 #
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
@@ -274,6 +275,10 @@ elif [ -n "$cargo_pid" ]; then
     echo 'cargo test exited 0 and printed no "test result:" line: no test ran' >>"$tmp/cargo"
     rc=1
   fi
+  # A failing run prints cargo's own words, the per-test blocks and the
+  # failures list, before the step line: report's tail alone cuts them off.
+  [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
+    head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
   find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left" 2>&1
   rc=0
