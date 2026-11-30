@@ -86,9 +86,18 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","state"]"#,
         checks: &[
-            c(r#"del(.state) | .zz = 1 | .only = "yes""#, ".: state is missing"),
-            c(r#"del(.state) | .zz = 1 | .only = "yes""#, ".zz: not in the schema"),
-            c(r#"del(.state) | .zz = 1 | .only = "yes""#, ".only: string, not boolean"),
+            c(
+                r#"del(.state) | .zz = 1 | .only = "yes""#,
+                ".: state is missing",
+            ),
+            c(
+                r#"del(.state) | .zz = 1 | .only = "yes""#,
+                ".zz: not in the schema",
+            ),
+            c(
+                r#"del(.state) | .zz = 1 | .only = "yes""#,
+                ".only: string, not boolean",
+            ),
         ],
         bounds: &[
             b("issues[0]", ".issues[0] = 1", ".issues[0] = 0", "under 1"),
@@ -106,9 +115,18 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","state"]"#,
         checks: &[
-            c(r#"del(.state) | .zz = 1 | .cycles = "1""#, ".: state is missing"),
-            c(r#"del(.state) | .zz = 1 | .cycles = "1""#, ".zz: not in the schema"),
-            c(r#"del(.state) | .zz = 1 | .cycles = "1""#, ".cycles: string, not integer"),
+            c(
+                r#"del(.state) | .zz = 1 | .cycles = "1""#,
+                ".: state is missing",
+            ),
+            c(
+                r#"del(.state) | .zz = 1 | .cycles = "1""#,
+                ".zz: not in the schema",
+            ),
+            c(
+                r#"del(.state) | .zz = 1 | .cycles = "1""#,
+                ".cycles: string, not integer",
+            ),
         ],
         // console/core/src/limit.rs reads a second of 60 and refuses 61.
         bounds: &[
@@ -196,8 +214,14 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","issue","running","asked","frozen"]"#,
         checks: &[
-            c(r#"del(.asked) | .zz = 1 | .running = "yes""#, ".: asked is missing"),
-            c(r#"del(.asked) | .zz = 1 | .running = "yes""#, ".zz: not in the schema"),
+            c(
+                r#"del(.asked) | .zz = 1 | .running = "yes""#,
+                ".: asked is missing",
+            ),
+            c(
+                r#"del(.asked) | .zz = 1 | .running = "yes""#,
+                ".zz: not in the schema",
+            ),
             c(
                 r#"del(.asked) | .zz = 1 | .running = "yes""#,
                 ".running: string, not boolean",
@@ -213,9 +237,18 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","runs","next"]"#,
         checks: &[
-            c(r#"del(.next) | .zz = 1 | .runs = "1""#, ".: next is missing"),
-            c(r#"del(.next) | .zz = 1 | .runs = "1""#, ".zz: not in the schema"),
-            c(r#"del(.next) | .zz = 1 | .runs = "1""#, ".runs: string, not array"),
+            c(
+                r#"del(.next) | .zz = 1 | .runs = "1""#,
+                ".: next is missing",
+            ),
+            c(
+                r#"del(.next) | .zz = 1 | .runs = "1""#,
+                ".zz: not in the schema",
+            ),
+            c(
+                r#"del(.next) | .zz = 1 | .runs = "1""#,
+                ".runs: string, not array",
+            ),
             c(
                 "del(.next) | del(.runs[3].outcome)",
                 ".runs[3]: outcome is missing",
@@ -367,8 +400,14 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","issue","approval","cleared"]"#,
         checks: &[
-            c(r#"del(.cleared) | .zz = 1 | .issue = "12""#, ".: cleared is missing"),
-            c(r#"del(.cleared) | .zz = 1 | .issue = "12""#, ".zz: not in the schema"),
+            c(
+                r#"del(.cleared) | .zz = 1 | .issue = "12""#,
+                ".: cleared is missing",
+            ),
+            c(
+                r#"del(.cleared) | .zz = 1 | .issue = "12""#,
+                ".zz: not in the schema",
+            ),
             c(
                 r#"del(.cleared) | .zz = 1 | .issue = "12""#,
                 ".issue: string, not integer",
@@ -391,8 +430,14 @@ const SURFACES: &[Surface] = &[
         owner: None,
         required: r#"["api","verb","ok","schema","integrity","rows"]"#,
         checks: &[
-            c(r#"del(.rows) | .zz = 1 | .schema = "17""#, ".: rows is missing"),
-            c(r#"del(.rows) | .zz = 1 | .schema = "17""#, ".zz: not in the schema"),
+            c(
+                r#"del(.rows) | .zz = 1 | .schema = "17""#,
+                ".: rows is missing",
+            ),
+            c(
+                r#"del(.rows) | .zz = 1 | .schema = "17""#,
+                ".zz: not in the schema",
+            ),
             c(
                 r#"del(.rows) | .zz = 1 | .schema = "17""#,
                 ".schema: string, not integer",
@@ -415,7 +460,10 @@ const SURFACES: &[Surface] = &[
         required: r#"["api","version","runs","next","to"]"#,
         checks: &[
             c(r#"del(.to) | .zz = 1 | .version = 2"#, ".: to is missing"),
-            c(r#"del(.to) | .zz = 1 | .version = 2"#, ".zz: not in the schema"),
+            c(
+                r#"del(.to) | .zz = 1 | .version = 2"#,
+                ".zz: not in the schema",
+            ),
             c(r#"del(.to) | .zz = 1 | .version = 2"#, ".version: 2, not 1"),
         ],
         bounds: &[b("to", r#".to = "/a""#, r#".to = "a""#, "does not match")],
@@ -613,7 +661,10 @@ fn unknown_keywords(schema: &str) -> Vec<String> {
 
 /// The paths of `want` that `have` lacks, one per line.
 fn lacking(want: &BTreeSet<String>, have: &BTreeSet<String>) -> String {
-    want.difference(have).cloned().collect::<Vec<_>>().join("\n")
+    want.difference(have)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The paths of the manual's table rows that `text` lacks.
@@ -646,7 +697,12 @@ fn each_surface_schema_is_2020_12_closed_and_names_its_tests() {
             ),
         );
         assert_eq!(doc["additionalProperties"], false, "{}", s.name);
-        assert_eq!(unknown_keywords(&schema), Vec::<String>::new(), "{}", s.name);
+        assert_eq!(
+            unknown_keywords(&schema),
+            Vec::<String>::new(),
+            "{}",
+            s.name
+        );
         let description = text_of(&schema, "description");
         has(&description, "test/json_contract_test.sh");
         has(&description, "console/tests/json_contract.rs");
@@ -674,7 +730,11 @@ fn each_sample_of_a_surface_holds_every_field_its_schema_requires() {
             let held = held_paths(&sample_text(s.name, name));
             for path in doc["required"].as_array().unwrap() {
                 let path = path.as_str().unwrap();
-                assert!(!path.is_empty(), "the required of {} names an empty field", s.name);
+                assert!(
+                    !path.is_empty(),
+                    "the required of {} names an empty field",
+                    s.name
+                );
                 if !held.contains(path) {
                     missing.push(format!("{}.{name}:{path}", s.name));
                 }
