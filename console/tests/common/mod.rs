@@ -8,7 +8,7 @@
 //! named as the stubs read them (the comments of GH say which); every stub
 //! records its calls in `calls/<name>`.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
