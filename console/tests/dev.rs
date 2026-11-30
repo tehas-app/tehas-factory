@@ -247,6 +247,18 @@ impl Dev {
         );
         w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
         w.stub("systemctl", r#"cat "$T/slice.show""#);
+        // Each host call goes through `timeout` as `[-k <secs>] <wait>
+        // <program> <words>`, the wait counted on the real clock. Here the
+        // words run with no bound of their own: a starved runner cannot
+        // lose an answer that was only late (#3399), and the harness still
+        // records every call in calls/timeout.
+        w.stub(
+            "timeout",
+            r#"if [ "$1" = -k ]; then shift 2; fi
+shift
+"$@"
+exit $?"#,
+        );
         let devs = w.home.join("dev");
         let d = Dev {
             clone: devs.join("main"),
@@ -613,6 +625,24 @@ fn the_slice_is_read_once_and_the_session_is_told_its_room() {
     assert_eq!(
         d.w.calls("systemctl").trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
+    );
+    // The call went through a `timeout` with the default bound: the command
+    // bounds its host calls, and the test owns what that bound can do to an
+    // answer (#3399). The docker call beside it is bounded the same way.
+    assert!(
+        d.w.calls("timeout")
+            .lines()
+            .any(|l| l
+                == "10 systemctl show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"),
+        "{}",
+        d.w.calls("timeout")
+    );
+    assert!(
+        d.w.calls("timeout")
+            .lines()
+            .any(|l| l.starts_with("10 docker info ")),
+        "{}",
+        d.w.calls("timeout")
     );
     assert_eq!(count_lines(&d.w.calls("docker"), "info "), 1);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
@@ -996,6 +1026,24 @@ fn a_slice_under_pressure_or_unread_has_no_room_and_the_session_still_starts() {
         ),
     );
     assert_eq!(d.containers(), 2);
+}
+
+#[test]
+fn an_answer_that_comes_late_is_still_the_answer() {
+    // The bound on the host calls of the slice check is `timeout` on
+    // TEHAS_SLICE_WAIT (console/core/src/slice.rs), counted on the real
+    // clock: a starved runner once ran the systemctl stub past the 10 s of
+    // its default, the answer was lost with it and the session was refused
+    // as if there were no slice at all (#3399). Here the bound is the
+    // test's: the run answers a stub that is slower than the bound it was
+    // given, and the session starts on its answer.
+    let d = Dev::new("late");
+    d.w.env("TEHAS_SLICE_WAIT", "1");
+    d.w.stub("systemctl", "sleep 2\ncat \"$T/slice.show\"");
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
+    assert_eq!(d.containers(), 1);
 }
 
 // --- The session's build output ---------------------------------------------
