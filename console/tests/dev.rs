@@ -434,9 +434,12 @@ impl Dev {
     fn dev_run(&self, words: &[&str], tail: &str) -> Run {
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let cmd = self.t().join("tree/bin/tehas");
-        let r = self
-            .w
-            .sh(&format!("{} dev {}{}", cmd.display(), words.join(" "), tail));
+        let r = self.w.sh(&format!(
+            "{} dev {}{}",
+            cmd.display(),
+            words.join(" "),
+            tail
+        ));
         assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
         r
     }
@@ -625,10 +628,7 @@ impl Dev {
     /// path of the vouch, not the login-only one: a listed login whose
     /// event carries no recorded id counts for nobody.
     fn ids(&self, extra: &[&str]) {
-        let mut v: Vec<String> = LOGINS
-            .iter()
-            .map(|l| format!("{l} {}\n", uid(l)))
-            .collect();
+        let mut v: Vec<String> = LOGINS.iter().map(|l| format!("{l} {}\n", uid(l))).collect();
         v.extend(extra.iter().map(|l| format!("{l} {}\n", uid(l))));
         write(self.w.at().state(State::AccountIds), &v.concat());
     }
