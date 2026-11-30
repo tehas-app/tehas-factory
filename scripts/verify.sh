@@ -280,9 +280,17 @@ elif [ -n "$cargo_pid" ]; then
   [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
     head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
-  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left" 2>&1
+  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
+  cp "$tmp/left.top" "$tmp/left"
   rc=0
-  [ ! -s "$tmp/left" ] || rc=1
+  if [ -s "$tmp/left.top" ]; then
+    rc=1
+    # The TestDir names under a leftover root name the test that left it
+    # (issue 3682). Dump the tree so the log says who made the root.
+    while IFS= read -r dir; do
+      find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
+    done <"$tmp/left.top"
+  fi
   report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left"
 else
   echo "FAIL  $cargo_step (cargo is not installed)"

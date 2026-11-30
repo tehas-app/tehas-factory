@@ -15,11 +15,11 @@ fresh() {
   g init -q -b main && g commit -q --allow-empty -m base && g update-ref refs/remotes/origin/main HEAD
 }
 gate="cd '$tree' && TEHAS_VERIFY_FRESH=1 TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh"
-# The stub notes the TMPDIR it was given, and leaves a directory there when the
-# case asks it to. It prints $T/results, nothing with $T/nored, and with $T/fail
-# the lines of $T/blocks, filler before them with $T/big, exiting 1.
+# The stub notes the TMPDIR it was given, and with $T/leak leaves a root with
+# one file two levels in. It prints $T/results, nothing with $T/nored, and
+# with $T/fail the lines of $T/blocks, filler before them with $T/big, exiting 1.
 # shellcheck disable=SC2016  # the stub body is expanded when it runs
-t_stub cargo '[ "$1" = test ] || exit 0; echo "$TMPDIR" >"$T/cargo-tmp"; [ ! -e "$T/leak" ] || mkdir "$TMPDIR/tehas-cargo-4242"; [ -e "$T/nored" ] || cat "$T/results"; [ ! -e "$T/fail" ] || { [ ! -e "$T/big" ] || { echo "---- bulk stdout ----"; seq 1 249 | sed "s/^/filler /"; }; cat "$T/blocks"; exit 1; }'
+t_stub cargo '[ "$1" = test ] || exit 0; echo "$TMPDIR" >"$T/cargo-tmp"; [ ! -e "$T/leak" ] || { mkdir -p "$TMPDIR/tehas-cargo-4242/leaky-7"; touch "$TMPDIR/tehas-cargo-4242/leaky-7/f"; }; [ -e "$T/nored" ] || cat "$T/results"; [ ! -e "$T/fail" ] || { [ ! -e "$T/big" ] || { echo "---- bulk stdout ----"; seq 1 249 | sed "s/^/filler /"; }; cat "$T/blocks"; exit 1; }'
 printf '%s\n' "running 3 tests" "..." "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s" "test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.20s" >"$T/results" && printf '%s\n' "---- tests::slow stdout ----" "thread 'tests::slow' panicked at console/store/src/db.rs:42:1:" "failures:" "    tests::slow" "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s" >"$T/blocks"
 t_stub node 'exit 0'
 
@@ -37,7 +37,7 @@ touch "$T/leak"
 t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  nothing left in the TMPDIR of cargo test"
-t_contains "$t_out" "tehas-cargo-4242"
+t_contains "$t_out" "tehas-cargo-4242/leaky-7/f"
 t_case "a pass says how many tests passed, were ignored and in how many binaries"
 fresh
 t_run "$gate"

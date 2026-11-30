@@ -18,6 +18,11 @@ fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("store-test-{name}"))
 }
 
+/// The front of the line the debug store writes per first wait on the write
+/// lock when `db::TEST_BUSY_REPORT` asks, before the count of the try. The
+/// tests that wait read this; the writer of it is `db` itself.
+pub(crate) const TEST_BUSY_PREFIX: &str = "store debug: busy retry ";
+
 fn settings() -> Settings {
     Settings {
         version: "v0.10.2".to_string(),
@@ -940,7 +945,7 @@ fn the_busy_report_is_one_line_per_wait_and_says_nothing_by_default() {
         "a wait printed a line that was not asked for: {quiet:?}"
     );
     for line in said.lines() {
-        let seen = "store debug: busy retry ";
+        let seen = TEST_BUSY_PREFIX;
         assert!(
             line.strip_prefix(seen)
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
