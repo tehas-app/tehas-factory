@@ -459,10 +459,11 @@ pub const HOST: &[Setting] = &[
 ];
 
 /// Whether ~/.config/tehas/env may set `name`: a setting of [`HOST`], or
-/// TEHAS_MANAGER_VERSION, which the program that manages the factory writes
-/// there.
+/// TEHAS_MANAGER_VERSION and TEHAS_MANAGER_NAME, which the program that
+/// manages the factory writes there.
 pub fn in_host_env(name: &str) -> bool {
     name == "TEHAS_MANAGER_VERSION"
+        || name == "TEHAS_MANAGER_NAME"
         || (name.starts_with(MODEL_KEY)
             && name.len() > MODEL_KEY.len()
             && super::load::is_name(name.as_bytes()))
@@ -998,6 +999,7 @@ mod tests {
             "TEHAS_MCP_KEYS",
             "TEHAS_UPDATE_LOCK_WAIT",
             "TEHAS_MANAGER_VERSION",
+            "TEHAS_MANAGER_NAME",
         ] {
             assert!(in_host_env(name), "{name}");
         }

@@ -18,8 +18,8 @@ fn cycle_binary() -> PathBuf {
     built("tehas-cycle", &BUILT)
 }
 
-/// A host with the store, tehas-cycle beside the console, the cycle verb of
-/// tehasbot at libexec/cycle, and the test seams: a work command of its own,
+/// A host with the store, tehas-cycle beside the console, the launcher of
+/// tehasbot's cycle verb beside them, and the test seams: a work command of its own,
 /// no status and no console to run, and no wait between retries. The
 /// sandbox image has no label: no commit of it is on record.
 fn host(name: &str) -> World {
@@ -112,11 +112,7 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
     let copy = w.home.join("run/cycle-7-1");
     fs::create_dir_all(copy.join("libexec")).unwrap();
     symlink(root().join("lib"), copy.join("lib")).unwrap();
-    symlink(
-        w.home.join("libexec/cycle"),
-        copy.join("libexec/cycle"),
-    )
-    .unwrap();
+    symlink(w.home.join("libexec/cycle"), copy.join("libexec/cycle")).unwrap();
     write_exe(
         copy.join("libexec/tehas-cycle"),
         format!(
