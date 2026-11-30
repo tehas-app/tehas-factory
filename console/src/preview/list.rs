@@ -146,9 +146,10 @@ impl Serialize for PreviewRow {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Disk {
+    // The order the map of the old code wrote its keys in, for the bytes.
     free_bytes: Option<u64>,
-    min_free_bytes: u64,
     low: bool,
+    min_free_bytes: u64,
 }
 
 /// The row of sweep.json: what the sweep removed and when, and the keys
