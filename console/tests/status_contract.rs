@@ -56,7 +56,7 @@ fn sample(name: &str) -> String {
         .arg(NOW)
         .output()
         .unwrap();
-    // The newline jq_checked takes back: the file's text ends with it.
+    // The newline jq_checked trims: the file's text ends with it.
     format!(
         "{}\n",
         jq_checked(&["."], &String::from_utf8_lossy(&out.stdout))
