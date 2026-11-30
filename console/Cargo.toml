@@ -20,9 +20,10 @@ default-members = [".", "analytics", "attach", "core", "cycle", "describe", "dis
 name = "console"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that builds the default members: the store needs 1.89
-# (File::try_lock). The console's own source needs 1.80 (LazyLock).
-rust-version = "1.89"
+# The toolchain floor for the workspace: the version host/versions.env
+# installs, so a host, the sandbox image and CI build with one compiler.
+# 1.100 also stabilises the Allocator trait.
+rust-version = "1.100"
 publish = false
 
 [dependencies]

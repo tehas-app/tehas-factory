@@ -5,8 +5,7 @@
 name = "tehas-dispatch"
 version = "0.1.0"
 edition = "2021"
-# File::try_lock, which the snapshot asks a lock with.
-rust-version = "1.89"
+rust-version = "1.100"
 publish = false
 
 [lib]
