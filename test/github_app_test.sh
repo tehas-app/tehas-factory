@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests for lib/github-app.sh, tehasbot github-token and tehas github check, with
-# the console behind them (console/ops/src/github.rs): the GitHub App's
-# installation token, made from a signed JWT and kept until 10 minutes are left.
+# Tests for lib/github-app.sh and the bash around the app's token: the settings
+# that name the app, tehas_github_app_env, the gh shim and env.sh. The token
+# itself, tehasbot github-token, tehas github check and console ids record are
+# tested in Rust (console/tests/github_app.rs).
 # openssl and curl are stubs: no key is read, no network is asked.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
@@ -11,33 +12,20 @@ t_console || t_bad "no console: $t_console_why"
 # The console the commands under test run.
 T_ENV_ALWAYS=(TEHAS_CONSOLE="$T_CONSOLE" TEHAS_CONSOLE_CMD="$T_CONSOLE")
 
-token_cmd="$T_ROOT/bin/tehasbot github-token"
 lib=". '$T_ROOT/lib/config.sh' && . '$T_ROOT/lib/github-app.sh' && tehas_load"
 kept=$T/home/tehas/state/github/token
 key=$T/home/.config/tehas/github-app.pem
 
-# openssl: dgst signs with a fixed signature; the stub records the key it was
-# given.
-t_stub openssl 'case "$1" in
-dgst) cat >/dev/null; [ -z "${SIGN_FAILS:-}" ] || exit 1; printf "signature" ;;
-esac'
-# curl: its config on standard input, where the bearer goes, is kept apart from
-# the arguments the stub records. The token exchange answers a token that runs
-# out in an hour, unless CURL_FAILS or CURL_ANSWER says otherwise; the
-# repository list names acme/widget. The answer of a case that wants to tell two of them apart is a
-# word with a counter of its own on the end, which no other case sees.
-t_stub curl 'case " $* " in *" -K - "*) cat >>"$T/calls/auth" ;; esac
-[ -z "${CURL_FAILS:-}" ] || exit 22
+# openssl: dgst signs with a fixed signature.
+t_stub openssl 'case "$1" in dgst) cat >/dev/null; printf "signature" ;; esac'
+# curl: the token exchange answers a token that runs out in an hour, unless
+# CURL_FAILS. Its word has a counter on the end, so a case can tell two apart.
+t_stub curl '[ -z "${CURL_FAILS:-}" ] || exit 22
 case "$*" in
-*access_tokens*) if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
-  n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
-  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)"; fi ;;
+*access_tokens*) n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
+  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)" ;;
 */repos/*/installation*) printf "{\"id\":174742089}" ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
-*installation/repositories*page=2*) printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}" ;;
-*installation/repositories*) if [ -n "${REPOS_PAGED:-}" ]; then
-  printf "{\"repositories\":[%s]}" "$(seq -f "{\"full_name\":\"acme/r%g\"}" 1 100 | paste -sd,)"
-  else printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}"; fi ;;
 esac'
 
 app=(TEHAS_REPO=acme/widget TEHAS_GITHUB_APP_ID=5452597)
@@ -74,155 +62,6 @@ for bad in "TEHAS_GITHUB_APP_ID=app" "TEHAS_GITHUB_APP_ID=0"; do
   t_eq "$t_rc" 78
   t_contains "$t_out" "${bad%%=*} is not valid"
 done
-
-t_case "TEHAS_GITHUB_APP_KEY names the key and is kept from the environment; else the installed one"
-reset
-t_run "$token_cmd"
-t_contains "$(t_calls openssl)" "dgst -sha256 -sign $key"
-reset
-printf 'another key\n' >"$T/elsewhere.pem"
-T_ENV=(TEHAS_GITHUB_APP_KEY="$T/elsewhere.pem")
-t_run "$token_cmd"
-T_ENV=()
-t_contains "$(t_calls openssl)" "dgst -sha256 -sign $T/elsewhere.pem"
-
-t_case "with no token kept, one is made, kept with mode 600, and printed"
-reset
-t_run "$token_cmd"
-t_eq "$t_rc" 0
-t_contains "$t_out" "ghs_fresh"
-t_eq "$(cat "$kept")" "$t_out"
-t_eq "$(stat -c %a "$kept")" 600
-t_contains "$(t_calls curl)" "-X POST"
-t_contains "$(t_calls curl)" "/app/installations/174742089/access_tokens"
-t_contains "$(t_calls curl)" "https://api.github.com/app/"
-# One JWT for the mint and one for GET /app, which says whether the app was
-# renamed since its login was kept.
-t_eq "$(t_calls auth | wc -l)" 2
-
-t_case "the JWT goes to curl on standard input, never on its command line"
-t_contains "$(t_calls auth)" 'header = "Authorization: Bearer '
-t_lacks "$(t_calls curl)" "Bearer"
-t_lacks "$(t_calls curl)" "Authorization"
-t_lacks "$(t_calls openssl)" "Bearer"
-
-t_case "the JWT names the app and lasts at most ten minutes"
-payload=$(t_calls auth | head -1 | sed -n 's/.*Bearer [^.]*\.\([^.]*\)\..*/\1/p' | tr '_-' '/+')
-while [ $((${#payload} % 4)) != 0 ]; do payload="$payload="; done
-claims=$(base64 -d <<<"$payload")
-t_eq "$(jq -r .iss <<<"$claims")" 5452597
-t_eq "$(jq '.exp - .iat <= 600' <<<"$claims")" true
-t_eq "$(jq ".iat <= $(date +%s)" <<<"$claims")" true
-
-t_case "a kept token with more than 10 minutes left is printed and nothing is asked"
-reset
-keep 3000
-t_run "$token_cmd"
-t_eq "$t_rc" 0
-t_eq "$t_out" "ghs_kept"
-t_eq "$(t_calls curl)" ""
-
-t_case "a kept token with less than 10 minutes left is made again"
-reset
-keep 300
-t_run "$token_cmd"
-t_eq "$t_rc" 0
-t_contains "$t_out" "ghs_fresh"
-t_eq "$(t_calls curl | grep -c access_tokens)" 1
-
-t_case "an exchange that fails prints no token, keeps the old one and says why"
-reset
-keep 300
-T_ENV=(CURL_FAILS=1)
-t_run "$token_cmd"
-t_eq "$t_rc" 1
-t_lacks "$t_out" "ghs_"
-t_contains "$t_out" "GitHub did not give the app a token for installation 174742089"
-t_eq "$(cat "$kept")" "ghs_kept"
-
-t_case "an answer with no token or no expiry is a failure, and nothing is kept"
-for answer in '{"message":"Bad credentials"}' '{"token":"ghs_x"}' '{"token":"ghs_x","expires_at":"soon"}' 'not json'; do
-  reset
-  T_ENV=("CURL_ANSWER=$answer")
-  t_run "$token_cmd"
-  t_eq "$t_rc" 1
-  t_contains "$t_out" "held no token and expiry"
-  t_eq "$([ -e "$kept" ] && echo kept || echo none)" none
-done
-
-t_case "no readable key asks nothing of GitHub"
-reset
-rm -f "$key"
-t_run "$token_cmd"
-t_eq "$t_rc" 1
-t_contains "$t_out" "the GitHub App's key is not readable at $key"
-t_eq "$(t_calls curl)" ""
-
-t_case "a key that cannot sign asks nothing of GitHub"
-reset
-T_ENV=(SIGN_FAILS=1)
-t_run "$token_cmd"
-t_eq "$t_rc" 1
-t_contains "$t_out" "could not be signed"
-t_eq "$(t_calls curl)" ""
-
-t_case "an instance with no app is exit 78 and asks nothing"
-reset
-t_instance TEHAS_REPO=acme/widget
-t_run "$token_cmd"
-t_eq "$t_rc" 78
-t_eq "$(t_calls curl)" ""
-
-t_case "--check says the expiry and that the token reaches the repository, and never prints the token"
-reset
-t_run "$token_cmd --check"
-t_eq "$t_rc" 0
-t_contains "$t_out" "acting as tehas-app-bot[bot]"
-t_contains "$t_out" "token good until 20"
-t_contains "$t_out" "it reaches acme/widget"
-t_lacks "$t_out" "ghs_"
-t_contains "$(t_calls auth)" 'header = "Authorization: Bearer ghs_fresh'
-t_lacks "$(t_calls curl)" "ghs_"
-
-t_case "tehas github check is the same check under its public name"
-reset
-t_run "$T_ROOT/bin/tehas github check"
-t_eq "$t_rc" 0
-t_contains "$t_out" "acting as tehas-app-bot[bot]"
-t_contains "$t_out" "it reaches acme/widget"
-t_lacks "$t_out" "ghs_"
-
-t_case "--check of an installation that does not reach the repository is exit 1"
-reset
-t_instance TEHAS_REPO=acme/other TEHAS_GITHUB_APP_ID=5452597
-t_run "$token_cmd --check"
-t_eq "$t_rc" 1
-t_contains "$t_out" "does not reach acme/other"
-
-t_case "--check reads every page of the installation's repositories"
-reset
-t_run "REPOS_PAGED=1 $token_cmd --check"
-t_eq "$t_rc" 0
-t_contains "$t_out" "it reaches acme/widget"
-t_contains "$(t_calls curl)" "installation/repositories?per_page=100&page=2"
-
-t_case "--check stops at a page that is not full"
-reset
-t_run "$token_cmd --check"
-t_lacks "$(t_calls curl)" "page=2"
-
-t_case "an argument it does not know is exit 64"
-reset
-t_run "$token_cmd --print"
-t_eq "$t_rc" 64
-t_run "$token_cmd --check extra"
-t_eq "$t_rc" 64
-
-t_case "two commands at once make one token"
-reset
-t_run "$token_cmd >$T/a & $token_cmd >$T/b & wait"
-t_eq "$(t_calls curl | grep -c access_tokens)" 1
-t_eq "$(cat "$T/a")" "$(cat "$T/b")"
 
 # An installed home for the shim and env.sh: the real commands at their
 # installed paths, gh a stub that says the token it was given.
@@ -364,46 +203,5 @@ T_APP_WORLD=0 t_instance "${app[@]}" TEHAS_READ_ONLY=1
 t_run ". $T/home/tehas/env.sh; . $T/home/tehas/env.sh; command -v gh; echo \"\$PATH\" | tr : '\\n' | grep -c -x \"$T/home/tehas/shim\""
 t_eq "$t_out" "$T/home/tehas/shim/gh
 1"
-
-# console ids record on a first install (#1714): the shim is not in place yet,
-# so gh has no token unless the record makes one from the app's key. gh stands
-# for the real one: signed out without GH_TOKEN, exit 4.
-ids="$lib && \"\$TEHAS_CONSOLE\" ids record"
-t_stub gh '[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
-printf "%s\n" "$GH_TOKEN" >>"$T/gh-token"'
-
-t_case "ids record with no GH_TOKEN and the app's key asks gh with a token made from the key"
-reset
-rm -f "$T/gh-token"
-t_instance "${app[@]}" TEHAS_ALLOWED_LABELERS=alice
-t_run "$ids"
-t_eq "$t_rc" 0
-# The app's own account is among the logins whose ids are recorded.
-t_eq "$(sort "$T/home/tehas/state/account-ids")" "code-host alice $(t_uid alice)
-code-host tehas-app-bot[bot] $(t_uid tehas-app-bot)"
-t_eq "$(sort -u "$T/gh-token")" "ghs_fresh1"
-t_eq "$(cat "$kept")" "ghs_fresh1"
-# The token goes to gh in its environment, never on its command line.
-t_eq "$(t_calls gh | sort)" "api users/alice --jq .id
-api users/tehas-app-bot[bot] --jq .id"
-t_lacks "$t_out" "ghs_fresh1"
-
-t_case "ids record with no GH_TOKEN and no usable key stops with 78, names the step and asks gh nothing"
-reset
-rm -f "$key"
-t_instance "${app[@]}" TEHAS_ALLOWED_LABELERS=alice
-t_run "$ids"
-t_eq "$t_rc" 78
-t_contains "$t_out" "the GitHub App's key is not readable at $key"
-t_contains "$t_out" "tehas: ids record: no GitHub token for the app, so no user id was recorded"
-t_eq "$(t_calls gh)$(t_calls curl)" ""
-t_eq "$([ -e "$T/home/tehas/state/account-ids" ] && echo written || echo none)" none
-reset
-T_ENV=(CURL_FAILS=1)
-t_instance "${app[@]}" TEHAS_ALLOWED_LABELERS=alice
-t_run "$ids"
-t_eq "$t_rc" 78
-t_contains "$t_out" "tehas: ids record: no GitHub token for the app"
-t_eq "$(t_calls gh)" ""
 
 t_done
