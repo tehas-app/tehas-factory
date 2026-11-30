@@ -865,7 +865,7 @@ fn a_failed_read_of_the_closed_issues_keeps_the_lists_of_work_and_not_the_comple
     w.status();
     let lists_before = lists(&w);
     w.shipped(&[closed(20, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, "")]);
-    issues(&w, &[issue(7, "tehas:running", "OPEN")]);
+    issues(&w, &[]);
     w.touch("closed-down");
     let r = w.status();
     ok(&r);
@@ -881,7 +881,7 @@ fn a_failed_read_of_the_closed_issues_keeps_the_lists_of_work_and_not_the_comple
 #[test]
 fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_work() {
     let w = World::new("closed-cut");
-    let cut = closed(9, "2099-01-02T00:00:00Z", "", "tehas:ready").replace(
+    let cut = closed(9, "2099-01-02T00:00:00Z", "", "").replace(
         r#""closedByPullRequestsReferences": {"totalCount": 0"#,
         r#""closedByPullRequestsReferences": {"totalCount": 21"#,
     );
@@ -891,12 +891,12 @@ fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_wor
     ok(&r);
     has(&r.out, "WARN status: the issues closed since ");
     assert_eq!(sc(&w, ".stale"), "null");
-    issues(&w, &[issue(7, "tehas:running", "OPEN")]);
+    assert_eq!(sr(&w, ".queued | length"), "2");
+    issues(&w, &[]);
     let r = w.status();
     ok(&r);
     has(&r.out, "WARN status: the issues closed since ");
-    assert_eq!(sc(&w, ".running | map(.number)"), "[7]");
-    assert_eq!(sc(&w, ".queued"), "[]");
+    assert_eq!(lists(&w), "[[],[],[],[],[],0]");
     assert_eq!(sc(&w, ".stale"), "null");
     assert_eq!(hr(&w, ".status"), "pass");
 }
