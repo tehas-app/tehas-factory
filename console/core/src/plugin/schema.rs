@@ -301,8 +301,7 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
         b["skills"][0][field] = v;
         assert!(!fits(&b, &s), "{field}");
     }
-    // A skill with no chats in its frontmatter is listed for every chat the
-    // host has, so the listing names each of them.
+    // A skill may name every chat the host has.
     let mut every = sample.clone();
     every["skills"][0]["chats"] = json!(super::manifest::CHATS);
     assert!(fits(&every, &s));

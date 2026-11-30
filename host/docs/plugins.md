@@ -181,10 +181,10 @@ chats: [obeya, wizard]
 
 - `description` is one line of at most 120 characters. Quote it when it
   holds `: ` or ` #`.
-- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once. With
-  no `chats`, the skill shows in every chat.
-- Any other key, a missing `description` or an unknown chat refuses the
-  plugin at `tehas update`, and the reason names the field.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once.
+  It is needed: a skill names the chats it shows in.
+- Any other key, a missing `description` or `chats`, or an unknown chat
+  refuses the plugin at `tehas update`, and the reason names the field.
 
 A chat gets only the text after the frontmatter. That text keeps the
 rules a skill always had: no `#` or `##` heading and no HTML comment

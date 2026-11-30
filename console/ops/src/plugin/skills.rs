@@ -186,7 +186,8 @@ mod tests {
 
     const GRILL: &str =
         "---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Interview\n\nOne question at a time.\n";
-    const SPEC: &str = "---\ndescription: Write the spec\n---\n### Spec\n\nWrite it down.\n";
+    const SPEC: &str =
+        "---\ndescription: Write the spec\nchats: [obeya, wizard, assistant, plugin]\n---\n### Spec\n\nWrite it down.\n";
 
     /// A 2.2 manifest: the skills are paths, and their about and chats live
     /// in the file's own frontmatter (#3371).
@@ -223,8 +224,7 @@ mod tests {
     }
 
     /// A 2.2 plugin's granted skills are listed with the about and the chats
-    /// of each file's frontmatter, and the text after it. A frontmatter with
-    /// no chats is every chat.
+    /// of each file's frontmatter, and the text after it.
     #[test]
     fn a_2_x_plugin_lists_its_skills_from_their_frontmatter() {
         let (home, mut x) = ready("skills-2x", &manifest(), &FILES);

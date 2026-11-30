@@ -587,7 +587,7 @@ pub(super) mod tests {
     }
 
     /// A skill file as a 2.2 plugin writes one: its frontmatter, then text.
-    pub const GRILL: &str = "---\ndescription: Grill\n---\n### Grill\n";
+    pub const GRILL: &str = "---\ndescription: Grill\nchats: [obeya]\n---\n### Grill\n";
 
     pub fn skills_manifest() -> String {
         r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
@@ -915,7 +915,7 @@ pub(super) mod tests {
                 ("tehas-plugin.json", &m),
                 (
                     "skills/grill/SKILL.md",
-                    "---\ndescription: Grill\n---\n<!-- hidden -->\n",
+                    "---\ndescription: Grill\nchats: [obeya]\n---\n<!-- hidden -->\n",
                 ),
             ],
         );
@@ -925,12 +925,17 @@ pub(super) mod tests {
             Some("skill skills/grill/SKILL.md: a line opens an HTML comment")
         );
         // A skill's about is its frontmatter's: a file without one, or
-        // with a chat the host has not, refuses, naming the field.
+        // with no chats or a chat the host has not, refuses, naming the field.
         for (name, text, why) in [
             (
                 "plugin-skills-bare",
                 "### Grill\n",
                 "frontmatter is missing: the file opens with a --- line",
+            ),
+            (
+                "plugin-skills-nochats",
+                "---\ndescription: Grill\n---\n### Grill\n",
+                "frontmatter.chats is missing",
             ),
             (
                 "plugin-skills-chat",

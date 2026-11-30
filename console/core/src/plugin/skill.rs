@@ -16,7 +16,7 @@ pub const BYTES_MAX: usize = 2048;
 pub struct File {
     /// The frontmatter's `description`: the line a chat shows for it.
     pub about: String,
-    /// The frontmatter's `chats`. A frontmatter with no `chats` is every chat.
+    /// The frontmatter's `chats`, one or more.
     pub chats: Vec<String>,
     /// What a chat gets: the file after its frontmatter.
     pub text: String,
@@ -68,6 +68,8 @@ fn split(s: &str) -> Result<(&str, &str), String> {
 /// a person reads as written: `key: value` lines, a value plain or quoted
 /// with no escape, and `chats` as `[a, b]` or as `- a` lines under it. A key
 /// the host does not read is refused, as a manifest's unknown field is.
+/// `chats` is needed: until `tehas plugin review` prints a skill's chats, a
+/// skill does not default to every chat (#3371).
 fn fields(front: &str) -> Result<(String, Vec<String>), String> {
     let mut about: Option<String> = None;
     let mut chats: Option<Vec<String>> = None;
@@ -127,17 +129,14 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
         }
     }
     let about = about.ok_or("frontmatter.description is missing")?;
-    let chats = chats.unwrap_or_else(|| CHATS.iter().map(|c| c.to_string()).collect());
+    let chats = chats.ok_or("frontmatter.chats is missing")?;
     Ok((about, chats))
 }
 
 /// One or more of [`CHATS`], each once.
 fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
     if items.is_empty() {
-        return Err(
-            "frontmatter.chats: expected at least one chat; leave chats out for every chat"
-                .to_string(),
-        );
+        return Err("frontmatter.chats: expected at least one chat".to_string());
     }
     let mut got: Vec<String> = Vec::new();
     for c in items {
@@ -242,7 +241,7 @@ fn fence(l: &str) -> Option<(char, usize, &str)> {
 mod tests {
     use super::*;
 
-    const FRONT: &str = "---\ndescription: Interview the person\n---\n";
+    const FRONT: &str = "---\ndescription: Interview the person\nchats: [obeya]\n---\n";
 
     /// The text a chat gets of a file of `bytes` after a good frontmatter.
     fn body(bytes: &[u8]) -> Result<String, String> {
@@ -352,11 +351,8 @@ mod tests {
         assert_eq!(f.chats, ["assistant", "plugin"]);
         assert_eq!(f.about, "Ask: why");
         assert_eq!(f.text, "Ask.\n");
-        let f = read(b"---\ndescription: 'One at a time'\n---\nAsk.\n").unwrap();
+        let f = read(b"---\ndescription: 'One at a time'\nchats: [obeya]\n---\nAsk.\n").unwrap();
         assert_eq!(f.about, "One at a time");
-        // No chats is every chat.
-        let f = read(b"---\ndescription: Interview\n---\nAsk.\n").unwrap();
-        assert_eq!(f.chats, CHATS);
     }
 
     /// Each refusal of a frontmatter names the field it is about.
@@ -372,6 +368,8 @@ mod tests {
             ("---\ndescription: x\nAsk.\n", "frontmatter: no closing --- line"),
             ("---\n---\nAsk.\n", "frontmatter.description is missing"),
             ("---\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description is missing"),
+            // Until review prints a skill's chats, a file names them (#3371).
+            ("---\ndescription: Interview\n---\nAsk.\n", "frontmatter.chats is missing"),
             ("---\ndescription:\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
             (&long, "frontmatter.description: expected 1 to 120 characters"),
             ("---\ndescription: a\ndescription: b\n---\nAsk.\n", "frontmatter.description: there twice"),
@@ -383,8 +381,8 @@ mod tests {
             ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
             ("---\ndescription: x\nchats: [slack]\n---\nAsk.\n", "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin"),
             ("---\ndescription: x\nchats: [obeya, obeya]\n---\nAsk.\n", "frontmatter.chats: obeya is there twice"),
-            ("---\ndescription: x\nchats: []\n---\nAsk.\n", "frontmatter.chats: expected at least one chat; leave chats out for every chat"),
-            ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat; leave chats out for every chat"),
+            ("---\ndescription: x\nchats: []\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
+            ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
             ("---\ndescription: x\nchats: obeya\n---\nAsk.\n", "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"),
             ("---\ndescription: x\nchats: [obeya]\nchats: [wizard]\n---\nAsk.\n", "frontmatter.chats: there twice"),
         ];
