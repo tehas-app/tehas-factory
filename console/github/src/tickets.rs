@@ -385,6 +385,21 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         why,
         sent: Sent::Maybe,
     };
+    // A time-out: gh's words, `Bounded` outliving its bound, or the relay's
+    // runner stopping gh at its bound.
+    let timed_out = why.contains("timed out")
+        || why.contains("timeout")
+        || why.contains("bound")
+        || e.why.starts_with("gh exited 124");
+    // Both runners' digests put a limit's words before any 4xx status, and a
+    // sign the call may have been sent before the limit's words: the relay's
+    // runner says its own time-out before them too.
+    if tehas_core::forge::limit_said(why).is_some()
+        && tehas_core::forge::unsure_said(why).is_none()
+        && !timed_out
+    {
+        return rate::spent(Pool::Calls, now, None);
+    }
     let status = why.match_indices("HTTP ").find_map(|(i, _)| {
         why.get(i + 5..i + 8)
             .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
@@ -397,14 +412,7 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         // GitHub refusing the input: nothing was made.
         Some("422") => Outcome::Refused(Refusal::Invalid),
         Some(s) if s.starts_with('5') => maybe(Passing::Server),
-        _ if why.contains("rate limit") => rate::spent(Pool::Calls, now, None),
-        _ if why.contains("timed out")
-            || why.contains("timeout")
-            || why.contains("bound")
-            || e.why.starts_with("gh exited 124") =>
-        {
-            maybe(Passing::Timeout)
-        }
+        _ if timed_out => maybe(Passing::Timeout),
         _ if why.contains("connection refused") || why.contains("no such host") => {
             Outcome::Unavailable {
                 why: Passing::Unreachable,
@@ -468,6 +476,35 @@ mod tests {
             let got = outcome(&ForgeError::new("gh api", why), 1_000);
             assert_eq!(got, spent, "{why}");
         }
+    }
+
+    /// The relay's runner keeps gh's case in its digest.
+    #[test]
+    fn a_limit_in_capitals_is_spent() {
+        let spent = Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(60),
+        };
+        for why in [
+            "gh exited 1: Rate Limit",
+            "gh exited 1: Secondary Rate Limit",
+        ] {
+            assert_eq!(of(why), spent, "{why}");
+        }
+        assert_eq!(of(": HTTP 403"), Outcome::Forbidden);
+    }
+
+    /// The relay's runner stopping gh at its bound may have let the write
+    /// through, whatever gh had printed of a limit by then.
+    #[test]
+    fn a_gh_stopped_at_its_bound_with_a_limit_said_may_have_been_sent() {
+        assert_eq!(
+            of("gh exited 124: Rate Limit"),
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            }
+        );
     }
 
     #[test]
