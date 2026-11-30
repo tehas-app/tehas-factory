@@ -723,7 +723,7 @@ impl<'de> serde::de::Deserialize<'de> for StartRecord {
     fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<StartRecord, D::Error> {
         match <serde_json::Value as serde::de::Deserialize>::deserialize(d)? {
             serde_json::Value::Object(map) => Ok(StartRecord {
-                text: map.to_string(),
+                text: serde_json::Value::Object(map).to_string(),
             }),
             _ => Err(serde::de::Error::custom("a read-only start is an object")),
         }
