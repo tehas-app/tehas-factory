@@ -382,6 +382,18 @@ git clone https://github.com/tehas-app/tehas-plugin-floorplan
 tehas plugin check tehas-plugin-floorplan
 ```
 
+The check reads the schedule and live-state asks of a version 2 manifest
+by their grammar, and names the ask it refuses:
+
+- `live:<name>` is one of `status`, `running`, `analytics` and `plugins`.
+- `every:<n>m` or `every:<n>h` runs from 1m to 720h, written in its largest
+  whole unit: `every:1h`, not `every:60m`. With a `model:<tokens>` ask the
+  floor is 1h.
+- `clock:<days>@<times>` takes `daily` or a comma list of `mon` to `sun`
+  and forward ranges such as `mon-fri`, then a comma list of `HH:MM` from
+  00:00 to 23:59. At most 4 `clock:` words and 24 times a day.
+- A plugin asks `every:` or `clock:`, not both.
+
 The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above
 comes from.
