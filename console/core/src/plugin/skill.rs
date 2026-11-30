@@ -75,7 +75,11 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
     let mut chats: Option<Vec<String>> = None;
     let mut lines = front.lines().peekable();
     while let Some(line) = lines.next() {
-        let Some((key, value)) = line.split_once(':') else {
+        // YAML reads `key:value` as one plain scalar, not a key.
+        let Some((key, value)) = line
+            .split_once(": ")
+            .or_else(|| line.strip_suffix(':').map(|k| (k, "")))
+        else {
             return Err(format!("frontmatter: {line:?} is not a key: value line"));
         };
         let value = value.trim_matches(' ');
@@ -84,9 +88,8 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
                 return Err("frontmatter.description: there twice".to_string())
             }
             "description" => {
-                let v = scalar(value)
-                    .ok_or("frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign")?;
-                if !(1..=ABOUT_MAX).contains(&v.chars().count()) {
+                let v = scalar(value).map_err(|why| format!("frontmatter.description: {why}"))?;
+                if v.trim().is_empty() || v.chars().count() > ABOUT_MAX {
                     return Err(format!(
                         "frontmatter.description: expected 1 to {ABOUT_MAX} characters"
                     ));
@@ -156,16 +159,23 @@ fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
 
 /// A value as YAML reads it, when that is the text as written: quoted with
 /// no escape or inner quote, or plain with nothing YAML would read as a
-/// sign, a mapping or a comment.
-fn scalar(v: &str) -> Option<&str> {
+/// sign, a mapping or a comment. Plain `null`, `yes` or `123` stay text.
+fn scalar(v: &str) -> Result<&str, &'static str> {
     for q in ['"', '\''] {
         if let Some(inner) = v.strip_prefix(q) {
-            let inner = inner.strip_suffix(q)?;
-            return (!inner.contains(q) && !inner.contains('\\')).then_some(inner);
+            return inner
+                .strip_suffix(q)
+                .filter(|i| !i.contains(q) && !i.contains('\\'))
+                .ok_or("a quoted value holds no escape and no inner quote");
         }
     }
     let sign = v.starts_with(|c: char| "[]{}&*!|>%@`#,?:-".contains(c));
-    (!sign && !v.contains(": ") && !v.contains(" #") && !v.ends_with(':')).then_some(v)
+    if sign || v.contains(": ") || v.contains(" #") || v.ends_with(':') {
+        return Err(
+            "quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\"",
+        );
+    }
+    Ok(v)
 }
 
 /// Whether a skill's text is one a chat may get: not blank and, outside a
@@ -353,6 +363,8 @@ mod tests {
         assert_eq!(f.text, "Ask.\n");
         let f = read(b"---\ndescription: 'One at a time'\nchats: [obeya]\n---\nAsk.\n").unwrap();
         assert_eq!(f.about, "One at a time");
+        let f = read(b"---\ndescription: A:b and c\nchats: [obeya]\n---\nAsk.\n").unwrap();
+        assert_eq!(f.about, "A:b and c");
     }
 
     /// Each refusal of a frontmatter names the field it is about.
@@ -370,13 +382,17 @@ mod tests {
             ("---\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description is missing"),
             // Until review prints a skill's chats, a file names them (#3371).
             ("---\ndescription: Interview\n---\nAsk.\n", "frontmatter.chats is missing"),
+            ("---\ndescription:x\nchats: [obeya]\n---\nAsk.\n", "frontmatter: \"description:x\" is not a key: value line"),
+            ("---\ndescription: \"   \"\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
+            ("---\ndescription: 'it''s'\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
             ("---\ndescription:\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
             (&long, "frontmatter.description: expected 1 to 120 characters"),
             ("---\ndescription: a\ndescription: b\n---\nAsk.\n", "frontmatter.description: there twice"),
-            ("---\ndescription: Ask: why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign"),
-            ("---\ndescription: Ask # why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign"),
-            ("---\ndescription: >\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign"),
-            ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign"),
+            ("---\ndescription: Ask: why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: Ask # why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: Ask:\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: >\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
             ("---\ndescription: x\nname: grill\n---\nAsk.\n", "frontmatter.name: not read: a skill's frontmatter holds description and chats"),
             ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
             ("---\ndescription: x\nchats: [slack]\n---\nAsk.\n", "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin"),

@@ -179,8 +179,14 @@ chats: [obeya, wizard]
 ---
 ```
 
-- `description` is one line of at most 120 characters. Quote it when it
-  holds `: ` or ` #`.
+- Each line is `key: value`, with a space after the colon. `key:value`
+  is not read as a key.
+- `description` is one line of at most 120 characters, not blank. Quote it
+  with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
+  as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
+  A quoted value holds no backslash and no inner quote of its own kind.
+  tehas reads a plain `null`, `yes` or `123` as text; other YAML readers
+  do not, so quote those too.
 - `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once.
   It is needed: a skill names the chats it shows in.
 - Any other key, a missing `description` or `chats`, or an unknown chat
