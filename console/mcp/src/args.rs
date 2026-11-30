@@ -3,6 +3,7 @@
 //! A tool asks for an argument by name and gets one of the few kinds a tool
 //! takes; the client's JSON goes no further than this module.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 /// What a client gave as the arguments of a call.
@@ -38,6 +39,20 @@ pub enum Arg<'a> {
 impl From<Value> for Args {
     fn from(given: Value) -> Self {
         Args { given }
+    }
+}
+
+/// Read from a request as the client wrote them, whatever their kind.
+impl<'de> Deserialize<'de> for Args {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Value::deserialize(d).map(Args::from)
+    }
+}
+
+/// Written as they were given: a plugin tool is passed them whole.
+impl Serialize for Args {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.given.serialize(s)
     }
 }
 

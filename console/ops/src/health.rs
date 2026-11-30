@@ -2174,6 +2174,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
 mod tests {
     use super::*;
     use std::fs::File;
+    use tehas_core::retry::Fault;
     use tehas_core::testdir::TestDir;
 
     const NOW: i64 = 1_792_245_620; // 2026-10-17T14:00:20Z

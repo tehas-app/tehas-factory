@@ -479,8 +479,9 @@ fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
-/// `bound`. `host/env.sh` puts the shim first there where the instance has
-/// one, and a person's shell without it asks with their own gh.
+/// `bound`. `host/env.sh` puts the GitHub App shim first there on every
+/// host, so the handle asks as the factory's App; a person's shell that
+/// never sourced it asks with their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
     crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
 }

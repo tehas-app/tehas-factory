@@ -6,6 +6,7 @@
 //! `mcp:<id>` at the current pin, and `POST /call`. Only a full key reaches
 //! either: `for_scope` is the one place that decides it.
 
+use crate::args::{Args, Shape};
 use crate::tools::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -176,8 +177,9 @@ fn read_tool(row: Row) -> Option<Tool> {
 /// Runs one call for the key `key_id`, the key's fingerprint. Ok is the
 /// result to give the client, marked untrusted; Err is the reason a tool
 /// error says, tehas's words and none of the tool's output.
-pub fn call(socket: &Path, tool: &Tool, args: &Value, key_id: &str) -> Result<Value, String> {
-    if !args.is_object() || args.to_string().len() > ARGS_MAX {
+pub fn call(socket: &Path, tool: &Tool, args: &Args, key_id: &str) -> Result<Value, String> {
+    let size = serde_json::to_string(args).map_or(usize::MAX, |t| t.len());
+    if args.shape() != Shape::Object || size > ARGS_MAX {
         return Err(format!(
             "the arguments are not an object of at most {ARGS_MAX} bytes"
         ));
@@ -382,10 +384,10 @@ mod tests {
         let t = &tools_of(vec![row("docs", "find")])[0];
         let sock = dir.join("calls.sock");
         let big = json!({"q": "x".repeat(ARGS_MAX)});
-        assert!(call(&sock, t, &big, "3511bfc5")
+        assert!(call(&sock, t, &Args::from(big), "3511bfc5")
             .unwrap_err()
             .contains("2048"));
-        assert!(call(&sock, t, &json!([1]), "3511bfc5").is_err());
+        assert!(call(&sock, t, &Args::from(json!([1])), "3511bfc5").is_err());
         assert!(asked.try_recv().is_err());
     }
 
@@ -398,7 +400,7 @@ mod tests {
         ]);
         let t = &tools_of(vec![row("docs", "find-doc")])[0];
         let sock = dir.join("calls.sock");
-        let got = call(&sock, t, &json!({"q": "x"}), "3511bfc5").unwrap();
+        let got = call(&sock, t, &Args::from(json!({"q": "x"})), "3511bfc5").unwrap();
         assert_eq!(got["answer"], json!({"n": 1}));
         let req = asked.recv().unwrap();
         assert!(req.starts_with("POST /call HTTP/1.1\r\n"));
@@ -407,9 +409,12 @@ mod tests {
             body,
             json!({"plugin": "docs", "tool": "find-doc", "args": {"q": "x"}, "key": "3511bfc5"})
         );
-        assert_eq!(call(&sock, t, &json!({}), "k"), Err("busy".to_string()));
         assert_eq!(
-            call(&sock, t, &json!({}), "k"),
+            call(&sock, t, &Args::from(json!({})), "k"),
+            Err("busy".to_string())
+        );
+        assert_eq!(
+            call(&sock, t, &Args::from(json!({})), "k"),
             Err("the plugin refused the call".to_string())
         );
     }
@@ -421,7 +426,7 @@ mod tests {
         assert_eq!(list(&sock), vec![]);
         let t = &tools_of(vec![row("docs", "find")])[0];
         assert_eq!(
-            call(&sock, t, &json!({}), "k"),
+            call(&sock, t, &Args::from(json!({})), "k"),
             Err("the plugin's broker did not answer".to_string())
         );
     }

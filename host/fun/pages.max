@@ -38,11 +38,13 @@
 # the manual to 23838.
 # The Topaz credit left the layout's footer, which lowers the dashboard to
 # 85587 31182 and the manual to 23627.
+# F1-4: the empty queue of the plain dashboard names the act of starting
+# instead of the ready label, which lowers the issues island to 3725.
 page dashboard 85587 31182
 page manual 0 23627
 island factory/tehas-factory-console 4156
 island factory/parts 847
-island factory/tehas-factory-issues 3728
+island factory/tehas-factory-issues 3725
 island factory/tehas-factory-previews 4073
 island factory/tehas-factory-readonly 2877
 island factory/tehas-factory-state 3008

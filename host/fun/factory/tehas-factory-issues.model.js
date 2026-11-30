@@ -7,7 +7,7 @@ import { ago, webHref } from "../page-data.js";
 export const MAX = 10;
 
 const LISTS = {
-  queued: ["In line", "Nothing is waiting. Label an issue tehas:ready.", "updatedAt"],
+  queued: ["In line", "Nothing is waiting. Run tehas start <issue>.", "updatedAt"],
   awaiting: ["Waiting for your review", "No pull request is waiting.", "updatedAt"],
   stopped: ["Stopped, needs attention", "Nothing is stopped.", "updatedAt"],
   completed: ["Completed", "Nothing completed yet.", "closedAt"],
