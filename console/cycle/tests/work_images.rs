@@ -5,6 +5,7 @@ mod work;
 
 use std::fs;
 use std::path::Path;
+use tehas_core::testing::install_gh_shim;
 use work::{
     count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
     RUNNER, WANT, WEBP,
@@ -12,6 +13,7 @@ use work::{
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    install_gh_shim(&w.home).unwrap();
     w.stub_github();
     w
 }

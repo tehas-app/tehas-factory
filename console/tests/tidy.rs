@@ -78,3 +78,20 @@ fn help_prints_the_usage_and_calls_nothing() {
     rc(&r, 0);
     has(&r.out, "Usage:");
 }
+
+#[test]
+fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
+    // The settings pass and the run's gh is the home's shim: with no shim
+    // to run the tidy stops naming its path, which tells it from a missing
+    // setting (#3694, hard rule 2). The host here never installs one.
+    let w = host("no-shim");
+    w.instance(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_CONTROL_ISSUE=1",
+        "TEHAS_REPO=acme/widget",
+    ]);
+    let r = tidy(&w, "");
+    rc(&r, 78);
+    has(&r.out, "cannot be run");
+    has(&r.out, &w.home.join("shim/gh").display().to_string());
+}

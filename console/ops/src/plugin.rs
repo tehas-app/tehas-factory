@@ -513,11 +513,20 @@ pub fn main(
         }
         Words::Run { name } => ask::run(&mut exec::Host, &home, &get, &name),
         Words::Hook { name, pr } => {
-            let program =
-                crate::forge::gh_program(Some(&home.display().to_string()), &get("PATH"), word);
-            let Some(program) = program else {
-                eprintln!("tehas plugin hook: no gh to ask GitHub with");
-                return exit::FAILED;
+            let program = match crate::forge::gh_program(
+                Some(&home.display().to_string()),
+                &get("PATH"),
+                word,
+            ) {
+                Ok(Some(program)) => program,
+                Ok(None) => {
+                    eprintln!("tehas plugin hook: no gh to ask GitHub with");
+                    return exit::FAILED;
+                }
+                Err(why) => {
+                    eprintln!("tehas plugin hook: {why}");
+                    return exit::SETTINGS;
+                }
             };
             let make = |repo: &str, bot: &str, bot_id: u64| {
                 board(&HandleAsk {

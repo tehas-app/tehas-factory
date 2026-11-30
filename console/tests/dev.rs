@@ -337,6 +337,7 @@ impl Dev {
         static CYCLE: Once = Once::new();
         let w = World::new(&format!("dev-{name}"));
         fs::remove_file(w.t().join("bin/gh")).unwrap();
+        tehas_core::testing::install_gh_shim(&w.home).unwrap();
         w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();
         let upstream = t.join("git/acme/widget");
