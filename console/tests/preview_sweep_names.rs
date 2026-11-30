@@ -477,5 +477,5 @@ fn a_program_the_run_starts_does_not_hold_the_lock() {
     let given = cat(&fx_file(&w, "given"));
     assert!(!given.is_empty(), "the run started no sleep to look at");
     lacks(&given, "preview.lock");
-    assert!(w.home.join("state/preview.lock").exists());
+    assert!(w.at().state_dir().join("preview.lock").exists());
 }
