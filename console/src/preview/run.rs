@@ -446,7 +446,12 @@ impl Preview {
     /// The chosen pull requests, newest first: their title and state, and the
     /// ones past the limit dealt with. False when a directory or a file of one
     /// could not be written.
-    fn take_chosen(&self, chosen: &[Verdict], pulls: &[Value], host: &mut super::Host) -> bool {
+    fn take_chosen(
+        &self,
+        chosen: &[Verdict],
+        pulls: &[super::Pull],
+        host: &mut super::Host,
+    ) -> bool {
         for row in chosen {
             let (Verdict::Build { number, sha, seen } | Verdict::OverLimit { number, sha, seen }) =
                 row

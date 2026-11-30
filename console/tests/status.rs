@@ -855,7 +855,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();
-    assert_eq!(failures.join("\n"), "a call to GitHub failed");
+    assert_eq!(failures.join("\n"), "GitHub failed with a server error");
     assert_eq!(hr(&w, ".checks.github.failed"), "1");
 }
 
@@ -946,13 +946,43 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     assert_eq!(hr(&w, ".status"), "warn");
     has(
         &hr(&w, ".output"),
-        "GitHub failed 6 calls in the last 10 min, the last: a call to GitHub failed",
+        "GitHub failed 6 calls in the last 10 min, the last: GitHub failed with a server error",
     );
     has(
         &r.out,
         "queue     stale: queue and completed and pause kept from an earlier read, GitHub did not answer",
     );
     has(&r.out, "github    6 failed calls in the last 10 min");
+}
+
+#[test]
+fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
+    // The record of failed calls shows the kind the answer named: a spent
+    // budget says so in its own line, where reading the logged words back
+    // could only guess "a call to GitHub failed".
+    let w = World::new("issues-limited");
+    // The first call of the run is the search of the issues in work: the site
+    // has spent the budget. An answer that says a limit has explained itself,
+    // so the runner asks it no second time.
+    w.gh_fail(1, 1, "secondary rate limit exceeded");
+    let r = w.status();
+    ok(&r);
+    assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
+    let failures: Vec<String> = w
+        .read_home(w.at().state(State::GithubFailures))
+        .lines()
+        .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
+        .collect();
+    assert_eq!(failures.join("\n"), "GitHub's rate limit was reached");
+    assert_eq!(hr(&w, ".checks.github.failed"), "1");
+    assert_eq!(
+        hr(&w, ".checks.github.last"),
+        "GitHub's rate limit was reached"
+    );
+    has(
+        &r.out,
+        "WARN status: the list of issues was not read: the budget is spent until later",
+    );
 }
 
 #[test]
