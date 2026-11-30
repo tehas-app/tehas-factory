@@ -145,6 +145,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "handed by tehas setup for a key it has not installed yet",
     ),
     (
+        "TEHAS_MANAGER_NAME",
+        "written by a program that manages the factory, its own name, shown by tehas health",
+    ),
+    (
         "TEHAS_MANAGER_VERSION",
         "written by a program that manages the factory, shown by tehas health",
     ),
