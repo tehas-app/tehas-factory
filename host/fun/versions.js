@@ -20,16 +20,18 @@
   const object = (o) => (o !== null && typeof o === "object" ? o : {});
   const text = (s) => (typeof s === "string" ? s.slice(0, 200) : "");
 
-  // "tehas v0.24.6 · pi-rukas v0.14.54 · manager v0.9.0", or null when the
-  // file names none of them.
+  // "tehas v0.24.6 · pi-rukas v0.14.54 · industry v0.9.0", or null when the
+  // file names none of them. The manager shows the name it writes itself,
+  // and falls back to "manager" when no name is written.
   function line(health) {
     const checks = object(object(health).checks);
     const platform = object(checks.platform);
     const rukas = object(checks.rukas);
+    const manager = object(checks.manager);
     const parts = [
       ["tehas", version(platform.release) ?? commit(platform.commit)],
       ["pi-rukas", version(rukas.imageVersion) ?? commit(rukas.image)],
-      ["manager", version(object(checks.manager).version)],
+      [text(manager.name).trim() || "manager", version(manager.version)],
     ];
     const said = parts.filter(([, v]) => v).map(([name, v]) => `${name} ${v}`);
     return said.length ? said.join(" · ") : null;
