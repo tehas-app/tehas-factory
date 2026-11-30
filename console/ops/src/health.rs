@@ -2510,13 +2510,15 @@ mod tests {
             r.at(&["checks", "github"]).dump(),
             r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
-        github_fails::note(&h.0, NOW - 700, "ERROR: gh issue list failed: HTTP 502");
-        github_fails::note(&h.0, NOW - 300, "ERROR: gh api graphql failed: HTTP 502");
-        github_fails::note(
-            &h.0,
-            NOW - 60,
-            "WARN status: gh issue list failed: HTTP 502",
-        );
+        // The kind comes from the answer, not from a logged line: the
+        // record keeps the class the ports gave it.
+        let server = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        github_fails::note_outcome(&h.0, NOW - 700, &server);
+        github_fails::note_outcome(&h.0, NOW - 300, &server);
+        github_fails::note_outcome(&h.0, NOW - 60, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             r.get("status").text(),
@@ -2524,11 +2526,7 @@ mod tests {
             "two are below the threshold"
         );
         assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
-        github_fails::note(
-            &h.0,
-            NOW - 20,
-            "ERROR: gh api graphql failed: HTTP 504 (tried 2 times)",
-        );
+        github_fails::note_outcome(&h.0, NOW - 20, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             said(&r),

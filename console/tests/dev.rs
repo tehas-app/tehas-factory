@@ -382,7 +382,7 @@ impl Dev {
                 &checkout.to_string_lossy(),
             ],
         );
-        w.stub("docker", &docker());
+        w.stub(DOCKER_BIN, &docker());
         // The command beside the console, as a host has it: the session is
         // the console's (console/src/dev.rs), with tehas-cycle beside it.
         symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
@@ -402,6 +402,18 @@ impl Dev {
         );
         w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
         w.stub("systemctl", r#"cat "$T/slice.show""#);
+        // Each host call goes through `timeout` as `[-k <secs>] <wait>
+        // <program> <words>`, the wait counted on the real clock. Here the
+        // words run with no bound of their own: a starved runner cannot
+        // lose an answer that was only late (#3399), and the harness still
+        // records every call in calls/timeout.
+        w.stub(
+            "timeout",
+            r#"if [ "$1" = -k ]; then shift 2; fi
+shift
+"$@"
+exit $?"#,
+        );
         let devs = w.home.join("dev");
         let d = Dev {
             clone: devs.join("main"),
@@ -587,7 +599,7 @@ impl Dev {
     fn refused(&self, r: &Run) {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0);
-        lacks(&self.w.calls("docker"), "run ");
+        lacks(&self.w.calls(DOCKER_BIN), "run ");
         assert_eq!(self.devs_with("zed"), Vec::<String>::new());
     }
 
@@ -610,7 +622,7 @@ impl Dev {
         let _ = fs::remove_file(self.t().join("image.label"));
         let _ = fs::remove_dir_all(self.devs.join("main.images"));
         let _ = fs::remove_file(self.devs.join("main.author"));
-        self.w.stub("docker", &docker());
+        self.w.stub(DOCKER_BIN, &docker());
         self.w.gh_stub(ATTACH_GH);
         self.w.stub("curl", CURL_NET);
         self.attach_home();
@@ -815,7 +827,7 @@ fn without_pis_settings_no_container_starts_and_no_clone_is_made() {
         &r.out,
         &format!("no {}: run install.sh", settings.display()),
     );
-    assert_eq!(d.w.calls("docker"), "");
+    assert_eq!(d.w.calls(DOCKER_BIN), "");
     assert_eq!(d.containers(), 0);
     assert!(!d.devs.exists());
 }
@@ -888,7 +900,25 @@ fn the_slice_is_read_once_and_the_session_is_told_its_room() {
         d.w.calls("systemctl").trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
-    assert_eq!(count_lines(&d.w.calls("docker"), "info "), 1);
+    // The call went through a `timeout` with the default bound: the command
+    // bounds its host calls, and the test owns what that bound can do to an
+    // answer (#3399). The docker call beside it is bounded the same way.
+    assert!(
+        d.w.calls("timeout")
+            .lines()
+            .any(|l| l
+                == "10 systemctl show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"),
+        "{}",
+        d.w.calls("timeout")
+    );
+    assert!(
+        d.w.calls("timeout")
+            .lines()
+            .any(|l| l.starts_with(&format!("10 {DOCKER_BIN} info "))),
+        "{}",
+        d.w.calls("timeout")
+    );
+    assert_eq!(count_lines(&d.w.calls(DOCKER_BIN), "info "), 1);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
     assert_eq!(d.after("-w"), [d.clone.display().to_string()]);
     assert_eq!(d.after("--name"), ["tehas-dev-main"]);
@@ -1215,7 +1245,7 @@ fn running_cycles_are_announced_and_the_session_starts() {
 fn the_sessions_exit_status_is_passed_on() {
     let d = Dev::new("exit");
     d.w.stub(
-        "docker",
+        DOCKER_BIN,
         "[ \"$1\" != info ] || { cat \"$T/docker.info\"; exit; }\nexit 7",
     );
     assert_eq!(d.dev(&[]).rc, 7);
@@ -1270,6 +1300,24 @@ fn a_slice_under_pressure_or_unread_has_no_room_and_the_session_still_starts() {
         ),
     );
     assert_eq!(d.containers(), 2);
+}
+
+#[test]
+fn an_answer_that_comes_late_is_still_the_answer() {
+    // The bound on the host calls of the slice check is `timeout` on
+    // TEHAS_SLICE_WAIT (console/core/src/slice.rs), counted on the real
+    // clock: a starved runner once ran the systemctl stub past the 10 s of
+    // its default, the answer was lost with it and the session was refused
+    // as if there were no slice at all (#3399). Here the bound is the
+    // test's: the run answers a stub that is slower than the bound it was
+    // given, and the session starts on its answer.
+    let d = Dev::new("late");
+    d.w.env("TEHAS_SLICE_WAIT", "1");
+    d.w.stub("systemctl", "sleep 2\ncat \"$T/slice.show\"");
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
+    assert_eq!(d.containers(), 1);
 }
 
 // --- The session's build output ---------------------------------------------
@@ -1346,7 +1394,7 @@ fn a_session_whose_build_output_docker_would_have_to_make_is_refused() {
     // this command made it and Docker was not left to. The comparison is only
     // as sharp as the clock: the tree is put a minute behind before the run.
     d.again();
-    d.w.stub("docker", &guard());
+    d.w.stub(DOCKER_BIN, &guard());
     let state = d.devs.join("bob2.state");
     let target = state.join("target");
     fs::remove_dir_all(&target).unwrap();
@@ -1608,7 +1656,7 @@ fn a_clone_whose_lock_another_holds_waits_for_it_and_then_starts_its_session() {
     let lock = d.w.at().dev_lock("erin");
     // What the session's container sees: the lock is held while it starts.
     d.w.stub(
-        "docker",
+        DOCKER_BIN,
         &format!(
             "{}\nflock -n '{}' true || echo held >\"$T/calls/docker.lock\"",
             docker(),
@@ -1641,7 +1689,7 @@ fn the_build_output_taken_during_the_wait_is_made_again_and_docker_is_not_given_
     d.again();
     d.env(&["GH_TOKEN=test-token"]);
     d.slice_good();
-    d.w.stub("docker", &frank_docker());
+    d.w.stub(DOCKER_BIN, &frank_docker());
     let lock = d.w.at().dev_lock("frank");
     // The order the case is about: the command waits on the lock, the cleaner
     // takes the build output away during that wait, and the lock comes free
@@ -1692,7 +1740,7 @@ fn a_lock_that_is_not_free_in_time_starts_no_session_and_says_who_holds_it() {
     let r = d.dev(&["erin"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(d.containers(), 0);
-    lacks(&d.w.calls("docker"), "run ");
+    lacks(&d.w.calls(DOCKER_BIN), "run ");
     has(&r.out, &format!("{} is held", lock.display()));
     has(&r.out, "waiting 1 seconds for it");
     // fuser and ps are no part of what the gate needs. Without them the line

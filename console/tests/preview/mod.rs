@@ -2,8 +2,8 @@
 //! remembers its containers and images, a stub df, a stub sleep, a real git
 //! with a local upstream, and the fixture builders. The command runs as a host
 //! has it: bin/tehasbot of the tree, with this build's console beside it in
-//! libexec and no TEHAS_CONSOLE. Moved from test/preview_lib.sh, which the
-//! notice, author and sweep shell tests still source.
+//! libexec and no TEHAS_CONSOLE. The preview tests of console/tests include
+//! this module: the notice, author, sweep and the rest.
 
 use crate::common::*;
 use sha2::{Digest, Sha256};
@@ -26,11 +26,14 @@ macro_rules! cases {
     };
 }
 
-/// The stub bodies, as test/preview_lib.sh gives them to t_stub.
+/// The stub bodies host() installs.
 const GH: &str = include_str!("gh.sh");
 const DOCKER: &str = include_str!("docker.sh");
 const DF: &str = include_str!("df.sh");
 const VERDICT: &str = include_str!("gh-verdict.sh");
+/// The narrower gh of the sweep's tmp cases: no paging, no gh-down, and an
+/// `api -X` call falls through.
+const GH_LITE: &str = include_str!("gh-lite.sh");
 
 /// The jq program of the shell's pull(): an open pull request as GitHub serves
 /// it, opened by a member of the repository.
@@ -53,7 +56,7 @@ pub fn host(name: &str) -> World {
     w.stub("gh-verdict", VERDICT);
     w.stub("docker", DOCKER);
     w.stub("df", DF);
-    w.stub("sleep", "");
+    w.stub("sleep", ":");
     reset(&w);
     w
 }
@@ -306,10 +309,62 @@ pub fn jq_edit(w: &World, flags: &[&str], filter: &str, file: &Path) {
 /// a member, and what GitHub serves as its head. Its JSON, one line, which is
 /// also what GitHub answers about it.
 pub fn pull(w: &World, n: u64, sha: &str) -> String {
+    pull_repo(w, n, sha, "acme/widget", "MEMBER")
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// pull <number> <commit> <head repository> <author association>: as pull
+/// says who opened it. An empty repository is a head repository that is
+/// gone, and an empty association is an answer without one.
+pub fn pull_repo(w: &World, n: u64, sha: &str, repo: &str, who: &str) -> String {
+    pull_time(w, n, sha, repo, who, SAID, WHEN)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// pull <number> <commit> <description> <time>: as pull, with the
+/// description GitHub holds ("" answers as a null, which is what GitHub
+/// gives for a pull request with no description) and the time it gives for
+/// the pull request, which moves when a person edits it.
+pub fn pull_member(w: &World, n: u64, sha: &str, desc: &str, when: &str) -> String {
+    pull_time(w, n, sha, "acme/widget", "MEMBER", desc, when)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// pull with everything the shell's globals could hold: the head repository
+/// ("" for one that is gone) and the author association ("" for no answer).
+pub fn pull_time(
+    w: &World,
+    n: u64,
+    sha: &str,
+    repo: &str,
+    who: &str,
+    desc: &str,
+    when: &str,
+) -> String {
     git_in(
         &upstream(w),
         &["update-ref", &format!("refs/pull/{n}/head"), sha],
     );
+    pull_text(w, n, sha, repo, who, desc, when)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A listed pull request whose head is not an object in the upstream: the
+/// fixture is written and no ref is made, as the shell's pull left it when
+/// update-ref had nothing to make. The sweep must still answer for it.
+pub fn pull_gone(w: &World, n: u64, sha: &str) -> String {
+    pull_text(w, n, sha, "acme/widget", "MEMBER", SAID, WHEN)
+}
+
+fn pull_text(
+    w: &World,
+    n: u64,
+    sha: &str,
+    repo: &str,
+    who: &str,
+    desc: &str,
+    when: &str,
+) -> String {
     let n_s = n.to_string();
     let text = jq_run(
         &[
@@ -323,16 +378,16 @@ pub fn pull(w: &World, n: u64, sha: &str) -> String {
             sha,
             "--arg",
             "repo",
-            "acme/widget",
+            repo,
             "--arg",
             "who",
-            "MEMBER",
+            who,
             "--arg",
             "d",
-            "What the change does.",
+            desc,
             "--arg",
             "t",
-            "2026-10-11T09:00:00Z",
+            when,
             PULL,
         ],
         None,
@@ -528,10 +583,30 @@ pub fn writes(w: &World) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// `$(cat "$T/calls/gh-writes" | wc -l)`.
-pub fn writes_lines(w: &World) -> String {
-    w.calls("gh-writes").matches('\n').count().to_string()
+/// `$(cat "$T/calls/gh-writes" | wc -l)`: how many writes GitHub was asked
+/// to make.
+pub fn writes_lines(w: &World) -> usize {
+    w.calls("gh-writes").matches('\n').count()
 }
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// How many calls ask GitHub about pull request `n`, by either link rule.
+pub fn reads_of(w: &World, n: &str) -> usize {
+    let re = format!(r"pulls/{n}|pullRequest\(number: {n}\)");
+    grep_c(&gh_calls(w), &re)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The notice record of `n`: what the last run said, and about which
+/// commit, state and time.
+pub fn notice_record(w: &World, n: &str) -> String {
+    cat(&pdir(w).join(n).join(".notice"))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The line a run says once for a description whose block is not its own.
+pub const LEFT_ALONE: &str =
+    "#12: the description has a preview notice that is not this one, left alone";
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// image_id <number>: the id of the image the tag of that preview holds.
@@ -588,4 +663,209 @@ pub fn dockerfiles_in_context(w: &World) -> usize {
         &String::from_utf8_lossy(&out.stdout),
         "^preview/Dockerfile$",
     )
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// stub_gh: the narrower gh, for the sweep tmp cases, which need a gh with
+/// no paging, no gh-down, and an `api -X` call that falls through.
+pub fn stub_gh(w: &World) {
+    w.gh_stub(GH_LITE);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A container's id as `docker ps --no-trunc` gives it: a short hex word
+/// with zeros after it to 64.
+pub fn cid(word: &str) -> String {
+    let n = 64 - word.len();
+    format!("{}{}", word, "0".repeat(n))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The id the docker stub gives the container of a number.
+pub fn sid(n: u64) -> String {
+    format!("ab{:0>62}", n)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// block <text>: the block a run writes at the top of a description, as
+/// GitHub would hold it: the two marker lines with the text between them,
+/// and a blank line under the opening one.
+pub fn block(text: &str) -> String {
+    format!("<!-- tehas-preview -->\n\n{text}\n<!-- /tehas-preview -->")
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// told <number>: the description GitHub has for that pull request now, as
+/// the bytes the command wrote. A case that cares about the end of a
+/// description looks at `desc-<n>` itself.
+pub fn told(w: &World, n: &str) -> String {
+    cat(&fx_file(w, &format!("desc-{n}")))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// bytes <file> <count>: the last bytes of a file, as one line of hex.
+pub fn bytes_of(path: &Path, count: usize) -> String {
+    let data = fs::read(path).unwrap_or_default();
+    data[data.len().saturating_sub(count)..]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// left <number> <commit>: what a run that never came back would leave.
+pub fn left(w: &World, n: &str, sha: &str) {
+    fs::create_dir_all(pdir(w).join(n)).unwrap();
+    let state = jq_run(
+        &[
+            "-n",
+            "--argjson",
+            "n",
+            n,
+            "--arg",
+            "sha",
+            sha,
+            r#"{number: $n, sha: $sha, state: "serving", reason: "", time: "x"}"#,
+        ],
+        None,
+    );
+    fs::write(pdir(w).join(n).join("state.json"), format!("{state}\n")).unwrap();
+    put(w, &format!("docker/container-{n}"), &format!("{sha}\n"));
+    put(w, &format!("docker/image-{n}"), &format!("sha256:img{n}\n"));
+}
+
+/// The jq program of the shell's page_of(): one page of open pull requests
+/// as GitHub answers it, one array. The commit ids are not real: such a
+/// list is only ever read, never built from.
+const PAGE_OF: &str = r#"
+    [range(0; $n) | ($first + .) as $k | {number: $k, title: "Pull \($k)",
+      html_url: "https://github.com/\($repo)/pull/\($k)", state: "open",
+      updated_at: "2026-10-12T09:00:00Z",
+      head: {sha: (("0" * 39) + (($k % 10) | tostring)), repo: {full_name: $repo}},
+      body: "What the change does.", author_association: $who}]"#;
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// page_of <count> <first number> <head repository> <author association>:
+/// one page of open pull requests as GitHub answers it, one array.
+pub fn page_of(count: u64, first: u64, repo: &str, who: &str) -> String {
+    let c = count.to_string();
+    let f = first.to_string();
+    jq_run(
+        &[
+            "-n",
+            "-c",
+            "--argjson",
+            "n",
+            &c,
+            "--argjson",
+            "first",
+            &f,
+            "--arg",
+            "repo",
+            repo,
+            "--arg",
+            "who",
+            who,
+            PAGE_OF,
+        ],
+        None,
+    )
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// page <number> <array>: that page of the open pull requests. Naming page
+/// 1 makes the gh stub answer the pages from these files.
+pub fn page(w: &World, n: u64, array: &str) {
+    put(w, &format!("pulls-{n}.json"), &format!("{array}\n"));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// page_with <number> <array> [pull requests...]: that page, with these
+/// pull requests at the end of it. A page of a hundred is a page that is
+/// full.
+pub fn page_with(w: &World, n: u64, base: &str, items: &[&str]) {
+    let mut input = items.join("\n");
+    input.push('\n');
+    let array = jq_run(
+        &["-c", "-s", "--argjson", "b", base, "$b + ."],
+        Some(&input),
+    );
+    put(w, &format!("pulls-{n}.json"), &format!("{array}\n"));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// pages_read: how many calls for a page of the open pull requests the run
+/// made. The stub notes each one in calls/gh-page.
+pub fn pages_read(w: &World) -> usize {
+    fs::read_to_string(w.t().join("calls/gh-page"))
+        .map(|s| s.matches('\n').count())
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `rm -f "$T"/calls/gh`: the gh calls are gone, the other call files stay.
+pub fn rm_gh_calls(w: &World) {
+    let _ = fs::remove_file(w.t().join("calls/gh"));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `rm -f "$T/calls/gh-writes"`: the writes kept so far are gone, so that a
+/// case counts the writes of one run.
+pub fn rm_writes(w: &World) {
+    let _ = fs::remove_file(w.t().join("calls/gh-writes"));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `stat -c %a` of a file.
+pub fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The last line of `text`, as `tail -n 1` gives it: a line's carriage
+/// return stays.
+pub fn last_line(text: &str) -> String {
+    text.split('\n').next_back().unwrap_or_default().to_string()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The time GitHub gives for a pull request the fixtures did not move.
+pub const WHEN: &str = "2026-10-11T09:00:00Z";
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The description a fixture pull request was opened with.
+pub const SAID: &str = "What the change does.";
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The notice a serving preview of that commit is said with, as GitHub
+/// would hold it: the block with the short commit and the address.
+pub fn notice_of(sha: &str) -> String {
+    block(&format!(
+        "Preview of `{}`: https://uat-12.example.org/\n\nIt is rebuilt when the branch changes and removed when this pull request is closed.",
+        &sha[..7]
+    ))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// How many entries the home's tmp/ has: what a run must leave none of.
+pub fn home_tmp_count(w: &World) -> usize {
+    walk(&w.home.join("tmp"))
+}
+
+/// Entries under `dir`, itself not one; none when it is not there.
+fn walk(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.filter_map(Result::ok)
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                1 + walk(&p)
+            } else {
+                1
+            }
+        })
+        .sum()
 }

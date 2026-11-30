@@ -157,7 +157,7 @@ fn attempt<T>(
             }
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note(home, time::now(), &line);
+            github_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     }
@@ -707,14 +707,24 @@ fn record(analytics: &Analytics, changes: &[Change]) {
     }
 }
 
+/// What one read-only start left: the record file's own text. Its fields
+/// are the cycle's, so the snapshot passes them on unchanged and nothing
+/// here reads them.
+struct StartRecord(String);
+
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
 /// with what each of its starts left: `readOnly: {on, starts}`. An instance
 /// that is not read-only has no such key, as before.
-fn with_read_only(s: J, starts: Option<Vec<serde_json::Value>>) -> J {
+fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
     let (Some(starts), J::Obj(mut fields)) = (starts, s.clone()) else {
         return s;
     };
-    let starts = J::parse(&serde_json::Value::Array(starts).to_string()).unwrap_or(J::Arr(vec![]));
+    let joined = starts
+        .iter()
+        .map(|r| r.0.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let starts = J::parse(&format!("[{joined}]")).unwrap_or(J::Arr(vec![]));
     fields.push((
         "readOnly".to_string(),
         obj(vec![("on", J::Bool(true)), ("starts", starts)]),
@@ -865,7 +875,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note(home, time::now(), &line);
+            github_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     };
@@ -899,7 +909,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                github_fails::note(home, time::now(), &line);
+                github_fails::note_outcome(home, time::now(), outcome);
             }
             None
         }
@@ -1001,6 +1011,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         tehas_core::read_only::results(home, &work)
+            .into_iter()
+            .map(|r| StartRecord(r.to_string()))
+            .collect()
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1111,11 +1124,59 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_snapshot_read_records_the_kind_the_answer_names() {
+        use tehas_ports::Pool;
+        let d = temp("fails-kind");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let faults = [
+            (
+                Fault::Spent {
+                    pool: Pool::Calls,
+                    until: At::new(NOW),
+                },
+                "GitHub's rate limit was reached",
+            ),
+            (
+                Fault::Server { applied: false },
+                "GitHub failed with a server error",
+            ),
+            (Fault::Timeout, "GitHub did not answer in time"),
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Malformed, "GitHub's answer could not be read"),
+        ];
+        for (fault, _) in &faults {
+            let site = Faulty::new(FakeSite::new(&World::new()))
+                .on(Op::Tickets(TicketsOp::Count), *fault)
+                .times(1);
+            let mut tickets = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
+                t.count(&Filter::default())
+            });
+            assert_eq!(got, None, "{fault:?} was read");
+        }
+        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1)
+            .collect();
+        assert_eq!(
+            kept,
+            faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
         let s = obj(vec![("paused", J::Bool(false))]);
         assert_eq!(with_read_only(s.clone(), None), s);
-        let start = serde_json::json!({"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
-            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}});
+        let start = StartRecord(
+            r#"{"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
+            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}"#
+                .to_string(),
+        );
         let r = with_read_only(s, Some(vec![start]));
         assert_eq!(r.at(&["readOnly", "on"]), &J::Bool(true));
         assert_eq!(
@@ -1125,6 +1186,20 @@ mod tests {
             Some("feature/issue-7")
         );
         assert_eq!(r.get("paused"), &J::Bool(false));
+    }
+
+    #[test]
+    fn a_read_only_start_keeps_the_fields_the_queue_does_not_name() {
+        let s = obj(vec![]);
+        let r = with_read_only(
+            s,
+            Some(vec![StartRecord(
+                r#"{"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}"#.to_string(),
+            )]),
+        );
+        let w = &r.get("readOnly").get("starts").items()[0];
+        assert_eq!(w.at(&["weird", "a"]).items().len(), 2);
+        assert_eq!(w.at(&["é"]).as_str(), Some("down"));
     }
 
     const NOW: i64 = 1_790_000_000;

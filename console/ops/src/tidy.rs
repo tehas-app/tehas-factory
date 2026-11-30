@@ -48,7 +48,7 @@ use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
 use tehas_core::retry::{retry_with, Budget};
 use tehas_core::time;
-use tehas_ports::{Act, Mark, State, TicketKey, Tickets};
+use tehas_ports::{Act, Mark, Outcome, State, TicketKey, Tickets};
 
 /// The marks that say work is in progress or waiting: all that is ever
 /// taken off, whatever the search sent back. A new one is added here on purpose:
@@ -120,10 +120,16 @@ Usage:
 pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Box<dyn Tickets>;
 
 /// `name` is a mark as the site spells it: the console's main gives the
-/// adapter's.
-pub fn main(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) -> u8 {
+/// adapter's. `word` is the program a run asks with: the console's main gives
+/// the adapter's own word for it.
+pub fn main(
+    given: &[String],
+    tickets: &MakeTickets,
+    name: &dyn Fn(&Mark) -> String,
+    word: &str,
+) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run(rest, tickets, name),
+        Some((verb, rest)) if verb == "run" => run(rest, tickets, name, word),
         _ => {
             eprintln!("console tidy: usage: run [--dry-run]");
             2
@@ -131,7 +137,7 @@ pub fn main(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> Str
     }
 }
 
-fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) -> u8 {
+fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, word: &str) -> u8 {
     let labels = Labels::of(name);
     let dry = match arguments(given) {
         Ok(Some(dry)) => dry,
@@ -154,11 +160,14 @@ fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) 
             return 78;
         }
     };
-    let program =
-        crate::forge::gh_program(Some(&settings.home), &env::var("PATH").unwrap_or_default());
+    let program = crate::forge::gh_program(
+        Some(&settings.home),
+        &env::var("PATH").unwrap_or_default(),
+        word,
+    );
     // With no gh to run, the search is what fails, and the log says so.
     let bounded = || Bounded {
-        program: program.clone().unwrap_or_else(|| "gh".to_string()),
+        program: program.clone().unwrap_or_else(|| word.to_string()),
         bound: Duration::from_secs(settings.wait),
         grace: GRACE,
         token: None,
@@ -337,9 +346,15 @@ fn tidy(
     let page = PAGE.to_string();
     let mut budget = Budget::new();
     let home = Path::new(&settings.home);
-    let mut failed = |line: String| {
+    let mut failed = |line: String, outcome: Option<&Outcome>| {
         say(&line);
-        github_fails::note(home, time::now(), &line);
+        match outcome {
+            // A read through the ports knows its own class: record it, as
+            // the status snapshot does.
+            Some(outcome) => github_fails::note_outcome(home, time::now(), outcome),
+            // The search runs gh: its kind is still read from the words.
+            None => github_fails::note(home, time::now(), &line),
+        }
     };
     let found = read(
         gh,
@@ -363,9 +378,10 @@ fn tidy(
     let found = match found {
         Ok(found) => found,
         Err(why) => {
-            failed(format!(
-                "WARN: tidy: the search for closed issues with state labels failed{why}"
-            ));
+            failed(
+                format!("WARN: tidy: the search for closed issues with state labels failed{why}"),
+                None,
+            );
             return 1;
         }
     };
@@ -390,10 +406,14 @@ fn tidy(
     };
     let merged = match merged {
         Ok(m) => Some(m),
-        Err(why) => {
-            failed(format!(
-                "WARN: tidy: the read of what closed these issues failed{why}, {shipped} was not added for {asked} issues"
-            ));
+        Err(outcome) => {
+            failed(
+                format!(
+                    "WARN: tidy: the read of what closed these issues failed: {}, {shipped} was not added for {asked} issues",
+                    outcome.line()
+                ),
+                Some(&outcome),
+            );
             None
         }
     };
@@ -450,9 +470,10 @@ fn search(labels: &Labels) -> String {
 }
 
 /// The issues of the one read of the poll that a merged pull request closed,
-/// by the rule `tehasbot status` reads with. Err with the port's outcome, as
-/// `: <words>`, when any one issue did not read: the read fails whole.
-fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> {
+/// by the rule `tehasbot status` reads with. Err with the port's own outcome
+/// when any one issue did not read: the read fails whole, and the record of
+/// failed calls keeps the kind that outcome names.
+fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, Outcome> {
     let asked: Vec<TicketKey> = rows
         .iter()
         .filter(|row| row.ask)
@@ -460,7 +481,7 @@ fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> 
         .collect();
     let mut merged = Vec::new();
     for (key, got) in tickets.several_with_closers(&asked) {
-        let with = got.map_err(|o| format!(": {}", o.line()))?;
+        let with = got?;
         if let TicketKey::Number(n) = key {
             if shipped::by_merge(with.closer.as_ref(), &with.merged) {
                 merged.push(n.get());
@@ -986,15 +1007,15 @@ mod tests {
         assert_eq!(arguments(&given(&["--dryrun"])), Err("--dryrun"));
         assert_eq!(arguments(&given(&["--dry-run", "--help"])), Err("--help"));
         assert_eq!(arguments(&given(&["--help", "x"])), Err("x"));
-        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label), 64);
+        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label, "prog"), 64);
     }
 
     #[test]
     fn a_verb_that_is_not_run_is_usage() {
-        assert_eq!(main(&given(&[]), &no_tickets, &label), 2);
+        assert_eq!(main(&given(&[]), &no_tickets, &label, "prog"), 2);
         // The verbs of the bash that made these calls itself are gone.
         for verb in ["states", "plan", "issues"] {
-            assert_eq!(main(&given(&[verb]), &no_tickets, &label), 2);
+            assert_eq!(main(&given(&[verb]), &no_tickets, &label, "prog"), 2);
         }
     }
 

@@ -173,7 +173,7 @@ fn stopped_after_start(answer: &str) {
         ),
         "build-failed null"
     );
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
     has(&writes(&w), "Unable to create a preview");
     has(&writes(&w), "The container started and stopped.");
     lacks(&writes(&w), "https://uat-12.example.org/");
@@ -230,7 +230,7 @@ fn a_container_that_stopped_at_once_leaves_no_image_is_not_started_again_and_is_
     let built = image_of(&w, &a);
     assert_eq!(grep(&docker(&w), "^image rm"), format!("image rm {built}"));
     assert_eq!(image_rm_unexpected(&w), "");
-    assert_eq!(writes_lines(&w), "1");
+    assert_eq!(writes_lines(&w), 1);
 }
 
 #[test]
