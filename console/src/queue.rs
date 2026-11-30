@@ -52,7 +52,8 @@
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
-//! the list of issues failed, the lists of work (`queueAt`, `running`, `queued`,
+//! the list of issues or the read of the issues closed in the events' window
+//! failed, the lists of work (`queueAt`, `running`, `queued`,
 //! `awaiting`, `stopped`, `planned`, `planning`) are the file's before, and
 //! when the read of what closed them failed, `completedAt`, `completed` and
 //! `completedCount` are; when neither the control issue's labels nor its
@@ -102,8 +103,7 @@ const EVENT_WINDOW: i64 = 864_000;
 /// The most issues the read of the queue names: the ceiling the lists of
 /// work hold. Past it the read failed and the lists are kept, as the poll
 /// bounds the whole run as well. `CLOSED_MOST` is the same ceiling for the
-/// closed issues the events read; one that failed names no closed events,
-/// which is all that read answers for.
+/// closed issues the events read.
 const QUEUE_MOST: u32 = 200;
 const CLOSED_MOST: u32 = 1_000;
 const MOST: NonZeroU32 = match NonZeroU32::new(QUEUE_MOST) {
@@ -855,9 +855,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
         kept
     });
-    // A closed read that failed names no closed events; the lists of work
-    // rest on the list of issues alone, so only its failure keeps a part.
-    if open.is_none() {
+    // A closed read that failed keeps the lists of work too: the run then
+    // records no events, so the next run still sees the issue leave them.
+    if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
     if stopped() {

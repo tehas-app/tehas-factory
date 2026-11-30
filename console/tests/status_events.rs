@@ -9,13 +9,17 @@ use tehas_core::home::Live;
 
 /// The answers of gh for these cases: the search of the open issues and the
 /// closed tickets from the fixtures, the control issue unlabelled, the
-/// epics read empty, and the count saying none.
+/// epics read empty, and the count saying none. A file `closed-once` fails
+/// the next read of the closed tickets, which in a run is the events' one,
+/// with an answer the retry does not ask again.
 const GH: &str = r####"case "$*" in
   "api -X POST repos/"*"/labels "*) ;;
   "api repos/"*"/events"*) echo "[]" ;;
   "api repos/acme/widget/issues/"[0-9]*)
     echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
-  "api graphql"*"filterBy: {states: [CLOSED], since: "*) cat "$T/shipped.json" ;;
+  "api graphql"*"filterBy: {states: [CLOSED], since: "*)
+    if [ -e "$T/closed-once" ]; then rm "$T/closed-once"; echo '{"errors": [{"message": "boom"}]}'
+    else cat "$T/shipped.json"; fi ;;
   "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
   "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
   "api graphql"*"number parent { number repository"*)
@@ -326,11 +330,31 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     let v = e.w.live_json("status.json");
+    // The events' read of the closed issues asks the same page and fails
+    // with it: the lists are the file's before.
     assert_eq!(
         serde_json::json!([e.awaiting(), v["stale"]]),
-        serde_json::json!([1, ["completed"]])
+        serde_json::json!([0, ["queue", "completed"]])
     );
     assert_eq!(e.events(), "");
+}
+
+#[test]
+fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on_the_next_run() {
+    let e = Ev::new("closed-failed");
+    e.open(&[e.issue(3, "tehas:ready"), e.issue(8, "tehas:running")]);
+    e.w.status();
+    e.open(&[e.issue(8, "tehas:running")]);
+    e.done(&[e.closed(3, "tehas:ready", 120)]);
+    e.w.fx("closed-once", "");
+    let r = e.again();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "its part of the snapshot is stale");
+    let v = e.w.live_json("status.json");
+    assert_eq!(v["stale"], serde_json::json!(["queue"]));
+    assert_eq!(e.events(), "");
+    e.again();
+    assert_eq!(e.events(), format!("event 3 closed --at {}", e.at(120)));
 }
 
 #[test]

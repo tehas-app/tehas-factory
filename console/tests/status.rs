@@ -752,7 +752,9 @@ fn an_answer_that_does_not_give_an_issues_labels_marks_nothing_and_keeps_the_com
     w.shipped(&[node.to_string()]);
     ok(&w.status());
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    // The events' read of the closed issues asks the same page and fails
+    // with it, which keeps the lists of work too.
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
     assert_eq!(gh_count(&w, MARKS), 0);
 }
 
@@ -815,7 +817,9 @@ fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale
     ok(&r);
     assert_eq!(lists(&w), lists_before);
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    // The events' read of the closed issues asks the same page and fails
+    // with it, which keeps the lists of work too.
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
     has(&r.out, "WARN status: the shipped issues closed since ");
     w.fx(
         "shipped.json",
@@ -824,7 +828,7 @@ fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale
     w.rm_fx("shipped-down");
     w.status();
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
 }
 
 #[test]
@@ -872,7 +876,9 @@ fn an_answer_of_what_closed_these_issues_that_is_no_list_keeps_the_completed_par
         "were not read: the answer does not read, its part of the snapshot is stale",
     );
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    // The events' read of the closed issues asks the same page and fails
+    // with it, which keeps the lists of work too.
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
     assert_eq!(hr(&w, ".status"), "pass");
 }
 

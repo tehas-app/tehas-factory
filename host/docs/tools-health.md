@@ -32,7 +32,8 @@ tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
 of the fixed list, and goes on the host's record of failed GitHub calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
-with what was read: when the list of issues failed, the lists of work
+with what was read: when the list of issues, or the read of the issues closed
+in the last ten days, failed, the lists of work
 (`running`, `queued`, `awaiting`, `stopped`, `planned`, `planning`) and
 `queueAt`, the time they were read, are the file's of the run before; when the
 read of the shipped issues failed, or named more than a hundred closed since
