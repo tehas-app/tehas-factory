@@ -93,9 +93,7 @@ pub fn base(r: &mut Response, dashboard: &str) {
     r.set("Cross-Origin-Resource-Policy", "same-origin");
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
-    if r.header("Permissions-Policy").is_none() {
-        r.set("Permissions-Policy", csp::PERMISSIONS);
-    }
+    r.set("Permissions-Policy", csp::PERMISSIONS);
     if r.header("Content-Security-Policy").is_none() {
         r.set("Content-Security-Policy", &csp::file_policy(dashboard));
     }
@@ -138,7 +136,6 @@ fn document(status: u16, bytes: Vec<u8>, dashboard: &str) -> Response {
         Ok(policy) => {
             let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
             r.set("Content-Security-Policy", &policy);
-            r.set("Permissions-Policy", csp::PAGE_PERMISSIONS);
             r.set("Cross-Origin-Opener-Policy", csp::OPENER);
             r
         }
@@ -490,7 +487,7 @@ impl Gate {
                 ),
             ),
             Ok(true) => {
-                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now);
+                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now, now);
                 match opened {
                     None => Response::empty(500),
                     Some(id) => {
@@ -654,7 +651,7 @@ impl Gate {
             return self.stale();
         };
         let site = Site::Plugin(name.to_string());
-        let Some(id) = memory.open(site, c.person, c.checked, now) else {
+        let Some(id) = memory.open(site, c.person, c.checked, c.started, now) else {
             return Response::empty(500);
         };
         drop(memory);
