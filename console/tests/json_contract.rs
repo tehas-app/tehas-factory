@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
+use tehas_core::home::State;
 
 /// A row that bends a sample: the jq that bends it, what the check must
 /// print, and the sample it bends when not the surface's own.
@@ -41,6 +42,12 @@ struct Bound {
 
 struct Surface {
     name: &'static str,
+    /// The samples of the surface, the way the shell's table wrote them: one
+    /// name per sample, for `api/<surface>.<name>.json`.
+    /// `surface_samples` refuses an `api/` that is not this set, so a sample
+    /// added beside a schema or taken out of `api/` is a change to the table
+    /// and not a silent one.
+    samples: &'static [&'static str],
     /// The state each sample prints and the name of its sample, in the order
     /// of the shell table: a state of the enum that no sample prints is
     /// refused, and so is a sample that prints another state than its row
@@ -107,6 +114,7 @@ const SURFACES: &[Surface] = &[
     // planted answer of the store.
     Surface {
         name: "order",
+        samples: &["sample", "expired", "empty", "unreadable", "starts"],
         states: &[
             ("sample", "ok"),
             ("expired", "expired"),
@@ -152,6 +160,7 @@ const SURFACES: &[Surface] = &[
     // answers with.
     Surface {
         name: "limit",
+        samples: &["sample", "expired", "empty", "unreadable"],
         states: &[
             ("sample", "ok"),
             ("expired", "expired"),
@@ -197,6 +206,7 @@ const SURFACES: &[Surface] = &[
     // `limit`, whose enum it must be, and prints its state at `limit.state`.
     Surface {
         name: "drain",
+        samples: &["sample", "running"],
         states: &[("sample", "ok"), ("running", "ok")],
         state_path: "limit.state",
         owner: Some("limit"),
@@ -264,6 +274,7 @@ const SURFACES: &[Surface] = &[
     // person reaches, and are still held to what the two commands print.
     Surface {
         name: "freeze",
+        samples: &["idle", "asked", "frozen", "thaw"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -293,6 +304,7 @@ const SURFACES: &[Surface] = &[
     // surface prints no state of its own.
     Surface {
         name: "history",
+        samples: &["sample", "empty"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -392,6 +404,7 @@ const SURFACES: &[Surface] = &[
     // cases compare it with the run's own moment taken out of both sides.
     Surface {
         name: "disk",
+        samples: &["sample", "full"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -468,6 +481,7 @@ const SURFACES: &[Surface] = &[
     // surface has no state.
     Surface {
         name: "start",
+        samples: &["sample", "cleared", "none"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -503,6 +517,7 @@ const SURFACES: &[Surface] = &[
     // object, so there is one sample.
     Surface {
         name: "state-check",
+        samples: &["sample"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -536,6 +551,7 @@ const SURFACES: &[Surface] = &[
     // copied, and none after the cursor of a store with no end.
     Surface {
         name: "export",
+        samples: &["sample", "empty"],
         states: &[],
         state_path: "state",
         owner: None,
@@ -627,11 +643,22 @@ fn sample_text(surface: &str, name: &str) -> String {
     read(&api(&format!("{surface}.{name}.json")))
 }
 
+/// The row of the table that names one surface.
+fn surface_row(name: &str) -> &'static Surface {
+    SURFACES
+        .iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no surface {name} in the table"))
+}
+
 /// The samples of a surface: api/<surface>.*.json, without the schema, in
-/// the order of their names. The one list of them, read from api/ as
-/// `pinned_samples` reads the samples of a pinned surface: a sample added
-/// beside a schema is held by the cases without a row written for it.
-fn surface_samples(surface: &str) -> Vec<String> {
+/// the order of their names, read from api/ as `pinned_samples` reads the
+/// samples of a pinned surface. The table's `samples` row is the pin: a
+/// sample added beside a schema, or one taken out of api/, is refused here
+/// as well as by the cases that read the list.
+#[track_caller]
+fn surface_samples(s: &Surface) -> Vec<String> {
+    let surface = s.name;
     let mut out: Vec<String> = fs::read_dir(root().join("api"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -643,6 +670,9 @@ fn surface_samples(surface: &str) -> Vec<String> {
         .map(|f| f[surface.len() + 1..f.len() - ".json".len()].to_string())
         .collect();
     out.sort();
+    let mut want: Vec<String> = s.samples.iter().map(|n| n.to_string()).collect();
+    want.sort();
+    assert_eq!(want, out, "api/ holds another set of samples of {surface}");
     out
 }
 
@@ -799,7 +829,7 @@ fn each_surface_schema_is_2020_12_closed_and_names_its_tests() {
 #[test]
 fn each_sample_of_a_surface_fits_its_schema() {
     for s in SURFACES {
-        for name in surface_samples(s.name) {
+        for name in surface_samples(s) {
             let errors = schema_errors(s.name, &sample_text(s.name, &name));
             assert_eq!(errors, "", "api/{}.{name}.json", s.name);
         }
@@ -813,7 +843,7 @@ fn each_sample_of_a_surface_holds_every_field_its_schema_requires() {
     let mut missing = vec![];
     for s in SURFACES {
         let doc: serde_json::Value = serde_json::from_str(&schema_text(s.name)).unwrap();
-        for name in surface_samples(s.name) {
+        for name in surface_samples(s) {
             let held = held_paths(&sample_text(s.name, &name));
             for path in doc["required"].as_array().unwrap() {
                 let path = path.as_str().unwrap();
@@ -838,7 +868,7 @@ fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
     for s in SURFACES {
         let paths = schema_paths(&schema_text(s.name));
         assert!(!paths.is_empty(), "the schema of {} names no field", s.name);
-        let held: BTreeSet<String> = surface_samples(s.name)
+        let held: BTreeSet<String> = surface_samples(s)
             .iter()
             .flat_map(|n| held_paths(&sample_text(s.name, n)))
             .collect();
@@ -1102,8 +1132,14 @@ const DISK_SCRATCH: &str = "/mnt/scratch";
 /// written at.
 const ISSUE_12: &str = r#"{"number": 12, "state": "open", "title": "A title", "body": "Words."}"#;
 /// What the last poll decided of the two ordered issues, as
-/// console/dispatch writes it: the file of the `starts` sample.
-const STARTS: &str = r#"{"at": "2026-10-17T14:00:00Z", "issues": [{"issue": 12, "start": true}, {"issue": 8, "start": false, "reason": {"code": "blocked", "text": "tehas:blocked holds it: #3 is open"}}], "edges": [{"issue": 8, "kind": "marker", "on": 3, "by": "alice"}], "holds": [{"issue": 3, "reason": {"code": "no-approval", "text": "it is open, and no allowed account made it ready"}}]}"#;
+/// console/dispatch writes it: the file of the `starts` sample. The blocked
+/// label of the hold's text is named as host/labels.tsv names it.
+fn starts_text() -> String {
+    let blocked = label_of("Act::Block");
+    format!(
+        r#"{{"at": "2026-10-17T14:00:00Z", "issues": [{{"issue": 12, "start": true}}, {{"issue": 8, "start": false, "reason": {{"code": "blocked", "text": "{blocked} holds it: #3 is open"}}}}], "edges": [{{"issue": 8, "kind": "marker", "on": 3, "by": "alice"}}], "holds": [{{"issue": 3, "reason": {{"code": "no-approval", "text": "it is open, and no allowed account made it ready"}}}}]}}"#
+    )
+}
 
 /// The one `df` answer every disk sample wants: 40 GiB free, for every path
 /// but the scratch disk, of which it says nothing: that entry is the
@@ -1177,13 +1213,17 @@ fn locked(path: &Path) -> fs::File {
 /// The console of this build, in these assignments and with these words:
 /// the object it prints, as jq prints it. The object of a `--json` reading
 /// is the whole of standard output; the words for a person go to standard
-/// error, and a reading that carried words among them would fail here as it
-/// failed in the shell.
+/// error, which the run leaves in a file of its own so jq reads the object
+/// alone and a failing case still reads the words.
 fn reading(w: &World, env: &str, words: &str) -> String {
-    let r = w.sh(&format!("{env}'{}' {words}", w.console().display()));
+    let r = w.sh(&format!(
+        "{env}'{}' {words} 2>\"$T/reading.err\"",
+        w.console().display()
+    ));
+    let err = fs::read_to_string(w.t().join("reading.err")).unwrap_or_default();
     assert!(
         !r.out.trim().is_empty(),
-        "the console printed nothing: {words}"
+        "the console printed nothing: {words}\n{err}"
     );
     jq_checked(&["."], &r.out)
 }
@@ -1202,7 +1242,7 @@ fn order_world(w: &World, name: &str) {
             ));
             assert_eq!(r.rc, 0, "setting the order failed: {}", r.out);
             if name == "starts" {
-                w.home_file("state/starts.json", &format!("{STARTS}\n"));
+                w.home_file(w.at().state(State::Starts), &format!("{}\n", starts_text()));
             }
         }
         "empty" => {}
@@ -1240,7 +1280,7 @@ fn limit_world(w: &World, name: &str) {
             assert_eq!(r.rc, 0, "setting the limit failed: {}", r.out);
         }
         "empty" => {}
-        "unreadable" => fs::create_dir_all(w.home.join("state/limit.json")).unwrap(),
+        "unreadable" => fs::create_dir_all(w.at().state(State::Limit)).unwrap(),
         _ => panic!("no world for the limit sample {name}"),
     }
 }
@@ -1396,7 +1436,14 @@ fn history_world(w: &World, name: &str) {
     // line of that kind. Its turn began with the minute the park of #12
     // ended, so the two lines of the listing name a turn that ran while the
     // cycle of the issue before it ran.
-    w.plan_end(7, HISTORY_END + 300, r#"{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"tehas:refine","filed":["https://github.com/acme/widget/issues/41"],"auto":true}"#);
+    let refine = label_of("Act::Refine");
+    w.plan_end(
+        7,
+        HISTORY_END + 300,
+        &format!(
+            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["https://github.com/acme/widget/issues/41"],"auto":true}}"#
+        ),
+    );
 }
 
 /// <name>: the reading a history sample holds, as the command prints it.
@@ -1541,7 +1588,7 @@ fn printed(w: &World, surface: &str, name: &str) -> String {
     // the commands write their event lines into are made by the worlds that
     // want them and by the commands themselves, as in the shell: a disk
     // reading that found a libexec would name a place the sample lacks.
-    fs::create_dir_all(w.home.join("state")).unwrap();
+    fs::create_dir_all(w.at().state_dir()).unwrap();
     if surface == "disk" {
         w.minimal(&[&format!("TEHAS_SCRATCH_DIR={DISK_SCRATCH}")]);
     } else {
@@ -1622,12 +1669,12 @@ fn sample_state(w: &World, surface: &str, name: &str, path: &str) -> String {
     got.to_string()
 }
 
-/// The words of the enum a schema holds at one path of its fields, sorted,
-/// and nothing when it holds none there. Each field of the path is taken
-/// under `properties`, so the state a surface prints itself is held by its
-/// path alone, `state`, and the state of the limit a drain carries by
-/// `limit.state`, which lies under the properties of the object that carries
-/// it.
+/// The words of the enum a schema holds at one path of its fields, in the
+/// order the schema writes them, and nothing when it holds none there. Each
+/// field of the path is taken under `properties`, so the state a surface
+/// prints itself is held by its path alone, `state`, and the state of the
+/// limit a drain carries by `limit.state`, which lies under the properties
+/// of the object that carries it.
 fn schema_enum(surface: &str, path: &str) -> Option<Vec<String>> {
     let doc: serde_json::Value = serde_json::from_str(&schema_text(surface)).unwrap();
     let mut at = &doc;
@@ -1637,16 +1684,13 @@ fn schema_enum(surface: &str, path: &str) -> Option<Vec<String>> {
     at.get("enum")
         .and_then(serde_json::Value::as_array)
         .map(|a| {
-            let mut words: Vec<String> = a
-                .iter()
+            a.iter()
                 .map(|v| {
                     v.as_str()
                         .unwrap_or_else(|| panic!("{} names a word that is not a word", path))
                         .to_string()
                 })
-                .collect();
-            words.sort();
-            words
+                .collect()
         })
 }
 
@@ -1660,7 +1704,7 @@ fn maybe_write() {
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
             let w = host("write");
             for s in SURFACES {
-                for name in surface_samples(s.name) {
+                for name in surface_samples(s) {
                     let text = printed(&w, s.name, &name);
                     let file = api(&format!("{}.{}.json", s.name, name));
                     if s.name == "disk" {
@@ -1699,7 +1743,7 @@ fn every_state_of_the_schema_of_each_surface_is_printed_by_one_of_its_samples() 
     let w = host("states");
     for s in SURFACES {
         let doc: serde_json::Value = serde_json::from_str(&schema_text(s.name)).unwrap();
-        let names = surface_samples(s.name);
+        let names = surface_samples(s);
         if s.owner.is_none() && doc["properties"].get("state").is_none() {
             assert!(
                 s.states.is_empty(),
@@ -1755,9 +1799,11 @@ fn every_state_of_the_schema_of_each_surface_is_printed_by_one_of_its_samples() 
                 );
             }
         } else {
-            let got = schema_enum(s.name, s.state_path).unwrap_or_default();
+            let mut got = schema_enum(s.name, s.state_path).unwrap_or_default();
             // unique: two samples may print one state, as two readings of an
-            // order do.
+            // order do. The enum is read in its own order against the table
+            // above, so only this comparison sorts.
+            got.sort();
             let mut want: Vec<String> = s.states.iter().map(|(_, w)| w.to_string()).collect();
             want.sort();
             want.dedup();
@@ -1771,7 +1817,7 @@ fn each_sample_of_a_surface_is_what_the_command_prints_now() {
     maybe_write();
     let w = host("now");
     for s in SURFACES {
-        for name in surface_samples(s.name) {
+        for name in surface_samples(s) {
             // Both sides are read here and refused when they are no object:
             // a side that failed prints nothing, and two sides that print
             // nothing do not differ. The object of the file is the one jq
@@ -1802,7 +1848,7 @@ fn the_rewrite_prints_what_api_holds() {
     maybe_write();
     let w = host("rewrite");
     for s in SURFACES {
-        for name in surface_samples(s.name) {
+        for name in surface_samples(s) {
             // The rewrite of TEHAS_SAMPLES_WRITE is run here into the
             // scratch tree and every object of it is compared to the one in
             // api/, so the mode a contributor reaches for after a change to
@@ -1818,8 +1864,8 @@ fn the_rewrite_prints_what_api_holds() {
                 // the comparison below is of the two objects without it. The
                 // field itself is the case of the clock's.
                 assert_eq!(
-                    jq("del(.time)", &rewrite),
-                    jq("del(.time)", &file),
+                    jq_checked(&["-c", "del(.time)"], &rewrite),
+                    jq_checked(&["-c", "del(.time)"], &file),
                     "api/{}.{name}.json is not what the rewrite prints",
                     s.name
                 );
@@ -1844,7 +1890,7 @@ fn the_rewrite_prints_what_api_holds() {
 #[test]
 fn the_disk_samples_carry_a_time_of_the_run_that_made_them() {
     let w = host("disk-clock");
-    for name in surface_samples("disk") {
+    for name in surface_samples(surface_row("disk")) {
         let file = sample_text("disk", &name);
         assert_eq!(
             jq_checked(&["-r", ".time | type"], &file),

@@ -64,11 +64,12 @@ impl TestDir {
     /// A new, empty directory under `base`, whose name starts with `name`,
     /// for a test whose answer depends on the file system its tree stands
     /// on: `new` takes `$TMPDIR`, which may name another disk than the paths
-    /// the answer reads. Like `short`, it is not under the root, so the
-    /// root's check of `$TMPDIR` does not see it.
+    /// the answer reads. Like `short`, its name holds the pid and a counter,
+    /// so two processes never build one tree, and it is not under the root,
+    /// so the root's check of `$TMPDIR` does not see it.
     pub fn new_under(base: &Path, name: &str) -> TestDir {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = base.join(format!("{name}-{n}"));
+        let path = base.join(format!("{name}-{}-{n}", std::process::id()));
         if let Err(e) = fs::create_dir_all(&path) {
             panic!("cannot create {}: {e}", path.display());
         }

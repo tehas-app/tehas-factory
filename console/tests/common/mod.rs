@@ -1350,12 +1350,9 @@ pub fn jq(filter: &str, input: &str) -> String {
     jq_with(&["-c", filter], input)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
-/// jq with these arguments of `input`, its standard output without the last
-/// newline. A panic when jq's exit status says no: a filter that failed must
-/// not read on as the empty text it printed.
-#[track_caller]
-pub fn jq_checked(args: &[&str], input: &str) -> String {
+/// jq run with these arguments over `input`: `input` on its standard input,
+/// both streams piped, and the program's answer as it came.
+fn jq_spawn(args: &[&str], input: &str) -> std::process::Output {
     use std::io::Write;
     let mut child = Command::new("jq")
         .args(args)
@@ -1370,7 +1367,16 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq with these arguments of `input`, its standard output without the last
+/// newline. A panic when jq's exit status says no: a filter that failed must
+/// not read on as the empty text it printed.
+#[track_caller]
+pub fn jq_checked(args: &[&str], input: &str) -> String {
+    let out = jq_spawn(args, input);
     assert!(
         out.status.success(),
         "no jq {args:?}: {}",
@@ -1382,21 +1388,7 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
 }
 
 fn jq_with(args: &[&str], input: &str) -> String {
-    use std::io::Write;
-    let mut child = Command::new("jq")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = jq_spawn(args, input);
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));
     s.trim_end_matches('\n').to_string()
