@@ -21,8 +21,9 @@ default-members = [".", "analytics", "attach", "core", "cycle", "describe", "dis
 name = "console"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that builds the default members: the store needs 1.89
+# The oldest compiler that builds the console: the store needs 1.89
 # (File::try_lock). The console's own source needs 1.80 (LazyLock).
+# plugin-api needs 1.97, wasmtime's floor, and says so in its own manifest.
 rust-version = "1.89"
 publish = false
 
