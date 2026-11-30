@@ -455,7 +455,7 @@ rules stay in the normative file.
 | `log(...)` | always | `console` | all |
 
 - **A host function fails with a closed error.** Every fallible import
-  returns `result<_, error>`, where `error` is the variant of the `types`
+  returns a `result` whose error type is `error`, where `error` is the variant of the `types`
   interface in `api/wit/plugin.wit`. Each case carries a message in
   tehas's words. The set is closed, so a driver catches a case by name:
 
@@ -605,15 +605,16 @@ cycles, the ten-day report and the plugin list.
   budgets (1.4). Between refreshes the operator serves the cached copy, so
   no plugin makes core project more often.
 - **Missing or failing.** A granted name whose source is missing, or whose
-  projection fails its schema, makes `fs.read` throw the named error
-  `no input: /live/<name>.json`, never empty bytes. An ungranted name throws
-  `not granted`. A write under `/live/` is refused.
+  projection fails its schema, makes `fs.read` fail with `missing`, whose
+  message is `no input: /live/<name>.json`, never empty bytes. An ungranted
+  name fails with `not-granted`. A write under `/live/` fails with `refused`.
 - **A view** never reads `/live/`. It gets what the driver wrote to `/out`,
   as `output` (6.3).
 
 **Laws.**
-1. `fs.read("/live/status.json")` without `live:status` is refused. With it
-   and no source, it throws the named error, never empty bytes.
+1. `fs.read("/live/status.json")` without `live:status` fails with
+   `not-granted`. With it and no source, it fails with `missing`, never
+   empty bytes.
 2. A product file at `live/status.json` never reads as `/live/status.json`.
 3. A field added to the source reaches no plugin until the schema names it.
 4. Each projection of a fixed sample fits its schema, a test per name.
