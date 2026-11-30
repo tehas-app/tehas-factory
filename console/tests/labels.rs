@@ -11,12 +11,6 @@ use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
 
-/// A label of `host/labels.tsv` by the port word in its last column, so a
-/// test never spells the word the table owns.
-fn label_of(word: &str) -> String {
-    common::label_of(word)
-}
-
 /// gh for `tehas labels`, on top of the shared stub's answers. With GH_MADE
 /// set, a label exists only once a label create made it there; FAIL_ON fails
 /// any call that holds it; GH_CREATED answers the question of when the labels
@@ -29,7 +23,8 @@ fn labels_gh() -> String {
   "label create "*) [ -z "${{GH_MADE:-}}" ] || touch "$GH_MADE/$3" ;;
   "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1 ;;
   *"nodes {{ name color description }}"*) cat '{}' ;;
-  "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
+  *"{{ databaseId nameWithOwner }} }}"*) ;;
+  "api graphql "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
 esac"#,
         none.display()
     )
@@ -48,8 +43,9 @@ fn table() -> Vec<(String, String)> {
         .collect()
 }
 
-/// A host with only the repository set (and the App's id), its account ids
-/// recorded, gh answering as `labels_gh`.
+/// A host with only the repository set (and the App's id), gh answering as
+/// `labels_gh`. It records no account ids: the allowed cases name their list
+/// in `allowed`, and the pinning cases read ids from GitHub.
 fn host(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
     w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
@@ -95,7 +91,10 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
     assert_eq!(
         w.gh()
             .lines()
-            .filter(|l| l.contains("--repo acme/widget") && l.contains("--force"))
+            .filter(|l| {
+                l.split_once("--repo acme/widget")
+                    .is_some_and(|(_, rest)| rest.contains("--force"))
+            })
             .count(),
         rows.len()
     );
@@ -196,7 +195,7 @@ fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinne
     blocked_unpinned(&w, "2026-10-19T18:16:09Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "-f query=");
+    has(&w.gh(), "api graphql -f query=");
     has(&w.gh(), "-f owner=acme -f name=widget");
     has(
         &r.out,
@@ -305,29 +304,31 @@ fn allowed(w: &World) -> Run {
     ))
 }
 
-/// Each of `logins` applies the ready label in turn.
+/// Each of `logins` applies the ready label in turn. The object names no id
+/// at all: no `id` key.
 fn labelled(logins: &[&str]) -> String {
-    let list: Vec<Value> = logins
-        .iter()
-        .enumerate()
-        .map(|(i, login)| {
-            json!({"event": "labeled", "label": {"name": label_of("Act::Approve")},
-                "actor": {"login": login}, "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
-        })
-        .collect();
-    Value::from(list).to_string()
+    labelled_events(&logins.iter().map(|l| (*l, None, false)).collect::<Vec<_>>())
 }
 
-/// As `labelled`, with each actor's id given: None asks with no id at all,
-/// as GitHub returns for an account it cannot name.
+/// As `labelled`, with each actor's id given: None writes `"id": null`, as
+/// GitHub returns for an account it cannot name.
 fn labelled_ids(cases: &[(&str, Option<u64>)]) -> String {
+    labelled_events(&cases.iter().map(|(l, id)| (*l, *id, true)).collect::<Vec<_>>())
+}
+
+/// One `labeled` event of the ready label per case, oldest first: the login,
+/// the id it carries, and whether the object names the id key at all.
+fn labelled_events(cases: &[(&str, Option<u64>, bool)]) -> String {
     let list: Vec<Value> = cases
         .iter()
         .enumerate()
-        .map(|(i, (login, id))| {
+        .map(|(i, (login, id, give))| {
+            let mut actor = json!({"login": login});
+            if *give {
+                actor["id"] = id.map(|id| json!(id)).unwrap_or(Value::Null);
+            }
             json!({"event": "labeled", "label": {"name": label_of("Act::Approve")},
-                "actor": {"login": login, "id": id.map(|id| json!(id)).unwrap_or(Value::Null)},
-                "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
+                "actor": actor, "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
         })
         .collect();
     Value::from(list).to_string()
@@ -350,9 +351,13 @@ fn the_label_counts_when_an_allowed_account_applied_it_most_recently() {
 fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
     let w = events_host("not");
     events(&w, &labelled(&["alice", "mallory"]));
-    assert_eq!(allowed(&w).rc, 1);
+    let r = allowed(&w);
+    assert_eq!(r.rc, 1);
+    lacks(&r.out, "does not count");
     events(&w, "[]");
-    assert_eq!(allowed(&w).rc, 1);
+    let r = allowed(&w);
+    assert_eq!(r.rc, 1);
+    lacks(&r.out, "does not count");
 }
 
 #[test]
