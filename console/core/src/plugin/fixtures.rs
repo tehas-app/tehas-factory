@@ -42,7 +42,7 @@ fn names(folder: &str, suffix: &str) -> Vec<PathBuf> {
 #[test]
 fn the_valid_fixtures_read() {
     let files = names("valid", ".json");
-    assert!(files.len() >= 4, "{files:?}");
+    assert!(files.len() >= 6, "{files:?}");
     let mut read_ok = Vec::new();
     for p in &files {
         let bytes = fs::read(p).unwrap();
@@ -75,6 +75,8 @@ fn the_valid_fixtures_read() {
         read_ok,
         [
             "adapter.json",
+            "clock.json",
+            "every.json",
             "full.json",
             "minimum.json",
             "source-trailing.json"
