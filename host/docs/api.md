@@ -948,7 +948,7 @@ Without `--json`, one line each, oldest first.
 `api/history.schema.json` in the source says what the object holds, with
 `api/history.sample.json` and `api/history.empty.json` beside it: a listing of
 three ends of two issues and an empty listing. The two are what the command
-prints, so `test/json_contract_test.sh` keeps them in step with it, and a
+prints, so `console/tests/json_contract.rs` keeps them in step with it, and a
 program can copy them into its own tests. One schema of `runs` covers both
 kinds of line, so a field only one kind prints is optional there and `kind`
 says which line it belongs to. The table gives every field of the schema as the

@@ -6,8 +6,7 @@
 name = "store"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that knows what the source uses (File::try_lock).
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 # The verbs are a library as well, so the console calls the store in its own
