@@ -17,6 +17,30 @@ fn call(w: &World, name: &str) -> std::process::ExitStatus {
         .unwrap()
 }
 
+/// The names of a stub's files are fixed when the stub is made, not read
+/// from the environment: attach runs its verb under `timeout` with
+/// `env_clear` (#3661), and a stub whose log path came out of a lost `$T`
+/// wrote to `/calls`, polluted the answer with its error line, and turned
+/// the image cases red.
+#[test]
+fn a_stub_records_into_its_own_world_dir_even_with_no_T_in_the_environment() {
+    let w = World::new("stub-pin");
+    w.stub("logger", "echo logged");
+    let out = Command::new(w.t().join("bin").join("logger"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "logger: {:?}", out);
+    assert!(
+        out.stderr.is_empty(),
+        "stderr {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(w.calls("logger"), "logger\n");
+}
+
 #[test]
 fn only_a_killed_stub_is_reported_as_not_finished() {
     let w = World::new("stub-log");

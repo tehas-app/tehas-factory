@@ -275,14 +275,11 @@ impl World {
             always: RefCell::new(vec![]),
         };
         for name in tehas_core::testing::DENIED {
-            write_exe(
-                w.t.join("deny").join(name),
-                format!(
-                    "#!{}\necho \"{name} $*\" >>\"$T/denied\"\necho \"no stub stands in for {name}\" >&2\nexit 97\n",
-                    w.bash
-                ),
-            )
-            .unwrap();
+            let text = format!(
+                "#!{}\necho \"{name} $*\" >>\"$T/denied\"\necho \"no stub stands in for {name}\" >&2\nexit 97\n",
+                w.bash
+            );
+            write_exe(w.t.join("deny").join(name), w.pin(text)).unwrap();
         }
         w.gh_stub(GH);
         for (name, body) in STUBS {
@@ -500,6 +497,15 @@ impl World {
     /// body only builtins and one `rm` run, as a starved runner is the case
     /// for it. The `rm` is what tells a stub that finished from one that was
     /// killed: only the killed one leaves its `stub-err.` file.
+    /// The `$T` of a stub: named at write time rather than read at run time.
+    /// A host may drop variables from a child's environment -- the code host
+    /// adapter runs curl with one of its own, and attach runs its verb under
+    /// `timeout` with `env_clear` (#3661) -- and every path a stub writes is
+    /// under the test directory of whoever made it.
+    fn pin(&self, script: String) -> String {
+        script.replace("$T", &self.t.path().display().to_string())
+    }
+
     pub fn stub(&self, name: &str, body: &str) {
         let text = if body.starts_with("#!") {
             body.to_string()
@@ -514,6 +520,7 @@ impl World {
                 self.bash
             )
         };
+        let text = self.pin(text);
         write_exe(self.t.join("bin").join(name), text).unwrap();
     }
 
@@ -530,6 +537,7 @@ impl World {
             "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\nt_users='{users}'\n{GH_TAIL}",
             self.bash
         );
+        let text = self.pin(text);
         write_exe(self.t.join("bin/gh"), text).unwrap();
     }
 
