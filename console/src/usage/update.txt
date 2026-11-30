@@ -107,8 +107,10 @@ person who knows the account is still the same one confirms the new id with
 --accept-id.
 
 While $TEHAS_HOME/state/update-hold exists an update refuses to run, with
-exit 1, and --check says the hold is there. A person who rolled the platform
-back makes that file, so the next update does not move it forward again.
+exit 1, and --check says the hold is there. A file that cannot be read is
+taken as a hold too: only its absence lets the update through. A person
+who rolled the platform back makes that file, so the next update does not
+move it forward again.
 --to names its version and is not held, and neither is --pending: it moves
 nothing, so the hold keeps no step of its own from running.
 

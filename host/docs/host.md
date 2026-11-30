@@ -736,6 +736,8 @@ git reset --hard <commit>
 `git checkout <tag>` does not do: `tehas update` refuses a detached checkout.
 While `~/tehas/state/update-hold` exists, `tehas update` exits 1 naming the
 file and changes nothing, and `tehas update --check` says the hold is there.
+A hold file that cannot be read holds the update just the same: only the
+file's absence lets an update through.
 `tehas update --pending` runs with the hold there and from a detached checkout,
 because it moves nothing: the `next:` lines `install.sh` printed are its, not
 steps you have to work through yourself. Run by hand, they are:
