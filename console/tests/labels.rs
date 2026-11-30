@@ -313,7 +313,12 @@ fn labelled(logins: &[&str]) -> String {
 /// As `labelled`, with each actor's id given: None writes `"id": null`, as
 /// GitHub returns for an account it cannot name.
 fn labelled_ids(cases: &[(&str, Option<u64>)]) -> String {
-    labelled_events(&cases.iter().map(|(l, id)| (*l, *id, true)).collect::<Vec<_>>())
+    labelled_events(
+        &cases
+            .iter()
+            .map(|(l, id)| (*l, *id, true))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// One `labeled` event of the ready label per case, oldest first: the login,
