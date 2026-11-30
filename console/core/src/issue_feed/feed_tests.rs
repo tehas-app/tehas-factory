@@ -130,6 +130,43 @@ fn the_texts_are_the_issue_of_the_answer_or_none() {
     assert!(gh.asked.is_empty());
 }
 
+/// An answer holding a hundred comments of two KiB each, together past the
+/// 128 KiB one argument may hold: the read brings them all back, whole and
+/// in order, from one call. (The Protolab's shell test read comments past
+/// that bound.)
+#[test]
+fn an_answer_past_the_one_argument_bound_is_read_whole() {
+    let body = "filler x".repeat(256);
+    let nodes: Vec<serde_json::Value> = (0..100)
+        .map(|i| {
+            serde_json::json!({
+                "body": format!("{i} {body}"),
+                "author": {"login": "alice"},
+            })
+        })
+        .collect();
+    let answer = serde_json::json!({"data": {"repository": {"issue": {
+        "body": "the issue body",
+        "author": {"login": "alice"},
+        "comments": {"nodes": nodes},
+    }}}})
+    .to_string();
+    let mut gh = answers(Ok(&answer));
+    let issue = texts("acme/widget", &mut gh, 7).expect("the read answers");
+    let nodes = issue["comments"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 100);
+    let read: usize = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            assert_eq!(n["body"].as_str().unwrap(), format!("{i} {body}"));
+            n["body"].as_str().unwrap().len()
+        })
+        .sum();
+    assert!(read > 128 * 1024, "the comments are past the bound: {read}");
+    assert_eq!(gh.asked.len(), 1);
+}
+
 #[test]
 fn pins_that_cannot_be_read_put_no_issue_at_the_stage() {
     let home = crate::testdir::TestDir::new("feed-pins-unreadable");
