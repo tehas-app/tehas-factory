@@ -4,15 +4,17 @@
 //! the code host is behind [`GitHub`], which the adapter answers
 //! (`tehas_github::Access`) and the tests stub: the person's token for the
 //! web flow's code, who the token is, and the person's permission on the
-//! repository with the installation token. [`check`] compares the answer
-//! with `TEHAS_PLUGIN_ACCESS` and the person by their [`AccountId`], whole
-//! and exact. Nothing of it is kept here: the gate keeps a session's last
-//! check in its memory, which a restart empties.
+//! repository with the installation token, read as the identity port's
+//! [`Standing`], so a custom role counts as read at most. [`check`]
+//! compares the standing with `TEHAS_PLUGIN_ACCESS` and the person by
+//! their [`AccountId`], whole and exact. Nothing of it is kept here: the
+//! gate keeps a session's last check in its memory, which a restart
+//! empties.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 pub use tehas_ports::AccountId;
-use tehas_ports::{Got, Outcome, Secret};
+use tehas_ports::{Got, Outcome, Secret, Standing};
 
 /// A permission on a repository, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +38,17 @@ impl Level {
             _ => return None,
         })
     }
+
+    /// The least standing that has this level.
+    fn standing(self) -> Standing {
+        match self {
+            Level::Read => Standing::Read,
+            Level::Triage => Standing::Triage,
+            Level::Write => Standing::Write,
+            Level::Maintain => Standing::Maintain,
+            Level::Admin => Standing::Admin,
+        }
+    }
 }
 
 /// A person, as GitHub's `GET /user` names them.
@@ -50,9 +63,9 @@ pub struct Person {
 pub enum Permission {
     /// 404: no access.
     None,
-    /// The user the answer is about, their level and `role_name`, which is
-    /// for logs only.
-    Of(AccountId, Option<Level>, String),
+    /// The user the answer is about, their standing by the rule of
+    /// `Identity::standing`, and `role_name`, which is for logs only.
+    Of(AccountId, Standing, String),
 }
 
 /// What is asked of GitHub, each failure an [`Outcome`].
@@ -63,7 +76,7 @@ pub trait GitHub: Send + Sync {
     /// Who `token` is.
     fn user(&self, token: &str) -> Got<Person>;
     /// `GET /repos/{repo}/collaborators/{login}/permission` with the
-    /// installation token.
+    /// installation token, the level read as `Identity::standing` reads it.
     fn permission(&self, login: &str) -> Got<Permission>;
     /// Whether the repository is public.
     fn public(&self) -> Got<bool>;
@@ -94,10 +107,10 @@ pub struct Verdict {
 }
 
 /// Whether `login` has `access` now: the account GitHub names for the
-/// login, when it is `id` if one is given, compared whole, and its level is
-/// at least `access`. On a
-/// public repository read and triage let no one in, since every account has
-/// them. Err: GitHub could not say, which a caller takes as a refusal.
+/// login, when it is `id` if one is given, compared whole, and its standing
+/// is at least `access`. On a public repository read and triage let no one
+/// in, since every account has them. Err: GitHub could not say, which a
+/// caller takes as a refusal.
 pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>) -> Got<Verdict> {
     if access <= Level::Triage && gh.public()? {
         return Ok(Verdict {
@@ -110,13 +123,13 @@ pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>
             user: None,
             said: format!("{login} has no access"),
         },
-        Permission::Of(user, level, role) => {
+        Permission::Of(user, standing, role) => {
             let role: String = role
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || " _-".contains(*c))
                 .take(64)
                 .collect();
-            let ok = id.is_none_or(|i| *i == user) && level.is_some_and(|l| l >= access);
+            let ok = id.is_none_or(|i| *i == user) && standing >= access.standing();
             Verdict {
                 user: ok.then_some(user),
                 said: format!("{login} has the role {role:?}"),
@@ -132,7 +145,7 @@ mod tests {
 
     /// GitHub answering `level` for user 7, or an error, and counting asks.
     pub struct Stub {
-        pub level: Got<Option<Level>>,
+        pub level: Got<Option<Standing>>,
         pub public: bool,
         pub asked: Mutex<u32>,
     }
@@ -148,7 +161,7 @@ mod tests {
             *self.asked.lock().unwrap() += 1;
             match self.level.clone()? {
                 None => Ok(Permission::None),
-                Some(l) => Ok(Permission::Of(AccountId::new("7"), Some(l), "write".into())),
+                Some(l) => Ok(Permission::Of(AccountId::new("7"), l, "write".into())),
             }
         }
         fn public(&self) -> Got<bool> {
@@ -156,7 +169,7 @@ mod tests {
         }
     }
 
-    fn stub(level: Got<Option<Level>>) -> Stub {
+    fn stub(level: Got<Option<Standing>>) -> Stub {
         Stub {
             level,
             public: false,
@@ -170,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_login_has_access_at_its_level_and_its_id_only() {
-        let w = stub(Ok(Some(Level::Write)));
+        let w = stub(Ok(Some(Standing::Write)));
         assert_eq!(
             check(&w, Level::Write, "octocat", None).unwrap().user,
             Some(id("7"))
@@ -192,7 +205,7 @@ mod tests {
             check(&stub(Ok(None)), Level::Read, "x", None).unwrap().user,
             None
         );
-        let mut public = stub(Ok(Some(Level::Admin)));
+        let mut public = stub(Ok(Some(Standing::Admin)));
         public.public = true;
         assert_eq!(check(&public, Level::Triage, "x", None).unwrap().user, None);
         assert_eq!(
@@ -213,7 +226,7 @@ mod tests {
     /// number, passes for it.
     #[test]
     fn only_the_same_id_passes() {
-        let w = stub(Ok(Some(Level::Admin)));
+        let w = stub(Ok(Some(Standing::Admin)));
         for other in ["07", "7 ", " 7", "", "70", "+7", "id-7", "7\n"] {
             assert_eq!(
                 check(&w, Level::Read, "octocat", Some(&id(other)))
@@ -222,6 +235,29 @@ mod tests {
                 None,
                 "{other:?}"
             );
+        }
+    }
+
+    /// The standing decides, so a custom role, which the adapter reads as
+    /// read at most, passes no level above read, and an account that holds
+    /// no standing passes none.
+    #[test]
+    fn the_standing_is_held_to_the_level() {
+        let at = |s: Standing, l: Level| check(&stub(Ok(Some(s))), l, "x", None).unwrap().user;
+        assert_eq!(at(Standing::Read, Level::Read), Some(id("7")));
+        assert_eq!(at(Standing::Read, Level::Triage), None);
+        assert_eq!(at(Standing::Read, Level::Write), None);
+        assert_eq!(at(Standing::Triage, Level::Triage), Some(id("7")));
+        assert_eq!(at(Standing::Maintain, Level::Maintain), Some(id("7")));
+        assert_eq!(at(Standing::Maintain, Level::Admin), None);
+        for l in [
+            Level::Read,
+            Level::Triage,
+            Level::Write,
+            Level::Maintain,
+            Level::Admin,
+        ] {
+            assert_eq!(at(Standing::None, l), None, "{l:?}");
         }
     }
 }

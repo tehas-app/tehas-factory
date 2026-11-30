@@ -18,7 +18,7 @@ use tehas_core::lock::try_lock;
 use tehas_core::plugin::manifest::Tool;
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::testdir::TestDir;
-use tehas_ports::{Got, Outcome, Passing, Sent};
+use tehas_ports::{Got, Outcome, Passing, Sent, Standing};
 
 const KEY: &str = "0a1b2c3d";
 
@@ -222,18 +222,18 @@ impl GitHub for People {
         match login {
             "octocat" => Ok(Permission::Of(
                 AccountId::new("7"),
-                Some(Level::Write),
+                Standing::Write,
                 "write".into(),
             )),
             "hubot" => Ok(Permission::Of(
                 AccountId::new("8"),
-                Some(Level::Write),
+                Standing::Write,
                 "write".into(),
             )),
             "nobody" => Ok(Permission::None),
             "climber" => Ok(Permission::Of(
                 AccountId::new("../7"),
-                Some(Level::Write),
+                Standing::Write,
                 "write".into(),
             )),
             _ => Err(Outcome::Unavailable {
@@ -709,9 +709,9 @@ impl GitHub for Renamed {
         let mut n = self.asked.lock().unwrap();
         *n += 1;
         Ok(if *n == 1 {
-            Permission::Of(AccountId::new("7"), Some(Level::Write), "write".into())
+            Permission::Of(AccountId::new("7"), Standing::Write, "write".into())
         } else {
-            Permission::Of(AccountId::new("9"), None, "".into())
+            Permission::Of(AccountId::new("9"), Standing::None, "".into())
         })
     }
     fn public(&self) -> Got<bool> {

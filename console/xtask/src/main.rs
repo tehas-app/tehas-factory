@@ -13,6 +13,7 @@
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
+//!   xtask plugin-types --root <dir>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -27,7 +28,8 @@
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
-//! test commands of .pi/work.json: src/lean.rs.
+//! test commands of .pi/work.json: src/lean.rs. plugin-types writes
+//! api/tehas.d.ts from api/wit: src/plugin_types.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -41,6 +43,7 @@ mod kani;
 mod lean;
 mod notes;
 mod pack;
+mod plugin_types;
 mod polyfills;
 mod run;
 mod select;
@@ -66,6 +69,7 @@ fn main() -> ExitCode {
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
+        Some("plugin-types") => plugin_types(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -79,6 +83,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
+            eprintln!("       xtask plugin-types --root <dir>");
             ExitCode::from(64)
         }
     }
@@ -136,6 +141,25 @@ fn config_check(args: &[String]) -> ExitCode {
         tehas_core::outln!("{line}");
     }
     ExitCode::from(if pass { 0 } else { 78 })
+}
+
+/// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
+fn plugin_types(args: &[String]) -> ExitCode {
+    let [flag, root] = args else {
+        eprintln!("xtask: usage: xtask plugin-types --root <dir>");
+        return ExitCode::from(64);
+    };
+    if flag != "--root" {
+        eprintln!("xtask: usage: xtask plugin-types --root <dir>");
+        return ExitCode::from(64);
+    }
+    match plugin_types::write(std::path::Path::new(root)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask: plugin-types: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn lean_test(args: &[String]) -> ExitCode {
