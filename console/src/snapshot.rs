@@ -8,9 +8,23 @@
 //! source is missing, unreadable or older than <max age> seconds is null; the
 //! others are there all the same. Every string is cleaned of control
 //! characters, here and when the frame reads it.
+//!
+//! The three live files are written by tehas itself: health.json by the health
+//! check of the ops crate, status.json by the dispatcher's poll, and
+//! running.json by the store's live writer. The snapshot reads them into its
+//! own rows, and a key the file does not write reads as JSON null. A value the
+//! answer echoes keeps the text the file wrote, cleaned of control characters
+//! as the whole-document cleaner did, so the operator of a sick factory still
+//! sees what the file holds. The answer structs print their fields in the
+//! order the JSON map of the old code sorted its keys, so the bytes a person
+//! diffs keep.
 
 use crate::top;
-use serde_json::{json, Map, Value};
+use serde::de::{DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -21,46 +35,225 @@ use tehas_core::time;
 const HOST: &str = "\"\\u0001host\"";
 const READING: &str = "\"\\u0001reading\"";
 
-pub fn snapshot(live: &Path, lines: usize, max_age: i64, reading: &str, earlier: &str) -> String {
-    let now = time::now();
-    let health = health(&live.join("health.json"));
-    let factory = health.as_ref().map_or(Value::Null, |h| {
-        let at = h
-            .get("time")
-            .and_then(Value::as_str)
-            .and_then(time::from_iso);
-        let mut f = h.clone();
-        f["ageSeconds"] = json!(now - at.unwrap_or(now));
-        f["stale"] = json!(now - at.unwrap_or(0) > max_age);
-        f
-    });
-    let counts = health
-        .as_ref()
-        .map_or(Value::Null, |h| h["checks"]["queue"].clone());
-    let cycle = cycle(&live.join("running.json"));
-    let console = console(live, &cycle, lines);
-    let host = top::host_text(reading, earlier).unwrap_or_else(|| "null".to_string());
-    let mut snapshot = safe(json!({
-        "generatedAt": time::iso(now),
-        "factory": factory,
-        "queue": queue(&live.join("status.json"), counts),
-        "cycle": cycle,
-        "units": units().unwrap_or(Value::Null),
-        "console": console,
-    }));
-    // The host section and the reading keep the text the host gave (1000.00
-    // stays 1000.00); their names were cleaned when the host was read.
-    snapshot["host"] = json!("\u{1}host");
-    snapshot["reading"] = json!("\u{1}reading");
-    snapshot.to_string().replacen(HOST, &host, 1).replacen(
-        READING,
-        if serde_json::from_str::<Value>(reading).is_ok_and(|r| r.is_object()) {
-            reading.trim()
-        } else {
-            "null"
-        },
-        1,
-    )
+/// A JSON value read from a file, kept as the JSON text it came in with, with
+/// the control characters out of every string in it and tab kept. The answer
+/// echoes these whole: they are what the file wrote, and the snapshot is how
+/// an operator reads a file the factory itself is failing to write well.
+#[derive(Debug, Clone, PartialEq)]
+struct Clean(String);
+
+impl Clean {
+    fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Clean {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Walk;
+
+        impl<'a> Visitor<'a> for Walk {
+            type Value = Clean;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Clean, E> {
+                Ok(Clean(v.to_string()))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Clean, E> {
+                Ok(Clean(v.to_string()))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Clean, E> {
+                Ok(Clean(v.to_string()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Clean, E> {
+                Ok(Clean(
+                    serde_json::Number::from_f64(v)
+                        .map_or_else(|| "null".to_string(), |n| n.to_string()),
+                ))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Clean, E> {
+                Ok(Clean(
+                    serde_json::to_string(&kept(v)).map_err(serde::de::Error::custom)?,
+                ))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Clean, E> {
+                Ok(Clean("null".to_string()))
+            }
+
+            fn visit_seq<A: SeqAccess<'a>>(self, mut seq: A) -> Result<Clean, A::Error> {
+                let mut parts = Vec::new();
+                while let Some(item) = seq.next_element::<Clean>()? {
+                    parts.push(item.0);
+                }
+                Ok(Clean(format!("[{}]", parts.join(","))))
+            }
+
+            fn visit_map<A: MapAccess<'a>>(self, mut map: A) -> Result<Clean, A::Error> {
+                // A map keeps its keys sorted, as the parsed document printed
+                // them: a duplicate key keeps the last value, as a map does.
+                let mut fields: BTreeMap<String, String> = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, Clean>()? {
+                    fields.insert(key, value.0);
+                }
+                let parts: Result<Vec<String>, serde_json::Error> = fields
+                    .into_iter()
+                    .map(|(key, value)| Ok(format!("{}:{}", serde_json::to_string(&key)?, value)))
+                    .collect();
+                Ok(Clean(format!(
+                    "{{{}}}",
+                    parts.map_err(serde::de::Error::custom)?.join(",")
+                )))
+            }
+        }
+
+        d.deserialize_any(Walk)
+    }
+}
+
+/// The members of a JSON object, each kept as its cleaned text. What is no
+/// object reads as none: the caller answers with null for a missing member,
+/// as the old reader did for a key of a value that held none.
+#[derive(Debug, Clone, PartialEq)]
+struct Members(BTreeMap<String, String>);
+
+impl<'de> Deserialize<'de> for Members {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Walk;
+
+        impl<'a> Visitor<'a> for Walk {
+            type Value = Members;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'a>>(self, mut map: A) -> Result<Members, A::Error> {
+                let mut fields = BTreeMap::new();
+                while let Some((key, Clean(text))) = map.next_entry::<String, Clean>()? {
+                    fields.insert(key, text);
+                }
+                Ok(Members(fields))
+            }
+        }
+
+        d.deserialize_any(Walk)
+    }
+}
+
+/// The echo of a value from a file, whole. A file with no such key gives the
+/// echo of null, as the old reader gave null for a key it did not find.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Echo(Clean);
+
+impl Default for Echo {
+    fn default() -> Echo {
+        Echo(Clean("null".to_string()))
+    }
+}
+
+impl Serialize for Echo {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // The text came from this file's own printer, so it is JSON.
+        match serde_json::from_str::<Value>(&self.0 .0) {
+            Ok(v) => v.serialize(s),
+            Err(e) => Err(serde::ser::Error::custom(e)),
+        }
+    }
+}
+
+impl Echo {
+    fn of(text: String) -> Echo {
+        Echo(Clean(text))
+    }
+
+    /// The text, when the value is a JSON string.
+    fn text(&self) -> Option<String> {
+        match serde_json::from_str::<Value>(self.0.text()) {
+            Ok(Value::String(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The number, when the value is a JSON number, as `as_f64` reads one.
+    fn number(&self) -> Option<f64> {
+        serde_json::from_str::<Value>(self.0.text())
+            .ok()
+            .and_then(|v| v.as_f64())
+    }
+
+    /// The value as words: the content of a string, and the value printed for
+    /// anything else, as the old reader stringified it.
+    fn as_text(&self) -> String {
+        match serde_json::from_str::<Value>(self.0.text()) {
+            Ok(Value::String(s)) => s,
+            Ok(v) => v.to_string(),
+            Err(_) => "null".to_string(),
+        }
+    }
+
+    /// Whether the value is the object a file or a row is.
+    fn is_object(&self) -> bool {
+        serde_json::from_str::<Members>(self.0.text()).is_ok()
+    }
+
+    fn is_null(&self) -> bool {
+        self.0.text() == "null"
+    }
+
+    fn is_false(&self) -> bool {
+        self.0.text() == "false"
+    }
+
+    fn is_true(&self) -> bool {
+        self.0.text() == "true"
+    }
+
+    /// The member of an object by key: the echo of null for anything else,
+    /// as the old reader of a key of a non-object was null.
+    fn member(&self, key: &str) -> Echo {
+        serde_json::from_str::<Members>(self.0.text())
+            .ok()
+            .and_then(|m| m.0.get(key).cloned())
+            .map(Echo::of)
+            .unwrap_or_default()
+    }
+
+    /// The members of an array: none for a value that is no array.
+    fn members(&self) -> Vec<Echo> {
+        serde_json::from_str::<Vec<Clean>>(self.0.text())
+            .unwrap_or_default()
+            .into_iter()
+            .map(Echo)
+            .collect()
+    }
+
+    /// The row the value is: an object read into one, and any other value
+    /// the empty row, whose fields are all null and whose running is false,
+    /// as the old reader of them was.
+    fn row(&self) -> Row {
+        serde_json::from_str::<Row>(self.0.text()).unwrap_or_default()
+    }
+}
+
+/// Every string with the characters below 0x20 and from 0x7f to 0x9f taken
+/// out, tab kept.
+fn kept(s: &str) -> String {
+    s.chars()
+        .filter(|c| matches!(*c as u32, 32..=126 | 9) || *c as u32 >= 160)
+        .collect()
+}
+
+/// A JSON file read through the cleaning above, into the type that reads it.
+fn read_clean<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_str(&sanitized(&fs::read(path).ok()?)).ok()
 }
 
 /// The bytes of a file with the control characters a terminal could act on
@@ -83,49 +276,66 @@ fn sanitized(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A JSON file read through the cleaning above.
-fn read_clean(path: &Path) -> Option<Value> {
-    serde_json::from_str(&sanitized(&fs::read(path).ok()?)).ok()
-}
-
-/// Every string with the characters below 0x20 and from 0x7f to 0x9f taken
-/// out, tab kept.
-fn safe(v: Value) -> Value {
-    match v {
-        Value::String(s) => Value::String(
-            s.chars()
-                .filter(|c| matches!(*c as u32, 32..=126 | 9) || *c as u32 >= 160)
-                .collect(),
-        ),
-        Value::Array(a) => Value::Array(a.into_iter().map(safe).collect()),
-        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, safe(v))).collect()),
-        other => other,
-    }
-}
-
-fn field(v: &Value, key: &str) -> Value {
-    v.get(key).cloned().unwrap_or(Value::Null)
+/// health.json: the four keys the snapshot answers from, and nothing else.
+/// A status that is absent or no text is no health section, as it ever was.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Health {
+    status: Option<Echo>,
+    time: Echo,
+    output: Echo,
+    checks: Echo,
 }
 
 /// The health file: what the factory line and the queue counts are read from.
-fn health(path: &Path) -> Option<Value> {
-    let h = read_clean(path)?;
-    h.get("status")?.as_str()?;
-    let queue = h.get("checks").map_or(Value::Null, |c| field(c, "queue"));
-    Some(json!({
-        "status": field(&h, "status"),
-        "time": field(&h, "time"),
-        "output": field(&h, "output"),
-        "checks": {"queue": queue},
-    }))
+fn health(path: &Path) -> Option<Health> {
+    let h = read_clean::<Health>(path)?;
+    h.status.as_ref().filter(|s| s.text().is_some())?;
+    Some(h)
+}
+
+/// The factory section: the four keys of health.json, with the two the
+/// snapshot computes. The fields stand in the order the printed map had them.
+#[derive(Serialize)]
+struct Factory {
+    #[serde(rename = "ageSeconds")]
+    age_seconds: i64,
+    checks: Checks,
+    output: Echo,
+    status: Echo,
+    time: Echo,
+}
+
+#[derive(Serialize)]
+struct Checks {
+    queue: Echo,
+}
+
+/// status.json read by the queue section: the time it was written, and the
+/// four lists, read by the core's names.
+#[derive(Serialize)]
+struct Queue {
+    counts: Echo,
+    issues: Vec<Issue>,
+    time: Echo,
+}
+
+/// One issue of a list: the number and the title as the file wrote them, and
+/// the state the list stands for.
+#[derive(Serialize)]
+struct Issue {
+    number: Echo,
+    state: String,
+    title: Echo,
 }
 
 /// The issues behind the counts: running first, then in line, in review and
 /// stopped.
-fn queue(path: &Path, counts: Value) -> Value {
-    let Some(s) = read_clean(path).filter(Value::is_object) else {
-        return Value::Null;
-    };
+fn queue(path: &Path, counts: &Echo) -> Option<Queue> {
+    let s = read_clean::<Echo>(path)?;
+    if !s.is_object() {
+        return None;
+    }
     let mut issues = Vec::new();
     for (key, state) in [
         (RUNNING, "running"),
@@ -133,73 +343,134 @@ fn queue(path: &Path, counts: Value) -> Value {
         (AWAITING, "in review"),
         (STOPPED, "stopped"),
     ] {
-        for i in s.get(key).and_then(Value::as_array).into_iter().flatten() {
-            issues.push(
-                json!({"number": field(i, "number"), "state": state, "title": field(i, "title")}),
-            );
+        for row in s.member(key).members() {
+            issues.push(Issue {
+                number: row.member("number"),
+                state: state.to_string(),
+                title: row.member("title"),
+            });
         }
     }
-    json!({"time": field(&s, "generatedAt"), "counts": counts, "issues": issues})
-}
-
-fn iso_of(v: &Value) -> Value {
-    v.as_f64()
-        .map_or(Value::Null, |t| json!(time::iso(t.floor() as i64)))
-}
-
-fn brief(c: &Value) -> Value {
-    json!({
-        "issue": field(c, "issue"),
-        "running": c.get("running").filter(|r| !r.is_null() && **r != json!(false)).cloned().unwrap_or(json!(false)),
-        "status": field(c, "status"),
-        "step": field(c, "step"),
-        "console": field(c, "console"),
-        "startedAt": iso_of(&field(c, "startedAt")),
-        "time": iso_of(&field(c, "updatedAt")),
+    Some(Queue {
+        counts: counts.clone(),
+        issues,
+        time: s.member("generatedAt"),
     })
+}
+
+/// A key of a file: nothing when the file did not write it, and the value
+/// when it did, even when the value is null. The reading of the old code
+/// told the two apart, and the shape of the cycle file turns on it.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Maybe(Option<Echo>);
+
+impl<'de> Deserialize<'de> for Maybe {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Maybe, D::Error> {
+        Ok(Maybe(Some(Echo(Clean::deserialize(d)?))))
+    }
+}
+
+/// A row of running.json: a cycle or the last one, as the live writer and the
+/// older shape of the file write it. Every key stands for what the file did
+/// not write, which the answers print as null, running as false.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Row {
+    console: Echo,
+    issue: Echo,
+    running: Maybe,
+    status: Echo,
+    step: Echo,
+    #[serde(rename = "startedAt")]
+    started_at: Echo,
+    #[serde(rename = "updatedAt")]
+    updated_at: Echo,
+    cycles: Maybe,
+    last: Maybe,
+}
+
+/// A cycle as the snapshot answers it. The fields stand in the order the
+/// printed map had them.
+#[derive(Serialize)]
+struct Brief {
+    console: Echo,
+    issue: Echo,
+    running: Echo,
+    status: Echo,
+    step: Echo,
+    #[serde(rename = "startedAt")]
+    started_at: Option<String>,
+    time: Option<String>,
+}
+
+fn iso_of(t: Option<f64>) -> Option<String> {
+    t.map(|s| time::iso(s.floor() as i64))
+}
+
+fn brief(row: &Row) -> Brief {
+    let running = match &row.running.0 {
+        Some(e) if !e.is_null() && !e.is_false() => e.clone(),
+        _ => Echo::of("false".to_string()),
+    };
+    Brief {
+        console: row.console.clone(),
+        issue: row.issue.clone(),
+        running,
+        status: row.status.clone(),
+        step: row.step.clone(),
+        started_at: iso_of(row.started_at.number()),
+        time: iso_of(row.updated_at.number()),
+    }
 }
 
 /// The cycles, as health.json gives them: one file with every cycle, or the
 /// older shape of one cycle running or the last one.
-fn cycle(path: &Path) -> Value {
-    let Some(r) = read_clean(path).filter(Value::is_object) else {
-        return Value::Null;
+#[derive(Serialize)]
+struct Cycle {
+    cycles: Vec<Brief>,
+    last: Option<Brief>,
+}
+
+fn cycle(path: &Path) -> Option<Cycle> {
+    let file = read_clean::<Row>(path)?;
+    let (cycles, last) = match &file.cycles.0 {
+        // The new shape. A last that is null is no last, and a cycles value
+        // that is no array lists no cycle, as the old reader saw it.
+        Some(present) => {
+            let cycles = present.members().iter().map(|e| brief(&e.row())).collect();
+            let last = file
+                .last
+                .0
+                .as_ref()
+                .filter(|e| !e.is_null())
+                .map(|e| brief(&e.row()));
+            (cycles, last)
+        }
+        None if file.running.0.as_ref().is_some_and(Echo::is_true) => (vec![brief(&file)], None),
+        None => (Vec::new(), Some(brief(&file))),
     };
-    let (cycles, last) = if r.get("cycles").is_some() {
-        (field(&r, "cycles"), field(&r, "last"))
-    } else if r.get("running") == Some(&json!(true)) {
-        (json!([r.clone()]), Value::Null)
-    } else {
-        (json!([]), r.clone())
-    };
-    let cycles: Vec<Value> = cycles.as_array().into_iter().flatten().map(brief).collect();
-    json!({"cycles": cycles, "last": if last.is_null() { Value::Null } else { brief(&last) }})
+    Some(Cycle { cycles, last })
 }
 
 /// The tail of the console of the cycle running last, or of the one that
 /// ended last. The name comes out of a file, so only a plain name is opened.
-fn console(live: &Path, cycle: &Value, lines: usize) -> Value {
-    let cycles = cycle
-        .get("cycles")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let ended = cycles.is_empty();
-    let which = cycles
-        .last()
-        .cloned()
-        .unwrap_or_else(|| field(cycle, "last"));
-    if which.is_null() {
-        return Value::Null;
-    }
-    let issue = match field(&which, "issue") {
-        Value::String(s) => s,
-        other => other.to_string(),
-    };
-    let name = match field(&which, "console") {
-        Value::Null | Value::Bool(false) => format!("console-{issue}.txt"),
-        Value::String(s) => s,
-        other => other.to_string(),
+#[derive(Serialize)]
+struct ConsoleSection {
+    ended: bool,
+    issue: String,
+    lines: Vec<String>,
+    name: String,
+}
+
+fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<ConsoleSection> {
+    let section = section?;
+    let ended = section.cycles.is_empty();
+    let which = section.cycles.last().or(section.last.as_ref())?;
+    let issue = which.issue.as_text();
+    let name = if which.console.is_null() || which.console.is_false() {
+        format!("console-{issue}.txt")
+    } else {
+        which.console.as_text()
     };
     let plain = !name.is_empty()
         && !name.starts_with('.')
@@ -208,13 +479,13 @@ fn console(live: &Path, cycle: &Value, lines: usize) -> Value {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     if !plain {
-        return Value::Null;
+        return None;
     }
     let Ok(bytes) = fs::read(live.join(&name)) else {
-        return Value::Null;
+        return None;
     };
     if bytes.is_empty() {
-        return Value::Null;
+        return None;
     }
     let text = sanitized(&bytes);
     let all: Vec<&str> = text.split_inclusive('\n').collect();
@@ -223,7 +494,12 @@ fn console(live: &Path, cycle: &Value, lines: usize) -> Value {
         .map(|l| l.trim_end_matches('\n').to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    json!({"issue": issue, "name": name, "ended": ended, "lines": tail})
+    Some(ConsoleSection {
+        ended,
+        issue,
+        lines: tail,
+        name,
+    })
 }
 
 /// The seconds one `systemctl --user` of the units section is given. A bus
@@ -245,9 +521,50 @@ fn systemctl_at(program: &str, args: &[&str], secs: u64) -> Option<String> {
     ran.ok().then_some(ran.out)
 }
 
+/// One unit of the answer. The fields stand in the order the printed map had
+/// them.
+#[derive(Serialize)]
+struct Unit {
+    #[serde(rename = "activeState")]
+    active_state: String,
+    id: String,
+    #[serde(rename = "loadState")]
+    load_state: String,
+    next: String,
+    #[serde(rename = "subState")]
+    sub_state: String,
+    #[serde(rename = "unitFileState")]
+    unit_file_state: String,
+}
+
+/// One block of `systemctl show` output: the properties of one unit, as the
+/// answer names them and as they stay empty when the block does not hold one.
+#[derive(Default)]
+struct Block {
+    id: Option<String>,
+    load_state: Option<String>,
+    active_state: Option<String>,
+    sub_state: Option<String>,
+    unit_file_state: Option<String>,
+    next: Option<String>,
+}
+
+impl Block {
+    fn into_unit(self) -> Unit {
+        Unit {
+            active_state: self.active_state.unwrap_or_default(),
+            id: self.id.unwrap_or_default(),
+            load_state: self.load_state.unwrap_or_default(),
+            next: self.next.unwrap_or_default(),
+            sub_state: self.sub_state.unwrap_or_default(),
+            unit_file_state: self.unit_file_state.unwrap_or_default(),
+        }
+    }
+}
+
 /// Every tehas-* timer and service of the user's systemd. Nothing when
 /// systemd cannot be asked at all (no user bus, another account).
-fn units() -> Option<Value> {
+fn units() -> Option<Vec<Unit>> {
     let listed = systemctl(&[
         "list-units",
         "--all",
@@ -272,7 +589,7 @@ fn units() -> Option<Value> {
     names.sort();
     names.dedup();
     if names.is_empty() {
-        return Some(json!([]));
+        return Some(Vec::new());
     }
     let mut args = vec![
         "show",
@@ -281,38 +598,43 @@ fn units() -> Option<Value> {
     ];
     args.extend(names.iter().map(String::as_str));
     let props = systemctl(&args)?;
-    // One block of Key=Value lines per unit; a new Id= begins the next one.
+    Some(parse_props(&props))
+}
+
+/// The `systemctl show` text of the units: one block of Key=Value lines per
+/// unit, a new Id= beginning the next. A line of another shape and a property
+/// the answer does not name are passed over.
+fn parse_props(text: &str) -> Vec<Unit> {
     let mut units = Vec::new();
-    let mut block: Option<Map<String, Value>> = None;
-    let emit = |b: Map<String, Value>, units: &mut Vec<Value>| {
-        let get = |k: &str| b.get(k).cloned().unwrap_or(json!(""));
-        units.push(json!({
-            "id": get("Id"), "loadState": get("LoadState"), "activeState": get("ActiveState"),
-            "subState": get("SubState"), "unitFileState": get("UnitFileState"), "next": get("next"),
-        }));
-    };
-    for line in props.lines() {
+    let mut block: Option<Block> = None;
+    for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
         if k == "Id" {
             if let Some(b) = block.take() {
-                emit(b, &mut units);
+                units.push(b.into_unit());
             }
-            block = Some(Map::new());
+            block = Some(Block::default());
         }
-        let Some(b) = block.as_mut() else { continue };
-        b.insert(k.to_string(), json!(v));
-        if k == "NextElapseUSecRealtime" {
-            if let Some(clock) = clock_in(v) {
-                b.insert("next".to_string(), json!(clock));
-            }
+        let Some(b) = block.as_mut() else {
+            continue;
+        };
+        let v = kept(v);
+        match k {
+            "Id" => b.id = Some(v),
+            "LoadState" => b.load_state = Some(v),
+            "ActiveState" => b.active_state = Some(v),
+            "SubState" => b.sub_state = Some(v),
+            "UnitFileState" => b.unit_file_state = Some(v),
+            "NextElapseUSecRealtime" => b.next = clock_in(&v),
+            _ => {}
         }
     }
     if let Some(b) = block {
-        emit(b, &mut units);
+        units.push(b.into_unit());
     }
-    Some(Value::Array(units))
+    units
 }
 
 /// The first HH:MM:SS in a text.
@@ -326,6 +648,69 @@ fn clock_in(v: &str) -> Option<String> {
     })
 }
 
+/// The snapshot, as `tehas top --json` gives it. The host section and the
+/// reading travel as their text, put in where the JSON keeps the place.
+pub fn snapshot(live: &Path, lines: usize, max_age: i64, reading: &str, earlier: &str) -> String {
+    let now = time::now();
+    let health = health(&live.join("health.json"));
+    let counts = health
+        .as_ref()
+        .map(|h| h.checks.member("queue"))
+        .unwrap_or_default();
+    let factory = health.as_ref().map(|h| {
+        let at = h.time.text().and_then(|t| time::from_iso(&t));
+        Factory {
+            age_seconds: now - at.unwrap_or(now),
+            checks: Checks {
+                queue: h.checks.member("queue"),
+            },
+            output: h.output.clone(),
+            status: h.status.clone().unwrap_or_default(),
+            time: h.time.clone(),
+        }
+    });
+    let cycle = cycle(&live.join("running.json"));
+    let console = console(live, cycle.as_ref(), lines);
+    let host = top::host_text(reading, earlier).unwrap_or_else(|| "null".to_string());
+    let top = Top {
+        console,
+        cycle,
+        factory,
+        generated_at: time::iso(now),
+        host: "\u{1}host".to_string(),
+        queue: queue(&live.join("status.json"), &counts),
+        reading: "\u{1}reading".to_string(),
+        units: units(),
+    };
+    let text = serde_json::to_string(&top).expect("the answer prints");
+    // The host section and the reading keep the text the host gave (1000.00
+    // stays 1000.00); their names were cleaned when the host was read.
+    text.replacen(HOST, &host, 1).replacen(
+        READING,
+        if serde_json::from_str::<Value>(reading).is_ok_and(|r| r.is_object()) {
+            reading.trim()
+        } else {
+            "null"
+        },
+        1,
+    )
+}
+
+/// The snapshot itself. The fields stand in the order the printed map had
+/// them, and the host and the reading carry the tokens the text fills in.
+#[derive(Serialize)]
+struct Top {
+    console: Option<ConsoleSection>,
+    cycle: Option<Cycle>,
+    factory: Option<Factory>,
+    #[serde(rename = "generatedAt")]
+    generated_at: String,
+    host: String,
+    queue: Option<Queue>,
+    reading: String,
+    units: Option<Vec<Unit>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,37 +722,240 @@ mod tests {
     fn the_queue_reads_each_list_under_the_core_name() {
         let d = tehas_core::testdir::TestDir::new("snapshot-queue");
         let p = d.join("status.json");
-        let one = |n: u64| json!([{"number": n, "title": format!("t{n}")}]);
-        let status = json!({
-            "generatedAt": "2026-11-14T00:00:00Z",
-            RUNNING: one(1),
-            QUEUED: one(2),
-            AWAITING: one(3),
-            STOPPED: one(4),
-        });
-        fs::write(&p, status.to_string()).expect("write status.json");
-        let q = queue(&p, Value::Null);
-        let states: Vec<&str> = q["issues"]
-            .as_array()
-            .expect("issues")
-            .iter()
-            .map(|i| i["state"].as_str().expect("a state"))
-            .collect();
+        let one = |n: u64| format!("[{{\"number\": {n}, \"title\": \"t{n}\"}}]");
+        let status = format!(
+            "{{\"generatedAt\": \"2026-11-14T00:00:00Z\", \"{}\": {}, \"{}\": {}, \"{}\": {}, \"{}\": {}}}",
+            RUNNING, one(1), QUEUED, one(2), AWAITING, one(3), STOPPED, one(4)
+        );
+        fs::write(&p, status).expect("write status.json");
+        let q = queue(&p, &Echo::default()).expect("the queue section");
+        let states: Vec<&str> = q.issues.iter().map(|i| i.state.as_str()).collect();
         assert_eq!(states, ["running", "in line", "in review", "stopped"]);
+        assert_eq!(q.issues[0].number.0.text(), "1");
+        assert_eq!(q.issues[0].title.0.text(), "\"t1\"");
+        assert_eq!(q.time.0.text(), "\"2026-11-14T00:00:00Z\"");
     }
 
     #[test]
     fn control_bytes_go_and_text_in_any_language_stays() {
         assert_eq!(sanitized(b"a\x1b[31mb\tc\nd\x7f"), "a[31mb\tc\nd");
         assert_eq!(sanitized("x\u{85}y é ü".as_bytes()), "xy é ü");
-        assert_eq!(safe(json!({"a": ["x\u{9b}y\nz"]})), json!({"a": ["xyz"]}));
+        // The control characters as the file escapes them: a file's raw
+        // control bytes are gone at the byte filter before any parsing.
+        let e: Echo = serde_json::from_str(r#"{"a": ["x\u009by\nz"]}"#).expect("echo");
+        assert_eq!(e.0.text(), r#"{"a":["xyz"]}"#);
     }
 
     #[test]
-    fn the_byte_filter_keeps_a_euro_sign_whose_byte_is_in_the_c1_range() {
+    fn an_echo_keeps_the_file_text_and_sorts_its_keys() {
+        let e: Echo = serde_json::from_str(r#"{ "b" : 1, "a": "x", "b": 2 }"#).expect("echo");
+        // The duplicate key keeps the last value, and the keys print sorted
+        // as the parsed document printed them.
+        assert_eq!(e.0.text(), r#"{"a":"x","b":2}"#);
+        assert_eq!(e.member("b").0.text(), "2");
+        assert_eq!(e.member("none").0.text(), "null");
+        assert!(e.is_object());
+        let not: Echo = serde_json::from_str("5").expect("echo");
+        assert!(!not.is_object());
+        assert_eq!(not.member("any").0.text(), "null");
+        assert!(not.members().is_empty());
+        assert_eq!(not.number(), Some(5.0));
+        assert_eq!(not.as_text(), "5");
+    }
+
+    #[test]
+    fn the_health_section_needs_a_status_that_is_text() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-health");
+        let p = d.join("health.json");
+        for no_health in ["{}", r#"{"status": 5}"#, r#"{"status": null}"#, "5", "[]"] {
+            fs::write(&p, no_health).expect("write health.json");
+            assert!(health(&p).is_none(), "no section from {no_health}");
+        }
+        fs::write(&p, r#"{"status":"ok","time":"2026-10-31T00:00:00Z","output":"done","checks":{"queue":{"running":1},"disk":2},"other":"kept out"}"#).expect("write");
+        let h = health(&p).expect("the health file");
         assert_eq!(
-            sanitized(b"a\x07b\x09c\xc2\x9bd \xc3\xa4\xc3\xb6 \xe2\x82\xac e\x7ff\n"),
-            "ab\tcd \u{e4}\u{f6} \u{20ac} ef\n"
+            h.status.as_ref().and_then(Echo::text).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(h.time.0.text(), "\"2026-10-31T00:00:00Z\"");
+        assert_eq!(h.output.0.text(), "\"done\"");
+        assert_eq!(h.checks.member("queue").0.text(), r#"{"running":1}"#);
+        // The section keeps four keys and narrows checks to its queue
+        // member, as it always did.
+        let f = Factory {
+            age_seconds: 0,
+            checks: Checks {
+                queue: h.checks.member("queue"),
+            },
+            output: h.output.clone(),
+            status: h.status.clone().unwrap_or_default(),
+            time: h.time.clone(),
+        };
+        assert_eq!(
+            serde_json::to_string(&f).expect("the factory section prints"),
+            r#"{"ageSeconds":0,"checks":{"queue":{"running":1}},"output":"done","status":"ok","time":"2026-10-31T00:00:00Z"}"#
+        );
+    }
+
+    #[test]
+    fn the_old_shape_of_one_running_cycle_is_one_row() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-cycle-old");
+        let p = d.join("running.json");
+        fs::write(
+            &p,
+            r#"{"running":true,"issue":7,"status":"working","step":"build","startedAt":1793404800,"updatedAt":1793408400}"#,
+        )
+        .expect("write");
+        let c = cycle(&p).expect("the cycle file");
+        assert!(c.last.is_none());
+        assert_eq!(c.cycles.len(), 1);
+        let b = &c.cycles[0];
+        assert_eq!(b.issue.0.text(), "7");
+        assert_eq!(b.running.0.text(), "true");
+        assert_eq!(b.started_at.as_deref(), Some("2026-10-31T00:00:00Z"));
+        assert_eq!(b.time.as_deref(), Some("2026-10-31T01:00:00Z"));
+        // The keys the file does not write print as null, and running that
+        // is absent, null or false is false.
+        assert_eq!(b.console.0.text(), "null");
+        assert_eq!(b.step.0.text(), "\"build\"");
+        fs::write(&p, r#"{"running":false,"issue":7}"#).expect("write");
+        let c = cycle(&p).expect("the cycle file");
+        assert_eq!(c.cycles.len(), 0);
+        let last = c.last.expect("the last one");
+        assert_eq!(last.running.0.text(), "false");
+        assert_eq!(last.issue.0.text(), "7");
+    }
+
+    #[test]
+    fn the_new_shape_lists_cycles_and_names_the_last() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-cycle-new");
+        let p = d.join("running.json");
+        fs::write(
+            &p,
+            r#"{"cycles":[{"issue":3,"running":true,"status":"working"},"x"],"last":null,"other":1}"#,
+        )
+        .expect("write");
+        let c = cycle(&p).expect("the cycle file");
+        assert!(c.last.is_none());
+        // A member that is no object is a row of nothing, as the old reader
+        // of its fields was.
+        assert_eq!(c.cycles.len(), 2);
+        assert_eq!(c.cycles[0].running.0.text(), "true");
+        assert_eq!(c.cycles[1].issue.0.text(), "null");
+        assert_eq!(c.cycles[1].running.0.text(), "false");
+        fs::write(&p, r#"{"cycles": null}"#).expect("write");
+        let c = cycle(&p).expect("the cycle file");
+        assert_eq!(c.cycles.len(), 0);
+        assert!(c.last.is_none());
+    }
+
+    #[test]
+    fn the_console_falls_back_to_the_named_file_and_refuses_a_tricky_one() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "one\ntwo\n").expect("write console");
+        let section = Cycle {
+            cycles: vec![Brief {
+                console: Echo::default(),
+                issue: Echo::of("7".to_string()),
+                running: Echo::of("false".to_string()),
+                status: Echo::default(),
+                step: Echo::default(),
+                started_at: None,
+                time: None,
+            }],
+            last: None,
+        };
+        let c = console(live, Some(&section), 10).expect("the console section");
+        assert_eq!(c.name, "console-7.txt");
+        assert_eq!(c.issue, "7");
+        assert_eq!(c.lines, ["one", "two"]);
+        assert!(!c.ended);
+        for tricky in ["../x", ".hidden", ""] {
+            let section = Cycle {
+                cycles: vec![Brief {
+                    console: Echo::of(format!("\"{tricky}\"")),
+                    ..empty_brief()
+                }],
+                last: None,
+            };
+            assert!(
+                console(live, Some(&section), 10).is_none(),
+                "no name {tricky}"
+            );
+        }
+        assert!(
+            console(live, None, 10).is_none(),
+            "no cycle gives no section"
+        );
+    }
+
+    fn empty_brief() -> Brief {
+        Brief {
+            console: Echo::default(),
+            issue: Echo::default(),
+            running: Echo::default(),
+            status: Echo::default(),
+            step: Echo::default(),
+            started_at: None,
+            time: None,
+        }
+    }
+
+    #[test]
+    fn the_show_blocks_become_units_with_empty_words() {
+        let units = parse_props(
+            "LoadState=loaded\nId=tehas-cycle@7.service\nActiveState=active\nSubState=running\n\
+             UnitFileState=static\nNextElapseUSecRealtime=Mon 2026-01-01 10:00:00 UTC\n\
+             Id=tehas-poll.timer\nNextElapseUSecRealtime=n/a\n",
+        );
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].id, "tehas-cycle@7.service");
+        assert_eq!(units[0].active_state, "active");
+        assert_eq!(units[0].next, "10:00:00");
+        assert_eq!(units[1].id, "tehas-poll.timer");
+        // A property the block does not hold prints as the empty word.
+        assert_eq!(units[1].active_state, "");
+        assert_eq!(units[1].next, "");
+        // A line of another shape is passed over.
+        assert_eq!(parse_props("junk\n").len(), 0);
+    }
+
+    #[test]
+    fn the_snapshot_keeps_the_host_text_and_a_reading_that_is_an_object() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-frame");
+        let out = snapshot(d.path(), 10, 600, r#"{"a":1}"#, "");
+        assert!(out.starts_with("{\"console\":"), "{out}");
+        assert!(out.contains(r#""reading":{"a":1}"#), "{out}");
+        assert!(out.contains(r#""host":null"#), "{out}");
+        let out = snapshot(d.path(), 10, 600, "not json", "");
+        assert!(out.contains(r#""reading":null"#), "{out}");
+    }
+
+    #[test]
+    fn the_snapshot_prints_its_sections_sorted_as_the_map_did() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-order");
+        let out = snapshot(d.path(), 10, 600, "", "");
+        let pos = |key: &str| out.find(&format!("\"{key}\":")).unwrap_or(usize::MAX);
+        let order = [
+            "console",
+            "cycle",
+            "factory",
+            "generatedAt",
+            "host",
+            "queue",
+            "reading",
+            "units",
+        ];
+        let places: Vec<usize> = order.iter().map(|k| pos(k)).collect();
+        assert!(
+            places.windows(2).all(|w| w[0] < w[1]),
+            "sections out of order: {out}"
+        );
+        assert_eq!(
+            pos("console"),
+            1,
+            "the object opens with the first key: {out}"
         );
     }
 
