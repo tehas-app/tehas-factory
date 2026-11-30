@@ -26,7 +26,7 @@ pub fn given(g: &Given) -> Ordered {
         e.set("name", Ordered::text(name));
     }
     e.set("type", Ordered::text(g.kind));
-    e.set("bytes", Ordered::Plain(g.bytes.into()));
+    e.set("bytes", Ordered::Num(g.bytes.into()));
     e.set("sha256", Ordered::text(g.sha256));
     e.set("source", Ordered::text(g.source));
     if let Some(path) = g.path {
@@ -56,7 +56,7 @@ fn capped(mut left: Vec<Ordered>) -> (Vec<Ordered>, usize) {
     let more = left.len().saturating_sub(MOST_LEFT);
     left.truncate(MOST_LEFT);
     for e in &mut left {
-        if let Some(Ordered::Plain(Value::String(link))) = e.get("link") {
+        if let Some(Ordered::Str(link)) = e.get("link") {
             let link = cut(link, CUT_LINK);
             e.set("link", Ordered::text(&link));
         }
@@ -86,7 +86,7 @@ pub fn of_issue(
 ) -> Ordered {
     let (left, more) = capped(left);
     let mut m = Ordered::map([
-        ("version", Ordered::Plain(VERSION.into())),
+        ("version", Ordered::Num(VERSION.into())),
         ("images", Ordered::List(images)),
     ]);
     if let Some(files) = files {
@@ -96,12 +96,19 @@ pub fn of_issue(
     if let Some(why) = unavailable {
         m.set("linksUnavailable", why);
     }
-    m.set("issue", Ordered::Plain(issue));
+    let issue = match issue {
+        Value::Null => Ordered::Null,
+        Value::Bool(b) => Ordered::Bool(b),
+        Value::Number(n) => Ordered::Num(n),
+        Value::String(s) => Ordered::Str(s),
+        v => Ordered::Many(v.to_string()),
+    };
+    m.set("issue", issue);
     m.set("approval", approval);
     if let Some(comments) = comments {
         m.set("comments", comments);
     }
-    m.set("leftOutMore", Ordered::Plain(more.into()));
+    m.set("leftOutMore", Ordered::Num(more.into()));
     m
 }
 
@@ -142,9 +149,27 @@ mod tests {
             Vec::new(),
             None,
             Value::from(7),
-            Ordered::Plain(Value::Null),
+            Ordered::Null,
             None,
         );
         assert!(m.pretty().starts_with("{\n  \"version\": 1,\n"));
+    }
+
+    #[test]
+    fn an_issue_that_is_no_scalar_prints_as_one_leaf_as_the_record_wrote_it() {
+        let m = of_issue(
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+            serde_json::json!({"k": [1, "\u{7f}"]}),
+            Ordered::Null,
+            None,
+        );
+        assert!(
+            m.pretty().contains("\"issue\": {\"k\":[1,\"\\u007f\"]}"),
+            "{}",
+            m.pretty()
+        );
     }
 }

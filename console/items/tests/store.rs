@@ -276,7 +276,12 @@ fn a_download_that_answers_more_than_it_promised_is_still_held_to_the_limit() {
     );
 }
 
-fn a_name_that_would_leave_its_folder_is_cleaned_and_two_files_may_share_a_name() {
+/// A link whose name would leave its folder is not taken at all: the store
+/// fetches nothing the link rule refuses, and nothing of it is stored. Two
+/// files may still share a name. (The Protolab's shell test, which the T14
+/// port had turned into the fetched-and-cleaned side; #3698 rules that the
+/// shell was right.)
+fn a_name_that_would_leave_its_folder_is_not_taken_and_two_files_may_share_a_name() {
     let c = case("names", "", true);
     let evil = format!("{F}/71/..%2F..%2Fevil.html");
     let (one, two) = (format!("{F}/72/same.html"), format!("{F}/73/same.html"));
@@ -284,16 +289,14 @@ fn a_name_that_would_leave_its_folder_is_cleaned_and_two_files_may_share_a_name(
     net(&one, b"<p>one</p>");
     net(&two, b"<p>two</p>");
     let (meta, _) = built(&c, 11, &refs(&[&evil, &one, &two], Vec::new()));
-    assert_eq!(
-        meta.names("files"),
-        ["2F..-2Fevil.html", "same.html", "2-same.html"]
-    );
+    assert_eq!(meta.names("files"), ["same.html", "2-same.html"]);
     let files = c.store.work.join("11/files");
     assert_eq!(
         fs::read_to_string(files.join("2-same.html")).unwrap(),
         "<p>two</p>"
     );
-    assert!(!c.store.work.join("evil.html").exists());
+    assert!(!files.join("2F..-2Fevil.html").exists());
+    assert!(asked(&evil).is_empty());
 }
 
 fn a_download_that_fails_for_now_is_tried_again_on_the_next_run() {
@@ -359,6 +362,27 @@ fn an_items_meta_keeps_its_keys_in_the_order_it_always_had() {
     assert!(text.ends_with("}\n"));
     // A type the host does not serve is never asked for.
     assert!(asked(&tar).is_empty());
+}
+
+/// Nothing else is left behind: a built item's folder holds its files, the
+/// meta the page was drawn from, the page, and the stamp, and nothing more.
+/// (A case of the Protolab's shell test: the pass left no stray files.)
+fn an_item_folder_holds_its_files_the_meta_the_page_and_the_stamp_and_nothing_else() {
+    let c = case("shape", "", true);
+    let a = format!("{F}/73/one.html");
+    let b = format!("{F}/74/two.html");
+    net(&a, b"one");
+    net(&b, b"two");
+    built(&c, 11, &refs(&[&a, &b], Vec::new()));
+    let dir = c.store.work.join("11");
+    let mut left: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    left.sort();
+    assert_eq!(left, [".meta.json", ".stamp", "files", "index.html"]);
+    assert!(dir.join("files/one.html").is_file());
+    assert!(dir.join("files/two.html").is_file());
 }
 
 fn a_pasted_image_is_named_by_the_type_it_answers_with() {
@@ -547,12 +571,13 @@ fn a_zip_line_of_another_form_is_left_out_and_said() {
 #[test]
 fn the_store() {
     let _stubs = made();
-    let cases: [fn(); 15] = [
+    let cases: [fn(); 16] = [
         ten_megabytes_an_item_what_does_not_fit_is_left_out_what_still_fits_is_taken,
         a_download_that_answers_more_than_it_promised_is_still_held_to_the_limit,
-        a_name_that_would_leave_its_folder_is_cleaned_and_two_files_may_share_a_name,
+        a_name_that_would_leave_its_folder_is_not_taken_and_two_files_may_share_a_name,
         a_download_that_fails_for_now_is_tried_again_on_the_next_run,
         an_items_meta_keeps_its_keys_in_the_order_it_always_had,
+        an_item_folder_holds_its_files_the_meta_the_page_and_the_stamp_and_nothing_else,
         a_pasted_image_is_named_by_the_type_it_answers_with,
         forty_files_an_item_the_one_after_is_left_out,
         an_attached_zip_is_unpacked_into_a_folder_with_what_is_left_of_the_limits,
