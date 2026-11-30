@@ -93,7 +93,7 @@ fn store(home: &Path, args: &[&str]) -> Command {
         // One line per wait on a lock, counted by `met_lock`. The variable is
         // read by a build with debug assertions only, and this file is not built
         // for a release one, so the two are always a pair.
-        .env("TEHAS_STORE_TEST_BUSY_REPORT", "1");
+        .env(store::TEST_BUSY_REPORT, "1");
     cmd
 }
 
@@ -268,9 +268,7 @@ fn load_goes_on(end: Instant, starved: Instant, short: &AtomicU32) -> bool {
 }
 
 /// The shared bookkeeping of one run of the load: when it ends, how many
-/// processes still owe their floor, and what every call of it met. The case
-/// leaks it, as it leaked the pieces before: the threads outlive the scope
-/// that names them.
+/// processes still owe their floor, and what every call of it met.
 struct Load {
     home: PathBuf,
     end: Instant,
@@ -281,10 +279,23 @@ struct Load {
 }
 
 impl Load {
-    fn note(&self, who: &str, args: &[String], out: &Output, retried: bool) {
+    /// A load, leaked to `'static`: the threads outlive the scope that
+    /// names them, as the pieces did before they were one struct.
+    fn new(home: &Path) -> &'static Load {
+        Box::leak(Box::new(Load {
+            home: home.to_path_buf(),
+            end: Instant::now() + LOAD,
+            starved: Instant::now() + STARVED,
+            short: AtomicU32::new(WRITERS + READERS),
+            waited: Mutex::new(Vec::new()),
+            busy_fails: AtomicUsize::new(0),
+        }))
+    }
+
+    fn note(&self, who: &str, args: &[String], out: &Output, waits: usize, retried: bool) {
         self.waited.lock().unwrap().push(Waited {
             who: who.to_string(),
-            waits: met_lock(out),
+            waits,
             args: args.to_vec(),
             said: said(out),
             retried,
@@ -293,22 +304,12 @@ impl Load {
 
     /// One process of the load: round n asks `args(n)` and is named
     /// `who(n)` when anything is noted or lost. It goes on until the load
-    /// ends and its floor is met, as `load_goes_on` says.
-    ///
-    /// A call that answered `busy` after waiting the full busy handler's
-    /// bound is asked again, once. That word, and the waited lines beside
-    /// it, are the store's designed answer to a lock held past the bound,
-    /// and on a loaded runner the process holding the lock may be the one
-    /// that got no CPU rather than a slow one: #3476 saw one call of one
-    /// run pay the full bound for that and fail the case on the runner's
-    /// luck. A busy that waited nothing is no such answer: a call that
-    /// meets a lock and comes back without sitting the bound failed
-    /// before, and fails here. A call still busy after its one asking
-    /// stands as a finding, and the count of asked busies is capped at
-    /// `BUSY_ROOM` by the case, so a store that is the trouble cannot
-    /// retry its way through. What the case will not forgive is a write
-    /// lost, a process that never gets its turn, or a store that reads
-    /// wrong: the floor, the rows and the check decide those.
+    /// ends and its floor is met, as `load_goes_on` says. A waited busy is
+    /// asked again once, as `said_busy` and `BUSY_ROOM` tell, and the call
+    /// stands as one note that carries the waits of both its answers. What
+    /// the case will not forgive is a write lost, a process that never gets
+    /// its turn, or a store that reads wrong: the floor, the rows and the
+    /// check decide those.
     fn process(
         &self,
         who: impl Fn(usize) -> String,
@@ -321,18 +322,19 @@ impl Load {
             let a = args(n);
             let refs: Vec<&str> = a.iter().map(String::as_str).collect();
             let began = Instant::now();
-            let out = {
-                let out = run(&self.home, &refs);
-                // Ask a waited busy once: the note of that busy is the
-                // bound's own waits, named and counted here. The answer of
-                // the asking is judged as any other, by the bounds below.
-                if !out.status.success() && said_busy(&out) && met_lock(&out) > 0 {
-                    self.busy_fails.fetch_add(1, Ordering::SeqCst);
-                    self.note(&who(n), &a, &out, true);
-                    run(&self.home, &refs)
-                } else {
-                    out
-                }
+            let asked = run(&self.home, &refs);
+            let asked_waits = met_lock(&asked);
+            // Ask a waited busy once, and let the call be one note: its
+            // waits are those of the asking and of the answer together, and
+            // the answer is judged as any other, by the bounds below.
+            let retried = !asked.status.success() && said_busy(&asked) && asked_waits > 0;
+            let out = if retried {
+                self.busy_fails.fetch_add(1, Ordering::SeqCst);
+                let answer = run(&self.home, &refs);
+                self.note(&who(n), &a, &asked, asked_waits + met_lock(&answer), true);
+                answer
+            } else {
+                asked
             };
             let waits = met_lock(&out);
             if out.status.success() {
@@ -340,8 +342,8 @@ impl Load {
                 if done.len() == FLOOR {
                     self.short.fetch_sub(1, Ordering::SeqCst);
                 }
-                if waits > 0 {
-                    self.note(&who(n), &a, &out, false);
+                if !retried && waits > 0 {
+                    self.note(&who(n), &a, &out, waits, false);
                 }
             } else {
                 failed.push(format!(
@@ -408,29 +410,15 @@ fn press(
     (writers, readers)
 }
 
-#[test]
-fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() {
-    let home = home("load");
-    let load: &'static Load = Box::leak(Box::new(Load {
-        home: home.to_path_buf(),
-        end: Instant::now() + LOAD,
-        starved: Instant::now() + STARVED,
-        short: AtomicU32::new(WRITERS + READERS),
-        waited: Mutex::new(Vec::new()),
-        busy_fails: AtomicUsize::new(0),
-    }));
-    let (writers, readers) = press(load);
-    // A busy database is exit 1 with the word on stderr: a call that met
-    // SQLITE_BUSY to the end of its bound is asked again once, as
-    // `Load::process` says, and both its answer and the waits in it are
-    // still named. A busy that waited nothing is no such answer, a call
-    // still busy after its one asking stands, and a call that fails on
-    // anything else is a finding here at once. The store named every wait
-    // itself, so a machine busy with the rest of the gate costs this test
-    // nothing it has to be forgiven for.
-    let mut failed = Vec::new();
+/// Join the processes of a load: the rows its writers wrote, the fewest
+/// calls any one process got through, and what every failed call said.
+fn gather(
+    writers: Vec<thread::JoinHandle<WriterAnswer>>,
+    readers: Vec<thread::JoinHandle<ReaderAnswer>>,
+) -> (BTreeSet<(i64, String)>, (usize, usize), Vec<String>) {
     let mut want = BTreeSet::new();
     let mut fewest = (usize::MAX, usize::MAX);
+    let mut failed = Vec::new();
     for t in writers {
         let (batches, f) = t.join().unwrap();
         fewest.0 = fewest.0.min(batches.len());
@@ -444,6 +432,23 @@ fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() 
         fewest.1 = fewest.1.min(reads);
         failed.extend(f);
     }
+    (want, fewest, failed)
+}
+
+#[test]
+fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() {
+    let home = home("load");
+    let load = Load::new(&home);
+    let (writers, readers) = press(load);
+    // A busy database is exit 1 with the word on stderr: a call that met
+    // SQLITE_BUSY to the end of its bound is asked again once, as
+    // `Load::process` says, and both its answer and the waits in it are
+    // still named. A busy that waited nothing is no such answer, a call
+    // still busy after its one asking stands, and a call that fails on
+    // anything else is a finding here at once. The store named every wait
+    // itself, so a machine busy with the rest of the gate costs this test
+    // nothing it has to be forgiven for.
+    let (want, fewest, mut failed) = gather(writers, readers);
     assert!(failed.is_empty(), "{} calls failed:\n{}", failed.len(), {
         failed.truncate(10);
         failed.join("\n")
@@ -475,7 +480,7 @@ fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() 
         }
     );
     eprintln!(
-        "{} rows written; fewest writes, reads per process: {fewest:?}; {} calls of the load met the lock, at most {} waits in one of them; {} calls answered busy and were asked again",
+        "{} rows written; fewest writes, reads per process: {fewest:?}; {} calls of the load met the lock, at most {} waits in one call; {} calls answered busy and were asked again",
         want.len(),
         all.len(),
         all.iter().map(|w| w.waits).max().unwrap_or(0),
@@ -517,14 +522,7 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
              VALUES (0, 1, 'kept', 'starved', 'concurrency');",
         )
         .unwrap();
-    let load: &'static Load = Box::leak(Box::new(Load {
-        home: home.to_path_buf(),
-        end: Instant::now() + LOAD,
-        starved: Instant::now() + STARVED,
-        short: AtomicU32::new(WRITERS + READERS),
-        waited: Mutex::new(Vec::new()),
-        busy_fails: AtomicUsize::new(0),
-    }));
+    let load = Load::new(&home);
     let (writers, readers) = press(load);
     // Hold until a call of the load has met the lock and answered busy to
     // its bound, then let go: on a starved runner the first writer may
@@ -540,22 +538,7 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
         }
     }
     drop(holder);
-    let mut failed = Vec::new();
-    let mut want = BTreeSet::new();
-    let mut fewest = (usize::MAX, usize::MAX);
-    for t in writers {
-        let (batches, f) = t.join().unwrap();
-        fewest.0 = fewest.0.min(batches.len());
-        for batch in batches {
-            want.extend(expected(batch, ROWS_PER_WRITE));
-        }
-        failed.extend(f);
-    }
-    for t in readers {
-        let (reads, f) = t.join().unwrap();
-        fewest.1 = fewest.1.min(reads);
-        failed.extend(f);
-    }
+    let (want, fewest, mut failed) = gather(writers, readers);
     let busy = load.busy_fails.load(Ordering::SeqCst);
     eprintln!("{busy} calls answered busy and were asked again; fewest writes, reads: {fewest:?}");
     assert!(failed.is_empty(), "{} calls failed:\n{}", failed.len(), {

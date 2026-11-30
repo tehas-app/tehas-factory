@@ -730,17 +730,14 @@ fn a_constraint_failure_is_exit_1_conflict_not_78() {
 fn files_are_read_before_the_write_lock() {
     // The verb must judge the file before it asks for the write lock: the
     // bytes it answered with are the bytes it read, not the bytes that are
-    // there when it gets the lock. The case timed all of that with sleeps
-    // of a quarter of the write bound, and #3476 caught the thread that
-    // changed the file and let go of the lock descheduled past its window:
-    // the verb met its bound and gave its designed `busy` answer, a false
-    // red made by the runner rather than by the store. Now the store itself
-    // says when it starts waiting on the lock (the debug build writes a
-    // line per first look when TEHAS_STORE_TEST_BUSY_REPORT asks), and the
-    // change and the release follow that word: no sleep for a scheduler to
-    // stretch and no bound for it to exhaust. The verb runs as a host runs
-    // it, a child that pays the installed pair; the parent lets go the
-    // moment it has read the line.
+    // there when it gets the lock. Sleeps of a quarter of the write bound
+    // timed this until #3476: a descheduled thread met the bound and its
+    // designed `busy` answer made a false red. The store now says when it
+    // sits on the lock (the notice of `crate::tests::TEST_BUSY_PREFIX`, one
+    // line per first look when asked), and the change and the release
+    // follow that word. The verb runs as a host runs it, a child that pays
+    // the installed pair; the parent lets go the moment it has read the
+    // line.
     use std::io::{BufRead, BufReader, Read};
     let home = home("files-first");
     let (_lock, attempt) = start(&home, 7);
@@ -760,7 +757,7 @@ fn files_are_read_before_the_write_lock() {
         ])
         .env_clear()
         .env("TEHAS_HOME", home.path())
-        .env("TEHAS_STORE_TEST_BUSY_REPORT", "1")
+        .env(db::TEST_BUSY_REPORT, "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -774,7 +771,7 @@ fn files_are_read_before_the_write_lock() {
         let mut reader = BufReader::new(err);
         let mut line = String::new();
         while reader.read_line(&mut line).unwrap() > 0 {
-            if line.starts_with("store debug: busy retry") {
+            if line.starts_with(crate::tests::TEST_BUSY_PREFIX) {
                 waiting = true;
                 break;
             }
