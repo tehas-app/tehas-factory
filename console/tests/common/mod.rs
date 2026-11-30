@@ -21,19 +21,25 @@ use tehas_core::testing::{copy_exe, write_exe};
 
 /// The answers of the stub gh. One answer per search: the count is the only
 /// call that asks for a total and no nodes, so that shape tells the two apart.
+/// The search of the issues in work opens a run of the snapshot, so the next
+/// read of the closed issues is the events' one, from `closed.json` and failed
+/// by `closed-down`; any other is the shipped read, from `shipped.json` and
+/// failed by `shipped-down`.
 /// A file `<x>-down` makes its read fail; GH_MARK_FAILS fails a mark put on an issue and
 /// GH_AUTH makes `gh auth status` fail and the release reads exit 4, as a gh
 /// with no credential does.
 const GH: &str = r####"gh_graphql() {
   case "$1" in
-    *"filterBy: {states: [CLOSED], since: "*) [ ! -e "$T/shipped-down" ] || exit 1
-      cat "$T/shipped.json" ;;
+    *"filterBy: {states: [CLOSED], since: "*)
+      if [ -e "$T/events-next" ]; then rm "$T/events-next"
+        [ ! -e "$T/closed-down" ] || exit 1; cat "$T/closed.json"
+      else [ ! -e "$T/shipped-down" ] || exit 1; cat "$T/shipped.json"; fi ;;
     *closingIssuesReferences*) cat "$T/tickets-page.json" 2>/dev/null || exit 1 ;;
     *subIssues*) [ ! -e "$T/epics-down" ] || exit 1; cat "$T/epics-page.json" ;;
     *"first: 0) { issueCount }"*) [ ! -e "$T/count-down" ] || exit 1
       cat "$T/count.json" ;;
     # The search of the issues in work, newest moved first.
-    *"sort:updated-desc"*) [ ! -e "$T/issues-down" ] || exit 1
+    *"sort:updated-desc"*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
       cat "$T/issues-page.json" ;;
     # The parents' question of `several`: one answer, the control issue.
     *"number parent { number repository"*) cat "$T/parent.json" ;;
@@ -103,6 +109,8 @@ const LOGINS: &[&str] = &[
 const RESET: &[&str] = &[
     "gh-down",
     "shipped-down",
+    "closed-down",
+    "events-next",
     "count-down",
     "control-down",
     "epics-down",
@@ -305,6 +313,7 @@ impl World {
         }
         self.epics_page(&[]);
         self.shipped(&[]);
+        self.fx("closed.json", &closed_page(&[]));
         self.shipped_count(0);
         self.env.borrow_mut().clear();
         self.minimal(&[]);
