@@ -325,13 +325,13 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let (mut q, unread) = queue(src, c)?;
     let calls = &mut src.calls;
     // The board answers by a repository's id, which a rename leaves
-    // standing: the poll still asks that the name GitHub gives the
-    // repository agree with the setting, as the page itself reported it.
+    // standing, so the poll asks GitHub's REST API for the repository's
+    // name, full_name, and checks it against the setting.
     s["repo"] = json!(calls
         .gh(&["api", &format!("repos/{}", c.repo)])
         .ok()
         .and_then(|v| {
-            v.get("nameWithOwner")
+            v.get("full_name")
                 .and_then(Value::as_str)
                 .map(str::to_string)
         }));
@@ -1626,7 +1626,7 @@ mod tests {
         // word a call's arguments hold picks the answer.
         Read {
             word: "repos/acme/widget",
-            fixture: r#"{"nameWithOwner":"acme/widget"}"#,
+            fixture: r#"{"full_name":"acme/widget"}"#,
             fails: false,
         },
     ];

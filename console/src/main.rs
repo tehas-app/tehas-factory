@@ -404,6 +404,12 @@ mod wiring {
     use tehas_core::forge::{Bounded, Retried};
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
+    /// The host's own gh, named once in the adapter. A module of this
+    /// program asks wiring for it and never spells the word.
+    pub(crate) fn host_gh() -> &'static str {
+        tehas_github::host_gh()
+    }
+
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
@@ -420,12 +426,17 @@ mod wiring {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
-    /// A tickets handle on `repo` for the reads a person waits on, each
-    /// call tried again on a bad minute from one shared budget. A write is
-    /// never asked twice: a command that writes takes the plain handle.
-    pub(crate) fn tickets_retried(repo: &str, bound: Duration) -> Box<dyn tehas_ports::Tickets> {
+    /// A tickets handle on `repo` for the reads a person waits on, asking
+    /// the site through `program`, each call tried again on a bad minute
+    /// from one shared budget. A write is never asked twice: a command that
+    /// writes takes the plain handle.
+    pub(crate) fn tickets_retried(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> Box<dyn tehas_ports::Tickets> {
         let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
-            inner: Bounded::new("gh", bound),
+            inner: Bounded::new(program, bound),
             budget: tehas_core::retry::Budget::new(),
             sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
         });
@@ -490,7 +501,7 @@ mod wiring {
     /// for a bound and never names it.
     fn gh_make(bound: Duration) -> tehas_github::MakeRunner {
         std::sync::Arc::new(move |_| {
-            Ok(Box::new(Bounded::new("gh", bound)) as Box<dyn tehas_core::forge::GhRunner>)
+            Ok(Box::new(Bounded::new(host_gh(), bound)) as Box<dyn tehas_core::forge::GhRunner>)
         })
     }
 
@@ -784,7 +795,7 @@ fn main() -> ExitCode {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(front::main(&given));
     }
-    if words.first().is_some_and(|w| w == "gh") {
+    if words.first().is_some_and(|w| w == tehas_github::host_gh()) {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(tehas_github::gh_shim::main(&given));
     }

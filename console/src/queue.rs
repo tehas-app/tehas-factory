@@ -805,8 +805,8 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // one plain handle: a write is never tried twice. The four reads of the
     // snapshot go on a handle whose runner asks a failed call once more on
     // a bad minute, from the one budget, as the poll's reads are.
-    let mut handle = crate::wiring::tickets(repo, "gh", READ_WAIT);
-    let mut reads = crate::wiring::tickets_retried(repo, READ_WAIT);
+    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
+    let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
     let watched = WATCHED.to_vec();
     let open = attempt(
@@ -1074,6 +1074,29 @@ mod tests {
     use std::cell::Cell;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
+
+    /// The snapshot's reads reach the host's gh with the question the
+    /// port gave, and the run keeps the name-based environment a call of gh is
+    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it.
+    #[test]
+    fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
+        let d = tehas_core::testdir::TestDir::new("queue-read-gh");
+        let gh = d.join(crate::wiring::host_gh());
+        tehas_core::testing::write_exe(
+            &gh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$4 ${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
+                d.join("args").display()
+            ),
+        )
+        .unwrap();
+        let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
+        let _ = reads.count(&Filter::default());
+        assert_eq!(
+            std::fs::read_to_string(d.join("args")).unwrap(),
+            "q=repo:o/r is:issue 0\n"
+        );
+    }
 
     #[test]
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
