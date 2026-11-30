@@ -493,23 +493,29 @@ impl World {
         c
     }
 
+    /// The `$T` of a stub: assigned after the shebang rather than read at
+    /// run time. A host may drop variables from a child's environment -- the
+    /// code host adapter runs curl with one of its own, and attach runs its
+    /// verb under `timeout` with `env_clear` (#3661) -- and every path a stub
+    /// writes is under the test directory of whoever made it. Assigned as
+    /// its own line rather than replaced in the text, so that a body's
+    /// `$TEHAS_*` or `$TMPDIR` keep their meaning.
+    fn pin(&self, script: String) -> String {
+        let dir = self.t.path().display().to_string();
+        match script.split_once('\n') {
+            Some((head, rest)) => format!("{head}\nT='{dir}'\n{rest}"),
+            None => format!("{script}\nT='{dir}'\n"),
+        }
+    }
+
     /// A stub program on the PATH of a run that records its arguments, then
     /// runs `body`. A body that starts with `#!` is the whole program. The
     /// body's exit status and standard error go to `$T/stub.log` too, in one
     /// write, which a failing case prints; a call with no line there did not
-    /// finish. A body killed by signal `n` makes the stub exit 128+n. After the
-    /// body only builtins and one `rm` run, as a starved runner is the case
-    /// for it. The `rm` is what tells a stub that finished from one that was
-    /// killed: only the killed one leaves its `stub-err.` file.
-    /// The `$T` of a stub: named at write time rather than read at run time.
-    /// A host may drop variables from a child's environment -- the code host
-    /// adapter runs curl with one of its own, and attach runs its verb under
-    /// `timeout` with `env_clear` (#3661) -- and every path a stub writes is
-    /// under the test directory of whoever made it.
-    fn pin(&self, script: String) -> String {
-        script.replace("$T", &self.t.path().display().to_string())
-    }
-
+    /// finish. A body killed by signal `n` makes the stub exit 128+n. After
+    /// the body only builtins and one `rm` run, as a starved runner is the
+    /// case for it. The `rm` is what tells a stub that finished from one
+    /// that was killed: only the killed one leaves its `stub-err.` file.
     pub fn stub(&self, name: &str, body: &str) {
         let text = if body.starts_with("#!") {
             body.to_string()
