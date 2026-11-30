@@ -284,6 +284,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure for alpha.1, T4's alpha.1 floors below |
 | label-words, home-layout, raw-statuses, tests-stub-gh | 1467, 20, 198 and 131, for alpha.1 | the rest, per area | alpha.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (tehas-a4's ruling, 2026-11-27); falls with #3440, the owner lane (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
+| git-argv, docker-argv, systemd-calls | 247, 371 and 255 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 
 ### The bash that stays (T8)
 
@@ -358,6 +359,37 @@ the Rust test files of cycle (70) and of the console (8, and 1 in
 the console's are 5 shell stubs in its update tests (`tests/update.rs` 2,
 `update/mod.rs` 2, `update_checkout.rs` 1) and 4 paths a test holds to
 check against, `wake.rs` line 89 an expected path.
+
+### The commands that run outside the ports (git, Docker, systemd)
+
+TF-B56b, the trio PM's ruling of 2026-11-30. git, Docker and systemd are
+the three outside systems tehas calls directly that are not a supplier
+behind a port on purpose: git drives tehas's own local repositories, the
+repository being tehas's workspace and not someone's API (the code host
+port answers the code host, not the local object store); Docker is tehas's
+own sandbox, its container arguments made once in
+`console/core/src/sandbox.rs` and pinned by rule 4; systemd is the host's
+service manager, whose units `install.sh` installs. The three rows of
+`architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
+direct call of git, docker or systemctl anywhere in the counted files is
+a rise. The split by owner, an `allowed` entry naming what each owner
+owns, is 2.1 work (#3643); until then every match counts, tests and
+fakes included.
+
+The main owners per area, from the survey of 2026-11-30 at b7576b72f
+(every match's file:line is in that survey):
+
+| Row | Count | Main owners |
+| --- | --- | --- |
+| git-argv | 247 | the cycle's finish and conflict modules, the ops' update and checkout modules, core's depth and install, the xtask's tag task, the sandboxes' build scripts, `install.sh` and `bootstrap.sh` |
+| docker-argv | 371 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
+| systemd-calls | 255 | `install.sh`, which installs the units, the host control commands, dispatch's snapshot of `systemctl show`, and the ports' fake and test stubs that name the program without running it |
+
+Unit files are not counted: the rows read the files that run commands.
+The one unit line that runs a command,
+`host/slice/tehas-slice-reload.service`'s
+`ExecStart=/usr/bin/systemctl daemon-reload`, stays out as a unit line
+and runs no other command (the PM's ruling of the same day).
 
 ### Typed seams that stay untyped (T7)
 

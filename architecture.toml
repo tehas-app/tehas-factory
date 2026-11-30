@@ -287,3 +287,33 @@ allowed = [
 comment = "//"
 max = 0
 why = "New at T4.2 at 3: console/src/commands.rs (the forge tehas resume read the control issue with), console/tests/resume_switch.rs (its test) and console/src/label.rs (console label allowed). T4.3 moves all three onto the tickets port: the console's wiring, a module of console/src/main.rs, makes the handle, commands.rs and label.rs take it from there, and the test runs on the ports' fake from console/ops/tests/. So the count is 0, and stays 0: a new caller of the adapter outside a main.rs is a rise."
+
+[[check]]
+id = "git-argv"
+rule = "R2"
+what = "the git program is run only by the modules that own local repositories"
+pattern = '''Command::new\("git"\)|"git"|'git'|\bgit (init|clone|fetch|pull|push|checkout|switch|branch|tag|worktree|commit|add|am|apply|merge|rebase|reset|revert|cherry-pick|log|show|blame|diff|status|describe|rev-parse|rev-list|ls-remote|remote|ls-files|ls-tree|cat-file|hash-object|for-each-ref|symbolic-ref|update-ref|config|gc|prune|rm|mv|stash|shortlog|show-ref|write-tree|read-tree|diff-tree|grep|bundle|filter-branch|replace|notes)\b'''
+files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "bootstrap.sh", "host/env.sh", "host/sandbox/build.sh", "host/sandbox/gh-shim", "scripts/**/*.sh", "host/systemd/*"]
+comment = "//"
+max = 247
+why = "measured floor (TF-B56b): nothing may add a direct git, docker or systemctl call; the split by owner is 2.1 work (#3643). The ratchet landed at its count on the landing head; the survey of 2026-11-30 at b7576b72f per area: console/cycle 66 (the finish and the conflict modules drive tehas's own local repositories), console/ops 44, console/tests 38, scripts 30, console/core 25 (depth and install), console/xtask 20 (the tag task), console/src 15, console/dispatch 11, the rest in #3643's table. git stays outside the ports on purpose: the repository is tehas's own workspace, not a supplier's API; the code host port answers the code host, not the local object store. Tests and fakes count too until #3643 names the owners. The written floor: docs/architecture.md, \"The commands that run outside the ports\"."
+
+[[check]]
+id = "docker-argv"
+rule = "R2"
+what = "the docker program is run only by the sandbox and its host-side tools"
+pattern = '''Command::new\("docker"\)|"docker"|'docker'|\bdocker (run|build|buildx|pull|push|rmi|rm|ps|images|inspect|exec|stats|info|login|tag|save|load|create|cp|logs|kill|stop|start|network|volume|system|version|commit)\b'''
+files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "bootstrap.sh", "host/env.sh", "host/sandbox/build.sh", "host/sandbox/gh-shim", "scripts/**/*.sh", "host/systemd/*"]
+comment = "//"
+max = 371
+why = "measured floor (TF-B56b): nothing may add a direct git, docker or systemctl call; the split by owner is 2.1 work (#3643). The ratchet landed at its count on the landing head; the survey of 2026-11-30 at b7576b72f per area: console/tests 117 (stub words and not-called assertions), console/ops 110, console/cycle 71, console/plugin 38, console/core 28 (the sandbox, console/core/src/sandbox.rs, the one maker of its arguments, pinned by rule 4), console/dispatch 22, host 11 (the sandbox image build). Docker here is tehas's own security boundary, its implementation, not a supplier's API. Tests and fakes count too until #3643 names the owners. The written floor: docs/architecture.md, \"The commands that run outside the ports\"."
+
+[[check]]
+id = "systemd-calls"
+rule = "R2"
+what = "systemctl is run only by the install and the host control commands"
+pattern = '''"systemctl"|'systemctl'|\bsystemctl\b'''
+files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "bootstrap.sh", "host/env.sh", "host/sandbox/build.sh", "host/sandbox/gh-shim", "scripts/**/*.sh"]
+comment = "//"
+max = 255
+why = "measured floor (TF-B56b): nothing may add a direct git, docker or systemctl call; the split by owner is 2.1 work (#3643). The ratchet landed at its count on the landing head; the survey of 2026-11-30 at b7576b72f per area: console/tests 94 (stub words and not-called assertions), console/ops 67, console/dispatch 52 (the snapshot's systemctl show), console/src 22, console/cycle 22, install.sh 16 (it installs the units), bootstrap.sh 16. Unit files are not counted: the files list reads the files that run commands. The one unit line that runs a command, host/slice/tehas-slice-reload.service:22 with ExecStart=/usr/bin/systemctl daemon-reload, stays out as a unit file (the trio PM's ruling, 2026-11-30); the slice reload runs no other command. The written floor: docs/architecture.md, \"The commands that run outside the ports\"."
