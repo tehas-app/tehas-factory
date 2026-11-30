@@ -140,7 +140,12 @@ fn curl_config(
         return Ok(out.stdout);
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    Err(crate::curl::failed(out.status.code(), &said, sent))
+    Err(crate::curl::failed(
+        out.status.code(),
+        &said,
+        sent,
+        time::now(),
+    ))
 }
 
 /// GitHub's answer to POST /app-manifests/{code}/conversions, which needs no
