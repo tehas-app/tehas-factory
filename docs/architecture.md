@@ -284,6 +284,10 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure for alpha.1, T4's alpha.1 floors below |
 | label-words, home-layout, raw-statuses, tests-stub-gh | 1467, 20, 198 and 131, for alpha.1 | the rest, per area | alpha.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (tehas-a4's ruling, 2026-11-27); falls with #3440, the owner lane (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
+| github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 7, `console/mcp/src/tickets.rs` 6, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 4 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public"), listed in `api/surface-2.0.txt` and `host/docs/mcp-server.md`, so the names are frozen for 2.0. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
+| github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. A count here may only fall |
+| github-rest | 6, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 4, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, the keys of the row above. Counted, not allowed. A count here may only fall |
+| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` migrates; the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 
 ### The bash that stays (T8)
 
@@ -559,6 +563,11 @@ The causes, per area:
   (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
   hands the adapter as the operator's runner.
 
+At the rc, the `createdAt` and `updatedAt` that the mcp and front pages
+causes above name, and the keys of the live files they pass on, are not
+renamed: they are a written floor for 2.0, 52 of `github-rest`'s count
+(the table under "Departures and floors").
+
 #### T4.6 step 6 and D4: a written departure
 
 No check counts these; they are written here as a departure for alpha.1
@@ -692,6 +701,10 @@ and mcp's events tests and log sample 4 are data of the old shapes
 behaviour of Rust code (`plan_turns_test.sh` 4 and 16 files of 1 or 2):
 ports spec T4.12 moves them into Rust over the fake, and T15 ports the
 shell tests. End: T4's and T15's remaining lanes, before the beta.
+
+At the rc, the store's SQL fixtures of v0.30 to v0.32 (10), core's draft
+samples (4) and mcp's log sample (1) are allowed by name, a floor in the
+table under "Departures and floors": `tests-stub-gh` is 169.
 
 ### Temporary rises
 
