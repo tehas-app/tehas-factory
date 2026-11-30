@@ -466,9 +466,12 @@ mod tests {
     /// argument may hold: the read brings them all back, and no argument of
     /// the call is past what one argument may hold. (The Protolab's shell
     /// test read comments past the one-argument bound.)
+    fn big_comment_body() -> String {
+        "filler x".repeat(256)
+    }
+
     #[test]
     fn comments_past_the_one_argument_bound_are_all_read() {
-        let body = "filler x".repeat(256);
         struct Big {
             asked: Vec<Vec<String>>,
         }
@@ -476,6 +479,7 @@ mod tests {
             fn run(&mut self, args: &[&str]) -> Result<String, String> {
                 self.asked
                     .push(args.iter().map(|a| a.to_string()).collect());
+                let body = big_comment_body();
                 let nodes: Vec<Value> = (0..100)
                     .map(|i| comment(&format!("{i} {body}"), "alice", None))
                     .collect();
@@ -487,6 +491,7 @@ mod tests {
                 .to_string())
             }
         }
+        let body = big_comment_body();
         let mut gh = Big { asked: Vec::new() };
         let got = texts("acme/widget", &mut gh, 7).expect("the read answers");
         let nodes = got["comments"]["nodes"].as_array().unwrap();

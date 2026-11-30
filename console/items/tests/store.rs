@@ -370,7 +370,8 @@ fn an_item_folder_holds_its_files_the_meta_the_page_and_the_stamp_and_nothing_el
     let b = format!("{F}/74/two.html");
     net(&a, b"one");
     net(&b, b"two");
-    let (dir, _) = built(&c, 11, &refs(&[&a, &b], Vec::new()));
+    built(&c, 11, &refs(&[&a, &b], Vec::new()));
+    let dir = c.store.work.join("11");
     let mut left: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
