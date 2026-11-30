@@ -194,7 +194,7 @@ fn a_closed_pull_request_with_a_container_that_will_not_go_is_not_called_swept_a
     let w = host("stuck-66");
     let sha = leftover_sha(66);
     left(&w, "66", &sha);
-    pull(&w, 66, &sha);
+    pull_gone(&w, 66, &sha);
     close(&w, 66);
     put(
         &w,

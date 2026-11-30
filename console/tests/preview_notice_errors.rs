@@ -148,6 +148,7 @@ fn a_serving_preview_that_goes_over_the_limit_has_its_notice_say_there_is_none()
     let a = commit(&w, "one");
     let b = commit(&w, "two");
     pulls(&w, &[&pull(&w, 12, &a)]);
+    preview(&w, "");
     let wr = writes(&w);
     has(
         &wr,

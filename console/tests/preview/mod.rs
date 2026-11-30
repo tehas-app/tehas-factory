@@ -56,7 +56,7 @@ pub fn host(name: &str) -> World {
     w.stub("gh-verdict", VERDICT);
     w.stub("docker", DOCKER);
     w.stub("df", DF);
-    w.stub("sleep", "");
+    w.stub("sleep", ":");
     reset(&w);
     w
 }
