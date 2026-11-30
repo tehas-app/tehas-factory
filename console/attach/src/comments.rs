@@ -198,8 +198,19 @@ mod tests {
         }
 
         /// The items of a blob's text that the runner drops, each as JSON.
-        pub fn drops(blob: &str) -> Vec<String> {
+        /// A blob it rejects whole, as `readBlob` does, gives one entry that
+        /// says so.
+        pub fn drops(blob: &str, issue: u64) -> Vec<String> {
             let v: Value = serde_json::from_str(blob).unwrap();
+            if v["version"] != 1 || !v["items"].is_array() {
+                return vec!["the whole blob: bad-blob".into()];
+            }
+            if !v["until"].as_str().is_some_and(|s| ISO.is_match(s)) {
+                return vec!["the whole blob: bad-blob".into()];
+            }
+            if v["issue"] != issue {
+                return vec!["the whole blob: issue-mismatch".into()];
+            }
             let pos_int = |v: &Value| v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53);
             let is = |v: Option<&Value>, re: &Regex| {
                 v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
@@ -244,17 +255,19 @@ mod tests {
             "url": format!("https://github.com/acme/widget/issues/42#issuecomment-{id}"), "text": text})
     }
 
+    const ISSUE: u64 = 42;
+
     fn of(how: &str, ctx: Value) -> Option<Blob> {
         blob(
             &json!({"how": how, "at": "2026-11-04T10:12:00Z", "retry_context": ctx}),
-            42,
+            ISSUE,
             "acme/widget",
         )
     }
 
     /// The blob's items, when the runner keeps each one.
     fn items(b: &Blob) -> Vec<Value> {
-        let dropped = runner::drops(&b.text);
+        let dropped = runner::drops(&b.text, ISSUE);
         assert!(dropped.is_empty(), "the runner drops {dropped:?}");
         let v: Value = serde_json::from_str(&b.text).unwrap();
         v["items"].as_array().unwrap().clone()
@@ -347,7 +360,27 @@ mod tests {
         let b = of("refresh", json!([task])).unwrap();
         let v: Value = serde_json::from_str(&b.text).unwrap();
         assert_eq!(v["items"][0]["id"], 0);
-        assert_eq!(runner::drops(&b.text), [v["items"][0].to_string()]);
+        assert_eq!(runner::drops(&b.text, ISSUE), [v["items"][0].to_string()]);
+    }
+
+    /// A record with no `at` gives `until` null, and the runner rejects the
+    /// whole blob. The mirror says so, so `items` fails on such a blob.
+    #[test]
+    fn the_mirror_rejects_a_blob_the_runner_rejects_whole() {
+        let ctx = json!([said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")]);
+        let no_at = blob(
+            &json!({"how": "reply", "retry_context": ctx}),
+            ISSUE,
+            "acme/widget",
+        );
+        let b = no_at.unwrap();
+        assert_eq!(runner::drops(&b.text, ISSUE), ["the whole blob: bad-blob"]);
+        let b = of("reply", ctx).unwrap();
+        assert_eq!(
+            runner::drops(&b.text, ISSUE + 1),
+            ["the whole blob: issue-mismatch"]
+        );
+        assert!(runner::drops(&b.text, ISSUE).is_empty());
     }
 
     #[test]
