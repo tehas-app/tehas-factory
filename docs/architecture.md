@@ -499,7 +499,10 @@ The two parts add up to each check's count and its `max`: 713 and 4 is
 The causes, per area:
 
 - **The console.** Reads that no adapter pull request has moved yet:
-  the queue's search, GraphQL counts and events (`queue.rs` 27 and 2),
+  the queue's search, GraphQL counts and events (`queue.rs` 27 and 2;
+  TF-B52's plan PR 16 moved the status snapshot's four reads onto the
+  tickets port, so 15 and 0 are left, the snapshot's own `createdAt`,
+  `updatedAt` and `closedAt` fields and their tests),
   `tehas tickets` and `tehas epics`' GraphQL (`tickets.rs` 19,
   `epics.rs` 7), the label ids (`labels.rs` 6), the notice's pull
   request, the preview's pull requests and verdict, the platform's

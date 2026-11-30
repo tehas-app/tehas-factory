@@ -74,7 +74,27 @@ fn question(repo: &str, args: &[&str]) -> (String, String) {
     let back = query.contains("last: 100, before");
     // The parents' question never comes here: `run` routes it to
     // `parents()` before reaching `question`.
-    let (dir, mut name) = if let Some(first) = between(query, ": issue(number: ", ")") {
+    let (dir, mut name) = if query.contains("search(type: ISSUE") {
+        // The search's questions, named for the words they ask; the
+        // figure alone is a `count`.
+        let words: String = field("q=")
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        (
+            "search".to_string(),
+            format!(
+                "{}-{}",
+                if query.contains("first: 0") {
+                    "count"
+                } else {
+                    "recent"
+                },
+                words.trim_matches('-')
+            ),
+        )
+    } else if let Some(first) = between(query, ": issue(number: ", ")") {
         ("closers".to_string(), format!("several-{first}"))
     } else if query.contains("since: $since") {
         let day = field("since=")

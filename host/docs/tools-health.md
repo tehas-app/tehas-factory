@@ -32,12 +32,19 @@ tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
 of the fixed list, and goes on the host's record of failed GitHub calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
-with what was read: when the list of issues failed, the lists of work
+with what was read: when the list of issues, or the read of the issues closed
+in the last ten days, failed, the lists of work
 (`running`, `queued`, `awaiting`, `stopped`, `planned`, `planning`) and
 `queueAt`, the time they were read, are the file's of the run before; when the
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
-`WARN status: the shipped issues closed since <time> were not read: <why>`. When the read of the control issue's
+`WARN status: the shipped issues closed since <time> were not read: <why>`.
+A read of the issues closed in the last ten days that was cut (more than a
+thousand, or an issue with more than twenty closing pull requests) or does not
+read keeps nothing, as it would fail the same way on every run: the lists are
+this run's, the run records no closed events, and the line
+`WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
+goes on no record of failed calls. When the read of the control issue's
 labels failed, its events say whether `tehas:pause` is on: it is when the last
 event of the label applied it. When that read failed too, `pause.label` and
 `pause.lifted` are the file's of the run before, and `paused` follows them.

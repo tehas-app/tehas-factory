@@ -401,7 +401,7 @@ fn complain(message: &str) {
 /// here, and its own code and tests know the port alone.
 mod wiring {
     use std::time::Duration;
-    use tehas_core::forge::Bounded;
+    use tehas_core::forge::{Bounded, Retried};
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
     /// The host's own gh, named once in the adapter. A module of this
@@ -423,6 +423,23 @@ mod wiring {
         repo: &str,
         runner: Box<dyn tehas_core::forge::GhRunner>,
     ) -> Box<dyn tehas_ports::Tickets> {
+        Box::new(tehas_github::GitHub::new(repo, runner))
+    }
+
+    /// A tickets handle on `repo` for the reads a person waits on, asking
+    /// the site through `program`, each call tried again on a bad minute
+    /// from one shared budget. A write is never asked twice: a command that
+    /// writes takes the plain handle.
+    pub(crate) fn tickets_retried(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> Box<dyn tehas_ports::Tickets> {
+        let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
+            inner: Bounded::new(program, bound),
+            budget: tehas_core::retry::Budget::new(),
+            sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
+        });
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 

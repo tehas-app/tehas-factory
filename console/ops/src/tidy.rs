@@ -42,7 +42,7 @@ use std::path::Path;
 use std::time::Duration;
 use tehas_core::call::Ran;
 use tehas_core::cycle_notes::Note;
-use tehas_core::forge::{Bounded, Failed, GhRunner};
+use tehas_core::forge::{Bounded, GhRunner, Retried};
 use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
@@ -211,66 +211,6 @@ fn read(
         why.push_str(&format!(" (tried {} times)", outcome.attempts));
     }
     Err(tehas_core::text::trim(&why))
-}
-
-/// A runner that tries a read again on a bad minute under the rule of
-/// `read`, for the tickets handle: the adapter tries nothing twice of its
-/// own. What gh answered beside the last failure goes to the adapter.
-struct Retried<R> {
-    inner: R,
-    budget: Budget,
-    sleep: fn(u64),
-}
-
-impl<R: GhRunner> GhRunner for Retried<R> {
-    fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        self.run_answer(args).map_err(|f| f.why)
-    }
-
-    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
-        self.inner.run_input(args, input)
-    }
-
-    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
-        let Retried {
-            inner,
-            budget,
-            sleep,
-        } = self;
-        let mut last = None;
-        let outcome = retry_with(
-            &mut || match inner.run_answer(args) {
-                Ok(out) => Ran {
-                    status: Some(0),
-                    out,
-                    err: String::new(),
-                    truncated: false,
-                    unread: false,
-                },
-                Err(f) => {
-                    let ran = Ran {
-                        status: (!f.why.contains("ran out of its")).then_some(1),
-                        out: String::new(),
-                        err: f.why.clone(),
-                        truncated: false,
-                        unread: false,
-                    };
-                    last = Some(f);
-                    ran
-                }
-            },
-            budget,
-            clock,
-            &mut |secs| (*sleep)(secs),
-        );
-        if outcome.ran.ok() {
-            return Ok(outcome.ran.out);
-        }
-        Err(last.unwrap_or(Failed {
-            why: outcome.ran.err,
-            answer: None,
-        }))
-    }
 }
 
 /// `--dry-run` or not, None for help, and the first word `run` does not know.
@@ -587,6 +527,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use tehas_core::forge::Failed;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{
         Actor, At, Caller, ChangeNo, ChangeState, CloseReason, Closer, CommitId, Site,

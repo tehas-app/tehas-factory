@@ -724,16 +724,6 @@ fn a_mark_goes_on_and_comes_off_as_its_label() {
 }
 
 #[test]
-fn what_no_caller_asks_yet_is_unsupported_before_any_request() {
-    let (mut gh, asked) = adapter(vec![]);
-    assert_eq!(
-        gh.count(&tehas_ports::Filter::default()),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
-    assert!(asked.lock().unwrap().is_empty());
-}
-
-#[test]
 fn a_cite_is_githubs_reference_and_a_new_ticket_link_its_page() {
     let (gh, _) = adapter(vec![]);
     assert_eq!(gh.cite(&Cite::Ticket(Ref::Here(key(7)))), "#7");

@@ -21,30 +21,42 @@ use tehas_core::testing::{copy_exe, write_exe};
 
 /// The answers of the stub gh. One answer per search: the count is the only
 /// call that asks for a total and no nodes, so that shape tells the two apart.
+/// The search of the issues in work opens a run of the snapshot, so the next
+/// read of the closed issues is the events' one, from `closed.json` and failed
+/// by `closed-down`; any other is the shipped read, from `shipped.json` and
+/// failed by `shipped-down`.
 /// A file `<x>-down` makes its read fail; GH_MARK_FAILS fails a mark put on an issue and
 /// GH_AUTH makes `gh auth status` fail and the release reads exit 4, as a gh
 /// with no credential does.
 const GH: &str = r####"gh_graphql() {
   case "$1" in
-    *"filterBy: {states: [CLOSED], since: "*) [ ! -e "$T/shipped-down" ] || exit 1
-      cat "$T/shipped.json" ;;
+    *"filterBy: {states: [CLOSED], since: "*)
+      if [ -e "$T/events-next" ]; then rm "$T/events-next"
+        [ ! -e "$T/closed-down" ] || exit 1; cat "$T/closed.json"
+      else [ ! -e "$T/shipped-down" ] || exit 1; cat "$T/shipped.json"; fi ;;
     *closingIssuesReferences*) cat "$T/tickets-page.json" 2>/dev/null || exit 1 ;;
     *subIssues*) [ ! -e "$T/epics-down" ] || exit 1; cat "$T/epics-page.json" ;;
     *"first: 0) { issueCount }"*) [ ! -e "$T/count-down" ] || exit 1
       cat "$T/count.json" ;;
+    # The search of the issues in work, newest moved first.
+    *"sort:updated-desc"*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
+      cat "$T/issues-page.json" ;;
+    # The parents' question of `several`: one answer, the control issue.
+    *"number parent { number repository"*) cat "$T/parent.json" ;;
     *) cat "$T/shipped.json" ;;
   esac
 }
 [ ! -e "$T/gh-down" ] || exit 1
 case "$*" in
-  "issue list"*--search*) cat "$T/issues.json" ;;
-  # The names of the labels of the control issue, as --jq joins them.
-  "issue view"*) [ ! -e "$T/control-down" ] || exit 1
-    { [ "$(cat "$T/paused")" != true ] || echo tehas:pause; } | paste -sd " " ;;
   "api -X POST repos/acme/widget/issues/"*"/labels "*) [ -z "${GH_MARK_FAILS:-}" ] || exit 1 ;;
   "auth status") exit "${GH_AUTH:-0}" ;;
   "api repos/acme/widget/issues/"*"/events"*) cat "$T/events.json" 2>/dev/null || exit 1 ;;
-  "api graphql"*) [ ! -e "$T/shipped-down" ] || exit 1; gh_graphql "$*" ;;
+  # The control issue's REST read: its labels, as the paused fixture has them.
+  "api repos/acme/widget/issues/"[0-9]*) [ ! -e "$T/control-down" ] || exit 1
+    lbl='[]'
+    [ "$(cat "$T/paused" 2>/dev/null)" = true ] && lbl='[{"name":"tehas:pause"}]'
+    printf '%s\n' "{\"number\":1,\"title\":\"control\",\"body\":\"\",\"state\":\"open\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"created_at\":\"2025-12-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"labels\":$lbl}" ;;
+  "api graphql"*) gh_graphql "$*" ;;
   # The published releases of the platform, read through the code host port;
   # nothing until rel.json is there. GH_AUTH says the gh has no credential:
   # the read then exits 4 as gh does, and the reader falls to curl.
@@ -97,9 +109,12 @@ const LOGINS: &[&str] = &[
 const RESET: &[&str] = &[
     "gh-down",
     "shipped-down",
+    "closed-down",
+    "events-next",
     "count-down",
     "control-down",
     "epics-down",
+    "issues-down",
     "tickets-page.json",
     "rel.json",
     "home/tehas/live",
@@ -298,6 +313,7 @@ impl World {
         }
         self.epics_page(&[]);
         self.shipped(&[]);
+        self.fx("closed.json", &closed_page(&[]));
         self.shipped_count(0);
         self.env.borrow_mut().clear();
         self.minimal(&[]);
@@ -309,7 +325,11 @@ impl World {
             issue(5, "tehas:awaiting-merge", "OPEN"),
             issue(6, "needs-human-attention", "OPEN"),
         ];
-        self.fx("issues.json", &format!("[{}]\n", issues.join(",")));
+        self.fx("issues-page.json", &search_page(&issues));
+        self.fx(
+            "parent.json",
+            "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}\n",
+        );
         self.fx("paused", "false\n");
         self.fx("events.json", "[]\n");
     }
@@ -1209,10 +1229,25 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// An issue as `gh issue list` returns it, with one label.
+/// An issue as the site's search returns it for a digest, with one label
+/// and standing times.
 pub fn issue(n: u64, label: &str, state: &str) -> String {
+    let (labels, count) = if label.is_empty() {
+        ("[]".to_string(), 0)
+    } else {
+        (json!({"name": label}).to_string(), 1)
+    };
     format!(
-        r#"{{"number":{n},"title":"t","url":"u","state":"{state}","labels":[{{"name":"{label}"}}],"createdAt":"2025-12-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","closedAt":null}}"#
+        r#"{{"__typename":"Issue","number":{n},"title":"t","body":"","state":"{state}","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2025-12-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{count},"nodes":[{labels}]}},"parent":null}}"#
+    )
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The search's page of these nodes, one page, no next.
+pub fn search_page(nodes: &[String]) -> String {
+    format!(
+        r#"{{"data":{{"search":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}"#,
+        nodes.join(",")
     )
 }
 

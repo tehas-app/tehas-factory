@@ -19,7 +19,7 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Act, Actor, Bound, ChangeNo, Closer, CommitId, Depth, Filter, Got, HappenedKind, Mark,
-    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, TargetId, Ticket, TicketDigest,
+    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, State, TargetId, Ticket, TicketDigest,
     TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
@@ -1127,4 +1127,157 @@ fn a_ticket_and_a_list_name_the_ticket_each_is_a_part_of() {
     ));
     let (got, _) = cut_ticket(vec![Ok(REST.to_string()), left_out]);
     assert_eq!(got.map(|_| ()), Err(Outcome::Unread(Unread::Malformed)));
+}
+
+/// One page of the search the recent read asks: `nodes` its hits.
+fn search_page(info: &str, nodes: &[String]) -> Result<String, &'static str> {
+    Ok(format!(
+        r#"{{"data":{{"search":{{"pageInfo":{{{info}}},"nodes":[{}]}}}}}}"#,
+        nodes.join(",")
+    ))
+}
+
+/// A hit of that page: issue `n` open with `labels`, last changed at
+/// `updated`.
+fn hit(n: u64, labels: &str, updated: &str) -> String {
+    format!(
+        r#"{{"__typename":"Issue","number":{n},"title":"T{n}","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"{updated}","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{},"nodes":[{labels}]}},"parent":null}}"#,
+        labels.matches(r#""name""#).count()
+    )
+}
+
+fn first(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+#[test]
+fn the_recent_read_asks_the_search_and_holds_every_hit_to_the_callers_filter() {
+    let end = r#""hasNextPage":false"#;
+    let awaiting = r#"{"name":"tehas:awaiting-merge"}"#;
+    let paused = r#"{"name":"tehas:pause"}"#;
+    let filter = Filter {
+        open: Some(true),
+        carrying_any: vec![Mark::Act(Act::Pause), Mark::State(State::AwaitingMerge)],
+        ..Filter::default()
+    };
+    let (mut gh, asked) = stub(vec![search_page(
+        end,
+        &[
+            hit(2, awaiting, "2026-01-02T00:00:00Z"),
+            hit(1, paused, "2026-01-01T00:00:00Z"),
+            hit(3, r#"{"name":"bug"}"#, "2026-01-03T00:00:00Z"),
+        ],
+    )]);
+    let got = gh.recent(&filter, first(20)).unwrap();
+    let numbers: Vec<u64> = got
+        .items
+        .iter()
+        .map(|d| match &d.key {
+            TicketKey::Number(n) => n.get(),
+            TicketKey::Key(_) => 0,
+        })
+        .collect();
+    // The site's order stands, a hit the caller's filter does not take is
+    // left out, and nothing waits past this page.
+    assert_eq!(numbers, [2, 1]);
+    assert!(!got.more);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains(
+            r#"q=repo:acme/widget is:issue is:open label:"tehas:pause","tehas:awaiting-merge" sort:updated-desc"#
+        ),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains("search(type: ISSUE, query: $q, first: 20)"),
+        "{}",
+        asked[0]
+    );
+    // A page GitHub says has more hits leaves the `more` flag set.
+    let (mut gh, _) = stub(vec![search_page(
+        r#""hasNextPage":true"#,
+        &[hit(1, awaiting, "2026-01-01T00:00:00Z")],
+    )]);
+    assert_eq!(gh.recent(&filter, first(20)).map(|t| t.more), Ok(true));
+    // A hit that is no issue, an answer that is no page, a call that fails.
+    let recent = |answers| stub(answers).0.recent(&filter, first(20)).map(|_| ());
+    assert_eq!(
+        recent(vec![search_page(end, &["null".to_string()])]),
+        Err(INCONSISTENT)
+    );
+    assert_eq!(recent(vec![Ok("[]".to_string())]), Err(MALFORMED));
+    assert_eq!(
+        recent(vec![Err("HTTP 502: Bad Gateway")]),
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        })
+    );
+}
+
+#[test]
+fn the_count_is_the_searchs_own_figure() {
+    let filter = Filter {
+        open: Some(false),
+        carrying: vec![Mark::State(State::Shipped)],
+        ..Filter::default()
+    };
+    let (mut gh, asked) = stub(vec![Ok(
+        r#"{"data":{"search":{"issueCount":4000}}}"#.to_string()
+    )]);
+    assert_eq!(gh.count(&filter), Ok(4000));
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked[0].contains(r#"q=repo:acme/widget is:issue is:closed label:"tehas:shipped" "#),
+        "{}",
+        asked[0]
+    );
+    // The figure alone is asked, so no sort rides along.
+    assert!(
+        asked[0].contains("search(type: ISSUE, query: $q, first: 0) { issueCount }"),
+        "{}",
+        asked[0]
+    );
+    assert!(!asked[0].contains("sort:updated-desc"));
+    drop(asked);
+    // A figure the answer does not hold, and a call that fails.
+    assert_eq!(
+        stub(vec![Ok(r#"{"data":{"search":{}}}"#.to_string())])
+            .0
+            .count(&filter),
+        Err(MALFORMED)
+    );
+    assert_eq!(
+        stub(vec![Err("HTTP 502: Bad Gateway")]).0.count(&filter),
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        })
+    );
+    // A kind or a target is no search word: refused before any request.
+    for filter in [
+        Filter {
+            kind: Some(tehas_ports::Kind::named("Bug")),
+            ..Filter::default()
+        },
+        Filter {
+            target: Some(TargetId::new("3")),
+            ..Filter::default()
+        },
+    ] {
+        let (mut gh, asked) = stub(vec![]);
+        assert_eq!(
+            gh.count(&filter),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.recent(&filter, first(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty());
+    }
 }
