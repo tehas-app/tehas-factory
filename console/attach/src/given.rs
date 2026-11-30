@@ -14,7 +14,7 @@ use crate::link::is_link;
 use regex::Regex;
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map, Number, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -126,7 +126,13 @@ pub fn cut(s: &str, most: usize) -> String {
 /// JSON with the keys in the order written.
 #[derive(Debug, Clone)]
 pub enum Ordered {
-    Plain(Value),
+    Null,
+    Bool(bool),
+    Num(Number),
+    Str(String),
+    /// A record's value that is no scalar, kept as the bytes it came with and
+    /// printed as one leaf, as the jq this replaces quoted it.
+    Many(String),
     List(Vec<Ordered>),
     Map(Vec<(String, Ordered)>),
 }
@@ -140,7 +146,7 @@ impl Ordered {
     }
 
     pub fn text(s: &str) -> Ordered {
-        Ordered::Plain(Value::from(s))
+        Ordered::Str(s.to_string())
     }
 
     /// A map of keys in this order.
@@ -170,7 +176,8 @@ impl Ordered {
     pub fn shown(&self, key: &str) -> String {
         match self.get(key) {
             None => "null".to_string(),
-            Some(Ordered::Plain(v)) => v.jq_shown(),
+            Some(Ordered::Str(s)) => s.clone(),
+            Some(Ordered::Many(t)) => t.clone(),
             Some(v) => v.to_string(),
         }
     }
@@ -189,7 +196,11 @@ impl Ordered {
             out.push_str(&"  ".repeat(depth));
         }
         match self {
-            Ordered::Plain(v) => out.push_str(&v.jq_quoted()),
+            Ordered::Null => out.push_str("null"),
+            Ordered::Bool(b) => out.push_str(&b.to_string()),
+            Ordered::Num(n) => out.push_str(&n.to_string()),
+            Ordered::Str(s) => out.push_str(&Value::from(s.as_str()).jq_quoted()),
+            Ordered::Many(t) => out.push_str(&t.replace('\u{7f}', "\\u007f")),
             Ordered::List(l) if l.is_empty() => out.push_str("[]"),
             Ordered::Map(m) if m.is_empty() => out.push_str("{}"),
             Ordered::List(l) => {
@@ -224,7 +235,7 @@ impl Ordered {
     /// `// []`
     fn or_none(found: Option<&Ordered>) -> String {
         match found {
-            None | Some(Ordered::Plain(Value::Null | Value::Bool(false))) => "[]".to_string(),
+            None | Some(Ordered::Null) | Some(Ordered::Bool(false)) => "[]".to_string(),
             Some(v) => v.to_string(),
         }
     }
@@ -246,7 +257,11 @@ impl fmt::Display for Ordered {
             Ok(())
         }
         match self {
-            Ordered::Plain(v) => f.write_str(&v.jq_quoted()),
+            Ordered::Null => f.write_str("null"),
+            Ordered::Bool(b) => f.write_str(&b.to_string()),
+            Ordered::Num(n) => f.write_str(&n.to_string()),
+            Ordered::Str(s) => f.write_str(&Value::from(s.as_str()).jq_quoted()),
+            Ordered::Many(t) => f.write_str(&t.replace('\u{7f}', "\\u007f")),
             Ordered::List(l) => {
                 f.write_str("[")?;
                 commas(f, l, |f, v| write!(f, "{v}"))?;
@@ -272,24 +287,24 @@ impl<'de> Visitor<'de> for OrderedVisitor {
         f.write_str("JSON")
     }
     fn visit_unit<E>(self) -> Result<Ordered, E> {
-        Ok(Ordered::Plain(Value::Null))
+        Ok(Ordered::Null)
     }
     fn visit_bool<E>(self, v: bool) -> Result<Ordered, E> {
-        Ok(Ordered::Plain(v.into()))
+        Ok(Ordered::Bool(v))
     }
     fn visit_i64<E>(self, v: i64) -> Result<Ordered, E> {
-        Ok(Ordered::Plain(v.into()))
+        Ok(Ordered::Num(v.into()))
     }
     fn visit_u64<E>(self, v: u64) -> Result<Ordered, E> {
-        Ok(Ordered::Plain(v.into()))
+        Ok(Ordered::Num(v.into()))
     }
     fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Ordered, E> {
-        serde_json::Number::from_f64(v)
-            .map(|n| Ordered::Plain(Value::Number(n)))
+        Number::from_f64(v)
+            .map(Ordered::Num)
             .ok_or_else(|| E::custom("not a number"))
     }
     fn visit_str<E>(self, v: &str) -> Result<Ordered, E> {
-        Ok(Ordered::Plain(v.into()))
+        Ok(Ordered::Str(v.to_string()))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Ordered, A::Error> {
         let mut out = Vec::new();
