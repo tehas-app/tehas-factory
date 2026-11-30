@@ -805,4 +805,18 @@ mod tests {
         assert_eq!(doc["session"], "abc");
         assert_eq!(doc["why"], "the plan was not filed: refused");
     }
+
+    /// A home whose shim of the host's program cannot be run is a stop that
+    /// names it, before any turn of filing runs (#3694, hard rule 2). The
+    /// words of the stop are the Display of MissingShim, tested beside its
+    /// source in ops/src/forge.rs; the command paths print it in the tests
+    /// of labels, tidy, plugin hook and tehas-plugin.
+    #[test]
+    fn a_home_whose_shim_cannot_be_run_stops_the_filing_exit_78() {
+        let dir = tehas_core::testdir::TestDir::new("plan-start-shim");
+        env::set_var("TEHAS_HOME", dir.path());
+        let rc = file_plan(&Words::default());
+        env::remove_var("TEHAS_HOME");
+        assert_eq!(rc, 78);
+    }
 }

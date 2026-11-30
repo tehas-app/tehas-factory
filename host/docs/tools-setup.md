@@ -185,7 +185,10 @@ It says `made the tehas labels`, or names the first label it could not make
 and why, and a label that cannot be made stops none of the others. Its words
 are not contract; its exit status is. It needs `TEHAS_REPO` and no other
 setting. Exit 0 when every label is there, 1 when one could not be made, 64 on
-any argument, 78 when the repository is not set, before any label is made.
+any argument, 78 when the repository is not set, before any label is made. It
+asks GitHub through the instance's `shim/gh`, like any other command that
+asks GitHub: it is a person's command run at install, and the shim carries
+the bot's token and the write log.
 
 ## tehas check-product
 

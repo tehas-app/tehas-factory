@@ -393,3 +393,17 @@ fn events_that_cannot_be_read_are_2_not_a_refusal() {
     fs::write(w.t().join("events.json"), r#"{"message":"Not Found"}"#).unwrap();
     assert_eq!(allowed(&w).rc, 2);
 }
+
+#[test]
+fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
+    // With TEHAS_HOME set the shim is the only road to GitHub: a home whose
+    // shim of the program cannot be run stops the question naming the path,
+    // and never asks the PATH's program past the bot's token and the write
+    // log (#3694, hard rule 2).
+    let w = events_host("no-shim");
+    fs::remove_file(w.home.join("shim/gh")).unwrap();
+    let r = allowed(&w);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "console label:");
+    has(&r.out, &w.home.join("shim/gh").display().to_string());
+}
