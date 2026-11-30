@@ -599,7 +599,7 @@ exit $?"#,
         let _ = fs::remove_file(self.t().join("image.label"));
         let _ = fs::remove_dir_all(self.devs.join("main.images"));
         let _ = fs::remove_file(self.devs.join("main.author"));
-        self.w.stub("docker", DOCKER);
+        self.w.stub(DOCKER_BIN, DOCKER);
         self.w.gh_stub(ATTACH_GH);
         self.w.stub("curl", CURL_NET);
         self.attach_home();
@@ -1210,7 +1210,7 @@ fn running_cycles_are_announced_and_the_session_starts() {
 fn the_sessions_exit_status_is_passed_on() {
     let d = Dev::new("exit");
     d.w.stub(
-        "docker",
+        DOCKER_BIN,
         "[ \"$1\" != info ] || { cat \"$T/docker.info\"; exit; }\nexit 7",
     );
     assert_eq!(d.dev(&[]).rc, 7);
@@ -1628,7 +1628,7 @@ fn the_build_output_taken_during_the_wait_is_made_again_and_docker_is_not_given_
     d.again();
     d.env(&["GH_TOKEN=test-token"]);
     d.slice_good();
-    d.w.stub("docker", FRANK_DOCKER);
+    d.w.stub(DOCKER_BIN, FRANK_DOCKER);
     let lock = d.w.at().dev_lock("frank");
     // The order the case is about: the command waits on the lock, the cleaner
     // takes the build output away during that wait, and the lock comes free
@@ -1679,7 +1679,7 @@ fn a_lock_that_is_not_free_in_time_starts_no_session_and_says_who_holds_it() {
     let r = d.dev(&["erin"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(d.containers(), 0);
-    lacks(&d.w.calls("docker"), "run ");
+    lacks(&d.w.calls(DOCKER_BIN), "run ");
     has(&r.out, &format!("{} is held", lock.display()));
     has(&r.out, "waiting 1 seconds for it");
     // fuser and ps are no part of what the gate needs. Without them the line

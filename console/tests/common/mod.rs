@@ -70,10 +70,14 @@ case "$*" in
     [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
 esac"####;
 
+/// The name of the docker program the tests stub and read the calls of.
+/// The harness owns the name; a case says `DOCKER_BIN`.
+pub const DOCKER_BIN: &str = "docker";
+
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.
-    ("docker", "exit 1"),
+    (DOCKER_BIN, "exit 1"),
     // The failed tehas units: $T/failed-units, and SYSTEMCTL_RC.
     (
         "systemctl",
