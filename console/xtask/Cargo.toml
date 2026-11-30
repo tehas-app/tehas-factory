@@ -15,6 +15,13 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
+# plugin-types writes api/tehas.d.ts from api/wit (src/plugin_types.rs) with
+# the code of `jco guest-types`. Pinned to the js-component-bindgen of jco
+# 1.42.0, the jco that componentize-js 0.23.0, the engine's builder, is
+# installed with: the file is what that jco writes. Move it with them.
+js-component-bindgen = { version = "=2.19.1", default-features = false }
+# The Resolve that js-component-bindgen takes: its wit-parser.
+wit-parser = { version = "0.259", default-features = false, features = ["std"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde_json = "1"
 sha2 = "0.10"

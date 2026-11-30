@@ -24,6 +24,7 @@ mod tickets;
 mod writes;
 
 pub use code_host::{project_of, WORKFLOW_RUNS_FORBIDDEN};
+pub(crate) use identity::read_grant;
 pub(crate) use people::People;
 pub use people::PeopleClient;
 pub use site::{GitHubSite, MakeRunner};
