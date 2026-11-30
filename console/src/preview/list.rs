@@ -31,12 +31,18 @@ fn pretty<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 struct StateRow {
-    number: Option<Number>,
-    name: Option<String>,
-    sha: Option<String>,
-    state: Option<String>,
-    reason: Option<String>,
-    time: Option<String>,
+    #[serde(deserialize_with = "double_option")]
+    number: Option<Option<Number>>,
+    #[serde(deserialize_with = "double_option")]
+    name: Option<Option<String>>,
+    #[serde(deserialize_with = "double_option")]
+    sha: Option<Option<String>>,
+    #[serde(deserialize_with = "double_option")]
+    state: Option<Option<String>>,
+    #[serde(deserialize_with = "double_option")]
+    reason: Option<Option<String>>,
+    #[serde(deserialize_with = "double_option")]
+    time: Option<Option<String>>,
     #[serde(deserialize_with = "present")]
     title: Option<Value>,
     #[serde(deserialize_with = "present")]
@@ -51,28 +57,50 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
     Value::deserialize(deserializer).map(Some)
 }
 
+/// A key that was read, null included: the two absences stay apart, none,
+/// a key that holds null, and a key that holds a value. The plain `Option`
+/// field would read a written null as no key, and the rewrite would lose
+/// it.
+fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// The value a double-option field holds, none when the key is absent or
+/// holds null.
+fn held<T>(field: &Option<Option<T>>) -> Option<&T> {
+    field.as_ref().and_then(|inner| inner.as_ref())
+}
+
+/// A key of a row: absent stays absent, a null prints as null, a value
+/// prints as itself.
+macro_rules! put {
+    ($fields:expr, $key:expr, $field:expr) => {
+        match $field {
+            None => {}
+            Some(None) => {
+                $fields.insert($key.to_string(), Value::Null);
+            }
+            Some(Some(found)) => {
+                $fields.insert($key.to_string(), json!(found));
+            }
+        }
+    };
+}
+
 /// The keys a row of either file holds, of its own or of the rest: as a
 /// map, so serde_json writes them sorted, as it wrote the documents.
 macro_rules! known_fields {
     ($fields:expr, $row:expr) => {{
-        if let Some(number) = &$row.number {
-            $fields.insert("number".to_string(), json!(number));
-        }
-        if let Some(name) = &$row.name {
-            $fields.insert("name".to_string(), json!(name));
-        }
-        if let Some(sha) = &$row.sha {
-            $fields.insert("sha".to_string(), json!(sha));
-        }
-        if let Some(state) = &$row.state {
-            $fields.insert("state".to_string(), json!(state));
-        }
-        if let Some(reason) = &$row.reason {
-            $fields.insert("reason".to_string(), json!(reason));
-        }
-        if let Some(time) = &$row.time {
-            $fields.insert("time".to_string(), json!(time));
-        }
+        put!($fields, "number", &$row.number);
+        put!($fields, "name", &$row.name);
+        put!($fields, "sha", &$row.sha);
+        put!($fields, "state", &$row.state);
+        put!($fields, "reason", &$row.reason);
+        put!($fields, "time", &$row.time);
         if let Some(title) = &$row.title {
             $fields.insert("title".to_string(), title.clone());
         }
@@ -89,12 +117,12 @@ impl StateRow {
     /// A value as `jq -r` prints it into a command substitution, of the key.
     fn word(&self, key: &str) -> String {
         let found = match key {
-            "number" => self.number.as_ref().map(|n| Value::String(n.to_string())),
-            "name" => self.name.clone().map(Value::String),
-            "sha" => self.sha.clone().map(Value::String),
-            "state" => self.state.clone().map(Value::String),
-            "reason" => self.reason.clone().map(Value::String),
-            "time" => self.time.clone().map(Value::String),
+            "number" => held(&self.number).map(|n| Value::String(n.to_string())),
+            "name" => held(&self.name).cloned().map(Value::String),
+            "sha" => held(&self.sha).cloned().map(Value::String),
+            "state" => held(&self.state).cloned().map(Value::String),
+            "reason" => held(&self.reason).cloned().map(Value::String),
+            "time" => held(&self.time).cloned().map(Value::String),
             "title" => self.title.clone(),
             "url" => self.url.clone(),
             _ => self.rest.get(key).cloned(),
@@ -157,8 +185,10 @@ struct Disk {
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 struct SweepRow {
-    time: Option<String>,
-    removed: Option<u64>,
+    #[serde(deserialize_with = "double_option")]
+    time: Option<Option<String>>,
+    #[serde(deserialize_with = "double_option")]
+    removed: Option<Option<u64>>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -166,12 +196,8 @@ struct SweepRow {
 impl Serialize for SweepRow {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut fields: BTreeMap<String, Value> = BTreeMap::new();
-        if let Some(time) = &self.time {
-            fields.insert("time".to_string(), json!(time));
-        }
-        if let Some(removed) = &self.removed {
-            fields.insert("removed".to_string(), json!(removed));
-        }
+        put!(fields, "time", &self.time);
+        put!(fields, "removed", &self.removed);
         for (key, value) in &self.rest {
             fields.insert(key.clone(), value.clone());
         }
@@ -223,15 +249,15 @@ impl PullDoc {
         word_found(self.title.clone())
     }
 
-    /// The title and the address of pull.json, as they go into a state.
-    /// Both are the document the preview was given, whole: it never reads
-    /// inside them, so they stay counted, the two opaque readers of the
-    /// seam. None when the file holds something else than an object.
-    fn title_and_url(&self) -> Option<(Value, Value)> {
+    /// The title and the address of pull.json, as they go into a state,
+    /// `//` first. Both are the document the preview was given, whole: it
+    /// never reads inside them, so they stay counted, the two opaque
+    /// readers of the seam.
+    fn title_and_url(&self) -> (Value, Value) {
         let kept = |found: &Value| !matches!(found, Value::Null | Value::Bool(false));
         let title = self.title.clone().filter(kept).unwrap_or(json!(""));
         let url = self.url.clone().filter(kept).unwrap_or(Value::Null);
-        Some((title, url))
+        (title, url)
     }
 }
 
@@ -266,12 +292,13 @@ fn first_state(file: &Path) -> Option<StateRow> {
 /// no object.
 fn read_pull(file: &Path) -> Option<PullDoc> {
     let text = fs::read_to_string(file).ok()?;
-    let first = match serde_json::Deserializer::from_str(&text)
+    let found = serde_json::Deserializer::from_str(&text)
         .into_iter::<Value>()
-        .next()
-    {
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let first = match found.into_iter().next() {
         None => return Some(PullDoc::default()),
-        Some(found) => found.ok()?,
+        Some(found) => found,
     };
     if first.is_null() {
         return Some(PullDoc::default());
@@ -286,12 +313,13 @@ fn read_pull(file: &Path) -> Option<PullDoc> {
 /// empty or says null or false. None when it cannot be read, or is no row.
 fn read_sweep(file: &Path) -> Option<Sweep> {
     let text = fs::read_to_string(file).ok()?;
-    let first = match serde_json::Deserializer::from_str(&text)
+    let found = serde_json::Deserializer::from_str(&text)
         .into_iter::<Value>()
-        .next()
-    {
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let first = match found.into_iter().next() {
         None => return Some(Sweep::Absent),
-        Some(found) => found.ok()?,
+        Some(found) => found,
     };
     if matches!(first, Value::Null | Value::Bool(false)) {
         return Some(Sweep::Absent);
@@ -365,17 +393,24 @@ impl Preview {
                 .map_err(|why| format!("cannot write {}: {why}", pull.display()))?;
         }
         let (title, url) = read_pull(&pull)
-            .and_then(|pull| pull.title_and_url())
+            .map(PullDoc::title_and_url)
             .ok_or_else(|| format!("{} is not an object of JSON", pull.display()))?;
         let digits = n.bytes().all(|b| b.is_ascii_digit());
-        let mut row = json!({
-            "number": if digits { n.parse().ok() } else { None::<u64> },
-            "sha": sha, "state": state, "reason": reason, "time": stamp(),
-            "title": title, "url": url,
-        });
-        if !digits {
-            row["name"] = json!(n);
-        }
+        let row = StateRow {
+            number: Some(if digits { n.parse().ok() } else { None }),
+            name: if digits {
+                None
+            } else {
+                Some(Some(n.to_string()))
+            },
+            sha: Some(Some(sha.to_string())),
+            state: Some(Some(state.to_string())),
+            reason: Some(Some(reason.to_string())),
+            time: Some(Some(stamp())),
+            title: Some(title),
+            url: Some(url),
+            rest: Map::new(),
+        };
         let file = self.state_file(n);
         edge::put(&file, &pretty(&row))
             .map_err(|why| format!("cannot write {}: {why}", file.display()))?;
@@ -395,7 +430,7 @@ impl Preview {
         if self.field(n, "title") == new {
             return;
         }
-        let Some((title, url)) = pull.as_ref().and_then(PullDoc::title_and_url) else {
+        let Some((title, url)) = pull.as_ref().map(PullDoc::title_and_url) else {
             return;
         };
         let Some(mut state) = first_state(&file) else {
@@ -435,10 +470,10 @@ impl Preview {
         let (main, mut pulls): (Vec<StateRow>, Vec<StateRow>) = self
             .states()?
             .into_iter()
-            .partition(|state| state.name.as_deref() == Some(MAIN));
+            .partition(|state| held(&state.name).map(String::as_str) == Some(MAIN));
         // A row of neither kind has no number to be sorted by, and the list is
         // not written.
-        let of = |state: &StateRow| state.number.as_ref().and_then(Number::as_f64);
+        let of = |state: &StateRow| held(&state.number).and_then(Number::as_f64);
         if pulls.iter().any(|state| of(state).is_none()) {
             return None;
         }
@@ -451,13 +486,14 @@ impl Preview {
             .into_iter()
             .chain(pulls)
             .map(|row| {
-                let address = (row.state.as_deref() == Some("serving")).then(|| {
-                    let name = match row.name.as_deref() {
-                        Some(MAIN) => MAIN.to_string(),
-                        _ => row.word("number"),
-                    };
-                    self.address(&name)
-                });
+                let address =
+                    (held(&row.state).map(String::as_str) == Some("serving")).then(|| {
+                        let name = match held(&row.name).map(String::as_str) {
+                            Some(MAIN) => MAIN.to_string(),
+                            _ => row.word("number"),
+                        };
+                        self.address(&name)
+                    });
                 PreviewRow { row, address }
             })
             .collect();
@@ -482,8 +518,8 @@ impl Preview {
 
     pub(super) fn write_sweep(&self, removed: u64) -> bool {
         let row = SweepRow {
-            time: Some(stamp()),
-            removed: Some(removed),
+            time: Some(Some(stamp())),
+            removed: Some(Some(removed)),
             rest: Map::new(),
         };
         edge::put(&self.root.join("sweep.json"), &pretty(&row)).is_ok()
@@ -504,16 +540,16 @@ mod tests {
         let preview = scratch("mark");
         assert!(preview.mark("12", "abc", "building", ""));
         let first = state(&preview, "12");
-        assert_eq!(first.number, Some(Number::from(12)));
-        assert_eq!(first.sha.as_deref(), Some("abc"));
-        assert_eq!(first.state.as_deref(), Some("building"));
-        assert_eq!(first.reason.as_deref(), Some(""));
+        assert_eq!(first.number, Some(Some(Number::from(12))));
+        assert_eq!(first.sha, Some(Some("abc".to_string())));
+        assert_eq!(first.state, Some(Some("building".to_string())));
+        assert_eq!(first.reason, Some(Some("".to_string())));
         assert_eq!(first.title, Some(json!("")));
         assert_eq!(first.url, Some(Value::Null));
         assert_eq!(first.name, None);
 
         let mut older = first.clone();
-        older.time = Some("then".to_string());
+        older.time = Some(Some("then".to_string()));
         fs::write(
             preview.state_file("12"),
             serde_json::to_string(&older).unwrap(),
@@ -540,18 +576,22 @@ mod tests {
         .unwrap();
         assert!(preview.mark("main", "abc", "no-recipe", "No file."));
         let row = state(&preview, "main");
-        assert_eq!(row.number, None, "the null number reads as none");
-        assert_eq!(row.name.as_deref(), Some("main"));
+        assert_eq!(
+            row.number,
+            Some(None),
+            "the null number reads as a null, not as a lost key"
+        );
+        assert_eq!(row.name, Some(Some("main".to_string())));
         assert_eq!(row.title, Some(json!("T")));
         assert_eq!(row.url, Some(json!("u")));
-        assert_eq!(row.reason.as_deref(), Some("No file."));
+        assert_eq!(row.reason, Some(Some("No file.".to_string())));
     }
 
     #[test]
     fn a_pull_file_that_cannot_be_read_marks_nothing() {
         let preview = scratch("mark-bad");
         fs::create_dir_all(preview.root.join("12")).unwrap();
-        for bad in ["not json", "[]", "\"text\"", "12"] {
+        for bad in ["not json", "[]", "\"text\"", "12", "{\"title\":\"T\"}\nxx"] {
             fs::write(preview.root.join("12/pull.json"), bad).unwrap();
             assert!(!preview.mark("12", "abc", "serving", ""), "{bad}");
         }
@@ -688,7 +728,7 @@ mod tests {
         preview.free = Some(2);
         preview.low = false;
         let list = list_of(&preview);
-        let rows: Vec<(Option<Number>, Option<Option<String>>)> = list
+        let rows: Vec<(Option<Option<Number>>, Option<Option<String>>)> = list
             .previews
             .iter()
             .map(|row| (row.row.number.clone(), Some(row.address.clone())))
@@ -697,16 +737,16 @@ mod tests {
             rows,
             [
                 (
-                    None,
+                    Some(None),
                     Some(Some("https://uat-main.example.org/".to_string()))
                 ),
-                (Some(Number::from(100)), Some(None)),
+                (Some(Some(Number::from(100))), Some(None)),
                 (
-                    Some(Number::from(12)),
+                    Some(Some(Number::from(12))),
                     Some(Some("https://uat-12.example.org/".to_string()))
                 ),
                 (
-                    Some(Number::from(9)),
+                    Some(Some(Number::from(9))),
                     Some(Some("https://uat-9.example.org/".to_string()))
                 ),
             ]
@@ -733,7 +773,50 @@ mod tests {
     fn the_last_sweep_is_in_the_list() {
         let preview = scratch("list-sweep");
         assert!(preview.write_sweep(3));
-        assert_eq!(list_of(&preview).last_sweep.unwrap().removed, Some(3));
+        assert_eq!(list_of(&preview).last_sweep.unwrap().removed, Some(Some(3)));
+    }
+
+    #[test]
+    fn the_main_row_keeps_its_null_number_in_the_list() {
+        let preview = scratch("list-null-number");
+        assert!(preview.mark("main", "abc", "serving", ""));
+        assert!(preview.write_list());
+        let text = fs::read_to_string(preview.live.join("previews.json")).unwrap();
+        assert!(text.contains("\"number\": null"), "{text}");
+    }
+
+    #[test]
+    fn a_sweep_key_that_holds_null_is_printed_again_and_junk_refuses() {
+        let preview = scratch("list-sweep-null");
+        fs::write(
+            preview.root.join("sweep.json"),
+            "{\"time\":null,\"removed\":3}\n",
+        )
+        .unwrap();
+        assert!(preview.write_list());
+        let text = fs::read_to_string(preview.live.join("previews.json")).unwrap();
+        assert!(text.contains("\"time\": null"), "{text}");
+        assert!(text.contains("\"removed\": 3"), "{text}");
+        fs::write(preview.root.join("sweep.json"), "{\"removed\":3}\nxx").unwrap();
+        assert!(!preview.write_list(), "junk after the value refuses");
+    }
+
+    #[test]
+    fn a_state_key_that_holds_null_is_printed_again_by_retitle() {
+        let preview = scratch("retitle-null");
+        fs::create_dir_all(preview.root.join("12")).unwrap();
+        fs::write(
+            preview.state_file("12"),
+            "{\"number\":12,\"sha\":null,\"state\":\"serving\",\"reason\":\"\",\"time\":\"then\",\"title\":\"Old\",\"url\":\"u\"}\n",
+        )
+        .unwrap();
+        fs::write(preview.root.join("12/pull.json"), "{\"title\":\"New\"}\n").unwrap();
+        preview.retitle("12");
+        assert_eq!(
+            fs::read_to_string(preview.state_file("12")).unwrap(),
+            "{\n  \"number\": 12,\n  \"reason\": \"\",\n  \"sha\": null,\n  \"state\": \"serving\",\n  \"time\": \"then\",\n  \"title\": \"New\",\n  \"url\": null\n}\n",
+            "the null sha stays a key, and the url of the pull, of none, is null"
+        );
     }
 
     #[test]
@@ -766,7 +849,7 @@ mod tests {
             fs::write(preview.state_file("13"), empty).unwrap();
             let rows = list_of(&preview).previews;
             assert_eq!(rows.len(), 1, "{empty:?}");
-            assert_eq!(rows[0].row.number, Some(Number::from(12)));
+            assert_eq!(rows[0].row.number, Some(Some(Number::from(12))));
         }
     }
 
@@ -779,12 +862,15 @@ mod tests {
             "{\"number\":12}\n{\"number\":13}\n",
         )
         .unwrap();
-        let numbers: Vec<Option<Number>> = list_of(&preview)
+        let numbers: Vec<Option<Option<Number>>> = list_of(&preview)
             .previews
             .iter()
             .map(|row| row.row.number.clone())
             .collect();
-        assert_eq!(numbers, [Some(Number::from(13)), Some(Number::from(12))]);
+        assert_eq!(
+            numbers,
+            [Some(Some(Number::from(13))), Some(Some(Number::from(12)))]
+        );
     }
 
     #[test]
