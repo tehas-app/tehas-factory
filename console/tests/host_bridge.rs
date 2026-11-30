@@ -525,7 +525,7 @@ fn the_contract_freezes_the_host_namespace_and_names_the_tests_that_hold_it() {
         "`bridge: 1`",
         "`api/host-bridge.schema.json`",
         "`console/tests/host_bridge.rs`",
-        "`test/json_contract_test.sh`",
+        "`console/tests/json_contract.rs`",
         "`test/host_bridge_test.mjs`",
         "`test/dock_test.mjs`",
     ] {
@@ -533,7 +533,7 @@ fn the_contract_freezes_the_host_namespace_and_names_the_tests_that_hold_it() {
     }
     for f in [
         "console/tests/host_bridge.rs",
-        "test/json_contract_test.sh",
+        "console/tests/json_contract.rs",
         "test/host_bridge_test.mjs",
         "test/dock_test.mjs",
     ] {
