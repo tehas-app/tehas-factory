@@ -18,10 +18,30 @@ use tehas_core::testing::{copy_exe, write_exe};
 use tehas_ports::{Act, Mark, State};
 
 const READY: &str = GRANTING[0];
-const BLOCKED: &str = GRANTING[4];
 
 fn needs() -> &'static str {
     label_of("State::NeedsPerson")
+}
+
+fn blocked() -> &'static str {
+    label_of("Act::Block")
+}
+
+/// A field the row of markers.tsv does not mark optional cannot go missing
+/// from a `marker`: the old silent drop let a misspelt name pass a `lacks`
+/// check vacuously.
+#[test]
+#[should_panic(expected = "not optional and not given")]
+fn marker_panics_on_a_missing_field_that_is_not_optional() {
+    common::words::marker(
+        "Park",
+        &[
+            ("issue", "5"),
+            ("step", "develop"),
+            ("provider", "0"),
+            ("sig", "a"),
+        ],
+    );
 }
 
 fn question() -> &'static str {
@@ -400,7 +420,7 @@ fn asking_and_blocked(w: &World) {
     w.fx_json(
         "ready.json",
         &json!([{"number": 7, "labels": [{"name": READY}]},
-            {"number": 9, "labels": [{"name": BLOCKED}]}]),
+            {"number": 9, "labels": [{"name": blocked()}]}]),
     );
     w.fx_json(
         "events-8.json",
@@ -408,7 +428,7 @@ fn asking_and_blocked(w: &World) {
     );
     w.fx_json(
         "events-9.json",
-        &json!([{"event": "labeled", "label": {"name": BLOCKED}, "actor": {"login": "alice"}}]),
+        &json!([{"event": "labeled", "label": {"name": blocked()}, "actor": {"login": "alice"}}]),
     );
     // One comment each, so the unpaused poll pays the page read and the
     // paused one has something to skip.
@@ -898,8 +918,8 @@ fn when_the_labels_cannot_be_changed_nothing_is_said_on_the_issue_and_the_poll_g
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     // The site's reason, in tehas's words.
-    let needs = needs();
-    has(&r.out, &format!("WARN: label change on #7 failed: --remove-label {READY} --add-label {needs}: this actor may not do this"));
+    let needs_word = needs();
+    has(&r.out, &format!("WARN: label change on #7 failed: --remove-label {READY} --add-label {needs_word}: this actor may not do this"));
     assert_eq!(w.notes(7), 0);
     assert_eq!(w.started(), "");
 }
@@ -1102,8 +1122,8 @@ fn an_issue_over_the_ceiling_is_held_its_label_comes_off_needs_human_attention_g
         "{:?}",
         w.writes_of(7)
     );
-    let needs = needs();
-    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue, put `{needs}` on it and started nothing. Its body names 6 files, more than the 3 of `TEHAS_SIZE_MAX_FILES`")), "{:?}", w.said(7));
+    let needs_word = needs();
+    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue, put `{needs_word}` on it and started nothing. Its body names 6 files, more than the 3 of `TEHAS_SIZE_MAX_FILES`")), "{:?}", w.said(7));
     has(&gh, &format!("apply `{READY}` again to start one of them"));
     // One label change and one comment: the comment of a start is not there.
     assert_eq!(w.marks(Some(7)), 2, "{:?}", w.writes_of(7));

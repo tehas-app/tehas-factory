@@ -293,8 +293,11 @@ fn a_refine_that_files_one_issue_links_both_ways_and_closes_the_original_as_repl
     let mut out = w.record().into_os_string();
     out.push(".out");
     assert!(!std::path::Path::new(&out).exists());
-    let replaced = replaced();
-    has(&r.out, &format!("planning #7 ended: {replaced} by {I12}"));
+    let replaced_word = replaced();
+    has(
+        &r.out,
+        &format!("planning #7 ended: {replaced_word} by {I12}"),
+    );
 }
 
 #[test]
@@ -362,12 +365,12 @@ fn a_sub_issue_link_that_fails_is_a_warning_and_the_rest_goes_on() {
 fn a_label_change_that_fails_is_repeated_by_the_next_poll_and_replaced_by_is_said_once() {
     let w = World::new("refine");
     filed_by_refine(&w, ONE_PART, &[I12]);
-    let replaced = replaced();
-    w.fx("edit-fails-on", &format!("--add-label {replaced}\n"));
+    let replaced_word = replaced();
+    w.fx("edit-fails-on", &format!("--add-label {replaced_word}\n"));
     let r = w.poll();
     has(
         &r.out,
-        &format!("could not mark #7 {replaced}; the next poll replaces it"),
+        &format!("could not mark #7 {replaced_word}; the next poll replaces it"),
     );
     lacks(&w.gh(), "Replaced by");
     assert!(!w.closed(7));

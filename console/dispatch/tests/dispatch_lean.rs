@@ -10,7 +10,10 @@ use tehas_core::label_pins::GRANTING;
 use tehas_ports::{Act, Mark};
 
 const READY: &str = GRANTING[0];
-const LEAN: &str = GRANTING[5];
+
+fn lean() -> &'static str {
+    label_of("Choice::Lean")
+}
 
 fn needs() -> &'static str {
     label_of("State::NeedsPerson")
@@ -34,7 +37,7 @@ fn lean_parked(w: &World, input: &str, reason: &str) {
     w.fx("ready.json", "[]");
     w.fx_json(
         "asking.json",
-        &json!([{"number": 7, "labels": [{"name": needs()}, {"name": question()}, {"name": LEAN}]}]),
+        &json!([{"number": 7, "labels": [{"name": needs()}, {"name": question()}, {"name": lean()}]}]),
     );
     w.fs("lean-input.json", input);
     let file = w.t().join("lean-input.json");
@@ -51,7 +54,7 @@ fn lean_parked(w: &World, input: &str, reason: &str) {
     );
     assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
     w.t_park(7, reason, "4001", &[]);
-    w.label_events(7, &[format!("{LEAN}=alice").as_str()]);
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
     w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
 }
 
@@ -87,7 +90,7 @@ fn a_retry_tick_on_the_park_of_a_refused_lean_start_waits_while_tehas_lean_is_on
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        &format!("wait #7: a retry was answered on the park of a lean start this tehas cannot run; take {LEAN} off first"),
+        &format!("wait #7: a retry was answered on the park of a lean start this tehas cannot run; take {} off first", lean()),
     );
     lacks(&w.gh(), "api -X PATCH");
     assert_eq!(w.notes(7), 0);
@@ -107,8 +110,8 @@ fn the_same_tick_starts_the_cycle_on_classic_once_tehas_lean_is_off() {
     w.label_events(
         7,
         &[
-            format!("{LEAN}=alice").as_str(),
-            format!("-{LEAN}=alice").as_str(),
+            format!("{}=alice", lean()).as_str(),
+            format!("-{}=alice", lean()).as_str(),
         ],
     );
     w.clear_calls();
@@ -124,9 +127,9 @@ fn a_lean_start_whose_body_holds_no_pi_spec_block_starts_nothing_and_says_why_on
     lean_on(&w);
     w.fx_json(
         "ready.json",
-        &json!([{"number": 7, "labels": [{"name": READY}, {"name": LEAN}]}]),
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": lean()}]}]),
     );
-    w.label_events(7, &[format!("{LEAN}=alice").as_str()]);
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
     w.fx(
         "issue-7.json",
         r#"{"title":"Faster search","body":"Make it fast, with no block."}"#,
@@ -148,9 +151,9 @@ fn a_lean_start_whose_body_holds_the_block_is_started() {
     lean_on(&w);
     w.fx_json(
         "ready.json",
-        &json!([{"number": 7, "labels": [{"name": READY}, {"name": LEAN}]}]),
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": lean()}]}]),
     );
-    w.label_events(7, &[format!("{LEAN}=alice").as_str()]);
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
     w.fx("issue-7.json", BLOCK_BODY);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -163,21 +166,24 @@ fn with_lean_off_tehas_lean_starts_nothing_classic_included_and_says_why_once() 
     let w = World::new("lean");
     w.fx_json(
         "ready.json",
-        &json!([{"number": 7, "labels": [{"name": READY}, {"name": LEAN}]}]),
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": lean()}]}]),
     );
-    w.label_events(7, &[format!("{LEAN}=alice").as_str()]);
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
     w.fx("issue-7.json", BLOCK_BODY);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        &format!("skip #7: {LEAN} asks for the lean driver, still being built in this release"),
+        &format!(
+            "skip #7: {} asks for the lean driver, still being built in this release",
+            lean()
+        ),
     );
     let gh = w.gh();
     assert!(w.off(7, Mark::Act(Act::Approve)), "{:?}", w.writes_of(7));
-    lacks(&gh, &format!("--remove-label {LEAN}"));
-    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue and started nothing: `{LEAN}` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place.")), "{:?}", w.said(7));
+    lacks(&gh, &format!("--remove-label {}", lean()));
+    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue and started nothing: `{}` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place.", lean())), "{:?}", w.said(7));
     assert_eq!(w.notes(7), 1, "{gh}");
 }
 
