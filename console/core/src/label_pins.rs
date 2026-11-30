@@ -233,23 +233,12 @@ mod tests {
     use super::*;
     use crate::home::Home;
     use crate::testdir::TestDir;
+    use crate::text::tables::label_of;
 
     const READY: &str = GRANTING[0];
     const PLAN: &str = GRANTING[1];
     const BLOCKED: &str = GRANTING[4];
     const LEAN: &str = GRANTING[5];
-
-    /// The label of one of tehas's words (`Act::Plan`), as host/labels.tsv,
-    /// the labels' one owner, names it.
-    fn label_of(word: &str) -> &'static str {
-        include_str!("../../../host/labels.tsv")
-            .lines()
-            .find_map(|l| {
-                let cols: Vec<&str> = l.split('\t').collect();
-                (cols.last() == Some(&word)).then_some(cols[0])
-            })
-            .unwrap_or_else(|| panic!("no label for {word} in host/labels.tsv"))
-    }
 
     /// A label no grant is.
     fn running() -> &'static str {
@@ -312,7 +301,7 @@ mod tests {
         assert!(!whole);
         assert_eq!(
             said[0],
-            format!("pinned the label {READY} as LA_r in {FILE}")
+            format!("pinned the label {READY} as LA_r in state/labels")
         );
         assert_eq!(
             said[1],
@@ -320,7 +309,7 @@ mod tests {
         );
         assert_eq!(
             said[2],
-            format!("pinned the label {LEAN} as LA_l in {FILE}")
+            format!("pinned the label {LEAN} as LA_l in state/labels")
         );
         assert_eq!(said.len(), 3);
         assert_eq!(
@@ -347,14 +336,14 @@ mod tests {
         .unwrap();
         assert!(!whole);
         assert!(said[0].starts_with(&format!(
-            "not pinned: the label {READY} is LA_other, and {FILE} pins LA_r"
+            "not pinned: the label {READY} is LA_other, and state/labels pins LA_r"
         )));
         assert!(said[1].starts_with(&format!(
             "not pinned: the label {PLAN} (LA_bug) was there before with no pin"
         )));
         assert_eq!(
             said[2],
-            format!("pinned the label {LEAN} as LA_lean in {FILE}")
+            format!("pinned the label {LEAN} as LA_lean in state/labels")
         );
         let pins = pins(d.path());
         assert_eq!(pins[READY], "LA_r");
@@ -389,7 +378,7 @@ mod tests {
         assert_eq!(
             said,
             [format!(
-                "pinned the label {BLOCKED} as LA_b in {FILE}: it was made with the pinned labels"
+                "pinned the label {BLOCKED} as LA_b in state/labels: it was made with the pinned labels"
             )]
         );
         assert_eq!(pins(d.path())[BLOCKED], "LA_b");
@@ -674,7 +663,7 @@ mod tests {
             };
             let line = u.to_string();
             assert!(
-                line.starts_with(&format!("the label pins in {FILE} cannot be read (")),
+                line.starts_with("the label pins in state/labels cannot be read ("),
                 "{why}: {line}"
             );
             assert!(line.contains("run tehas labels"), "{why}: {line}");
