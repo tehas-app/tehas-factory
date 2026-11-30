@@ -728,7 +728,8 @@ mod tests {
         preview.free = Some(2);
         preview.low = false;
         let list = list_of(&preview);
-        let rows: Vec<(Option<Option<Number>>, Option<Option<String>>)> = list
+        type Row = (Option<Option<Number>>, Option<Option<String>>);
+        let rows: Vec<Row> = list
             .previews
             .iter()
             .map(|row| (row.row.number.clone(), Some(row.address.clone())))
