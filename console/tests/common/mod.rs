@@ -1313,7 +1313,7 @@ pub fn uid(login: &str) -> u64 {
 pub fn schema_errors(schema: &str, value: &str) -> String {
     let file = root().join(format!("api/{schema}.schema.json"));
     let filter = root().join("test/schema.jq");
-    jq_args(
+    jq_checked(
         &[
             "-r",
             "--slurpfile",
@@ -1331,7 +1331,7 @@ pub fn schema_errors(schema: &str, value: &str) -> String {
 /// test/schema.jq prints them: "" when it fits.
 pub fn schema_value_errors(schema: &str, value: &str) -> String {
     let filter = root().join("test/schema.jq");
-    jq_args(
+    jq_checked(
         &[
             "-r",
             "--argjson",
@@ -1347,7 +1347,7 @@ pub fn schema_value_errors(schema: &str, value: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
-    jq_args(&["-c", filter], input)
+    jq_checked(&["-c", filter], input)
 }
 
 /// jq run with these arguments over `input`: `input` on its standard input,
@@ -1373,17 +1373,7 @@ fn jq_spawn(args: &[&str], input: &str) -> std::process::Output {
 #[allow(dead_code)] // each test file uses a part of this module
 /// jq -r `filter` of `input`, its output without the last newline.
 pub fn raw(filter: &str, input: &str) -> String {
-    jq_args(&["-r", filter], input)
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// jq with these arguments of `input`, its standard output without the
-/// last newline. A jq that does not exit 0 is a panic with what it said on
-/// its standard error: a refusal swallowed into an empty answer is how a
-/// sample writer goes quiet and writes an empty file.
-#[track_caller]
-pub fn jq_args(args: &[&str], input: &str) -> String {
-    jq_checked(args, input)
+    jq_checked(&["-r", filter], input)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

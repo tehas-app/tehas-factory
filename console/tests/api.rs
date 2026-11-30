@@ -444,7 +444,7 @@ fn json_prints_one_object_and_nothing_else() {
     let w = host("one-object");
     installed(&w, "v0.8.0+cb6912a");
     let r = api_sh(&w, "--json 2>/dev/null");
-    assert_eq!(jq_args(&["-s", "length"], &r.out), "1");
+    assert_eq!(jq_checked(&["-s", "length"], &r.out), "1");
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn a_store_that_cannot_answer_is_no_poll_on_record_and_still_exits_0() {
     .unwrap();
     let r = api_sh(&w, "--json 2>/dev/null");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(jq_args(&["-s", "length"], &r.out), "1");
+    assert_eq!(jq_checked(&["-s", "length"], &r.out), "1");
     assert_eq!(raw(".poll | type", &r.out), "null");
     let r = api_sh(&w, "2>/dev/null");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -697,7 +697,7 @@ fn sample_is(name: &str, text: &str) {
     assert_eq!(fits(text), "");
     let file = api_file(&format!("api.{name}.json"));
     if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
-        fs::write(&file, format!("{}\n", jq_args(&[STEADY], text))).unwrap();
+        fs::write(&file, format!("{}\n", jq_checked(&[STEADY], text))).unwrap();
     } else {
         assert_eq!(
             format!("{name} {}", jq(STEADY, text)),

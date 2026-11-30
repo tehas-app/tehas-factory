@@ -56,10 +56,10 @@ fn sample(name: &str) -> String {
         .arg(NOW)
         .output()
         .unwrap();
-    // The newline jq_args takes back: the file's text ends with it.
+    // The newline jq_checked takes back: the file's text ends with it.
     format!(
         "{}\n",
-        jq_args(&["."], &String::from_utf8_lossy(&out.stdout))
+        jq_checked(&["."], &String::from_utf8_lossy(&out.stdout))
     )
 }
 
@@ -77,7 +77,7 @@ fn maybe_write() {
 
 /// The lines test/schema.jq prints for `value` against the schema at `schema`.
 fn check_with(schema: &Path, value: &str) -> String {
-    jq_args(
+    jq_checked(
         &[
             "-r",
             "--slurpfile",
