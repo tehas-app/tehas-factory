@@ -68,11 +68,18 @@ fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
         if !matches!(how, "answer" | "reply") {
             return None;
         }
-        m.insert("source".into(), json!("pr-comment"));
+        // GitHub keeps a pull request's conversation comment as an issue
+        // comment, and the old record names no pull request.
+        m.insert("source".into(), json!("issue-comment"));
         m.insert("id".into(), json!(id));
         m.insert("by".into(), by.clone());
         m.insert("at".into(), at.clone());
-        m.insert("url".into(), json!(""));
+        m.insert(
+            "url".into(),
+            json!(format!(
+                "https://api.github.com/repos/{repo}/issues/comments/{id}"
+            )),
+        );
         m.insert("text".into(), json!(cut(text)));
         return Some(Value::Object(m));
     }
@@ -160,8 +167,74 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
 mod tests {
     use super::*;
 
+    /// The runner's `parseItem` (pi-rukas v0.16.0,
+    /// extension/src/work-driver-issue-comments.ts): an item it would drop
+    /// without a word fails here instead.
+    mod runner {
+        use regex::Regex;
+        use serde_json::Value;
+        use std::sync::LazyLock;
+
+        static ISO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z")
+                .unwrap()
+        });
+        static LOGIN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap());
+        static URL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
+        static FILE_PATH: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[^`\p{Cc}]{1,300}\z").unwrap());
+
+        const COMMON: [&str; 6] = ["source", "id", "by", "at", "url", "text"];
+
+        /// The keys beyond the common six, required and optional.
+        fn spec(source: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+            Some(match source {
+                "issue-comment" => (&[], &[]),
+                "pr-comment" | "review" => (&["pr"], &[]),
+                "review-comment" => (&["pr", "path"], &["line"]),
+                "fixer" | "refresh" => (&[], &["pr"]),
+                _ => return None,
+            })
+        }
+
+        fn pos_int(v: &Value) -> bool {
+            v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53)
+        }
+
+        fn is(v: Option<&Value>, re: &Regex) -> bool {
+            v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
+        }
+
+        pub fn keeps(item: &Value) -> bool {
+            let Some(o) = item.as_object() else {
+                return false;
+            };
+            let Some((need, may)) = o.get("source").and_then(Value::as_str).and_then(spec) else {
+                return false;
+            };
+            let allowed = |k: &str| COMMON.contains(&k) || need.contains(&k) || may.contains(&k);
+            if o.keys().any(|k| !allowed(k)) {
+                return false;
+            }
+            if COMMON.iter().chain(need).any(|k| !o.contains_key(*k)) {
+                return false;
+            }
+            pos_int(&o["id"])
+                && o["text"].is_string()
+                && is(o.get("by"), &LOGIN)
+                && is(o.get("at"), &ISO)
+                && is(o.get("url"), &URL)
+                && o.get("pr").is_none_or(pos_int)
+                && o.get("path").is_none_or(|p| is(Some(p), &FILE_PATH))
+                && o.get("line").is_none_or(pos_int)
+        }
+    }
+
     fn said(source: &str, id: u64, at: &str, text: &str) -> Value {
-        json!({"source": source, "id": id, "by": "alice", "at": at, "url": format!("u{id}"), "text": text})
+        json!({"source": source, "id": id, "by": "alice", "at": at,
+            "url": format!("https://github.com/acme/widget/issues/42#issuecomment-{id}"), "text": text})
     }
 
     fn of(how: &str, ctx: Value) -> Option<Blob> {
@@ -172,7 +245,16 @@ mod tests {
         )
     }
 
+    /// The blob's items, each one the runner keeps.
     fn items(b: &Blob) -> Vec<Value> {
+        let got = written(b);
+        for i in &got {
+            assert!(runner::keeps(i), "the runner drops {i}");
+        }
+        got
+    }
+
+    fn written(b: &Blob) -> Vec<Value> {
         let v: Value = serde_json::from_str(&b.text).unwrap();
         v["items"].as_array().unwrap().clone()
     }
@@ -205,7 +287,8 @@ mod tests {
         let got = items(&b);
         assert_eq!(
             got[0],
-            json!({"source": "issue-comment", "id": 123, "by": "alice", "at": "2026-11-03T09:00:00Z", "url": "u123", "text": "one"})
+            json!({"source": "issue-comment", "id": 123, "by": "alice", "at": "2026-11-03T09:00:00Z",
+                "url": "https://github.com/acme/widget/issues/42#issuecomment-123", "text": "one"})
         );
         assert_eq!(got[1]["text"], "talk\nmore");
         assert_eq!(got[1]["pr"], 57);
@@ -213,7 +296,8 @@ mod tests {
         assert_eq!(
             got[3],
             json!({"source": "review-comment", "id": 126, "pr": 57, "path": "src/x.rs", "line": 88,
-                "by": "alice", "at": "2026-11-03T09:03:00Z", "url": "u126", "text": "line"})
+                "by": "alice", "at": "2026-11-03T09:03:00Z",
+                "url": "https://github.com/acme/widget/issues/42#issuecomment-126", "text": "line"})
         );
         assert_eq!((b.count, b.dropped, b.bytes), (4, 0, b.text.len()));
         assert_eq!(b.sha256.len(), 64);
@@ -233,10 +317,10 @@ mod tests {
         no_pr["pr"] = json!("57");
         for bad in [
             said("issue-comment", 1, "now", "x"),
-            json!({"source": "issue-comment", "id": "1", "by": "alice", "at": "2026", "url": "u", "text": "x"}),
-            json!({"source": "issue-comment", "id": 1, "by": "a b", "at": "2026", "url": "u", "text": "x"}),
+            json!({"source": "issue-comment", "id": "1", "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
+            json!({"source": "issue-comment", "id": 1, "by": "a b", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             json!({"source": "issue-comment", "id": 1, "by": "alice", "at": "2026", "text": "x"}),
-            json!({"source": "other", "id": 1, "by": "alice", "at": "2026", "url": "u", "text": "x"}),
+            json!({"source": "other", "id": 1, "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             no_pr,
         ] {
             assert_eq!(of("reply", json!([bad])), None, "{bad}");
@@ -247,17 +331,31 @@ mod tests {
     fn a_refresh_task_goes_only_with_a_refresh() {
         let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
         let b = of("refresh", json!([task])).unwrap();
-        assert_eq!(items(&b)[0]["source"], "refresh");
-        assert_eq!(items(&b)[0]["text"], "Merge it.");
+        assert_eq!(written(&b)[0]["source"], "refresh");
+        assert_eq!(written(&b)[0]["text"], "Merge it.");
         assert_eq!(of("approved", json!([task])), None);
     }
 
+    /// The refresh note has id 0, and the runner wants a positive id. Its fix
+    /// is the runner's, trail-openers/pi-rukas#2724: until it lands a refresh
+    /// cycle does not see the note. This test says so; it does not hide it.
     #[test]
-    fn a_record_of_before_names_its_pull_request_comments_by_source() {
+    fn the_runner_drops_the_refresh_note_until_pi_rukas_2724() {
+        let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
+        let note = &written(&of("refresh", json!([task])).unwrap())[0];
+        assert_eq!(note["id"], 0);
+        assert!(!runner::keeps(note));
+    }
+
+    #[test]
+    fn a_record_of_before_gives_its_pull_request_comments_as_issue_comments() {
         let old = json!({"source": "pr-comment:7", "by": "alice", "at": "2026-11-03T09:00:00Z", "text": "x"});
         let b = of("reply", json!([old])).unwrap();
-        assert_eq!(items(&b)[0]["source"], "pr-comment");
-        assert_eq!(items(&b)[0]["id"], 7);
+        assert_eq!(
+            items(&b)[0],
+            json!({"source": "issue-comment", "id": 7, "by": "alice", "at": "2026-11-03T09:00:00Z",
+                "url": "https://api.github.com/repos/acme/widget/issues/comments/7", "text": "x"})
+        );
     }
 
     #[test]
