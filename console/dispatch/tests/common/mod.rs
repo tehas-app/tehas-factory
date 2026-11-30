@@ -1144,7 +1144,7 @@ impl World {
             "prs.json",
             r#"{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}"#,
         );
-        self.fx("repo.json", r#"{"nameWithOwner":"acme/widget"}"#);
+        self.fx("repo.json", r#"{"full_name":"acme/widget"}"#);
         self.fx("control.json", r#"{"labels":[]}"#);
         self.fx(
             "plan-result.json",
