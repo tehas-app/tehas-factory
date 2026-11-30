@@ -61,6 +61,20 @@ impl TestDir {
         TestDir { path }
     }
 
+    /// A new, empty directory under `base`, whose name starts with `name`,
+    /// for a test whose answer depends on the file system its tree stands
+    /// on: `new` takes `$TMPDIR`, which may name another disk than the paths
+    /// the answer reads. Like `short`, it is not under the root, so the
+    /// root's check of `$TMPDIR` does not see it.
+    pub fn new_under(base: &Path, name: &str) -> TestDir {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("{name}-{n}"));
+        if let Err(e) = fs::create_dir_all(&path) {
+            panic!("cannot create {}: {e}", path.display());
+        }
+        TestDir { path }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -131,5 +145,17 @@ mod tests {
         let a = TestDir::new("same");
         let b = TestDir::new("same");
         assert_ne!(a.path(), b.path());
+    }
+
+    #[test]
+    fn new_under_makes_its_directory_under_the_base_and_removes_it_on_drop() {
+        let base = TestDir::new("under");
+        let dir = TestDir::new_under(&base.join("sub"), "u");
+        let p = dir.path().to_path_buf();
+        assert!(p.starts_with(base.join("sub")));
+        assert!(p.is_dir());
+        assert_ne!(p, TestDir::new_under(&base.join("sub"), "u").path());
+        drop(dir);
+        assert!(!p.exists());
     }
 }
