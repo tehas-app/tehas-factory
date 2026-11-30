@@ -14,7 +14,7 @@ pub const RUNNING: [&str; 2] = ["lock", "cid"];
 pub const RECORD: [&str; 2] = ["runner_exit", "status"];
 
 /// What the run said of itself, and what parks or holds the issue.
-pub const SAID: [&str; 17] = [
+pub const SAID: [&str; 18] = [
     "oom",
     "forks",
     "stalled",
@@ -26,6 +26,7 @@ pub const SAID: [&str; 17] = [
     "nostart",
     "lean-refused",
     "refused",
+    "plugin-files-changed",
     "refresh-conflict",
     "comments",
     "result.json",
@@ -47,7 +48,7 @@ pub const NEW: [&str; 4] = [
 /// for what reads them after the end: the result and the progress for the
 /// record, a freeze, a park's reasons and the comments mode for the next
 /// step on the issue.
-pub const ENDED: [&str; 12] = [
+pub const ENDED: [&str; 13] = [
     "oom",
     "forks",
     "stalled",
@@ -57,6 +58,7 @@ pub const ENDED: [&str; 12] = [
     "stopped",
     "nostart",
     "refused",
+    "plugin-files-changed",
     "done",
     "runner_exit",
     "status",
