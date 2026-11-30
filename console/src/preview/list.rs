@@ -393,7 +393,7 @@ impl Preview {
                 .map_err(|why| format!("cannot write {}: {why}", pull.display()))?;
         }
         let (title, url) = read_pull(&pull)
-            .map(PullDoc::title_and_url)
+            .map(|pull| pull.title_and_url())
             .ok_or_else(|| format!("{} is not an object of JSON", pull.display()))?;
         let digits = n.bytes().all(|b| b.is_ascii_digit());
         let row = StateRow {
