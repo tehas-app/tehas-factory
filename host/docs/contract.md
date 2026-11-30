@@ -1215,9 +1215,26 @@ does once it ships.
 
 Registered in v1.2.0, building through 2.0, and shipped from 2.1: a
 release takes `TEHAS_PLUGIN=on`, and the word `plugins` is in `features`.
-Its commands, settings and schemas join the surface of 2.x with it. What
-2.x promises plugins is in [the rules for 2.x](#the-rules-for-2x) and in
-what 2.0 holds for 2.1, below. Off by default. A missing or malformed
+The switch `TEHAS_PLUGIN` and the key `plugins` of `flags` join the surface
+of 2.x. The mechanisms of the 1.x plugin specifications do not, and are not
+promised: a plugin's build and container, its settings, the gate, the
+manifest and its grants may change or go within 2.x. `api/surface-2.0.txt`
+lists none of these:
+
+- the command `tehas plugin` and its subcommands and flags;
+- the flags `--app-client-id` and `--app-secret-file` of `tehas setup`;
+- the settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+  `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
+  `TEHAS_PLUGIN_GATE_ADDR`;
+- the schemas `api/plugin.schema.json`, `api/plugin-call.schema.json`,
+  `api/plugin-check.schema.json`, `api/plugin-context.schema.json`,
+  `api/plugin-manifest.schema.json`, `api/plugin-review.schema.json`,
+  `api/plugin-skills.schema.json` and `api/plugin-verdict.schema.json`, and
+  their samples;
+- `live/plugins.json`, the plugins menu.
+
+What 2.x promises plugins is in [the rules for 2.x](#the-rules-for-2x) and
+in what 2.0 holds for 2.1, below. Off by default. A missing or malformed
 `TEHAS_PLUGIN*` line stops every command with exit 78, as every setting
 does. With the feature off:
 

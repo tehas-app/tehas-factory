@@ -6,8 +6,9 @@
 //! the fields of the `--json` objects. What a feature still being built adds
 //! is left out (console/core/src/features.rs), unless the baseline had it
 //! before the feature became building, and so are the flags
-//! api/commands.txt marks internal and the fields host/docs/contract.md says
-//! may change.
+//! api/commands.txt marks internal, the fields host/docs/contract.md says
+//! may change, and the names of plugins' 1.x mechanisms, which it says may
+//! change or go within 2.x.
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
@@ -38,6 +39,34 @@ const OPEN_FIELDS: &[&str] = &[
     "history.runs[].progress",
     "export.runs[].progress",
 ];
+
+/// A shipped feature whose own names 2.x does not promise: plugins' 1.x
+/// mechanisms, which host/docs/contract.md says may change or go within 2.x.
+/// Its commands with their flags, the flags it adds to other commands, its
+/// own settings and its schemas stay off the surface. Its switch and its key
+/// in `flags` are on it.
+struct Open {
+    feature: &'static str,
+    commands: &'static [&'static str],
+    flags: &'static [&'static str],
+    schemas: &'static [&'static str],
+}
+
+const OPEN_FEATURES: &[Open] = &[Open {
+    feature: "plugins",
+    commands: &["plugin"],
+    flags: &["setup --app-client-id", "setup --app-secret-file"],
+    schemas: &[
+        "plugin",
+        "plugin-call",
+        "plugin-check",
+        "plugin-context",
+        "plugin-manifest",
+        "plugin-review",
+        "plugin-skills",
+        "plugin-verdict",
+    ],
+}];
 
 fn repo(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -204,6 +233,23 @@ fn schemas() -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Whether a name of the surface is an open feature's own.
+fn open(name: &str) -> bool {
+    let (kind, rest) = name.split_once(' ').unwrap_or((name, ""));
+    let command = rest.split(' ').next().unwrap_or_default();
+    OPEN_FEATURES.iter().any(|o| match kind {
+        "command" => o.commands.contains(&command),
+        "flag" => o.commands.contains(&command) || o.flags.contains(&rest),
+        "setting" => FEATURES
+            .iter()
+            .any(|f| f.name == o.feature && f.settings.contains(&rest)),
+        "field" => o
+            .schemas
+            .contains(&rest.split('.').next().unwrap_or_default()),
+        _ => false,
+    })
+}
+
 fn surface() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     commands(&read("api/commands.txt"), &mut out);
@@ -217,11 +263,114 @@ fn surface() -> BTreeSet<String> {
             fields(&object, &schema, &mut out);
         }
     }
+    out.retain(|n| !open(n));
     out
 }
 
 fn baseline() -> Vec<String> {
     rows(&read(BASELINE)).map(str::to_string).collect()
+}
+
+#[test]
+fn the_names_of_an_open_feature_stay_off_the_surface() {
+    let surface = surface();
+    for name in [
+        "command plugin",
+        "command plugin run",
+        "flag plugin --json",
+        "flag plugin call --login",
+        "flag setup --app-client-id",
+        "flag setup --app-secret-file",
+        "setting TEHAS_PLUGINS",
+        "setting TEHAS_PLUGIN_GRANTS_<NAME>",
+        "setting TEHAS_PLUGIN_LIMITS",
+        "setting TEHAS_PLUGIN_GATE_ADDR",
+        "field plugin.api",
+        "field plugin-call.answer",
+        "field plugin-check.refusals",
+        "field plugin-context.kind",
+        "field plugin-manifest.wasm",
+        "field plugin-review.bases[].image",
+        "field plugin-skills.skills[].text",
+        "field plugin-verdict.verdict",
+    ] {
+        assert!(!surface.contains(name), "{name}");
+    }
+    for name in [
+        "setting TEHAS_PLUGIN",
+        "field api.flags.plugins",
+        "command setup",
+        "flag setup --app-id",
+        "field answer.answer.plugin",
+    ] {
+        assert!(surface.contains(name), "{name}");
+    }
+}
+
+#[test]
+fn each_open_feature_is_shipped_and_its_names_exist() {
+    let commands = read("api/commands.txt");
+    let rows: Vec<&str> = rows(&commands).collect();
+    for open in OPEN_FEATURES {
+        let f = FEATURES.iter().find(|f| f.name == open.feature);
+        assert_eq!(
+            f.map(|f| f.stage),
+            Some(Stage::Shipped),
+            "{}: an open feature is shipped",
+            open.feature
+        );
+        for command in open.commands {
+            assert!(
+                rows.iter()
+                    .any(|r| r.split_whitespace().next() == Some(command)),
+                "api/commands.txt has no {command}"
+            );
+        }
+        for flag in open.flags {
+            let (command, flag) = flag.rsplit_once(' ').expect(flag);
+            assert!(
+                rows.iter().any(|r| r.starts_with(&format!("{command} "))
+                    && r.split_whitespace().any(|w| w == flag)),
+                "api/commands.txt has no {command} {flag}"
+            );
+        }
+        for object in open.schemas {
+            assert!(
+                repo(&format!("api/{object}.schema.json")).is_file(),
+                "no api/{object}.schema.json"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_contract_names_each_name_of_an_open_feature() {
+    let contract = read("host/docs/contract.md");
+    for open in OPEN_FEATURES {
+        let heading = format!("\n### {}\n", open.feature);
+        let section = contract
+            .split_once(heading.as_str())
+            .map(|(_, s)| s.split("\n##").next().unwrap_or(s))
+            .unwrap_or_else(|| panic!("host/docs/contract.md has no {heading:?}"));
+        let f = FEATURES.iter().find(|f| f.name == open.feature).unwrap();
+        let commands = open.commands.iter().map(|c| format!("`tehas {c}`"));
+        let flags = open.flags.iter().map(|f| {
+            let (_, flag) = f.rsplit_once(' ').expect(f);
+            format!("`{flag}`")
+        });
+        let settings = f.settings.iter().map(|s| format!("`{s}`"));
+        let schemas = open
+            .schemas
+            .iter()
+            .map(|o| format!("`api/{o}.schema.json`"));
+        for name in commands.chain(flags).chain(settings).chain(schemas) {
+            assert!(
+                section.contains(&name),
+                "host/docs/contract.md, {}: say {name} may change",
+                open.feature
+            );
+        }
+    }
 }
 
 #[test]

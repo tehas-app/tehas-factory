@@ -407,7 +407,8 @@ comes from.
 - [tehasbot](/tools-tehasbot): the units' commands.
 - [A GitHub App](/github-app): its permissions and the sign-in's client.
 - [The edge](/edge#plugins-views): the plugins' names and the gate's address.
-- [What the feature leaves visible](/contract#plugins) while it is off.
+- [What 2.x promises of plugins](/contract#plugins), and what the feature
+  leaves visible while it is off.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
