@@ -1125,49 +1125,37 @@ mod tests {
 
     #[test]
     fn a_failed_snapshot_read_records_the_kind_the_answer_names() {
-        use tehas_ports::{Passing, Pool, Sent};
+        use tehas_ports::Pool;
         let d = temp("fails-kind");
         let h = d.path();
         fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
-        let site = FakeSite::new(&World::new());
-        let mut tickets = site
-            .tickets(&Actor::Operator, Caller::new("status"))
-            .unwrap();
-        let answers = [
+        let faults = [
             (
-                Outcome::Spent {
+                Fault::Spent {
                     pool: Pool::Calls,
                     until: At::new(NOW),
                 },
                 "GitHub's rate limit was reached",
             ),
             (
-                Outcome::Unavailable {
-                    why: Passing::Server,
-                    sent: Sent::Maybe,
-                },
+                Fault::Server { applied: false },
                 "GitHub failed with a server error",
             ),
-            (
-                Outcome::Unavailable {
-                    why: Passing::Timeout,
-                    sent: Sent::No,
-                },
-                "GitHub did not answer in time",
-            ),
-            (Outcome::Forbidden, "GitHub refused the call"),
-            (Outcome::NotFound, "GitHub's answer could not be read"),
+            (Fault::Timeout, "GitHub did not answer in time"),
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Malformed, "GitHub's answer could not be read"),
         ];
-        for (outcome, _) in &answers {
-            let got: Option<u32> =
-                attempt(
-                    h,
-                    "the queue",
-                    None,
-                    &mut *tickets,
-                    |_| Err(outcome.clone()),
-                );
-            assert_eq!(got, None);
+        for (fault, _) in &faults {
+            let site = Faulty::new(FakeSite::new(&World::new()))
+                .on(Op::Tickets(TicketsOp::Count), *fault)
+                .times(1);
+            let mut tickets = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
+                t.count(&Filter::default())
+            });
+            assert_eq!(got, None, "{fault:?} was read");
         }
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
         let kept: Vec<&str> = text
@@ -1176,7 +1164,7 @@ mod tests {
             .collect();
         assert_eq!(
             kept,
-            answers.iter().map(|(_, want)| *want).collect::<Vec<_>>()
+            faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
     }
 
