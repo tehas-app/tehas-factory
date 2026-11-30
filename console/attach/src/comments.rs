@@ -199,36 +199,45 @@ mod tests {
             })
         }
 
-        fn pos_int(v: &Value) -> bool {
-            v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53)
-        }
-
-        fn is(v: Option<&Value>, re: &Regex) -> bool {
-            v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
-        }
-
-        pub fn keeps(item: &Value) -> bool {
-            let Some(o) = item.as_object() else {
-                return false;
+        /// The items of a blob's text that the runner drops, each as JSON.
+        pub fn drops(blob: &str) -> Vec<String> {
+            let v: Value = serde_json::from_str(blob).unwrap();
+            let pos_int = |v: &Value| v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53);
+            let is = |v: Option<&Value>, re: &Regex| {
+                v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
             };
-            let Some((need, may)) = o.get("source").and_then(Value::as_str).and_then(spec) else {
-                return false;
+            let keeps = |item: &Value| {
+                let Some(o) = item.as_object() else {
+                    return false;
+                };
+                let Some((need, may)) = o.get("source").and_then(Value::as_str).and_then(spec)
+                else {
+                    return false;
+                };
+                let allowed =
+                    |k: &str| COMMON.contains(&k) || need.contains(&k) || may.contains(&k);
+                if o.keys().any(|k| !allowed(k)) {
+                    return false;
+                }
+                if COMMON.iter().chain(need).any(|k| !o.contains_key(*k)) {
+                    return false;
+                }
+                pos_int(&o["id"])
+                    && o["text"].is_string()
+                    && is(o.get("by"), &LOGIN)
+                    && is(o.get("at"), &ISO)
+                    && is(o.get("url"), &URL)
+                    && o.get("pr").is_none_or(pos_int)
+                    && o.get("path").is_none_or(|p| is(Some(p), &FILE_PATH))
+                    && o.get("line").is_none_or(pos_int)
             };
-            let allowed = |k: &str| COMMON.contains(&k) || need.contains(&k) || may.contains(&k);
-            if o.keys().any(|k| !allowed(k)) {
-                return false;
-            }
-            if COMMON.iter().chain(need).any(|k| !o.contains_key(*k)) {
-                return false;
-            }
-            pos_int(&o["id"])
-                && o["text"].is_string()
-                && is(o.get("by"), &LOGIN)
-                && is(o.get("at"), &ISO)
-                && is(o.get("url"), &URL)
-                && o.get("pr").is_none_or(pos_int)
-                && o.get("path").is_none_or(|p| is(Some(p), &FILE_PATH))
-                && o.get("line").is_none_or(pos_int)
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| !keeps(i))
+                .map(Value::to_string)
+                .collect()
         }
     }
 
@@ -245,16 +254,10 @@ mod tests {
         )
     }
 
-    /// The blob's items, each one the runner keeps.
+    /// The blob's items, when the runner keeps each one.
     fn items(b: &Blob) -> Vec<Value> {
-        let got = written(b);
-        for i in &got {
-            assert!(runner::keeps(i), "the runner drops {i}");
-        }
-        got
-    }
-
-    fn written(b: &Blob) -> Vec<Value> {
+        let dropped = runner::drops(&b.text);
+        assert!(dropped.is_empty(), "the runner drops {dropped:?}");
         let v: Value = serde_json::from_str(&b.text).unwrap();
         v["items"].as_array().unwrap().clone()
     }
@@ -331,8 +334,9 @@ mod tests {
     fn a_refresh_task_goes_only_with_a_refresh() {
         let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
         let b = of("refresh", json!([task])).unwrap();
-        assert_eq!(written(&b)[0]["source"], "refresh");
-        assert_eq!(written(&b)[0]["text"], "Merge it.");
+        let v: Value = serde_json::from_str(&b.text).unwrap();
+        assert_eq!(v["items"][0]["source"], "refresh");
+        assert_eq!(v["items"][0]["text"], "Merge it.");
         assert_eq!(of("approved", json!([task])), None);
     }
 
@@ -342,9 +346,10 @@ mod tests {
     #[test]
     fn the_runner_drops_the_refresh_note_until_pi_rukas_2724() {
         let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
-        let note = &written(&of("refresh", json!([task])).unwrap())[0];
-        assert_eq!(note["id"], 0);
-        assert!(!runner::keeps(note));
+        let b = of("refresh", json!([task])).unwrap();
+        let v: Value = serde_json::from_str(&b.text).unwrap();
+        assert_eq!(v["items"][0]["id"], 0);
+        assert_eq!(runner::drops(&b.text), [v["items"][0].to_string()]);
     }
 
     #[test]
