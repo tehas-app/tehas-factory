@@ -6,7 +6,7 @@
 
 if [ "$1 $2" = "api repos/acme/widget" ]; then echo "{\"full_name\":\"Acme/Widget\"}"; exit 0; fi
 [ ! -e "$T/fx/slow" ] || { : >"$T/fx/held"; for _ in $(seq 200); do [ ! -e "$T/fx/go" ] || break; /bin/sleep 0.05; done; }
-case "$1 $2" in "api graphql") sh "$T/bin/gh-verdict" "$@" ;;
+case "$1 $2" in "api graphql") "$T/bin/gh-verdict" "$@" ;;
   "api repos/acme/widget/pulls?"*) cat "$T/fx/pulls.json" ;;
   "api repos/acme/widget/pulls/"*) cat "$T/fx/pull-${2#repos/acme/widget/pulls/}.json" ;;
 esac
