@@ -23,6 +23,9 @@
   "extra-build.json": [
     "build: no field of manifest version 2"
   ],
+  "frame-url.json": [
+    "asks: frame:support=https://chat.example/tehas: frame: a manifest asks frame bare; the pages are the admin's grant, frame:<id>=<url>"
+  ],
   "hook-shape.json": [
     "hooks[0].at: expected hook:<when>:<event>"
   ],
