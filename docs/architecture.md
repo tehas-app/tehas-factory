@@ -716,7 +716,7 @@ Each check's count at the fork (v1.4.0, a0aa16a5), as `architecture.toml` measur
 | raw-statuses | 259 |
 | tests-stub-gh | 419 |
 
-Above its fork value today: none. Below it: github-rest (804, 42 below), gh-argv (378, 30 below), tests-stub-gh (393, 26 below), raw-statuses (255, 4 below), label-words, home-layout and untyped-signatures.
+Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (168, 91 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
 
 ## Grades
 
