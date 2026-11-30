@@ -213,7 +213,8 @@ const NOW_TEXT_JQ: &str = r#"[.[] | objects | select(.v == 1 and (.unstable // f
 /// The cycle clock, which the watch asks through TEHAS_WATCH_CLOCK. With no
 /// files it counts on with the wall clock from the mark of tehas work's own
 /// start. `$T/clock.now` is one reading per call of `clock now`, in order,
-/// and the check of such a case is measured on those same readings, never on
+/// and a call past the last reading fails the stub rather than answer empty;
+/// the check of such a case is measured on those same readings, never on
 /// the wall clock: a case that names the cycle clock decides the verdict by
 /// itself, however loaded the runner is (#3476). `$T/clock.check` is the word
 /// `clock check` answers with whatever else is in the files. Any other verb
@@ -223,7 +224,9 @@ const CLOCK: &str = r#"case "$1 $2" in
   "clock now")
     if [ -e "$T/clock.now" ]; then
       n=$(cat "$T/clock.n" 2>/dev/null || echo 0); n=$((n + 1))
-      echo "$n" >"$T/clock.n"; sed -n "${n}p" "$T/clock.now"
+      reading=$(sed -n "${n}p" "$T/clock.now")
+      [ -n "$reading" ] || { echo "clock stub: no reading number $n" >&2; exit 3; }
+      echo "$n" >"$T/clock.n"; echo "$reading"
     else
       date +%s
     fi ;;
