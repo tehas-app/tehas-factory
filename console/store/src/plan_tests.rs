@@ -11,10 +11,6 @@ fn plan_label() -> String {
     label_of("Act::Plan")
 }
 
-fn refine_label() -> String {
-    label_of("Act::Refine")
-}
-
 fn brief(home: &Path, text: &str) -> String {
     write_file(home, "brief.md", text.as_bytes())
         .to_str()
@@ -199,7 +195,7 @@ fn plan_begin_refuses_a_running_session() {
                 "--by",
                 "bob",
                 "--label",
-                &refine_label(),
+                &label_of("Act::Refine"),
                 "--brief-file",
                 &brief(&home, "y")
             ]
