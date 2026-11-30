@@ -744,9 +744,8 @@ fn each_sample_of_a_surface_holds_every_field_its_schema_requires() {
     assert_eq!(missing, Vec::<String>::new());
 }
 
-/// The fields of a `limit` a surface carries are asked of the samples of the
-/// surface that owns it; and no drain holds an `until`, since its limit
-/// lasts until it is cleared (host/docs/api.md).
+/// No drain holds an `until`, since its limit lasts until it is cleared
+/// (host/docs/api.md).
 #[test]
 fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
     for s in SURFACES {
@@ -760,7 +759,6 @@ fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
         assert!(!held.is_empty(), "no sample of {} holds a field", s.name);
         let wanted: BTreeSet<String> = paths
             .into_iter()
-            .filter(|p| s.owner.is_none() || !p.starts_with("limit."))
             .filter(|p| p != "limit.until")
             .collect();
         assert_eq!(lacking(&wanted, &held), "", "{}", s.name);
