@@ -320,6 +320,7 @@ fn status_schema() -> Value {
             obj(
                 vec![
                     ("version", given("The version of the program that manages this factory, such as v0.9.0.")),
+                    ("name", given("What that program calls itself, as it wrote it, such as industry. Left out when it wrote no name.")),
                 ],
                 "The program that manages this factory. Left out for a factory that runs on its own.",
             ),
@@ -1146,7 +1147,7 @@ pub fn spec_of(name: &str) -> Option<Spec> {
                 Spec::each(Spec::keys(&["id", "level", "text", "link", "at"])),
             ),
         )
-        .with("manager", Spec::keys(&["version"]))
+        .with("manager", Spec::keys(&["version", "name"]))
         // The two keys of `hold`, copied from the poll's own report by
         // `held`, which names the file's fields through `tehas_core::hold`.
         // A report whose word is not one of the thirteen is no hold, so

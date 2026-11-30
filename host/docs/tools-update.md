@@ -110,7 +110,8 @@ Every other value is checked against its rule. `TEHAS_HOME` and
 directory and no home is read. The check fails with 78, before the load,
 when the file has a line that is no assignment, a value a shell would
 expand, a name that is not a [host setting](/tools#host-settings) or
-`TEHAS_MANAGER_VERSION`, or a value its rule refuses. A missing file is 78
+`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME`, or a value its rule
+refuses. A missing file is 78
 before anything is read. The output names settings and lines by number,
 never a value.
 

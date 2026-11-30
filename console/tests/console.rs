@@ -121,13 +121,17 @@ fn a_cycle_becomes_a_console_file_and_a_stop_reads_the_last_lines() {
     .unwrap();
     wait_for(&out, 4);
 
-    // Written just before the stop: the last pass still reads it.
-    let mut log = fs::read(&progress).unwrap();
-    log.extend_from_slice(b"{\"v\":1,\"kind\":\"log\",\"message\":\"handoff\"}\n");
+    // Written just before the stop: the last pass still reads it. Added to
+    // the end, never rewritten: a follower whose poll lands in a truncate
+    // window rewinds and replays the whole file, and the unkeyed log line
+    // prints twice (#3707).
+    append(
+        &progress,
+        "{\"v\":1,\"kind\":\"log\",\"message\":\"handoff\"}\n",
+    );
     // A line too long to be one: left out, and said.
-    log.extend_from_slice(&vec![b'x'; tehas_core::file::READ_BOUND_LEN + 1]);
-    log.push(b'\n');
-    fs::write(&progress, log).unwrap();
+    append(&progress, &"x".repeat(tehas_core::file::READ_BOUND_LEN + 1));
+    append(&progress, "\n");
     let killed = Command::new("kill")
         .args(["-TERM", &console.id().to_string()])
         .status()
