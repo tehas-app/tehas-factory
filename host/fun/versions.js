@@ -4,12 +4,12 @@
 // runs from checks.rukas, the program that manages the factory from
 // checks.manager, when there is one, and the messages of tehas host-message
 // from checks.hostMessages. So the footer, the banner, /health and the MCP
-// server tell one story, however the image was built.
+// server tell one story.
 //
-// line() and messages() are the pure steps from the file to the text, and
-// draw() sets the banner through the document it is given; all are tested
-// without a browser (test/versions_test.mjs). The file comes from the
-// network: a value of another shape is left out, and every word is set as text.
+// line() and messages() are pure steps to the text; draw() sets the banner
+// through the document it is given. All are tested without a browser
+// (test/versions_test.mjs). From the network: a value of another shape is
+// left out, and every word is set as text.
 (() => {
   const VERSION = /^v[0-9]{1,6}(\.[0-9]{1,6}){1,3}(-[0-9A-Za-z.]{1,32})?$/;
   const COMMIT = /^[0-9a-f]{7,40}$/;
@@ -20,16 +20,17 @@
   const object = (o) => (o !== null && typeof o === "object" ? o : {});
   const text = (s) => (typeof s === "string" ? s.slice(0, 200) : "");
 
-  // "tehas v0.24.6 · pi-rukas v0.14.54 · manager v0.9.0", or null when the
-  // file names none of them.
+  // "tehas v0.24.6 · pi-rukas v0.14.54 · industry v0.9.0", or null when the
+  // file names none of them. The label is the manager's name, or "manager".
   function line(health) {
     const checks = object(object(health).checks);
     const platform = object(checks.platform);
     const rukas = object(checks.rukas);
+    const mgr = object(checks.manager);
     const parts = [
       ["tehas", version(platform.release) ?? commit(platform.commit)],
       ["pi-rukas", version(rukas.imageVersion) ?? commit(rukas.image)],
-      ["manager", version(object(checks.manager).version)],
+      [text(mgr.name).trim() || "manager", version(mgr.version)],
     ];
     const said = parts.filter(([, v]) => v).map(([name, v]) => `${name} ${v}`);
     return said.length ? said.join(" · ") : null;
