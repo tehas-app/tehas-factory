@@ -103,7 +103,8 @@ fn skills_of(
             continue;
         }
         let f = prepare::skill_file(x, home, &pin.name, &pin.commit, path)?;
-        if chat.is_some_and(|c| !f.chats.iter().any(|h| h == c)) {
+        // A skill with no chats shows in none, even when no chat is asked.
+        if f.chats.is_empty() || chat.is_some_and(|c| !f.chats.iter().any(|h| h == c)) {
             continue;
         }
         entries.push(Entry {
@@ -267,6 +268,30 @@ mod tests {
         let get = settings("skill:grill");
         let l = list(&mut x, &home, &get, None);
         assert_eq!(ids(&l), ["grill"]);
+    }
+
+    /// #3371's fallback: a granted skill whose frontmatter has no chats is
+    /// listed for no chat, nor with no chat given; the plugin is not left out.
+    #[test]
+    fn a_skill_with_no_chats_shows_in_no_chat() {
+        let bare = "---\ndescription: Write the spec\n---\n### Spec\n";
+        let files = [
+            ("skills/grill/SKILL.md", GRILL),
+            ("skills/spec/SKILL.md", bare),
+        ];
+        let get = settings("skill:grill skill:spec");
+        let ids = |l: &Listing| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        for chat in [None, Some("obeya"), Some("assistant"), Some("plugin")] {
+            let (home, mut x) = ready("skills-nochats", &manifest(), &files);
+            let l = list(&mut x, &home, &get, chat);
+            assert_eq!(l.left_out, [], "{chat:?}");
+            let want: &[&str] = if matches!(chat, None | Some("obeya")) {
+                &["grill"]
+            } else {
+                &[]
+            };
+            assert_eq!(ids(&l), want, "{chat:?}");
+        }
     }
 
     #[test]

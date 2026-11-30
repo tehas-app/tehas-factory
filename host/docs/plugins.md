@@ -188,10 +188,10 @@ chats: [obeya, wizard]
   Quote a value YAML reads as a null, a bool or a number, such as `~`,
   `null`, `yes`, `off` or `123`: plain, it is refused.
 - `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
-  with no empty item.
-  It is needed: a skill names the chats it shows in.
-- Any other key, a missing `description` or `chats`, or an unknown chat
-  refuses the plugin at `tehas update`, and the reason names the field.
+  with no empty item. A skill with no `chats` shows in no chat; the plugin
+  is not refused. An empty list, `chats: []`, is refused.
+- Any other key, a missing `description`, or an unknown chat refuses the
+  plugin at `tehas update`, and the reason names the field.
 
 A chat gets only the text after the frontmatter. That text keeps the
 rules a skill always had: no `#` or `##` heading and no HTML comment

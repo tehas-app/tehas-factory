@@ -924,18 +924,28 @@ pub(super) mod tests {
             s.refusal.as_deref(),
             Some("skill skills/grill/SKILL.md: a line opens an HTML comment")
         );
+        // #3371's fallback: a skill with no chats is ready and shows in no
+        // chat; ops/src/plugin/skills.rs holds the listing's test.
+        let (home, mut x) = good(
+            "plugin-skills-nochats",
+            &[
+                ("tehas-plugin.json", &m),
+                (
+                    "skills/grill/SKILL.md",
+                    "---\ndescription: Grill\n---\n### Grill\n",
+                ),
+            ],
+        );
+        let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
+        assert_eq!(s.state, Word::Ready, "{s:?}");
+        assert_eq!(s.refusal, None);
         // A skill's about is its frontmatter's: a file without one, or
-        // with no chats or a chat the host has not, refuses, naming the field.
+        // with a chat the host has not, refuses, naming the field.
         for (name, text, why) in [
             (
                 "plugin-skills-bare",
                 "### Grill\n",
                 "frontmatter is missing: the file opens with a --- line",
-            ),
-            (
-                "plugin-skills-nochats",
-                "---\ndescription: Grill\n---\n### Grill\n",
-                "frontmatter.chats is missing",
             ),
             (
                 "plugin-skills-chat",

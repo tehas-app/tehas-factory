@@ -16,7 +16,8 @@ pub const BYTES_MAX: usize = 2048;
 pub struct File {
     /// The frontmatter's `description`: the line a chat shows for it.
     pub about: String,
-    /// The frontmatter's `chats`, one or more.
+    /// The frontmatter's `chats`: one or more, or none when it has no
+    /// `chats`, and then the skill shows in no chat.
     pub chats: Vec<String>,
     /// What a chat gets: the file after its frontmatter.
     pub text: String,
@@ -68,8 +69,10 @@ fn split(s: &str) -> Result<(&str, &str), String> {
 /// a person reads as written: `key: value` lines, a value plain or quoted
 /// with no escape, and `chats` as `[a, b]` or as `- a` lines under it. A key
 /// the host does not read is refused, as a manifest's unknown field is.
-/// `chats` is needed: until `tehas plugin review` prints a skill's chats, a
-/// skill does not default to every chat (#3371).
+/// No `chats` is no chat: the skill shows in none and the plugin is not
+/// refused. This is #3371's fallback until its two conditions for "no chats
+/// means every chat" are built: `tehas plugin review` printing each skill's
+/// chat set, and a signed entry that may only narrow it.
 fn fields(front: &str) -> Result<(String, Vec<String>), String> {
     let mut about: Option<String> = None;
     let mut chats: Option<Vec<String>> = None;
@@ -137,7 +140,7 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
         }
     }
     let about = about.ok_or("frontmatter.description is missing")?;
-    let chats = chats.ok_or("frontmatter.chats is missing")?;
+    let chats = chats.unwrap_or_default();
     Ok((about, chats))
 }
 
@@ -395,6 +398,20 @@ mod tests {
         assert_eq!(f.about, "A:b and c");
     }
 
+    /// #3371's fallback: a frontmatter with no `chats` is read, and the
+    /// skill shows in no chat. An empty list is still refused.
+    #[test]
+    fn no_chats_is_no_chat() {
+        let f = read(b"---\ndescription: Interview\n---\nAsk.\n").unwrap();
+        assert_eq!(f.chats, Vec::<String>::new());
+        assert_eq!(f.about, "Interview");
+        assert_eq!(f.text, "Ask.\n");
+        assert_eq!(
+            read(b"---\ndescription: x\nchats: []\n---\nAsk.\n"),
+            Err("frontmatter.chats: expected at least one chat".to_string())
+        );
+    }
+
     /// Each refusal of a frontmatter names the field it is about.
     #[test]
     fn a_frontmatter_the_host_cannot_read_as_written_is_refused() {
@@ -408,8 +425,6 @@ mod tests {
             ("---\ndescription: x\nAsk.\n", "frontmatter: no closing --- line"),
             ("---\n---\nAsk.\n", "frontmatter.description is missing"),
             ("---\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description is missing"),
-            // Until review prints a skill's chats, a file names them (#3371).
-            ("---\ndescription: Interview\n---\nAsk.\n", "frontmatter.chats is missing"),
             ("---\ndescription:x\nchats: [obeya]\n---\nAsk.\n", "frontmatter: \"description:x\" is not a key: value line"),
             ("---\ndescription: \"   \"\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
             ("---\ndescription: 'it''s'\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
