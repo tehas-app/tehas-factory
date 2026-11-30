@@ -89,7 +89,10 @@ impl TryFrom<File> for WireFile {
     fn try_from(f: File) -> Result<WireFile, File> {
         match f {
             File::Text(s) => Ok(WireFile::Text(s)),
-            File::Link => Ok(WireFile::Link { link: true }),
+            File::Link => Ok(WireFile::Link {
+                link: true,
+                unreadable: false,
+            }),
             File::Unreadable => Ok(WireFile::Unreadable { unreadable: true }),
             File::Absent => Err(f),
         }
