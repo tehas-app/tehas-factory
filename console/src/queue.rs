@@ -715,12 +715,17 @@ struct StartRecord {
     text: String,
 }
 
-impl StartRecord {
-    /// The one way a record is made: the text of a read answer. Raw text
-    /// on its own can never empty or extend the list of starts.
-    fn of(answer: &serde_json::Value) -> StartRecord {
-        StartRecord {
-            text: answer.to_string(),
+impl<'de> serde::de::Deserialize<'de> for StartRecord {
+    /// A record is made only by reading a read answer back: raw text is no
+    /// way in, so it can neither empty nor extend the list of starts. The
+    /// text is the answer's object as it prints, as the plain string the
+    /// record was before carried it.
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<StartRecord, D::Error> {
+        match <serde_json::Value as serde::de::Deserialize>::deserialize(d)? {
+            serde_json::Value::Object(map) => Ok(StartRecord {
+                text: map.to_string(),
+            }),
+            _ => Err(serde::de::Error::custom("a read-only start is an object")),
         }
     }
 }
@@ -1025,7 +1030,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         tehas_core::read_only::results(home, &work)
             .into_iter()
-            .map(|r| StartRecord::of(&r))
+            .filter_map(|r| serde_json::from_value::<StartRecord>(r).ok())
             .collect()
     });
     let snapshot = with_read_only(snapshot, starts);
@@ -1197,13 +1202,11 @@ mod tests {
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
         let s = obj(vec![("paused", J::Bool(false))]);
         assert_eq!(with_read_only(s.clone(), None), s);
-        let start = StartRecord::of(
-            &serde_json::from_str(
-                r#"{"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
-            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}"#,
-            )
-            .unwrap(),
-        );
+        let start = serde_json::from_value::<StartRecord>(serde_json::json!(
+            {"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
+             "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}
+        ))
+        .unwrap();
         let r = with_read_only(s, Some(vec![start]));
         assert_eq!(r.at(&["readOnly", "on"]), &J::Bool(true));
         assert_eq!(
@@ -1220,14 +1223,24 @@ mod tests {
         let s = obj(vec![]);
         let r = with_read_only(
             s,
-            Some(vec![StartRecord::of(
-                &serde_json::from_str(r#"{"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}"#)
-                    .unwrap(),
-            )]),
+            Some(vec![serde_json::from_value::<StartRecord>(
+                serde_json::json!(
+                    {"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}
+                ),
+            )
+            .unwrap()]),
         );
         let w = &r.get("readOnly").get("starts").items()[0];
         assert_eq!(w.at(&["weird", "a"]).items().len(), 2);
         assert_eq!(w.at(&["é"]).as_str(), Some("down"));
+    }
+
+    #[test]
+    fn a_start_record_is_only_an_answer_read_back() {
+        // Raw text is no way in: what is no object is no record, so the
+        // list of starts can be neither emptied nor extended by hand.
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!("[]")).is_err());
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!([1, 2])).is_err());
     }
 
     const NOW: i64 = 1_790_000_000;
