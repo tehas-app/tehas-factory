@@ -116,7 +116,10 @@ fn a_second_container_of_an_open_pull_request_is_removed_by_id_the_serving_one_s
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de04")));
     has(
         &r.out,
-        &format!("container {}: swept, a second container of #64", cid("c0de04")),
+        &format!(
+            "container {}: swept, a second container of #64",
+            cid("c0de04")
+        ),
     );
     assert_eq!(container_of(&w, "64"), a);
     lacks(&docker(&w), &format!("rm -f -v {}", sid(64)));
@@ -186,8 +189,8 @@ fn a_name_that_only_has_the_serving_name_inside_it_is_a_second_container() {
 }
 
 #[test]
-fn a_closed_pull_request_with_a_container_that_will_not_go_is_not_called_swept_and_is_tried_again(
-) {
+fn a_closed_pull_request_with_a_container_that_will_not_go_is_not_called_swept_and_is_tried_again()
+{
     let w = host("stuck-66");
     let sha = leftover_sha(66);
     left(&w, "66", &sha);

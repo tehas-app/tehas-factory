@@ -36,10 +36,7 @@ fn a_pull_request_whose_head_repository_is_gone_is_never_built() {
 fn opened_between_branches_is_never_built(who: &str) {
     let w = host("between-branches");
     let a = commit(&w, "feature");
-    pulls(
-        &w,
-        &[&pull_repo(&w, 16, &a, "acme/widget", who)],
-    );
+    pulls(&w, &[&pull_repo(&w, 16, &a, "acme/widget", who)]);
     let r = preview(&w, "");
     rc(&r, 0);
     assert_eq!(builds(&w), 0);
@@ -331,12 +328,7 @@ fn a_pull_request_that_comes_back_on_two_pages_takes_no_place_from_another() {
         &page_of(99, 101, "stranger/widget", "NONE"),
         &[&pull(&w, 12, &a)],
     );
-    page_with(
-        &w,
-        2,
-        "[]",
-        &[&pull(&w, 12, &a), &pull(&w, 11, &b)],
-    );
+    page_with(&w, 2, "[]", &[&pull(&w, 12, &a), &pull(&w, 11, &b)]);
     clear_calls(&w);
     let r = preview(&w, "");
     rc(&r, 0);
@@ -350,8 +342,7 @@ fn a_pull_request_that_comes_back_on_two_pages_takes_no_place_from_another() {
 }
 
 #[test]
-fn a_preview_whose_pull_request_turns_out_to_be_an_outsiders_is_removed_at_the_next_run()
-{
+fn a_preview_whose_pull_request_turns_out_to_be_an_outsiders_is_removed_at_the_next_run() {
     let w = host("turned-outsider");
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 16, &a)]);
@@ -372,7 +363,9 @@ fn a_head_that_is_not_a_commit_id_is_never_built() {
     let w = host("bad-head");
     pulls(
         &w,
-        &[r#"{"number":15,"title":"x","html_url":"u","author_association":"MEMBER","head":{"sha":"main; id","repo":{"full_name":"acme/widget"}}}"#],
+        &[
+            r#"{"number":15,"title":"x","html_url":"u","author_association":"MEMBER","head":{"sha":"main; id","repo":{"full_name":"acme/widget"}}}"#,
+        ],
     );
     preview(&w, "");
     assert_eq!(builds(&w), 0);

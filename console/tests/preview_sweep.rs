@@ -40,10 +40,7 @@ fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
     assert_eq!(cat(&fx_file(&w, "docker/container-32")), b);
     has(&r.out, "#31: swept, the pull request is closed");
     assert_eq!(removed(&w), "1");
-    assert_eq!(
-        jq_r(".lastSweep.removed", &previews_json(&w)),
-        "1"
-    );
+    assert_eq!(jq_r(".lastSweep.removed", &previews_json(&w)), "1");
 }
 
 #[test]
@@ -273,10 +270,7 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
     rm_calls(&w, "docker");
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(
-        grep_c(&r.out, "^an id that is not one, skipped$"),
-        5
-    );
+    assert_eq!(grep_c(&r.out, "^an id that is not one, skipped$"), 5);
     assert_eq!(
         grep_c(
             &docker(&w),

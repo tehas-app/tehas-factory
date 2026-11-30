@@ -317,7 +317,15 @@ pub fn pull(w: &World, n: u64, sha: &str) -> String {
 /// says who opened it. An empty repository is a head repository that is
 /// gone, and an empty association is an answer without one.
 pub fn pull_repo(w: &World, n: u64, sha: &str, repo: &str, who: &str) -> String {
-    pull_time(w, n, sha, repo, who, "What the change does.", "2026-10-11T09:00:00Z")
+    pull_time(
+        w,
+        n,
+        sha,
+        repo,
+        who,
+        "What the change does.",
+        "2026-10-11T09:00:00Z",
+    )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -780,7 +788,10 @@ pub fn page(w: &World, n: u64, array: &str) {
 pub fn page_with(w: &World, n: u64, base: &str, items: &[&str]) {
     let mut input = items.join("\n");
     input.push('\n');
-    let array = jq_run(&["-c", "-s", "--argjson", "b", base, "$b + ."], Some(&input));
+    let array = jq_run(
+        &["-c", "-s", "--argjson", "b", base, "$b + ."],
+        Some(&input),
+    );
     put(w, &format!("pulls-{n}.json"), &format!("{array}\n"));
 }
 

@@ -24,7 +24,10 @@ fn an_answer_about_the_pull_request_that_is_not_one_writes_nothing(odd: &str) {
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(writes(&w), "");
     assert_eq!(count(&pdir(&w).join("12"), ".notice"), 0);
-    has(&r.out, "#12: the answer about this pull request was not understood");
+    has(
+        &r.out,
+        "#12: the answer about this pull request was not understood",
+    );
     pulls(&w, &[&pull(&w, 12, &a)]);
     rm_writes(&w);
     preview(&w, "");
@@ -119,10 +122,7 @@ fn no_recipe_and_over_the_limit_add_nothing_to_a_description_that_has_no_notice(
         format!("{} {}", state_of(&w, "13"), state_of(&w, "12")),
         "serving over-limit"
     );
-    assert_eq!(
-        grep_c(&writes(&w), "PATCH repos/acme/widget/pulls/12"),
-        0
-    );
+    assert_eq!(grep_c(&writes(&w), "PATCH repos/acme/widget/pulls/12"), 0);
     rm_writes(&w);
     pulls(&w, &[&pull(&w, 12, &a)]);
     preview(&w, "");
@@ -149,7 +149,10 @@ fn a_serving_preview_that_goes_over_the_limit_has_its_notice_say_there_is_none()
     let b = commit(&w, "two");
     pulls(&w, &[&pull(&w, 12, &a)]);
     let wr = writes(&w);
-    has(&wr, "api -X PATCH repos/acme/widget/pulls/12 -f body=<!-- tehas-preview -->");
+    has(
+        &wr,
+        "api -X PATCH repos/acme/widget/pulls/12 -f body=<!-- tehas-preview -->",
+    );
     has(&wr, "https://uat-12.example.org/");
     rm_writes(&w);
     pulls(
@@ -203,15 +206,18 @@ fn a_serving_preview_whose_new_commit_has_no_recipe_has_its_notice_say_there_is_
     rm_writes(&w);
     let desc = told(&w, "12");
     let a2 = commit_as(&w, "feature", "none");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a2,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        WHEN,
-    )]);
+        &[&pull_time(
+            &w,
+            12,
+            &a2,
+            "acme/widget",
+            "MEMBER",
+            &desc,
+            WHEN,
+        )],
+    );
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
     assert_eq!(writes_lines(&w), "1");
@@ -242,15 +248,10 @@ fn a_preview_that_goes_leaves_a_description_with_a_marker_line_of_its_own_alone(
     let w = host("gone-refused");
     let desc = "Keep this.\n<!-- /tehas-preview -->";
     let a = commit_as(&w, "feature", "none");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
     assert_eq!(writes(&w), "");
@@ -310,10 +311,7 @@ fn three_writes_github_did_not_take_are_enough_for_that_commit_and_state() {
     );
     // The line about it is said once, with the third write GitHub did not
     // take.
-    assert_eq!(
-        grep_c(&r.out, "the notice was not written three times"),
-        1
-    );
+    assert_eq!(grep_c(&r.out, "the notice was not written three times"), 1);
     // Runs after that ask GitHub for the description no more than they
     // write, and say nothing: a stuck pull request does not fill the log
     // every five minutes.

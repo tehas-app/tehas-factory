@@ -35,7 +35,10 @@ fn a_serving_preview_is_said_once_at_the_top_of_the_description() {
 fn a_pull_request_with_no_description_gets_the_notice_and_nothing_else() {
     let w = host("no-description");
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", "", WHEN)]);
+    pulls(
+        &w,
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", "", WHEN)],
+    );
     preview(&w, "");
     assert_eq!(told(&w, "12"), notice_of(&a));
 }
@@ -45,15 +48,10 @@ fn the_rest_of_the_description_is_kept_exactly_as_github_gave_it() {
     let w = host("kept-exactly");
     let desc = "Closes #7.\n\n```sh\necho \"hi\"\n```";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     preview(&w, "");
     assert_eq!(told(&w, "12"), format!("{}\n\n{desc}", notice_of(&a)));
 }
@@ -63,15 +61,10 @@ fn a_description_that_ends_in_a_blank_line_keeps_it_and_so_does_its_copy() {
     let w = host("blank-line");
     let desc = "Fixes #7.\n\n";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     preview(&w, "");
     // The last two bytes of what GitHub holds and of the copy kept on the
     // host. A command substitution would have taken them off.
@@ -86,23 +79,25 @@ fn a_description_that_ends_in_a_blank_line_keeps_it_and_so_does_its_copy() {
 }
 
 #[test]
-fn a_new_commit_edits_the_notice_in_place_and_asks_github_for_the_description_it_has()
-{
+fn a_new_commit_edits_the_notice_in_place_and_asks_github_for_the_description_it_has() {
     let w = host("edited-in-place");
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a)]);
     preview(&w, "");
     let a2 = commit(&w, "feature");
     let desc = told(&w, "12");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a2,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        WHEN,
-    )]);
+        &[&pull_time(
+            &w,
+            12,
+            &a2,
+            "acme/widget",
+            "MEMBER",
+            &desc,
+            WHEN,
+        )],
+    );
     let r = preview(&w, "");
     assert_eq!(writes_lines(&w), "2");
     has(
@@ -123,15 +118,10 @@ fn a_description_that_already_says_this_is_not_written_again() {
     let w = host("already-said");
     let a = commit(&w, "feature");
     let desc = format!("{}\n{SAID}", notice_of(&a));
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", &desc, WHEN)],
+    );
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(writes(&w), "");
@@ -146,15 +136,10 @@ fn a_description_that_already_says_this_is_not_written_again() {
 fn a_description_with_a_marker_line_of_its_own_is_left_alone(desc: &str) {
     let w = host("marker-own");
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     rc(&r, 0);
     assert_eq!(state_of(&w, "12"), "serving");
@@ -195,15 +180,10 @@ fn a_block_at_the_very_top_that_this_command_did_not_write_is_left_alone() {
     let w = host("not-ours-top");
     let desc = "<!-- tehas-preview -->\nSecurity review pending, do not merge.\n<!-- /tehas-preview -->\n\nReal description here.";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(writes(&w), "");
@@ -217,15 +197,10 @@ fn a_block_at_the_very_top_that_this_command_did_not_write_is_left_alone() {
     // the same time for the pull request as it did at the last look: no
     // read, no write, no line.
     let desc = "Real description here.";
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     rm_gh_calls(&w);
     preview(&w, "");
     assert_eq!(writes(&w), "");
@@ -236,15 +211,10 @@ fn a_block_at_the_very_top_that_this_command_did_not_write_is_left_alone() {
     // With the marker lines gone and a later time from GitHub, the same
     // commit and state do not wait for a new commit: the notice comes at
     // the run that sees the description change.
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        LATER,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, LATER)],
+    );
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
     assert_eq!(
@@ -265,15 +235,10 @@ fn text_a_person_put_inside_the_marker_lines_of_a_notice_is_left_alone() {
     let w = host("inside-block");
     let desc = "<!-- tehas-preview -->\nPreview of `deadbeef`: https://uat-12.example.org/\n\nIt is rebuilt when the branch changes and removed when this pull request is closed.\nDo not merge before Friday.\n<!-- /tehas-preview -->\n\nReal description here.";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(writes(&w), "");
@@ -298,15 +263,18 @@ fn a_marker_line_below_a_notice_of_ours_keeps_its_place_in_the_description() {
         told(&w, "12")
     );
     let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a2,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        WHEN,
-    )]);
+        &[&pull_time(
+            &w,
+            12,
+            &a2,
+            "acme/widget",
+            "MEMBER",
+            &desc,
+            WHEN,
+        )],
+    );
     preview(&w, "");
     assert_eq!(writes_lines(&w), "2");
     assert_eq!(
@@ -324,15 +292,10 @@ fn a_block_at_the_top_that_gives_another_address_is_written_over() {
     let w = host("mimic-top");
     let desc = "<!-- tehas-preview -->\nPreview of `deadbeef`: https://not-the-preview.example/\n\nIt is rebuilt when the branch changes and removed when this pull request is closed.\n<!-- /tehas-preview -->\n<!-- /tehas-preview -->\nReal description here.";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
     has(&told(&w, "12"), "https://uat-12.example.org/");
@@ -344,23 +307,17 @@ fn a_block_at_the_top_that_gives_another_address_is_written_over() {
 // else, in the shape of the bot's, after the bot had spoken is found at
 // the next run: it does not stand until someone pushes.
 #[test]
-fn a_block_someone_put_at_the_top_after_this_command_spoke_is_written_over_at_the_next_run(
-) {
+fn a_block_someone_put_at_the_top_after_this_command_spoke_is_written_over_at_the_next_run() {
     let w = host("put-after");
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a)]);
     let r = preview(&w, "");
     has(&r.out, "#12: the notice was written");
     let desc = "<!-- tehas-preview -->\n\nPreview of `deadbeef`: https://not-the-preview.example/\n\nIt is rebuilt when the branch changes and removed when this pull request is closed.\n<!-- /tehas-preview -->\nWhat the change does.";
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        LATER,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, LATER)],
+    );
     rm_writes(&w);
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
@@ -393,30 +350,21 @@ fn a_notice_a_person_removed_comes_back_at_the_next_run() {
     preview(&w, "");
     assert_eq!(count(&pdir(&w).join("12"), ".notice"), 1);
     let desc = "What the change does. And a note added later.";
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        LATER,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, LATER)],
+    );
     rm_writes(&w);
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
-    assert_eq!(
-        told(&w, "12"),
-        format!("{}\n\n{desc}", notice_of(&a))
-    );
+    assert_eq!(told(&w, "12"), format!("{}\n\n{desc}", notice_of(&a)));
 }
 
 // A pull request moves for a comment or a label as much as for a
 // description. The look that follows costs one read and nothing else: no
 // write, and no line in the log.
 #[test]
-fn a_pull_request_that_moved_with_its_description_unchanged_is_read_once_and_written_not_at_all(
-) {
+fn a_pull_request_that_moved_with_its_description_unchanged_is_read_once_and_written_not_at_all() {
     let w = host("moved-unchanged");
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a)]);
@@ -424,15 +372,18 @@ fn a_pull_request_that_moved_with_its_description_unchanged_is_read_once_and_wri
     // The description GitHub holds is the one the command wrote: only the
     // pull request moved, for a comment or a label.
     let desc = told(&w, "12");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        LATER,
-    )]);
+        &[&pull_time(
+            &w,
+            12,
+            &a,
+            "acme/widget",
+            "MEMBER",
+            &desc,
+            LATER,
+        )],
+    );
     rm_gh_calls(&w);
     rm_writes(&w);
     let r = preview(&w, "");
@@ -463,27 +414,17 @@ fn a_description_still_not_this_commands_is_looked_at_again_and_said_about_once(
     let desc =
         "<!-- tehas-preview -->\nSecurity review pending, do not merge.\n<!-- /tehas-preview -->";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     assert_eq!(grep_c(&r.out, "left alone"), 1);
     let desc = "<!-- tehas-preview -->\nSecurity review pending, do not merge.\nAnd a line added later.\n<!-- /tehas-preview -->";
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        LATER,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, LATER)],
+    );
     rm_gh_calls(&w);
     rm_writes(&w);
     let r = preview(&w, "");
@@ -507,15 +448,10 @@ fn a_description_that_is_only_the_notice_is_not_written_again() {
     let w = host("only-notice");
     let a = commit(&w, "feature");
     let desc = format!("{}\n", notice_of(&a));
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        &desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", &desc, WHEN)],
+    );
     let r = preview(&w, "");
     rc(&r, 0);
     assert_eq!(state_of(&w, "12"), "serving");
@@ -530,20 +466,14 @@ fn a_description_that_is_only_the_notice_is_not_written_again() {
 // A carriage return at the end of a line does not hide a marker line, and
 // does not make a second notice.
 #[test]
-fn a_description_whose_lines_end_with_a_carriage_return_is_read_as_one_description()
-{
+fn a_description_whose_lines_end_with_a_carriage_return_is_read_as_one_description() {
     let w = host("carriage-returns");
     let desc = "<!-- tehas-preview -->\r\nPreview of `deadbeef`: https://uat-12.example.org/\r\n\r\nIt is rebuilt when the branch changes and removed when this pull request is closed.\r\n<!-- /tehas-preview -->\r\nWhat the change does.\r\n";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
     let told = told(&w, "12");
@@ -561,10 +491,7 @@ fn a_description_whose_lines_end_with_a_carriage_return_is_read_as_one_descripti
     );
     has(
         &told,
-        &format!(
-            "Preview of `{}`: https://uat-12.example.org/",
-            &a[..7]
-        ),
+        &format!("Preview of `{}`: https://uat-12.example.org/", &a[..7]),
     );
     lacks(&told, "deadbeef");
     assert_eq!(last_line(&told), "What the change does.\r");
@@ -577,15 +504,10 @@ fn a_block_of_carriage_returns_that_is_not_this_commands_is_left_alone() {
     let w = host("cr-not-ours");
     let desc = "<!-- tehas-preview -->\r\nSecurity review pending, do not merge.\r\n<!-- /tehas-preview -->\r\nReal description here.\r\n";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     let r = preview(&w, "");
     assert_eq!(writes(&w), "");
     has(
@@ -599,23 +521,15 @@ fn a_marker_line_inside_someones_sentence_does_not_stop_the_notice() {
     let w = host("inside-sentence");
     let desc = "A preview lives at <!-- tehas-preview --> somewhere in here.";
     let a = commit(&w, "feature");
-    pulls(&w, &[&pull_time(
+    pulls(
         &w,
-        12,
-        &a,
-        "acme/widget",
-        "MEMBER",
-        desc,
-        WHEN,
-    )]);
+        &[&pull_time(&w, 12, &a, "acme/widget", "MEMBER", desc, WHEN)],
+    );
     preview(&w, "");
     assert_eq!(writes_lines(&w), "1");
     has(
         &told(&w, "12"),
-        &format!(
-            "Preview of `{}`: https://uat-12.example.org/",
-            &a[..7]
-        ),
+        &format!("Preview of `{}`: https://uat-12.example.org/", &a[..7]),
     );
     assert_eq!(
         last_line(&told(&w, "12")),
