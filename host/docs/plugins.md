@@ -185,9 +185,10 @@ chats: [obeya, wizard]
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
   as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
   A quoted value holds no backslash and no inner quote of its own kind.
-  tehas reads a plain `null`, `yes` or `123` as text; other YAML readers
-  do not, so quote those too.
-- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once.
+  Quote a value YAML reads as a null, a bool or a number, such as `~`,
+  `null`, `yes`, `off` or `123`: plain, it is refused.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
+  with no empty item.
   It is needed: a skill names the chats it shows in.
 - Any other key, a missing `description` or `chats`, or an unknown chat
   refuses the plugin at `tehas update`, and the reason names the field.

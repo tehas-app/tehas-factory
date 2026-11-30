@@ -111,11 +111,16 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
                 } else if let Some(inner) =
                     value.strip_prefix('[').and_then(|v| v.strip_suffix(']'))
                 {
-                    inner
-                        .split(',')
-                        .map(|i| i.trim_matches(' '))
-                        .filter(|i| !i.is_empty())
-                        .collect()
+                    let items: Vec<&str> = if inner.trim_matches(' ').is_empty() {
+                        Vec::new()
+                    } else {
+                        inner.split(',').map(|i| i.trim_matches(' ')).collect()
+                    };
+                    // YAML refuses `[a,,b]`; a trailing comma is refused too.
+                    if items.iter().any(|i| i.is_empty()) {
+                        return Err("frontmatter.chats: an empty item".to_string());
+                    }
+                    items
                 } else {
                     return Err(
                         "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"
@@ -159,7 +164,7 @@ fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
 
 /// A value as YAML reads it, when that is the text as written: quoted with
 /// no escape or inner quote, or plain with nothing YAML would read as a
-/// sign, a mapping or a comment. Plain `null`, `yes` or `123` stay text.
+/// sign, a mapping, a comment, a null, a bool or a number.
 fn scalar(v: &str) -> Result<&str, &'static str> {
     for q in ['"', '\''] {
         if let Some(inner) = v.strip_prefix(q) {
@@ -175,7 +180,30 @@ fn scalar(v: &str) -> Result<&str, &'static str> {
             "quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\"",
         );
     }
+    if not_text(v) {
+        return Err("quote a value YAML reads as a null, a bool or a number");
+    }
     Ok(v)
+}
+
+/// Whether YAML 1.1 or 1.2 reads a plain value as a null, a bool or a
+/// number, which GitHub's frontmatter table would then show as one.
+fn not_text(v: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "~", "null", "true", "false", "yes", "no", "on", "off", "y", "n", ".inf", ".nan",
+    ];
+    if WORDS.contains(&v.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let n = v.strip_prefix('+').unwrap_or(v).replace('_', "");
+    let radix = |p: &str, r: u32| {
+        n.strip_prefix(p)
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_digit(r)))
+    };
+    radix("0x", 16)
+        || radix("0o", 8)
+        || radix("0b", 2)
+        || (n.starts_with(|c: char| c.is_ascii_digit() || c == '.') && n.parse::<f64>().is_ok())
 }
 
 /// Whether a skill's text is one a chat may get: not blank and, outside a
@@ -401,9 +429,41 @@ mod tests {
             ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
             ("---\ndescription: x\nchats: obeya\n---\nAsk.\n", "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"),
             ("---\ndescription: x\nchats: [obeya]\nchats: [wizard]\n---\nAsk.\n", "frontmatter.chats: there twice"),
+            ("---\ndescription: x\nchats: [obeya,, wizard]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+            ("---\ndescription: x\nchats: [, obeya]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+            ("---\ndescription: x\nchats: [obeya,]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
         ];
         for (s, why) in cases {
             assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{s:?}");
+        }
+    }
+
+    /// A plain value YAML reads as a null, a bool or a number is refused,
+    /// so the text the host reads is the text a person sees. Quoted, it is
+    /// text.
+    #[test]
+    fn a_plain_null_bool_or_number_is_refused_and_quoted_is_text() {
+        let why = "frontmatter.description: quote a value YAML reads as a null, a bool or a number";
+        for v in [
+            "~", "null", "Null", "NULL", "true", "True", "FALSE", "yes", "No", "on", "OFF", "y",
+            "N", "123", "1.5", "+1", ".5", "1e3", "0x1F", "0o17", "1_000", ".inf", ".NaN",
+        ] {
+            let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{v:?}");
+            let s = format!("---\ndescription: \"{v}\"\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(
+                read(s.as_bytes()).map(|f| f.about),
+                Ok(v.to_string()),
+                "{v:?}"
+            );
+        }
+        for v in ["2 at a time", "nullable", "Yesterday", "1.5x", "Infinity"] {
+            let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(
+                read(s.as_bytes()).map(|f| f.about),
+                Ok(v.to_string()),
+                "{v:?}"
+            );
         }
     }
 
