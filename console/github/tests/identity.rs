@@ -336,6 +336,52 @@ fn a_403_rate_limit_from_gh_is_spent_on_either_runner() {
     }
 }
 
+/// A 5xx, a time-out or a broken connection with a limit's words on another
+/// line, through each runner's digest: the call may have been sent, so it is
+/// `Unavailable { sent: Maybe }`, which the journal keeps `unknown` for a
+/// read to settle, never `Spent`, which it keeps as a plain failure.
+#[test]
+fn a_call_that_may_have_been_sent_is_not_spent_for_a_limit_said_with_it() {
+    let words = "API rate limit exceeded for installation ID 1.";
+    let url = "(https://api.github.com/users/901)";
+    let maybe = |why| {
+        Err(Outcome::Unavailable {
+            why,
+            sent: Sent::Maybe,
+        })
+    };
+    for (raw, want) in [
+        (
+            format!("HTTP 502: Bad Gateway {url}\n{words}"),
+            maybe(Passing::Server),
+        ),
+        (
+            format!("{words}\nHTTP 502: Bad Gateway {url}"),
+            maybe(Passing::Server),
+        ),
+        (
+            format!("Post {url}: net/http: request timed out\n{words}"),
+            maybe(Passing::Timeout),
+        ),
+        (
+            format!("{words}\nread tcp: connection reset by peer"),
+            maybe(Passing::Unreachable),
+        ),
+    ] {
+        for why in [
+            tehas_core::forge::why(&raw, Some(1)),
+            format!("gh exited 1{}", tehas_core::call::gh_why(&raw)),
+        ] {
+            let stub = Stub {
+                answers: vec![Err(why.clone()), Err(why.clone())],
+                asked: Asked::default(),
+            };
+            let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
+            assert_eq!(gh.standing(&AccountId::new("901")), want, "{raw} as {why}");
+        }
+    }
+}
+
 /// The standing of the permission answer `permission`, given as the answer
 /// about the account 124.
 fn standing_answered(permission: &str) -> Got<Standing> {

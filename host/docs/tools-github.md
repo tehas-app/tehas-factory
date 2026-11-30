@@ -229,6 +229,8 @@ that GitHub answered with a 5xx, or whose connection broke after it was made
 failed: it may have reached GitHub, so it is read again (a comment by its body, a label by
 name) before it is ever sent again. Found there, it is done and not sent; not
 found, it is sent once; a read that failed sends nothing until a later read.
+Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
+time-out or a reset beats the limit's words, because GitHub may have taken it.
 
 ## tehas github writes
 
