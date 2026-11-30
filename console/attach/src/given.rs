@@ -130,8 +130,10 @@ pub enum Ordered {
     Bool(bool),
     Num(Number),
     Str(String),
-    /// A record's value that is no scalar, kept as the bytes it came with and
-    /// printed as one leaf, as the jq this replaces quoted it.
+    /// A record's value that is no scalar, kept as the compact text
+    /// serde_json writes it as, its keys sorted, and printed as one leaf, as
+    /// the jq this replaces quoted it. It is JSON text; nothing parses it
+    /// again.
     Many(String),
     List(Vec<Ordered>),
     Map(Vec<(String, Ordered)>),
