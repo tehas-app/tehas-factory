@@ -109,7 +109,10 @@ fn keep(w: &World, left: i64, word: &str) {
 }
 
 fn token_cmd(words: &str) -> String {
-    format!("{} github-token {words}", root().join("bin/tehasbot").display())
+    format!(
+        "{} github-token {words}",
+        root().join("bin/tehasbot").display()
+    )
 }
 
 fn token(w: &World, words: &str) -> Run {
@@ -177,13 +180,28 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
 
     // The JWT names the app and lasts at most ten minutes.
     let auth = w.calls("auth");
-    let jwt = auth.lines().next().unwrap().split("Bearer ").nth(1).unwrap();
-    let mut payload = jwt.split('.').nth(1).unwrap().replace('_', "/");
-    payload = payload.replace('-', "+");
+    let jwt = auth
+        .lines()
+        .next()
+        .unwrap()
+        .split("Bearer ")
+        .nth(1)
+        .unwrap();
+    let mut payload = jwt
+        .split('.')
+        .nth(1)
+        .unwrap()
+        .replace('_', "/")
+        .replace('-', "+");
     while payload.len() % 4 != 0 {
         payload.push('=');
     }
-    let claim = |test: &str| jq(&format!("@base64d | fromjson | {test}"), &format!("\"{payload}\""));
+    let claim = |test: &str| {
+        jq(
+            &format!("@base64d | fromjson | {test}"),
+            &format!("\"{payload}\""),
+        )
+    };
     assert_eq!(claim(".iss == \"5452597\""), "true");
     assert_eq!(claim(".exp - .iat <= 600"), "true");
     assert_eq!(claim(&format!(".iat <= {}", now())), "true");
