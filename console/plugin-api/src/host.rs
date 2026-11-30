@@ -3,32 +3,35 @@
 //! A call that fails the rules returns its error before the port is asked
 //! anything, and the port sees only parsed, granted arguments.
 
-use std::collections::BTreeSet;
-
 use wasmtime::component::{Resource, ResourceTable};
 
 use crate::bindings::tehas::plugin::{fs, git, log, model, run, types, wasm};
+use crate::budget::Budget;
 use crate::grant::{refused, Access, EntryPath, Grants, RepoPath, Rev, Root, RunPath, Sha};
 use crate::port::{Fs, Git, Log, Model, Run, Wasm};
 use types::Error;
 
-/// A run's side of the world: its grants, its ports, and what it has
-/// spent of its budgets.
+/// A run's side of the world: its grants, its ports, and its budgets.
 pub struct Host<P> {
     grants: Grants,
     ports: P,
-    tokens_left: u32,
-    given: BTreeSet<u32>,
+    budget: Budget,
     table: ResourceTable,
 }
 
 impl<P> Host<P> {
+    /// A run's top instance, with the whole of its budgets.
     pub fn new(grants: Grants, ports: P) -> Host<P> {
+        let budget = Budget::new(&grants);
+        Host::with_budget(grants, ports, budget)
+    }
+
+    /// A `run.module` child, spending from the budget its port was handed.
+    pub fn with_budget(grants: Grants, ports: P, budget: Budget) -> Host<P> {
         Host {
-            tokens_left: grants.tokens().unwrap_or(0),
             grants,
             ports,
-            given: BTreeSet::new(),
+            budget,
             table: ResourceTable::new(),
         }
     }
@@ -43,7 +46,7 @@ impl<P> Host<P> {
 
     /// The tokens of `model:<tokens>` the run has not spent.
     pub fn tokens_left(&self) -> u32 {
-        self.tokens_left
+        self.budget.tokens_left()
     }
 }
 
@@ -55,7 +58,8 @@ impl<P: Fs> Host<P> {
         self.grants.fs(&path, access)?;
         if let Root::Given(Some((issue, _))) = path.root() {
             let max = self.grants.given_issues().unwrap_or(0);
-            if !self.given.contains(issue) && self.given.len() as u64 >= u64::from(max) {
+            let spent = self.budget.spent();
+            if !spent.given.contains(issue) && spent.given.len() as u64 >= u64::from(max) {
                 return Err(Error::Budget(format!(
                     "files:{max}: the run has read its issues"
                 )));
@@ -69,7 +73,7 @@ impl<P: Fs> Host<P> {
             return Err(refused(format!("{link} is a link")));
         }
         if let Root::Given(Some((issue, _))) = path.root() {
-            self.given.insert(*issue);
+            self.budget.spent().given.insert(*issue);
         }
         Ok(path)
     }
@@ -196,14 +200,16 @@ impl<P: Git> git::Host for Host<P> {
 impl<P: Model> model::Host for Host<P> {
     fn chat(&mut self, mut req: model::ChatRequest) -> Answer<model::ChatAnswer> {
         Ok(self.grants.model().and_then(|tokens| {
-            if self.tokens_left == 0 {
+            let left = self.budget.tokens_left();
+            if left == 0 {
                 return Err(Error::Budget(format!(
                     "model:{tokens}: the run has spent its tokens"
                 )));
             }
-            req.max_tokens = req.max_tokens.min(self.tokens_left);
+            req.max_tokens = req.max_tokens.min(left);
             let answer = self.ports.chat(req)?;
-            self.tokens_left = self.tokens_left.saturating_sub(answer.tokens);
+            let mut spent = self.budget.spent();
+            spent.tokens_left = spent.tokens_left.saturating_sub(answer.tokens);
             Ok(answer)
         }))
     }
@@ -216,7 +222,8 @@ impl<P: Run> run::Host for Host<P> {
         argv: Vec<String>,
         env: Vec<(String, String)>,
     ) -> Answer<run::Exit> {
-        Ok(EntryPath::parse(&path).and_then(|entry| self.ports.module(&entry, argv, env)))
+        Ok(EntryPath::parse(&path)
+            .and_then(|entry| self.ports.module(&entry, argv, env, &self.budget)))
     }
 }
 

@@ -12,6 +12,7 @@ use tehas_plugin_api::bindings::tehas::plugin::model::{
 use tehas_plugin_api::bindings::tehas::plugin::run::{Exit, Host as _};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::bindings::tehas::plugin::wasm::{Host as _, HostModule as _};
+use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha};
 use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
@@ -23,6 +24,8 @@ struct Stub {
     calls: Vec<String>,
     links: Vec<String>,
     tokens_per_answer: u32,
+    /// The budget each `run.module` was handed, for its child instance.
+    budgets: Vec<Budget>,
 }
 
 impl Stub {
@@ -148,8 +151,10 @@ impl Run for Stub {
         entry: &EntryPath,
         _argv: Vec<String>,
         _env: Vec<(String, String)>,
+        budget: &Budget,
     ) -> Result<Exit, Error> {
         self.did(format!("run.module {}", entry.as_rel().joined()));
+        self.budgets.push(budget.clone());
         Ok(Exit {
             stdout: String::new(),
             code: 0,
@@ -547,6 +552,44 @@ fn model_answers_count_against_the_budget() {
     let spent = answer(h.chat(chat(10)));
     assert!(matches!(spent, Err(Error::Budget(_))), "{spent:?}");
     assert_eq!(h.ports().calls, ["model.chat 100", "model.chat 40"]);
+}
+
+/// Law: a `run.module` child draws from the run's budgets: it sees only
+/// the tokens and issues the parent left, and what it spends the parent
+/// no longer has.
+#[test]
+fn a_run_module_child_sees_only_what_the_parent_left() {
+    let grants = [Grant::Model { tokens: 100 }, Grant::Files { issues: 1 }];
+    let mut parent = host(grants.clone());
+    parent.ports_mut().tokens_per_answer = 60;
+    assert!(answer(parent.chat(chat(500))).is_ok());
+    assert_eq!(
+        answer(parent.read("/given/7/manifest.json".into())).map(drop),
+        Ok(())
+    );
+    assert!(answer(parent.module("bin/tool.js".into(), Vec::new(), Vec::new())).is_ok());
+    let budget = parent.ports_mut().budgets.pop().expect("handed a budget");
+
+    let mut child = Host::with_budget(Grants::new(grants), Stub::default(), budget);
+    child.ports_mut().tokens_per_answer = 30;
+    assert_eq!(child.tokens_left(), 40);
+    let other = answer(child.read("/given/8/manifest.json".into()));
+    assert!(matches!(other, Err(Error::Budget(_))), "{other:?}");
+    assert_eq!(
+        answer(child.read("/given/7/files/a.png".into())).map(drop),
+        Ok(())
+    );
+    assert!(answer(child.chat(chat(500))).is_ok());
+    assert_eq!(
+        child.ports().calls,
+        ["fs.read /given/7/files/a.png", "model.chat 40"]
+    );
+
+    assert_eq!(parent.tokens_left(), 10);
+    assert!(answer(parent.chat(chat(500))).is_ok());
+    let spent = answer(parent.chat(chat(500)));
+    assert!(matches!(spent, Err(Error::Budget(_))), "{spent:?}");
+    assert_eq!(parent.tokens_left(), 0);
 }
 
 /// Law: a revision is never an option, a range, a path or a reflog, and a

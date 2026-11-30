@@ -10,6 +10,7 @@ use crate::bindings::tehas::plugin::git::{Change, Commit, TreeEntry};
 use crate::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest};
 use crate::bindings::tehas::plugin::run::Exit;
 use crate::bindings::tehas::plugin::types::Error;
+use crate::budget::Budget;
 use crate::grant::{EntryPath, Name, RepoPath, Rev, RunPath, Sha};
 
 /// The run's files under its roots.
@@ -46,13 +47,16 @@ pub trait Model {
     fn chat(&mut self, req: ChatRequest) -> Result<ChatAnswer, Error>;
 }
 
-/// Another entry of the plugin's `dist/` in a fresh instance.
+/// Another entry of the plugin's `dist/` in a fresh instance under the
+/// run's grants. The instance is built with `Host::with_budget` and this
+/// `budget`, so it spends only what the run has left.
 pub trait Run {
     fn module(
         &mut self,
         entry: &EntryPath,
         argv: Vec<String>,
         env: Vec<(String, String)>,
+        budget: &Budget,
     ) -> Result<Exit, Error>;
 }
 
