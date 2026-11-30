@@ -9,6 +9,8 @@
 //! {"truncated": true} when only its end is held, or {"name", "unreadable":
 //! true} for one that could not be read.
 
+use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use tehas_core::driver::Driver;
@@ -28,22 +30,46 @@ pub enum File {
 }
 
 impl File {
-    fn from(v: Option<&Value>) -> File {
-        match v {
-            Some(Value::String(s)) => File::Text(s.clone()),
-            Some(Value::Object(o)) if o.get("link") == Some(&Value::Bool(true)) => File::Link,
-            Some(Value::Object(o)) if o.get("unreadable") == Some(&Value::Bool(true)) => {
-                File::Unreadable
-            }
-            _ => File::Absent,
-        }
-    }
-
     /// What a regular file that is not a link holds.
     pub fn text(&self) -> Option<&str> {
         match self {
             File::Text(s) => Some(s),
             _ => None,
+        }
+    }
+}
+
+/// The wire shape of a protocol file, and the one owner of its JSON: a
+/// string, `{"link": true}`, `{"unreadable": true}`. The host writes it from
+/// a [`File`], [`WireFile::into_file`] reads it back; anything else is no file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WireFile {
+    Text(String),
+    Link { link: bool },
+    Unreadable { unreadable: bool },
+}
+
+impl WireFile {
+    fn into_file(self) -> File {
+        match self {
+            WireFile::Text(s) => File::Text(s),
+            WireFile::Link { link: true } => File::Link,
+            WireFile::Unreadable { unreadable: true } => File::Unreadable,
+            _ => File::Absent,
+        }
+    }
+}
+
+impl From<File> for WireFile {
+    fn from(f: File) -> WireFile {
+        match f {
+            File::Text(s) => WireFile::Text(s),
+            File::Link => WireFile::Link { link: true },
+            File::Unreadable => WireFile::Unreadable { unreadable: true },
+            // The host reports a file it did not see as no file and never
+            // writes one, so this arm never comes up.
+            File::Absent => WireFile::Text(String::new()),
         }
     }
 }
@@ -68,6 +94,26 @@ impl RunLog {
             Some(t) => !self.truncated && t.len() <= LOG_TAIL as usize,
             None => false,
         }
+    }
+}
+
+impl Serialize for RunLog {
+    /// The shape the facts promise: `{"name", "text"}`, with
+    /// `{"truncated": true}` when only the end is held, or
+    /// `{"name", "unreadable": true}` for one that could not be read.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("name", &self.name)?;
+        match &self.text {
+            Some(t) => {
+                m.serialize_entry("text", t)?;
+                if self.truncated {
+                    m.serialize_entry("truncated", &true)?;
+                }
+            }
+            None => m.serialize_entry("unreadable", &true)?,
+        }
+        m.end()
     }
 }
 
@@ -113,14 +159,6 @@ pub struct Facts {
     /// The run's state in the workspace, .pi/work-state/<issue>.json. One
     /// that is no object says nothing.
     pub work_state: Option<WorkState>,
-}
-
-fn st(v: &Value, k: &str) -> String {
-    match v.get(k) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
 }
 
 /// The store's answer, or the word of its failure: "unknown" when the facts
@@ -172,12 +210,22 @@ impl Facts {
                 .and_then(Value::as_i64)
                 .ok_or(format!("the facts hold no whole number for {k}"))
         };
+        // A word of the facts: text as it is, a number as it prints, nothing
+        // else as the empty word.
+        let st = |o: &Value, k: &str| match o.get(k) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
         let files = v
             .get("files")
             .and_then(Value::as_object)
             .map(|o| {
                 o.iter()
-                    .map(|(k, f)| (k.clone(), File::from(Some(f))))
+                    .map(|(k, f)| {
+                        let w = serde_json::from_value::<WireFile>(f.clone()).ok();
+                        (k.clone(), w.map_or(File::Absent, WireFile::into_file))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -291,16 +339,24 @@ fn first_bytes_any(text: &str, n: usize) -> &str {
 mod tests {
     use super::*;
 
-    fn minimal() -> Value {
+    // The wire builders say their JSON as text; a test parses it when it
+    // needs to change a key before the facts read it.
+    fn minimal() -> String {
         serde_json::json!({
             "issue": 7, "repo": "acme/widget", "rc": 0, "signalled": false,
             "started": 1000, "now": 1600, "start": {"attempt": 1},
         })
+        .to_string()
+    }
+
+    fn facts_of(text: &str) -> Facts {
+        let v: Value = serde_json::from_str(text).expect("the test wire parses");
+        Facts::from_json(&v).expect("the facts read")
     }
 
     #[test]
     fn facts_with_what_the_end_needs_are_read() {
-        let f = Facts::from_json(&minimal()).expect("the facts read");
+        let f = facts_of(&minimal());
         assert_eq!(
             (f.repo.as_str(), f.started, f.now, f.signalled),
             ("acme/widget", 1000, 1600, false)
@@ -320,7 +376,7 @@ mod tests {
             ("signalled", Value::Null),
             ("signalled", Value::from("false")),
         ] {
-            let mut v = minimal();
+            let mut v: Value = serde_json::from_str(&minimal()).expect("the test wire parses");
             match bad {
                 Value::Null => {
                     v.as_object_mut().unwrap().remove(k);
@@ -346,15 +402,16 @@ mod tests {
         assert_eq!(two_lines("60\n review\nx"), ("60".into(), "review".into()));
     }
 
-    fn least() -> Value {
+    fn least() -> String {
         serde_json::json!({"issue": 7, "repo": "acme/widget", "rc": 0,
                            "signalled": false, "started": 100, "now": 160,
                            "start": {"attempt": 1}})
+        .to_string()
     }
 
     #[test]
     fn an_exit_status_or_a_time_that_is_not_a_number_is_refused() {
-        assert_eq!(Facts::from_json(&least()).unwrap().rc, 0);
+        assert_eq!(facts_of(&least()).rc, 0);
         for (k, bad) in [
             ("rc", None),
             ("rc", Some(serde_json::json!("1"))),
@@ -365,7 +422,7 @@ mod tests {
             ("now", None),
             ("now", Some(Value::Null)),
         ] {
-            let mut v = least();
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
             match bad {
                 Some(b) => v[k] = b,
                 None => {
@@ -384,7 +441,7 @@ mod tests {
 
     #[test]
     fn an_answer_of_the_store_that_is_not_an_object_is_no_answer() {
-        let mut v = least();
+        let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
         v["record"] = serde_json::json!({"cycle": {"attempt": 1}});
         v["approval"] = serde_json::json!("store down");
         v["history"] = serde_json::json!({"error": 3});
@@ -399,5 +456,43 @@ mod tests {
         assert_eq!(f.approval, Err("busy".into()));
         assert_eq!(f.history, Err("malformed".into()));
         assert_eq!(f.record, Err("unknown".into()));
+    }
+
+    #[test]
+    fn the_file_wire_reads_what_the_host_writes_and_nothing_else() {
+        for (wire, want) in [
+            (serde_json::json!("text"), File::Text("text".into())),
+            (serde_json::json!({"link": true}), File::Link),
+            (serde_json::json!({"unreadable": true}), File::Unreadable),
+            (
+                serde_json::json!({"link": true, "unreadable": true}),
+                File::Link,
+            ),
+            (serde_json::json!(null), File::Absent),
+            (serde_json::json!(5), File::Absent),
+            (serde_json::json!(true), File::Absent),
+            (serde_json::json!([]), File::Absent),
+            (serde_json::json!({"link": false}), File::Absent),
+            (serde_json::json!({"link": "true"}), File::Absent),
+            (serde_json::json!({"unreadable": false}), File::Absent),
+            (serde_json::json!({"other": 1}), File::Absent),
+        ] {
+            let got = serde_json::from_value::<WireFile>(wire.clone())
+                .ok()
+                .map_or(File::Absent, WireFile::into_file);
+            assert_eq!(got, want, "{wire} was read as {got:?}");
+        }
+        // What the host writes of each file the facts keep, the facts read
+        // back as the same file.
+        for f in [File::Text("t".into()), File::Link, File::Unreadable] {
+            let w = serde_json::to_value(WireFile::from(f.clone())).expect("a file writes");
+            assert_eq!(
+                serde_json::from_value::<WireFile>(w.clone())
+                    .ok()
+                    .map_or(File::Absent, WireFile::into_file),
+                f,
+                "{w} was read back wrong"
+            );
+        }
     }
 }
