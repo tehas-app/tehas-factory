@@ -2,6 +2,7 @@
 //! dashboard, live/previews.json, made from all of them.
 
 use super::run::{say, Preview, MAIN};
+use super::Pull;
 use crate::edge;
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -63,20 +64,17 @@ fn title_and_url(pull: &Value) -> Option<(Value, Value)> {
 
 /// What pull.json holds for one pull request of the list. None for a title
 /// that is not text: nothing else of a list is read as a title.
-pub(super) fn pull_file(pulls: &[Value], n: u64) -> Option<String> {
-    let pull = pulls
-        .iter()
-        .find(|pull| pull.get("number").and_then(Value::as_u64) == Some(n));
-    let title = match pull.and_then(|pull| given(pull.get("title"))) {
-        Some(Value::String(title)) => title.chars().take(180).collect(),
+pub(super) fn pull_file(pulls: &[Pull], n: u64) -> Option<String> {
+    let pull = pulls.iter().find(|pull| pull.number == Some(n));
+    let title = match pull {
+        Some(pull) => pull.title()?,
         None => String::new(),
-        Some(_) => return None,
     };
-    let url = pull
-        .and_then(|pull| given(pull.get("html_url")))
-        .cloned()
-        .unwrap_or(Value::Null);
-    Some(format!("{}\n", json!({"title": title, "url": url})))
+    let url = pull.map_or("null", |pull| pull.url.as_str());
+    Some(format!(
+        "{{\"title\":{},\"url\":{url}}}\n",
+        Value::String(title)
+    ))
 }
 
 impl Preview {
@@ -396,11 +394,17 @@ mod tests {
 
     #[test]
     fn a_title_is_cut_at_180_characters_and_must_be_text() {
-        let pulls = [
-            json!({"number": 12, "title": "ä".repeat(200), "html_url": "u"}),
-            json!({"number": 13, "html_url": null}),
-            json!({"number": 14, "title": 7}),
-        ];
+        let pulls = super::super::read_pages(
+            &json!([
+                {"number": 12, "title": "ä".repeat(200), "html_url": "u"},
+                {"number": 13, "html_url": null},
+                {"number": 14, "title": 7},
+                {"number": 15, "title": false, "html_url": {"b": [1, "x"], "a": 2}},
+                {"number": 16, "html_url": false},
+            ])
+            .to_string(),
+        )
+        .unwrap();
         let file: Value = serde_json::from_str(&pull_file(&pulls, 12).unwrap()).unwrap();
         assert_eq!(file["title"].as_str().unwrap().chars().count(), 180);
         assert_eq!(file["url"], "u");
@@ -414,6 +418,15 @@ mod tests {
             "not in the list is no title"
         );
         assert_eq!(pull_file(&pulls, 14), None);
+        // An address is kept as GitHub gave it, whatever its type.
+        assert_eq!(
+            pull_file(&pulls, 15).unwrap(),
+            "{\"title\":\"\",\"url\":{\"a\":2,\"b\":[1,\"x\"]}}\n"
+        );
+        assert_eq!(
+            pull_file(&pulls, 16).unwrap(),
+            "{\"title\":\"\",\"url\":null}\n"
+        );
     }
 
     fn list_of(preview: &Preview) -> Value {
