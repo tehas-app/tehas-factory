@@ -370,12 +370,13 @@ impl Load {
                 && said_busy(&asked)
                 && asked_waits > 0
                 && began.elapsed() >= self.write_bound;
-            let out = if retried {
+            let (out, timed) = if retried {
                 self.busy_fails.fetch_add(1, Ordering::SeqCst);
                 self.note(&who(n), &a, &asked, asked_waits, true);
-                run(&self.home, &refs)
+                let retry_began = Instant::now();
+                (run(&self.home, &refs), retry_began)
             } else {
-                asked
+                (asked, began)
             };
             let waits = met_lock(&out);
             if out.status.success() {
@@ -390,7 +391,7 @@ impl Load {
                 failed.push(format!(
                     "{}: asked {:?}, {}",
                     who(n),
-                    began.elapsed(),
+                    timed.elapsed(),
                     said(&out)
                 ));
             }
@@ -529,7 +530,7 @@ fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() 
         }
     );
     eprintln!(
-        "{} rows written; fewest writes, reads per process: {fewest:?}; {} calls of the load met the lock, at most {} waits in one call; {} calls answered busy and were asked again",
+        "{} rows written; fewest writes, reads per process: {fewest:?}; {} answers that met the lock, at most {} waits in one call; {} calls answered busy and were asked again",
         want.len(),
         all.len(),
         all.iter().map(|w| w.waits).max().unwrap_or(0),
