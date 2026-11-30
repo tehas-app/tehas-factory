@@ -210,11 +210,14 @@ const NOW_TEXT_JQ: &str = r#"[.[] | objects | select(.v == 1 and (.unstable // f
   | map(select(. != "" and (startswith("pi-rukas:driver-event") | not))) | last // ""
 "#;
 
-/// The cycle clock, which the watch asks through TEHAS_WATCH_CLOCK. By
-/// default it counts on with the wall clock from the mark of tehas work's own
-/// start. `$T/clock.now` is one reading per call of `clock now`, in order, and
-/// `$T/clock.check` the word `clock check` answers with. Any other verb goes to
-/// the real program beside it.
+/// The cycle clock, which the watch asks through TEHAS_WATCH_CLOCK. With no
+/// files it counts on with the wall clock from the mark of tehas work's own
+/// start. `$T/clock.now` is one reading per call of `clock now`, in order,
+/// and the check of such a case is measured on those same readings, never on
+/// the wall clock: a case that names the cycle clock decides the verdict by
+/// itself, however loaded the runner is (#3476). `$T/clock.check` is the word
+/// `clock check` answers with whatever else is in the files. Any other verb
+/// goes to the real program beside it.
 const CLOCK: &str = r#"case "$1 $2" in
   "clock mark") date +%s >"$3"; date +%s >"$T/clock.start" ;;
   "clock now")
@@ -232,7 +235,16 @@ const CLOCK: &str = r#"case "$1 $2" in
       case $prev in --limit) limit=$a ;; --stall) stall=$a ;; --since) since=$a ;; esac
       prev=$a
     done
-    now=$(date +%s); start=$(cat "$T/clock.start" 2>/dev/null || echo "$now")
+    if [ -e "$T/clock.now" ]; then
+      # The readings a case gives are the cycle clock: the check is measured
+      # on that same clock, on the last reading `clock now` printed, so the
+      # wall clock never answers for a cycle whose clock a case has named.
+      n=$(cat "$T/clock.n" 2>/dev/null || echo 1)
+      now=$(sed -n "${n}p" "$T/clock.now")
+      start=$(sed -n '1p' "$T/clock.now")
+    else
+      now=$(date +%s); start=$(cat "$T/clock.start" 2>/dev/null || echo "$now")
+    fi
     [ $((now - start)) -le "$limit" ] || { echo over; exit 2; }
     [ $((now - since)) -lt "$stall" ] || { echo stalled; exit 1; }
     echo ok ;;

@@ -96,6 +96,7 @@ fn a_park_raises_its_start_its_park_its_question_and_its_end_in_order() {
             Event::CycleEnded(p) => {
                 assert!(p.parked);
                 assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
+                assert_eq!(p.outcome, line["status"].as_str().unwrap());
             }
             other => panic!("{other:?}"),
         }

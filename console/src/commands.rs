@@ -189,7 +189,12 @@ pub fn tehas(given: &[String]) -> u8 {
         "top" => top::view(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
-        "plugin" => tehas_ops::plugin::main(rest, &crate::wiring::board, &crate::wiring::access),
+        "plugin" => tehas_ops::plugin::main(
+            rest,
+            &crate::wiring::board,
+            &crate::wiring::access,
+            crate::wiring::host_gh(),
+        ),
         "host-message" => host_message::main(rest),
         "resume" => holds::resume(rest, &mut *control_tickets()),
         "drain" => holds::drain(rest),
@@ -474,8 +479,9 @@ fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
-/// `bound`. `host/env.sh` puts the shim first there where the instance has
-/// one, and a person's shell without it asks with their own gh.
+/// `bound`. `host/env.sh` puts the GitHub App shim first there on every
+/// host, so the handle asks as the factory's App; a person's shell that
+/// never sourced it asks with their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
     crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
 }
