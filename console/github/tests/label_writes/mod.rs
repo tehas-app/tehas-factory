@@ -4,7 +4,7 @@
 //! network, no repository. These tests reach the crate's `pub(crate)` label
 //! writes, so `console/github/src/forge.rs` holds them as a `cfg(test)`
 //! module; the file sits in the adapter's tests tree, where the adapter's
-//! own label words are kept (`architecture.toml`, `label-words`).
+//! own label words are kept (`.tehas/architecture.toml`, `label-words`).
 
 use super::*;
 use std::sync::{Arc, Mutex};
