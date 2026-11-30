@@ -256,12 +256,12 @@ pub fn owed_a_retry(r: &Ran) -> bool {
 /// a 403 that names a limit, as gh or git said it, or a timeout or a
 /// connection error. A 4xx that names a state or no limit is the request's
 /// own, and wins over a 5xx on another line, as `owed_a_retry` reads it. A
-/// failure that says none of these is not GitHub's.
+/// failure that says none of these is not GitHub's. The text is read to a
+/// ports outcome and the named question [`tehas_ports::Outcome::sites_fault`]
+/// answers it: this file turns words into names, and whose-fault-it-was is
+/// decided once, on the ports.
 pub fn githubs_fault(err: &str) -> bool {
-    matches!(
-        fault_of(err),
-        Fault::Limit | Fault::Server | Fault::Slow | Fault::Down
-    )
+    outcome_of(err, Sent::No, 0).sites_fault()
 }
 
 /// The words of a call that took too long, and of one whose connection

@@ -698,9 +698,14 @@ the tests of that reading: core's retry and fault classifiers
 (`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
-failed end and supervise. The journal's 5 went in #3265. T4 turns them
-into the ports' named outcomes, read in the adapter. End: T4's
-remaining lane, before the beta.
+failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
+are the factory's own viiwork mesh answering its `judge`, a contract
+tehas makes with itself and asked with no GitHub token: the file is
+allowed by name. Whose fault a failed call was is now asked once, of
+`Outcome::sites_fault` on the ports: the end-fault record, the cycle's
+failed end and `retry::githubs_fault` ask it and read no status of
+their own. T4 turns the rest into the ports' named outcomes, read in
+the adapter. End: T4's remaining lane, before the beta.
 
 #### tests-stub-gh
 
@@ -761,7 +766,7 @@ Each check's count at the fork (v1.4.0, a0aa16a5), as `architecture.toml` measur
 | raw-statuses | 259 |
 | tests-stub-gh | 419 |
 
-Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (168, 91 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
+Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (165, 94 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
 
 ## Grades
 
