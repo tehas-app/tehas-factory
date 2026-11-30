@@ -193,7 +193,7 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
         .unwrap()
         .replace('_', "/")
         .replace('-', "+");
-    while payload.len() % 4 != 0 {
+    while !payload.len().is_multiple_of(4) {
         payload.push('=');
     }
     let claim = |test: &str| {
