@@ -184,8 +184,7 @@
     "verdict": "refuse",
     "reasons": [
       "spec: required and missing",
-      "plugin is 1: this tehas reads manifest version 2",
-      "asks: frame: is not a grant 2.0 knows, of the standard's \u00a75 and the host's own list"
+      "plugin is 1: this tehas reads manifest version 2"
     ]
   },
   "tehas-plugin-review.tehas-plugin.json": {
