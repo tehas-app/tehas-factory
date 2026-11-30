@@ -717,9 +717,9 @@ struct StartRecord {
 
 impl<'de> serde::de::Deserialize<'de> for StartRecord {
     /// A record is made only by reading a read answer back: raw text is no
-    /// way in, so it can neither empty nor extend the list of starts. The
-    /// text is the answer's object as it prints, as the plain string the
-    /// record was before carried it.
+    /// way in, so no hand can extend the list of starts. The text is the
+    /// answer's object as it prints, as the plain string the record was
+    /// before carried it.
     fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<StartRecord, D::Error> {
         match <serde_json::Value as serde::de::Deserialize>::deserialize(d)? {
             serde_json::Value::Object(map) => Ok(StartRecord {
@@ -728,6 +728,18 @@ impl<'de> serde::de::Deserialize<'de> for StartRecord {
             _ => Err(serde::de::Error::custom("a read-only start is an object")),
         }
     }
+}
+
+/// The starts of a read-only instance, every answer read back as a record
+/// or none of them: an answer that is no object leaves no list at all, as
+/// the read that predates this type left it when a record said nothing it
+/// could read.
+fn start_records(answers: &[serde_json::Value]) -> Vec<StartRecord> {
+    answers
+        .iter()
+        .map(|r| serde_json::from_value::<StartRecord>(r.clone()).ok())
+        .collect::<Option<Vec<StartRecord>>>()
+        .unwrap_or_default()
 }
 
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
@@ -1028,10 +1040,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = carried(snapshot, &previous, &said);
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-        tehas_core::read_only::results(home, &work)
-            .into_iter()
-            .filter_map(|r| serde_json::from_value::<StartRecord>(r).ok())
-            .collect()
+        start_records(&tehas_core::read_only::results(home, &work))
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1237,10 +1246,21 @@ mod tests {
 
     #[test]
     fn a_start_record_is_only_an_answer_read_back() {
-        // Raw text is no way in: what is no object is no record, so the
-        // list of starts can be neither emptied nor extended by hand.
+        // Raw text is no way in: what is no object is no record.
         assert!(serde_json::from_value::<StartRecord>(serde_json::json!("[]")).is_err());
         assert!(serde_json::from_value::<StartRecord>(serde_json::json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn a_malformed_answer_leaves_no_list_of_starts() {
+        // As the read that predates this type left it: an answer no record
+        // can be made from leaves no list of starts, not one record less.
+        let good = serde_json::json!({"issue": 7});
+        assert_eq!(start_records(&[good.clone()]).len(), 1);
+        assert_eq!(start_records(&[good.clone(), good.clone()]).len(), 2);
+        assert!(start_records(&[good.clone(), serde_json::json!("[]")]).is_empty());
+        assert!(start_records(&[serde_json::json!([1, 2])]).is_empty());
+        assert!(start_records(&[]).is_empty());
     }
 
     const NOW: i64 = 1_790_000_000;
