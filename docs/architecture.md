@@ -375,11 +375,41 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 | Cause | untyped-signatures | untyped-fields | Where |
 | --- | --- | --- | --- |
 | A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 75 | 1 | the MCP tools' input and output schemas, which the MCP revisions the server speaks, 2026-07-28 and 2025-11-25, define as JSON Schema documents in a `tools/list` entry's `inputSchema` and `outputSchema`: `console/mcp/src/tools.rs` 21 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`), `sessions.rs` 14 (the schema builders, `tools`), `outcomes_schema.rs` 7, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 1 (`tool`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 9 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
+| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
 | A body passed through whole, checked against its shape, not read | 26 | 0 | the model endpoint of a plugin run, which checks a chat request and its answer and forwards them unchanged: `console/plugin/src/model.rs` 12 and its tests 11; the arguments and the answer of a plugin's tool, which are the plugin's JSON, checked against its schema: `console/mcp/src/plugins.rs` 3 (`call`, `answered`, `exchange`) |
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
 
-Not in this floor: the rest of these files. The MCP tools' answers
+The sixteen of the plugin's manifest and its tool params stand as the
+PM's ruling of 2026-11-30, with tehas-a4's arguments of 2026-11-26
+behind them, item by item. PM tehas-3a, 2026-11-30: sixteen accepted by
+name as written floors (order typed instead). By nature: no end; a
+count here may only fall.
+
+- `console/core/src/plugin/params.rs` 8: `rules` and `check` are the two
+  entries. `rules` judges the schema a manifest brings: a plugin's
+  author's JSON, whole and not yet known good. `check` holds a call's
+  arguments to that schema: the caller's JSON, shaped by it. `walk` and
+  `fits` are their descents: each reads a document it is about to
+  refuse, and a typed read would refuse it before any of the words is
+  made. `types` reads the `type` of any node, and `is_type` answers the
+  seven types of JSON for a value. `find_doc` and `every_keyword` are
+  the tests' own sample documents: the spec's tool, and every keyword at
+  once.
+- `console/core/src/plugin/manifest.rs` 8: `full` and `schema` read the
+  samples under `api/`, `with`, `text_only` and `tooled` edit a sample
+  into the document of a case, and `refusals`, `refusals_of_specs` and
+  `refusals_of_docs` hand the document back to `read` as bytes and
+  answer its refusal words. They build the manifest as a plugin's author
+  writes it, broken on purpose: nulls where a list is expected, entries
+  that are no object, keys that are missing. The reader's interface is
+  bytes, and a test that could only hand it well-formed documents could
+  not test the refusal of a wrongly shaped one. The wire of the reader
+  is typed by the serde structs of that file, so what is left here is
+  the tests' side of it, of the kind of the contract tests that walk any
+  answer above.
+
+Not in this floor: the rest of the files of the table. The MCP tools' answers
 (`status`, `issues`, `console`, `stats`, the sessions' `list`, `one`,
 `failures` and `issue`, `park`, `events`, `logs`), the listing of a
 plugin's tools are typeable and are typed in T7's series. The JSON-RPC
