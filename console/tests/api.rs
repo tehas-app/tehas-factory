@@ -12,9 +12,7 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use tehas_core::home::State;
 use tehas_core::testing::{copy_exe, write_exe};
 use tehas_core::time::{iso, now};
@@ -25,13 +23,14 @@ fn host(name: &str) -> World {
     let w = World::new(&format!("api-{name}"));
     w.gh_stub("");
     w.stub("git", "");
-    instance(&w, MINIMAL);
+    instance_env(&w, MINIMAL);
     fs::remove_dir_all(&w.home).unwrap();
     w
 }
 
-/// instance.env with these lines, and no app made for it (T_APP_WORLD=0).
-fn instance(w: &World, lines: &[&str]) {
+/// instance.env with these lines, and no app made for it (T_APP_WORLD=0):
+/// the file only, where `World::instance` also stands the app's world.
+fn instance_env(w: &World, lines: &[&str]) {
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
@@ -39,15 +38,18 @@ fn instance(w: &World, lines: &[&str]) {
     fs::write(w.t().join("instance/instance.env"), text).unwrap();
 }
 
-/// The minimal instance with more settings after it.
-fn minimal(w: &World, more: &[&str]) {
+/// The minimal instance with more settings after it, file only: see
+/// `instance_env` for why this does not use `World::minimal`.
+fn minimal_env(w: &World, more: &[&str]) {
     let mut lines = MINIMAL.to_vec();
     lines.extend_from_slice(more);
-    instance(w, &lines);
+    instance_env(w, &lines);
 }
 
-/// The real store in the home with a fresh database (t_store_home).
-fn store_home(w: &World) {
+/// The real store in the home with a fresh database (t_store_home): the
+/// store program and its database, without the account ids
+/// `World::store_home` also writes.
+fn fresh_store_home(w: &World) {
     fs::create_dir_all(w.home.join("libexec")).unwrap();
     copy_exe(w.t().join("store-bin"), w.home.join("libexec/store")).unwrap();
     w.store_db();
@@ -103,32 +105,6 @@ fn write_line(at: i64, what: &str) -> String {
     format!("{}\t{what}\tacme/widget\t7\t0\t-\n", iso(at))
 }
 
-/// jq with these arguments of `input`, its standard output without the last
-/// newline.
-fn jq_args(args: &[&str], input: &str) -> String {
-    let mut child = Command::new("jq")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_string()
-}
-
-/// jq -r.
-fn raw(filter: &str, input: &str) -> String {
-    jq_args(&["-r", filter], input)
-}
-
 /// A word as a jq string.
 fn q(word: &str) -> String {
     serde_json::to_string(word).unwrap()
@@ -136,10 +112,6 @@ fn q(word: &str) -> String {
 
 fn api_file(name: &str) -> PathBuf {
     root().join("api").join(name)
-}
-
-fn read(p: &Path) -> String {
-    fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 /// The ways a value breaks api/api.schema.json; "" when it fits.
@@ -170,23 +142,6 @@ fn renames(kind: &str) -> Vec<(String, String)> {
             })
         })
         .collect()
-}
-
-/// Every path under `dir`, sorted, as `find .` names them.
-fn tree(dir: &Path) -> Vec<String> {
-    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
-        for e in fs::read_dir(d).unwrap() {
-            let p = e.unwrap().path();
-            out.push(p.strip_prefix(base).unwrap().display().to_string());
-            if p.is_dir() && !p.is_symlink() {
-                walk(base, &p, out);
-            }
-        }
-    }
-    let mut out = vec![];
-    walk(dir, dir, &mut out);
-    out.sort();
-    out
 }
 
 #[test]
@@ -406,7 +361,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
 fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     let w = host("lean-test");
     installed(&w, "v0.8.0+cb6912a");
-    minimal(&w, &["TEHAS_LEAN=on"]);
+    minimal_env(&w, &["TEHAS_LEAN=on"]);
     w.set_env(&["TEHAS_TEST_FEATURES=lean"]);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -421,7 +376,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
 fn a_building_feature_switched_on_is_refused_with_78_and_its_name() {
     let w = host("lean-on");
     installed(&w, "v0.8.0+cb6912a");
-    minimal(&w, &["TEHAS_LEAN=on"]);
+    minimal_env(&w, &["TEHAS_LEAN=on"]);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "lean is still being built");
@@ -495,7 +450,7 @@ fn json_prints_one_object_and_nothing_else() {
 #[test]
 fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
     let w = host("poll");
-    store_home(&w);
+    fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
     poll_record(&w, at, &w.t().join("github-writes.log"), "0");
@@ -521,7 +476,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
 #[test]
 fn json_the_writes_of_the_last_poll_by_kind() {
     let w = host("writes");
-    store_home(&w);
+    fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
     let log = w.t().join("github-writes.log");
@@ -548,7 +503,7 @@ fn json_the_writes_of_the_last_poll_by_kind() {
 #[test]
 fn without_json_the_poll_line_of_the_store_under_the_millwrights() {
     let w = host("poll-text");
-    store_home(&w);
+    fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
     poll_record(&w, at, &w.t().join("no-such.log"), "0");
@@ -564,7 +519,7 @@ fn without_json_the_poll_line_of_the_store_under_the_millwrights() {
 #[test]
 fn a_factory_with_no_poll_on_record_says_null_and_prints_no_poll_line() {
     let w = host("no-poll");
-    store_home(&w);
+    fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -576,7 +531,7 @@ fn a_factory_with_no_poll_on_record_says_null_and_prints_no_poll_line() {
 #[test]
 fn a_store_that_cannot_answer_is_no_poll_on_record_and_still_exits_0() {
     let w = host("store-corrupt");
-    store_home(&w);
+    fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let store = w.home.join("libexec/store");
     fs::remove_file(&store).unwrap();
@@ -609,7 +564,7 @@ fn without_json_prints_for_a_person() {
 #[test]
 fn without_settings_is_exit_78_and_prints_no_object() {
     let w = host("no-settings");
-    instance(&w, &[]);
+    instance_env(&w, &[]);
     let r = api_sh(&w, "--json 2>/dev/null");
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(r.out, "");
@@ -756,7 +711,7 @@ fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_w
     // The clock and the wall time of the last poll are the run's, so the
     // samples keep their own; every other value is what the command printed.
     let w = host("samples");
-    store_home(&w);
+    fresh_store_home(&w);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(raw(".poll", &r.out), "null");
