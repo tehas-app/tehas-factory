@@ -196,14 +196,7 @@ impl Ordered {
             out.push_str(&"  ".repeat(depth));
         }
         match self {
-            Ordered::Null => out.push_str("null"),
-            Ordered::Bool(b) => out.push_str(&b.to_string()),
-            Ordered::Num(n) => out.push_str(&n.to_string()),
-            Ordered::Str(s) => out.push_str(&Value::from(s.as_str()).jq_quoted()),
-            Ordered::Many(t) => out.push_str(&t.replace('\u{7f}', "\\u007f")),
-            Ordered::List(l) if l.is_empty() => out.push_str("[]"),
-            Ordered::Map(m) if m.is_empty() => out.push_str("{}"),
-            Ordered::List(l) => {
+            Ordered::List(l) if !l.is_empty() => {
                 out.push('[');
                 for (i, v) in l.iter().enumerate() {
                     if i > 0 {
@@ -215,7 +208,7 @@ impl Ordered {
                 open(depth, out);
                 out.push(']');
             }
-            Ordered::Map(m) => {
+            Ordered::Map(m) if !m.is_empty() => {
                 out.push('{');
                 for (i, (k, v)) in m.iter().enumerate() {
                     if i > 0 {
@@ -229,6 +222,9 @@ impl Ordered {
                 open(depth, out);
                 out.push('}');
             }
+            // The leaves, and the empty containers, print as Display writes
+            // them: one place for the words.
+            leaf => out.push_str(&leaf.to_string()),
         }
     }
 
@@ -237,6 +233,25 @@ impl Ordered {
         match found {
             None | Some(Ordered::Null) | Some(Ordered::Bool(false)) => "[]".to_string(),
             Some(v) => v.to_string(),
+        }
+    }
+}
+
+/// The one place that says what a JSON value is as a leaf of an [`Ordered`],
+/// so the five arms live once. A method on the value, not a constructor of
+/// `Ordered`, keeps `Value` out of every function's signature (R4).
+pub(crate) trait AsLeaf {
+    fn as_leaf(&self) -> Ordered;
+}
+
+impl AsLeaf for Value {
+    fn as_leaf(&self) -> Ordered {
+        match self {
+            Value::Null => Ordered::Null,
+            Value::Bool(b) => Ordered::Bool(*b),
+            Value::Number(n) => Ordered::Num(n.clone()),
+            Value::String(s) => Ordered::Str(s.clone()),
+            v => Ordered::Many(v.to_string()),
         }
     }
 }

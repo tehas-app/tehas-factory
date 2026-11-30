@@ -1,7 +1,7 @@
 //! The manifest.json of an issue's directory, keys in the order the readers of
 //! it have always seen them, after the version of its format.
 
-use crate::given::{cut, Ordered, CUT_LINK, MOST_LEFT};
+use crate::given::{cut, AsLeaf, Ordered, CUT_LINK, MOST_LEFT};
 use serde_json::Value;
 
 /// One file given to a cycle. A file of an archive also says the archive and
@@ -96,13 +96,7 @@ pub fn of_issue(
     if let Some(why) = unavailable {
         m.set("linksUnavailable", why);
     }
-    let issue = match issue {
-        Value::Null => Ordered::Null,
-        Value::Bool(b) => Ordered::Bool(b),
-        Value::Number(n) => Ordered::Num(n),
-        Value::String(s) => Ordered::Str(s),
-        v => Ordered::Many(v.to_string()),
-    };
+    let issue = issue.as_leaf();
     m.set("issue", issue);
     m.set("approval", approval);
     if let Some(comments) = comments {
