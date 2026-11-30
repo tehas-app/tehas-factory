@@ -455,6 +455,16 @@ on.
 The edge router sends the two names to it: see
 [Plugins' views](/edge#plugins-views) for the address the router reaches.
 
+The gate serves 64 connections at once and answers one more with 503. It
+reads a request's body only on a press and a sign-out, the routes that take
+one: at most 16 KiB, with the rest of the request, within 10 seconds of the
+connection, or it answers 408. At most 16 connections read a body at once; a
+press or a sign-out past that is 503, so slow bodies cannot take the
+connections the views need. The edge router passes a body on as it comes, so
+these limits are the gate's own. After an answer the gate waits up to a
+second for the rest of a request it did not read, so closing does not reset
+the connection and lose the answer.
+
 The gate serves a view only when its `_tehas/commit` is the pin, so a view
 made at another commit, under that commit's grants, is 404, and so is one
 from before the record. When `tehas update` finds the plugin's state at
