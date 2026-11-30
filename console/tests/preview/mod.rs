@@ -2,8 +2,8 @@
 //! remembers its containers and images, a stub df, a stub sleep, a real git
 //! with a local upstream, and the fixture builders. The command runs as a host
 //! has it: bin/tehasbot of the tree, with this build's console beside it in
-//! libexec and no TEHAS_CONSOLE. Moved from test/preview_lib.sh, which the
-//! notice, author and sweep shell tests still source.
+//! libexec and no TEHAS_CONSOLE. The preview tests of console/tests include
+//! this module: the notice, author, sweep and the rest.
 
 use crate::common::*;
 use sha2::{Digest, Sha256};
@@ -26,13 +26,13 @@ macro_rules! cases {
     };
 }
 
-/// The stub bodies, as test/preview_lib.sh gives them to t_stub.
+/// The stub bodies host() installs.
 const GH: &str = include_str!("gh.sh");
 const DOCKER: &str = include_str!("docker.sh");
 const DF: &str = include_str!("df.sh");
 const VERDICT: &str = include_str!("gh-verdict.sh");
-/// The lighter gh of the shell's stub_gh(), for a case that needs it after
-/// another case replaced the one above.
+/// The narrower gh of the sweep's tmp cases: no paging, no gh-down, and an
+/// `api -X` call falls through.
 const GH_LITE: &str = include_str!("gh-lite.sh");
 
 /// The jq program of the shell's pull(): an open pull request as GitHub serves
@@ -317,36 +317,22 @@ pub fn pull(w: &World, n: u64, sha: &str) -> String {
 /// says who opened it. An empty repository is a head repository that is
 /// gone, and an empty association is an answer without one.
 pub fn pull_repo(w: &World, n: u64, sha: &str, repo: &str, who: &str) -> String {
-    pull_time(
-        w,
-        n,
-        sha,
-        repo,
-        who,
-        "What the change does.",
-        "2026-10-11T09:00:00Z",
-    )
+    pull_time(w, n, sha, repo, who, SAID, WHEN)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// pull <number> <commit> <description> <time>: as pull, with the
+/// description GitHub holds ("" answers as a null, which is what GitHub
+/// gives for a pull request with no description) and the time it gives for
+/// the pull request, which moves when a person edits it.
+pub fn pull_member(w: &World, n: u64, sha: &str, desc: &str, when: &str) -> String {
+    pull_time(w, n, sha, "acme/widget", "MEMBER", desc, when)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// pull with everything the shell's globals could hold: the head repository
-/// ("" for one that is gone), the author association ("" for no answer), the
-/// description GitHub holds ("" answers as a null, which is what GitHub
-/// gives for a pull request with no description), and the time it gives for
-/// the pull request, which moves when a person edits it.
+/// ("" for one that is gone) and the author association ("" for no answer).
 pub fn pull_time(
-    w: &World,
-    n: u64,
-    sha: &str,
-    repo: &str,
-    who: &str,
-    desc: &str,
-    when: &str,
-) -> String {
-    pull_named(w, n, sha, repo, who, desc, when)
-}
-
-fn pull_named(
     w: &World,
     n: u64,
     sha: &str,
@@ -367,15 +353,7 @@ fn pull_named(
 /// fixture is written and no ref is made, as the shell's pull left it when
 /// update-ref had nothing to make. The sweep must still answer for it.
 pub fn pull_gone(w: &World, n: u64, sha: &str) -> String {
-    pull_text(
-        w,
-        n,
-        sha,
-        "acme/widget",
-        "MEMBER",
-        "What the change does.",
-        "2026-10-11T09:00:00Z",
-    )
+    pull_text(w, n, sha, "acme/widget", "MEMBER", SAID, WHEN)
 }
 
 fn pull_text(
@@ -605,10 +583,30 @@ pub fn writes(w: &World) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// `$(cat "$T/calls/gh-writes" | wc -l)`.
-pub fn writes_lines(w: &World) -> String {
-    w.calls("gh-writes").matches('\n').count().to_string()
+/// `$(cat "$T/calls/gh-writes" | wc -l)`: how many writes GitHub was asked
+/// to make.
+pub fn writes_lines(w: &World) -> usize {
+    w.calls("gh-writes").matches('\n').count()
 }
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// How many calls ask GitHub about pull request `n`, by either link rule.
+pub fn reads_of(w: &World, n: &str) -> usize {
+    let re = format!(r"pulls/{n}|pullRequest\(number: {n}\)");
+    grep_c(&gh_calls(w), &re)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The notice record of `n`: what the last run said, and about which
+/// commit, state and time.
+pub fn notice_record(w: &World, n: &str) -> String {
+    cat(&pdir(w).join(n).join(".notice"))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The line a run says once for a description whose block is not its own.
+pub const LEFT_ALONE: &str =
+    "#12: the description has a preview notice that is not this one, left alone";
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// image_id <number>: the id of the image the tag of that preview holds.
@@ -668,8 +666,8 @@ pub fn dockerfiles_in_context(w: &World) -> usize {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// stub_gh: the gh of the fixtures at the top of gh.sh, for a case that
-/// needs it after another case replaced it with its own.
+/// stub_gh: the narrower gh, for the sweep tmp cases, which need a gh with
+/// no paging, no gh-down, and an `api -X` call that falls through.
 pub fn stub_gh(w: &World) {
     w.gh_stub(GH_LITE);
 }
@@ -836,6 +834,10 @@ pub fn last_line(text: &str) -> String {
 pub const WHEN: &str = "2026-10-11T09:00:00Z";
 
 #[allow(dead_code)] // each test file uses a part of this module
+/// The description a fixture pull request was opened with.
+pub const SAID: &str = "What the change does.";
+
+#[allow(dead_code)] // each test file uses a part of this module
 /// The notice a serving preview of that commit is said with, as GitHub
 /// would hold it: the block with the short commit and the address.
 pub fn notice_of(sha: &str) -> String {
@@ -848,16 +850,22 @@ pub fn notice_of(sha: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// How many entries the home's tmp/ has: what a run must leave none of.
 pub fn home_tmp_count(w: &World) -> usize {
-    let out = Command::new("find")
-        .args([
-            &s(&w.home.join("tmp")) as &str,
-            "-mindepth",
-            "1",
-            "-maxdepth",
-            "99",
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().count()
+    walk(&w.home.join("tmp"))
+}
+
+/// Entries under `dir`, itself not one; none when it is not there.
+fn walk(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.filter_map(Result::ok)
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                1 + walk(&p)
+            } else {
+                1
+            }
+        })
+        .sum()
 }
