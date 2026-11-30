@@ -48,7 +48,7 @@ use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
 use tehas_core::retry::{retry_with, Budget};
 use tehas_core::time;
-use tehas_ports::{Act, Mark, State, TicketKey, Tickets};
+use tehas_ports::{Act, Mark, Outcome, State, TicketKey, Tickets};
 
 /// The marks that say work is in progress or waiting: all that is ever
 /// taken off, whatever the search sent back. A new one is added here on purpose:
@@ -350,6 +350,10 @@ fn tidy(
         say(&line);
         github_fails::note(home, time::now(), &line);
     };
+    let mut failed_answer = |line: String, outcome: &Outcome| {
+        say(&line);
+        github_fails::note_outcome(home, time::now(), outcome);
+    };
     let found = read(
         gh,
         &mut budget,
@@ -399,10 +403,14 @@ fn tidy(
     };
     let merged = match merged {
         Ok(m) => Some(m),
-        Err(why) => {
-            failed(format!(
-                "WARN: tidy: the read of what closed these issues failed{why}, {shipped} was not added for {asked} issues"
-            ));
+        Err(outcome) => {
+            failed_answer(
+                format!(
+                    "WARN: tidy: the read of what closed these issues failed: {}, {shipped} was not added for {asked} issues",
+                    outcome.line()
+                ),
+                &outcome,
+            );
             None
         }
     };
@@ -459,9 +467,10 @@ fn search(labels: &Labels) -> String {
 }
 
 /// The issues of the one read of the poll that a merged pull request closed,
-/// by the rule `tehasbot status` reads with. Err with the port's outcome, as
-/// `: <words>`, when any one issue did not read: the read fails whole.
-fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> {
+/// by the rule `tehasbot status` reads with. Err with the port's own outcome
+/// when any one issue did not read: the read fails whole, and the record of
+/// failed calls keeps the kind that outcome names.
+fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, Outcome> {
     let asked: Vec<TicketKey> = rows
         .iter()
         .filter(|row| row.ask)
@@ -469,7 +478,7 @@ fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> 
         .collect();
     let mut merged = Vec::new();
     for (key, got) in tickets.several_with_closers(&asked) {
-        let with = got.map_err(|o| format!(": {}", o.line()))?;
+        let with = got?;
         if let TicketKey::Number(n) = key {
             if shipped::by_merge(with.closer.as_ref(), &with.merged) {
                 merged.push(n.get());
