@@ -14,7 +14,7 @@ use crate::link::is_link;
 use regex::Regex;
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -72,41 +72,53 @@ pub fn or_none(v: &Value) -> &Value {
     }
 }
 
-/// `.[]`
-fn each(v: &Value) -> Result<Vec<&Value>, Why> {
-    match v {
-        Value::Array(a) => Ok(a.iter().collect()),
-        Value::Object(m) => Ok(m.values().collect()),
-        _ => Err("not a list"),
-    }
+/// The jq readers a value answers with. The words of the errors are the ones
+/// this file has always answered with, and they reach the log through
+/// [`Refused`].
+trait Jq {
+    /// `length`: of nothing it says nothing, and a boolean has none at all.
+    fn jq_length(&self) -> Result<f64, Why>;
+
+    /// As `\(...)` prints it.
+    fn jq_shown(&self) -> String;
+
+    /// `test`, of a string only.
+    fn jq_matches(&self, re: &Regex) -> bool;
+
+    /// As jq prints it, DEL escaped as serde_json does not escape it.
+    fn jq_quoted(&self) -> String;
 }
 
-/// `length`
-fn length(v: &Value) -> Result<f64, Why> {
-    match v {
-        Value::Null => Ok(0.0),
-        Value::Bool(_) => Err("a boolean has no length"),
-        Value::Number(n) => Ok(n.as_f64().unwrap_or(0.0).abs()),
-        Value::String(s) => Ok(s.chars().count() as f64),
-        Value::Array(a) => Ok(a.len() as f64),
-        Value::Object(m) => Ok(m.len() as f64),
+impl Jq for Value {
+    fn jq_length(&self) -> Result<f64, Why> {
+        match self {
+            Value::Null => Ok(0.0),
+            Value::Bool(_) => Err("a boolean has no length"),
+            Value::Number(n) => Ok(n.as_f64().unwrap_or(0.0).abs()),
+            Value::String(s) => Ok(s.chars().count() as f64),
+            Value::Array(a) => Ok(a.len() as f64),
+            Value::Object(m) => Ok(m.len() as f64),
+        }
     }
-}
 
-/// A value inside a string, as `\(...)` prints it.
-fn shown(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        _ => v.to_string(),
+    fn jq_shown(&self) -> String {
+        match self {
+            Value::String(s) => s.clone(),
+            _ => self.to_string(),
+        }
+    }
+
+    fn jq_matches(&self, re: &Regex) -> bool {
+        self.as_str().is_some_and(|s| re.is_match(s))
+    }
+
+    fn jq_quoted(&self) -> String {
+        self.to_string().replace('\u{7f}', "\\u007f")
     }
 }
 
 pub fn cut(s: &str, most: usize) -> String {
     s.chars().take(most).collect()
-}
-
-fn matches(re: &Regex, v: &Value) -> bool {
-    v.as_str().is_some_and(|s| re.is_match(s))
 }
 
 // --- JSON that keeps its order ------------------------------------------------
@@ -158,7 +170,7 @@ impl Ordered {
     pub fn shown(&self, key: &str) -> String {
         match self.get(key) {
             None => "null".to_string(),
-            Some(Ordered::Plain(v)) => shown(v),
+            Some(Ordered::Plain(v)) => v.jq_shown(),
             Some(v) => v.to_string(),
         }
     }
@@ -177,7 +189,7 @@ impl Ordered {
             out.push_str(&"  ".repeat(depth));
         }
         match self {
-            Ordered::Plain(v) => out.push_str(&quoted_as_jq(v)),
+            Ordered::Plain(v) => out.push_str(&v.jq_quoted()),
             Ordered::List(l) if l.is_empty() => out.push_str("[]"),
             Ordered::Map(m) if m.is_empty() => out.push_str("{}"),
             Ordered::List(l) => {
@@ -199,7 +211,7 @@ impl Ordered {
                         out.push(',');
                     }
                     open(depth + 1, out);
-                    out.push_str(&quoted_as_jq(&Value::from(k.as_str())));
+                    out.push_str(&Value::from(k.as_str()).jq_quoted());
                     out.push_str(": ");
                     v.indented(depth + 1, out);
                 }
@@ -234,7 +246,7 @@ impl fmt::Display for Ordered {
             Ok(())
         }
         match self {
-            Ordered::Plain(v) => f.write_str(&quoted_as_jq(v)),
+            Ordered::Plain(v) => f.write_str(&v.jq_quoted()),
             Ordered::List(l) => {
                 f.write_str("[")?;
                 commas(f, l, |f, v| write!(f, "{v}"))?;
@@ -243,17 +255,12 @@ impl fmt::Display for Ordered {
             Ordered::Map(m) => {
                 f.write_str("{")?;
                 commas(f, m, |f, (k, v)| {
-                    write!(f, "{}:{v}", quoted_as_jq(&Value::from(k.as_str())))
+                    write!(f, "{}:{v}", Value::from(k.as_str()).jq_quoted())
                 })?;
                 f.write_str("}")
             }
         }
     }
-}
-
-/// jq escapes DEL as well, serde_json does not.
-fn quoted_as_jq(v: &Value) -> String {
-    v.to_string().replace('\u{7f}', "\\u007f")
 }
 
 struct OrderedVisitor;
@@ -312,113 +319,231 @@ impl<'de> Deserialize<'de> for Ordered {
 
 // --- attach said --------------------------------------------------------------
 
-fn from_body(entry: &Value) -> Result<bool, Why> {
-    let source = get(entry, "source")?;
-    Ok(matches!(source, Value::Null | Value::Bool(false)) || source == "body")
+/// An entry's `source`, as `from_body` read it.
+#[derive(Debug)]
+enum Source {
+    /// Absent, null, false, or "body".
+    Body,
+    /// Text of its own, from a comment.
+    Named(String),
+    /// A value of another type, which `place` refuses.
+    Other,
 }
 
-fn place(entry: &Value) -> Result<String, Why> {
-    if from_body(entry)? {
-        return Ok(String::new());
+impl Source {
+    /// `.source`, with the objectness of the entry.
+    fn of(entry: &Value) -> Result<Source, Why> {
+        match get(entry, "source")? {
+            Value::Null | Value::Bool(false) => Ok(Source::Body),
+            Value::String(source) if source == "body" => Ok(Source::Body),
+            Value::String(source) => Ok(Source::Named(source.clone())),
+            _ => Ok(Source::Other),
+        }
     }
-    let source = get(entry, "source")?
-        .as_str()
-        .ok_or("a source is not text")?;
-    Ok(format!(" ({})", source.replacen(':', " ", 1)))
+
+    /// `({source})` with its first colon a space; "" for a body entry; the
+    /// refusal of a source that is not text.
+    fn place(&self) -> Result<String, Why> {
+        match self {
+            Source::Body => Ok(String::new()),
+            Source::Named(source) => Ok(format!(" ({})", source.replacen(':', " ", 1))),
+            Source::Other => Err("a source is not text"),
+        }
+    }
+}
+
+/// An entry of images, files or leftOut, read as the lines of `said` print
+/// it. The words are what the interpolation printed: a field of another
+/// shape prints as `\(...)` printed it, and an entry of another shape is the
+/// refusal of `.[]`.
+#[derive(Debug)]
+struct Entry {
+    source: Source,
+    link: String,
+    file: String,
+    sha: String,
+    reason: String,
+}
+
+impl Entry {
+    fn read(entry: &Value) -> Result<Entry, Why> {
+        Ok(Entry {
+            source: Source::of(entry)?,
+            link: get(entry, "link")?.jq_shown(),
+            file: get(entry, "file")?.jq_shown(),
+            sha: get(entry, "sha256")?.jq_shown(),
+            reason: get(entry, "reason")?.jq_shown(),
+        })
+    }
+
+    /// The source's place in the line.
+    fn place(&self) -> Result<String, Why> {
+        self.source.place()
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The links are of the shape tehas takes and the reasons are tehas's, so
-/// nothing of the issue's own words is posted back. What was shown is said as
-/// the sandbox image says it: a cycle is told it was given the images only when
-/// the pi-rukas inside reads them (`reads` 1), and when the image does not say,
-/// the comment does not claim a picture was seen either. No pi-rukas reads the
-/// text files yet.
-pub fn said(m: &Value, what: &str, reads: &str, build: &str) -> Result<Option<String>, Why> {
-    let files = or_none(get(m, "files")?);
-    let images = get(m, "images")?;
-    let left = get(m, "leftOut")?;
-    if length(images)? + length(files)? + length(left)? <= 0.0 {
-        return Ok(None);
-    }
-    let (Value::Array(images), Value::Array(files)) = (images, files) else {
-        return Err("images and files are not lists");
-    };
-    let left = each(or_none(left))?;
-    let mut from = "the issue text";
-    for entry in images.iter().chain(files) {
-        if !from_body(entry)? {
-            from = "the issue and its comments";
-        }
-    }
+/// One manifest of the said directory, read as the jq said it. The lines are
+/// not made until [`Said::text`]: a source of another shape refuses the
+/// manifest only when its line is printed, as `place` refused it then.
+#[derive(Debug)]
+pub(crate) struct Said {
+    images: Vec<Entry>,
+    files: Vec<Entry>,
+    /// The left-out entries, read when their block prints: the jq read a
+    /// link and a reason of each only then.
+    left: Vec<Value>,
+    /// `leftOutMore` when it says more: a number above zero, as jq printed it.
+    more: Option<String>,
+}
 
-    let (i, f) = (images.len(), files.len());
-    let n = format!("{} from {from}", plural(i, "image", "images"));
-    let mut head = Vec::new();
-    if i > 0 && reads == "1" {
-        head.push(format!("Tehas gave this {what} {n}."));
-    } else if i > 0 {
-        let them = if i == 1 { "it" } else { "them" };
-        let rest = if reads == "0" {
-            "The pi-rukas in the sandbox image does not read them, so no agent was shown one."
-                .to_string()
+impl Said {
+    /// The comment that says what was given, or nothing when the manifest
+    /// lists nothing.
+    ///
+    /// The links are of the shape tehas takes and the reasons are tehas's, so
+    /// nothing of the issue's own words is posted back. What was shown is said
+    /// as the sandbox image says it: a cycle is told it was given the images
+    /// only when the pi-rukas inside reads them (`reads` 1), and when the
+    /// image does not say, the comment does not claim a picture was seen
+    /// either. No pi-rukas reads the text files yet.
+    pub(crate) fn text(&self, what: &str, reads: &str, build: &str) -> Result<Option<String>, Why> {
+        let (i, f) = (self.images.len(), self.files.len());
+        if i + f + self.left.len() == 0 {
+            return Ok(None);
+        }
+        let from = if self
+            .images
+            .iter()
+            .chain(&self.files)
+            .any(|e| !matches!(e.source, Source::Body))
+        {
+            "the issue and its comments"
         } else {
-            format!("The sandbox image does not say whether its pi-rukas reads them: rebuild it with {build}, which records the answer.")
+            "the issue text"
         };
-        head.push(format!(
-            "Tehas fetched {n} and mounted {them} read-only in the container of this {what}. {rest}"
-        ));
-    }
-    if f > 0 {
-        head.push(format!(
-            "Tehas fetched {} from {from} for this {what} and lists them in its manifest. The pi-rukas in the sandbox image does not read them yet: its agents are not shown them.",
-            plural(f, "file", "files")
-        ));
-    }
 
-    let mut parts = Vec::new();
-    if !head.is_empty() {
-        parts.push(head.join(" "));
-    }
-    if i + f > 0 {
-        let lines = images
-            .iter()
-            .chain(files)
-            .map(|e| {
-                Ok(format!(
-                    "- {}{}: {}, sha256 {}",
-                    shown(get(e, "link")?),
-                    place(e)?,
-                    shown(get(e, "file")?),
-                    shown(get(e, "sha256")?)
-                ))
-            })
-            .collect::<Result<Vec<_>, Why>>()?;
-        parts.push(lines.join("\n"));
-    }
-    if !left.is_empty() {
-        let lines = left
-            .iter()
-            .map(|e| {
-                Ok(format!(
-                    "- {}{}: {}",
-                    shown(get(e, "link")?),
-                    place(e)?,
-                    shown(get(e, "reason")?)
-                ))
-            })
-            .collect::<Result<Vec<_>, Why>>()?;
-        let mut part = format!("Left out:\n{}", lines.join("\n"));
-        let more = get(m, "leftOutMore")?;
-        if more.as_f64().is_some_and(|n| n > 0.0) {
-            part.push_str(&format!("\nand {more} more, in the manifest"));
+        let n = format!("{} from {from}", plural(i, "image", "images"));
+        let mut head = Vec::new();
+        if i > 0 && reads == "1" {
+            head.push(format!("Tehas gave this {what} {n}."));
+        } else if i > 0 {
+            let them = if i == 1 { "it" } else { "them" };
+            let rest = if reads == "0" {
+                "The pi-rukas in the sandbox image does not read them, so no agent was shown one."
+                    .to_string()
+            } else {
+                format!("The sandbox image does not say whether its pi-rukas reads them: rebuild it with {build}, which records the answer.")
+            };
+            head.push(format!(
+                "Tehas fetched {n} and mounted {them} read-only in the container of this {what}. {rest}"
+            ));
         }
-        parts.push(part);
+        if f > 0 {
+            head.push(format!(
+                "Tehas fetched {} from {from} for this {what} and lists them in its manifest. The pi-rukas in the sandbox image does not read them yet: its agents are not shown them.",
+                plural(f, "file", "files")
+            ));
+        }
+
+        let mut parts = Vec::new();
+        if !head.is_empty() {
+            parts.push(head.join(" "));
+        }
+        if i + f > 0 {
+            let lines = self
+                .images
+                .iter()
+                .chain(&self.files)
+                .map(|e| {
+                    Ok(format!(
+                        "- {}{}: {}, sha256 {}",
+                        e.link,
+                        e.place()?,
+                        e.file,
+                        e.sha
+                    ))
+                })
+                .collect::<Result<Vec<_>, Why>>()?;
+            parts.push(lines.join("\n"));
+        }
+        if !self.left.is_empty() {
+            let lines = self
+                .left
+                .iter()
+                .map(|e| {
+                    let e = Entry::read(e)?;
+                    Ok(format!("- {}{}: {}", e.link, e.place()?, e.reason))
+                })
+                .collect::<Result<Vec<_>, Why>>()?;
+            let mut part = format!("Left out:\n{}", lines.join("\n"));
+            if let Some(more) = &self.more {
+                part.push_str(&format!("\nand {more} more, in the manifest"));
+            }
+            parts.push(part);
+        }
+        Ok(Some(parts.join("\n\n")))
     }
-    Ok(Some(parts.join("\n\n")))
+}
+
+impl<'de> Deserialize<'de> for Said {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Said, D::Error> {
+        let m = Value::deserialize(d)?;
+        // The files of a manifest that fetches no files are not there at all,
+        // as with `// []` in the jq: an absent or false list is an empty one.
+        let files = or_none(get(&m, "files").map_err(D::Error::custom)?);
+        let images = get(&m, "images").map_err(D::Error::custom)?;
+        let left = get(&m, "leftOut").map_err(D::Error::custom)?;
+        let sum = (|| -> Result<f64, Why> {
+            Ok(images.jq_length()? + files.jq_length()? + left.jq_length()?)
+        })()
+        .map_err(D::Error::custom)?;
+        if sum <= 0.0 {
+            return Ok(Said {
+                images: Vec::new(),
+                files: Vec::new(),
+                left: Vec::new(),
+                more: None,
+            });
+        }
+        let (Value::Array(images), Value::Array(files)) = (images, files) else {
+            return Err(D::Error::custom("images and files are not lists"));
+        };
+        // `.[]` of the left-out: of a list and of an object, nothing else.
+        let left = match or_none(left) {
+            Value::Array(a) => a.clone(),
+            Value::Object(m) => m.values().cloned().collect(),
+            _ => return Err(D::Error::custom("not a list")),
+        };
+        let entries = |list: &[&Value]| -> Result<Vec<Entry>, D::Error> {
+            list.iter()
+                .map(|e| Entry::read(e).map_err(D::Error::custom))
+                .collect()
+        };
+        // The images and the files are read first and in order: the first
+        // entry that is no object refuses the manifest, as `from_body` did
+        // before a line was printed. The left-out entries wait for their
+        // lines, as they did in the jq.
+        let images = images.iter().collect::<Vec<_>>();
+        let files = files.iter().collect::<Vec<_>>();
+        let images = entries(&images)?;
+        let files = entries(&files)?;
+        let more = match get(&m, "leftOutMore") {
+            Ok(more @ Value::Number(_)) if more.as_f64().is_some_and(|n| n > 0.0) => {
+                Some(more.to_string())
+            }
+            _ => None,
+        };
+        Ok(Said {
+            images,
+            files,
+            left,
+            more,
+        })
+    }
 }
 
 /// Said of a directory's manifest; nothing when it lists nothing.
@@ -426,74 +551,133 @@ pub fn said_of(dir: &str, what: &str, reads: &str, build: &str) -> Result<Option
     let path = format!("{dir}/manifest.json");
     let mut out = Vec::new();
     for m in values_of(&path)? {
-        let text = said(&m, what, reads, build);
-        out.extend(text.map_err(|why| ("unreadable", format!("{path}: {why}")))?);
+        let said: Said =
+            serde_json::from_value(m).map_err(|e| ("unreadable", format!("{path}: {e}")))?;
+        out.extend(
+            said.text(what, reads, build)
+                .map_err(|why| ("unreadable", format!("{path}: {why}")))?,
+        );
     }
     Ok((!out.is_empty()).then(|| out.join("\n")))
 }
 
 // --- attach changed -----------------------------------------------------------
 
-/// `.images[]?, .files[]?`
-fn entries(m: &Value) -> Result<Vec<&Value>, Why> {
-    let mut out = each(get(m, "images")?).unwrap_or_default();
-    out.extend(each(get(m, "files")?).unwrap_or_default());
-    Ok(out)
+/// A manifest for `changed`: the approval and the entries of its images and
+/// files, read as the comparison read them. What the comparison refused is
+/// the absence of a manifest: [`Changed`] holds none of it.
+#[derive(Debug)]
+struct Changed {
+    approval: Value,
+    rows: Vec<Row>,
 }
 
-fn changed_from(kept: &Value, new: &Value) -> Result<Option<String>, Why> {
-    let approval = get(kept, "approval")?;
-    if approval.is_null() || approval != get(new, "approval")? {
-        return Ok(None);
-    }
-    // An archive's files share its link: each is known by the link and its
-    // path in the archive.
-    let key = |e: &Value| -> Result<(String, String), Why> {
-        let link = get(e, "link")?.as_str().ok_or("a link is not text")?;
-        let path = get(e, "path")?.as_str().unwrap_or_default();
-        Ok((link.to_string(), format!("{link}\n{path}")))
-    };
-    // The paths of each archive: one given in both must give the same set.
-    type Paths = BTreeMap<String, BTreeSet<String>>;
-    let archive = |e: &Value, paths: &mut Paths| -> Result<(), Why> {
-        if let Some(zip) = get(e, "zip")?.as_str() {
-            let path = get(e, "path")?.as_str().unwrap_or_default();
-            paths
-                .entry(zip.to_string())
-                .or_default()
-                .insert(path.to_string());
+/// One entry, known by its link and its path in the archive: the files of an
+/// archive share the link.
+#[derive(Debug)]
+struct Row {
+    link: String,
+    /// The key of the comparison: the link and the path, one above the other.
+    at: String,
+    path: String,
+    sha: Value,
+    zip: Option<String>,
+}
+
+/// The paths of each archive: one given in both must give the same set.
+type Paths = BTreeMap<String, BTreeSet<String>>;
+
+impl Changed {
+    fn changed_from(&self, new: &Changed) -> Option<String> {
+        if self.approval.is_null() || self.approval != new.approval {
+            return None;
         }
-        Ok(())
-    };
-    let (mut old, mut old_paths) = (Map::new(), Paths::new());
-    for e in entries(kept)? {
-        old.insert(key(e)?.1, get(e, "sha256")?.clone());
-        archive(e, &mut old_paths)?;
-    }
-    let mut new_paths = Paths::new();
-    for e in entries(new)? {
-        let (link, at) = key(e)?;
-        match old.get(&at) {
-            Some(sum) if !sum.is_null() && sum != get(e, "sha256")? => return Ok(Some(link)),
-            _ => {}
+        let (mut old, mut old_paths) = (Map::new(), Paths::new());
+        for row in &self.rows {
+            old.insert(row.at.clone(), row.sha.clone());
+            if let Some(zip) = &row.zip {
+                old_paths
+                    .entry(zip.clone())
+                    .or_default()
+                    .insert(row.path.clone());
+            }
         }
-        archive(e, &mut new_paths)?;
+        let mut new_paths = Paths::new();
+        for row in &new.rows {
+            match old.get(&row.at) {
+                Some(sum) if !sum.is_null() && *sum != row.sha => return Some(row.link.clone()),
+                _ => {}
+            }
+            if let Some(zip) = &row.zip {
+                new_paths
+                    .entry(zip.clone())
+                    .or_default()
+                    .insert(row.path.clone());
+            }
+        }
+        new_paths
+            .into_iter()
+            .find(|(zip, paths)| old_paths.get(zip).is_some_and(|was| was != paths))
+            .map(|(zip, _)| zip)
     }
-    Ok(new_paths
-        .into_iter()
-        .find(|(zip, paths)| old_paths.get(zip).is_some_and(|was| was != paths))
-        .map(|(zip, _)| zip))
+}
+
+impl<'de> Deserialize<'de> for Changed {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Changed, D::Error> {
+        let m = Value::deserialize(d)?;
+        let approval = get(&m, "approval").map_err(D::Error::custom)?;
+        if approval.is_null() {
+            return Err(D::Error::custom("no approval"));
+        }
+        let entries = |key: &str| -> Vec<Value> {
+            match get(&m, key) {
+                Ok(Value::Array(a)) => a.clone(),
+                Ok(Value::Object(m)) => m.values().cloned().collect(),
+                _ => Vec::new(),
+            }
+        };
+        let mut rows = Vec::new();
+        for e in entries("images").into_iter().chain(entries("files")) {
+            let link = get(&e, "link")
+                .ok()
+                .and_then(Value::as_str)
+                .ok_or_else(|| D::Error::custom("a link is not text"))?
+                .to_string();
+            let path = get(&e, "path")
+                .ok()
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let zip = get(&e, "zip")
+                .ok()
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            rows.push(Row {
+                at: format!("{link}\n{path}"),
+                link,
+                path,
+                sha: get(&e, "sha256").cloned().unwrap_or(Value::Null),
+                zip,
+            });
+        }
+        Ok(Changed {
+            approval: approval.clone(),
+            rows,
+        })
+    }
 }
 
 /// The same link of the same approval must give the same bytes: what was
 /// approved is what a retry of it fetches. The first link that did not; a
 /// manifest that cannot be read holds nothing to compare, so it says none.
 pub fn changed(kept: &str, new: &str) -> Option<String> {
-    let kept: Vec<Value> = values(kept).ok()?;
     let new: Vec<Value> = values(new).ok()?;
-    let new = new.first().unwrap_or(&NULL);
-    kept.iter()
-        .find_map(|k| changed_from(k, new).ok().flatten())
+    let new: Changed =
+        serde_json::from_value(new.into_iter().next().unwrap_or(Value::Null)).ok()?;
+    let kept: Vec<Value> = values(kept).ok()?;
+    kept.into_iter()
+        .filter_map(|k| serde_json::from_value::<Changed>(k).ok())
+        .find_map(|k| k.changed_from(&new))
 }
 
 pub fn changed_of(kept: &str, new: &str) -> Option<String> {
@@ -501,15 +685,6 @@ pub fn changed_of(kept: &str, new: &str) -> Option<String> {
 }
 
 // --- attach left-out ----------------------------------------------------------
-
-/// The shape a reader of an approval checks.
-fn record_ok(r: &Value) -> bool {
-    r.is_object()
-        && r["links"].is_array()
-        && matches(&AT, &r["at"])
-        && matches(&BY, &r["by"])
-        && matches(&HOW, &r["how"])
-}
 
 /// The reason of a link and the settings' own words, or nothing for a cycle
 /// that is given attachments by tehas_issue_images. No `files` is a caller
@@ -537,6 +712,7 @@ fn not_given(images: &str, files: &str) -> Option<(&'static str, &'static str)> 
 }
 
 /// A link and where it came from.
+#[derive(Debug)]
 pub struct Linked {
     pub source: String,
     pub link: String,
@@ -559,41 +735,101 @@ pub fn record_links(record: &Value) -> Vec<Linked> {
     out
 }
 
+/// An approval record of the shape tehas reads: links of its own, and an at,
+/// a by and a how of the words tehas says. A record of another shape holds
+/// no approval.
+#[derive(Debug)]
+pub struct Record {
+    at: String,
+    by: String,
+    how: String,
+    links: Vec<Linked>,
+}
+
+impl<'de> Deserialize<'de> for Record {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Record, D::Error> {
+        let r = Value::deserialize(d)?;
+        let given = |key: &str| r.get(key).unwrap_or(&NULL);
+        if !r.is_object()
+            || !r["links"].is_array()
+            || !given("at").jq_matches(&AT)
+            || !given("by").jq_matches(&BY)
+            || !given("how").jq_matches(&HOW)
+        {
+            return Err(D::Error::custom(
+                "the approval record is not of the shape tehas reads",
+            ));
+        }
+        Ok(Record {
+            at: given("at").as_str().unwrap_or_default().to_string(),
+            by: given("by").as_str().unwrap_or_default().to_string(),
+            how: given("how").as_str().unwrap_or_default().to_string(),
+            links: record_links(&r),
+        })
+    }
+}
+
+/// A manifest of the same file as it was, read for the one question
+/// `left_out_manifest` asks of it.
+#[derive(Debug)]
+pub(crate) struct Prev {
+    approval: Value,
+    images: Value,
+    files: Value,
+}
+
+impl Prev {
+    /// The kept manifest of this approval, with images or files to keep.
+    fn keeps(&self, record: &Record) -> Result<bool, Why> {
+        let approval = json!({"at": record.at, "by": record.by, "how": record.how});
+        let (i, f) = (or_none(&self.images), or_none(&self.files));
+        Ok(self.approval == approval && i.jq_length()? + f.jq_length()? > 0.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Prev {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Prev, D::Error> {
+        let m = Value::deserialize(d)?;
+        if !m.is_object() {
+            return Err(D::Error::custom("not an object"));
+        }
+        Ok(Prev {
+            approval: m.get("approval").cloned().unwrap_or(Value::Null),
+            images: m.get("images").cloned().unwrap_or(Value::Null),
+            files: m.get("files").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
 /// The manifest of a cycle given nothing, and the line that says the gap;
 /// nothing for an issue that links nothing. An earlier manifest of the same
 /// approval that lists images or files keeps them: `changed` holds a later
 /// cycle of that approval to them, and throwing them away would let a link that
 /// now serves other bytes start a cycle undetected.
-pub fn left_out_manifest(
+pub(crate) fn left_out_manifest(
     issue: &Value,
-    record: &Value,
+    record: &Record,
     reason: &str,
     given: &str,
-    prev: Option<(&Value, &Ordered)>,
+    prev: Option<(&Prev, &Ordered)>,
 ) -> Result<Option<(String, String)>, Why> {
-    if !record_ok(record) {
-        return Err("the approval record is not of the shape tehas reads");
-    }
-    let links = record_links(record);
-    if links.is_empty() {
+    if record.links.is_empty() {
         return Ok(None);
     }
-    let approval =
-        serde_json::json!({"at": record["at"], "by": record["by"], "how": record["how"]});
     let mut images = "[]".to_string();
     let mut files = None;
-    if let Some((old, kept)) = prev.filter(|(old, _)| old.is_object()) {
-        let (i, f) = (or_none(&old["images"]), or_none(&old["files"]));
-        if old["approval"] == approval && length(i)? + length(f)? > 0.0 {
+    if let Some((old, kept)) = prev {
+        if old.keeps(record)? {
             images = Ordered::or_none(kept.get("images"));
             files = kept.get("files").map(Ordered::to_string);
         }
     }
 
-    let total = links.len();
+    let total = record.links.len();
     let listed = total.min(MOST_LEFT);
     let more = total - listed;
-    let left = links
+    let left = record
+        .links
         .iter()
         .take(MOST_LEFT)
         .map(|l| {
@@ -606,21 +842,21 @@ pub fn left_out_manifest(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let at = shown(&approval["at"]);
-    let by = shown(&approval["by"]);
+    let at = &record.at;
+    let by = &record.by;
     let none = format!("gives a cycle none ({given}): no directory is mounted and PI_ENSEMBLE_EXTRA_IMAGE_DIRS is not set");
     let manifest = format!(
         r#"{{"version":{},"issue":{issue},"images":{images},"approval":{{"at":{},"by":{},"how":{}}},"leftOut":[{left}],"leftOutMore":{more}{},"linksUnavailable":{}}}"#,
         crate::manifest::VERSION,
-        approval["at"],
-        approval["by"],
-        approval["how"],
+        Value::from(at.as_str()),
+        Value::from(by.as_str()),
+        Value::from(record.how.as_str()),
         files.map_or(String::new(), |f| format!(r#","files":{f}"#)),
         Value::from(format!("This instance {none}.")),
     );
     let mut gap = format!(
         "the approval record of issue {} (approved {at} by {by}) lists {total} attachment{} and this instance {none}",
-        shown(issue),
+        issue.jq_shown(),
         if total == 1 { "" } else { "s" },
     );
     if more > 0 {
@@ -653,7 +889,7 @@ pub fn left_out(
     let Some((reason, given)) = not_given(images, files) else {
         return Ok(None);
     };
-    let unreadable = |what: &str, e: String| ("unreadable", format!("{what}: {e}"));
+    let unreadable = |what: &str, e: String| -> Refused { ("unreadable", format!("{what}: {e}")) };
     let issue: Value =
         serde_json::from_str(issue).map_err(|e| unreadable("the issue", e.to_string()))?;
     let (mut old, mut kept) = (Vec::new(), Vec::<Ordered>::new());
@@ -665,12 +901,17 @@ pub fn left_out(
     let Some(record_value) = values_of(record)?.into_iter().next() else {
         return Ok(None);
     };
+    let approval: Record =
+        serde_json::from_value(record_value).map_err(|e| unreadable(record, e.to_string()))?;
+    let prev: Option<Prev> = old
+        .first()
+        .and_then(|old: &Value| serde_json::from_value::<Prev>(old.clone()).ok());
     let composed = left_out_manifest(
         &issue,
-        &record_value,
+        &approval,
         reason,
         given,
-        old.first().zip(kept.first()),
+        prev.as_ref().zip(kept.first()),
     )
     .map_err(|why| unreadable(record, why.to_string()))?;
     let Some((manifest, gap)) = composed else {

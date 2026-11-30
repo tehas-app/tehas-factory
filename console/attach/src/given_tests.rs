@@ -11,10 +11,18 @@ fn record() -> Value {
 }
 
 fn compose(rec: &Value) -> (Value, String) {
-    let (manifest, gap) = left_out_manifest(&json!(7), rec, "why", "GIVEN", None)
+    let record: Record = serde_json::from_value(rec.clone()).unwrap();
+    let (manifest, gap) = left_out_manifest(&json!(7), &record, "why", "GIVEN", None)
         .unwrap()
         .unwrap();
     (serde_json::from_str(&manifest).unwrap(), gap)
+}
+
+fn said_of_doc(m: Value) -> Result<Option<String>, String> {
+    serde_json::from_value::<Said>(m)
+        .map_err(|e| e.to_string())?
+        .text("cycle", "1", "B")
+        .map_err(String::from)
 }
 
 #[test]
@@ -115,8 +123,9 @@ fn a_record_s_comment_links_are_ignored_whatever_they_hold() {
         let mut rec = record();
         rec["links"] = json!([]);
         rec["comment_links"] = held;
+        let record: Record = serde_json::from_value(rec.clone()).unwrap();
         assert_eq!(
-            left_out_manifest(&json!(7), &rec, "r", "g", None).unwrap(),
+            left_out_manifest(&json!(7), &record, "r", "g", None).unwrap(),
             None
         );
     }
@@ -126,12 +135,70 @@ fn a_record_s_comment_links_are_ignored_whatever_they_hold() {
 fn a_record_of_another_shape_is_an_error_and_no_link_is_nothing() {
     let mut rec = record();
     rec["how"] = json!("rumour");
-    assert!(left_out_manifest(&json!(7), &rec, "r", "g", None).is_err());
+    assert!(serde_json::from_value::<Record>(rec).is_err());
     let mut rec = record();
     rec["links"] = json!([]);
+    let record: Record = serde_json::from_value(rec).unwrap();
     assert_eq!(
-        left_out_manifest(&json!(7), &rec, "r", "g", None).unwrap(),
+        left_out_manifest(&json!(7), &record, "r", "g", None).unwrap(),
         None
+    );
+}
+
+#[test]
+fn the_readers_answer_with_the_words_the_jq_answered_with() {
+    // A boolean has no length, and that is said before the lists are read.
+    assert!(serde_json::from_value::<Said>(json!({"images": true}))
+        .is_err_and(|e| { e.to_string() == "a boolean has no length" }));
+    // Lists of the manifest, and only lists, once anything is listed.
+    assert!(
+        serde_json::from_value::<Said>(json!({"images": "x", "files": []}))
+            .is_err_and(|e| e.to_string() == "images and files are not lists")
+    );
+    // Nothing listed is no manifest to say, whatever its shape.
+    assert_eq!(said_of_doc(json!({"images": []})).unwrap(), None);
+    // `.[]` of the left-out reads a list or an object, nothing else.
+    assert!(
+        serde_json::from_value::<Said>(json!({"images": [], "files": [{}], "leftOut": 7}))
+            .is_err_and(|e| e.to_string() == "not a list")
+    );
+    // An entry that is no object is the `.[]` refusal of the jq.
+    assert!(
+        serde_json::from_value::<Said>(json!({"images": [7], "files": []}))
+            .is_err_and(|e| { e.to_string() == "not an object" })
+    );
+    // A source of another shape refuses only when its line is printed.
+    let m = json!({"images": [{"link": "L", "source": 7}], "files": []});
+    assert!(said_of_doc(m).is_err_and(|e| e.as_str() == "a source is not text"));
+    // A null entry prints as the interpolation printed it.
+    assert_eq!(
+        said_of_doc(json!({"images": [null], "files": []}))
+            .unwrap()
+            .unwrap(),
+        "Tehas gave this cycle 1 image from the issue text.\n\n- null: null, sha256 null"
+    );
+    // The files of a manifest that fetches no files are not there at all:
+    // tehas work writes images-only manifests, and `// []` read them empty.
+    let entry = json!({"link": "L", "file": "f", "sha256": "s"});
+    for m in [
+        json!({"images": [entry.clone()]}),
+        json!({"images": [entry], "files": false}),
+    ] {
+        assert_eq!(
+            said_of_doc(m).unwrap().unwrap(),
+            "Tehas gave this cycle 1 image from the issue text.\n\n- L: f, sha256 s"
+        );
+    }
+    // The left-out entries wait for their block, as the jq read them when it
+    // printed: a printed image line refuses first.
+    assert!(said_of_doc(
+        json!({"images": [{"link": "L", "source": 7}], "files": [], "leftOut": [7]})
+    )
+    .is_err_and(|e| e.as_str() == "a source is not text"));
+    // A left-out entry that is no object refuses when its block prints.
+    assert!(
+        said_of_doc(json!({"images": [], "files": [], "leftOut": [7]}))
+            .is_err_and(|e| e.as_str() == "not an object")
     );
 }
 
@@ -286,9 +353,9 @@ fn said_names_what_was_given_and_what_was_left_out() {
     let m = json!({"images": [{"link": "L", "file": "image-1.png", "sha256": "S", "source": "comment:3"}],
         "files": [], "leftOut": [{"link": "M", "reason": "Too big.", "source": "body"}], "leftOutMore": 2});
     assert_eq!(
-        said(&m, "cycle", "1", "B").unwrap().unwrap(),
+        said_of_doc(m).unwrap().unwrap(),
         "Tehas gave this cycle 1 image from the issue and its comments.\n\n- L (comment 3): image-1.png, sha256 S\n\nLeft out:\n- M: Too big.\nand 2 more, in the manifest"
     );
     let none = json!({"images": [], "leftOut": []});
-    assert_eq!(said(&none, "cycle", "1", "B").unwrap(), None);
+    assert_eq!(said_of_doc(none).unwrap(), None);
 }
