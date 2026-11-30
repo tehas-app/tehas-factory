@@ -38,6 +38,18 @@ pub fn copy_exe(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> 
     install(from.as_ref(), to.as_ref())
 }
 
+/// Make `<home>/shim/gh` a runnable delegate to the `gh` of the run's PATH,
+/// where a test's stub of gh stands. A set home asks GitHub only through its
+/// shim, and a run stops when the shim cannot be run rather than take gh of
+/// PATH (#3694), so a fixture home that asks GitHub needs a shim. A host's
+/// own `host/shim/gh` keeps a write log and asks for a token, which a fake
+/// has neither use nor means for; this delegate is what a fake installs.
+pub fn install_gh_shim(home: impl AsRef<Path>) -> io::Result<()> {
+    let dir = home.as_ref().join("shim");
+    fs::create_dir_all(&dir)?;
+    write_exe(dir.join("gh"), b"#!/bin/sh\nexec gh \"$@\"\n")
+}
+
 /// Make `to` the program `from` as a hard link of one copy this process
 /// shares, kept under the test directories' root. A test host with many tests
 /// at once holds each program once, not once per test, so a memory ceiling
@@ -164,6 +176,24 @@ mod tests {
         };
         assert_eq!(run(&a), "one\n");
         assert_eq!(run(&b), "two\n");
+    }
+
+    #[test]
+    fn the_shim_of_a_home_runs_the_gh_of_path() {
+        let d = TestDir::new("gh-shim");
+        let (home, bin) = (d.join("home"), d.join("bin"));
+        fs::create_dir_all(&bin).unwrap();
+        write_exe(bin.join("gh"), "#!/bin/sh\necho \"gh $*\"\n").unwrap();
+        install_gh_shim(&home).unwrap();
+        let shim = home.join("shim/gh");
+        use std::os::unix::fs::PermissionsExt;
+        assert!(fs::metadata(&shim).unwrap().permissions().mode() & 0o111 != 0);
+        let out = Command::new(&shim)
+            .args(["issue", "view", "7"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "gh issue view 7\n");
     }
 
     #[test]

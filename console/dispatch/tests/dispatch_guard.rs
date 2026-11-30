@@ -1065,6 +1065,7 @@ fn host_poll(w: &World) {
 #[test]
 fn the_poll_runs_the_consoles_tidy_on_a_host_and_a_dry_run_edits_nothing() {
     let w = World::new("guard");
+    tehas_core::testing::install_gh_shim(&w.home).unwrap();
     host_poll(&w);
     let r = w.sh(&format!(
         "env -u TEHAS_TIDY_CMD \"{}\" dispatch --dry-run",

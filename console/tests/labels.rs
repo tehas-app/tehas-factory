@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
+use tehas_core::testing::install_gh_shim;
 
 /// A label of `host/labels.tsv` by the port word in its last column, so a
 /// test never spells the word the table owns.
@@ -52,6 +53,7 @@ fn table() -> Vec<(String, String)> {
 /// recorded, gh answering as `labels_gh`.
 fn host(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
+    install_gh_shim(&w.home).unwrap();
     w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     w.gh_stub(&labels_gh());
     w
@@ -287,6 +289,7 @@ const EVENTS: &str = "api repos/acme/widget/issues/7/events?per_page=100 --pagin
 /// events-fail is there.
 fn events_host(name: &str) -> World {
     let w = World::new(&format!("labels-allowed-{name}"));
+    install_gh_shim(&w.home).unwrap();
     w.gh_stub(&format!(
         r#"case "$*" in
   "{EVENTS}")
