@@ -93,11 +93,13 @@ fn colons(text: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// The tests' spelling of tehas's markers, from `host/markers.tsv`, the
-/// markers' one owner: no test of core writes a marker's words itself.
+/// The tests' spelling from the two tables, their one owners: no test of
+/// core writes a marker's or a label's words itself. The markers come from
+/// `host/markers.tsv`, the labels from `host/labels.tsv`.
 #[cfg(test)]
-pub(crate) mod rows {
+pub(crate) mod tables {
     const TABLE: &str = include_str!("../../../host/markers.tsv");
+    const LABELS: &str = include_str!("../../../host/labels.tsv");
 
     /// Each row's kind and open text, in the table's order.
     fn opens() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -117,22 +119,50 @@ pub(crate) mod rows {
             .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
     }
 
+    /// The fields the row of `kind` marks optional: each clause of its
+    /// fields column names its field first, a `?` after the name.
+    fn optional(kind: &str) -> Vec<&'static str> {
+        TABLE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .find(|l| l.split('\t').next() == Some(kind))
+            .map(|l| {
+                l.split('\t')
+                    .nth(3)
+                    .unwrap_or("")
+                    .split(';')
+                    .filter_map(|clause| clause.trim().split(' ').next()?.strip_suffix('?'))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Every kind of the table, in its order.
     pub(crate) fn kinds() -> Vec<&'static str> {
         opens().map(|(k, _)| k).collect()
     }
 
     /// `kind`'s marker as its row writes it, each `{name}` of `fields`
-    /// given its value. A field not given is left out with the space
-    /// before it.
+    /// given its value. A field the row marks optional (`name?`) and not
+    /// given is left out with the space before it; a field not marked
+    /// optional panics when not given, so a misspelt name cannot pass a
+    /// `lacks` check vacuously.
     pub(crate) fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
+        let opt = optional(kind);
         open(kind)
             .split(' ')
             .filter_map(|w| {
                 let w = fields
                     .iter()
                     .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
-                (!w.contains('{')).then_some(w)
+                (!w.contains('{')).then_some(w).or_else(|| {
+                    let name = &w[w.find('{').unwrap() + 1..w.find('}').unwrap()];
+                    assert!(
+                        opt.contains(&name),
+                        "host/markers.tsv row {kind}: field {name} is not optional and not given"
+                    );
+                    None
+                })
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -155,11 +185,31 @@ pub(crate) mod rows {
         assert!(opens().all(|(_, o)| o.starts_with(&format!("<!-- {w}"))));
         w
     }
+
+    /// Each row of `host/labels.tsv`: name, colour, description, port word.
+    pub(crate) fn labels() -> impl Iterator<Item = [&'static str; 4]> {
+        LABELS
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f.len() == 4).then(|| [f[0], f[1], f[2], f[3]])
+            })
+    }
+
+    /// The label of the port word `word` (`Act::Plan`), as the table
+    /// names it.
+    pub(crate) fn label_of(word: &str) -> &'static str {
+        labels()
+            .find(|[_, _, _, port]| *port == word)
+            .map(|[name, ..]| *name)
+            .unwrap_or_else(|| panic!("the table names no port word {word}"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rows::{kinds, marker, opener, word};
+    use super::tables::{kinds, marker, opener, word};
     use super::*;
 
     /// The relay's own check, copied: what a cycle's text is refused for.
@@ -243,11 +293,34 @@ mod tests {
         assert!(openers.len() >= 10, "{openers:?}");
         for kind in kinds() {
             let t = marker(kind, &values);
-            assert!(!t.contains('{'), "{t}");
-            assert!(t.starts_with(&opener(kind)), "{t}");
             let out = disarm(&t);
             assert!(!openers.iter().any(|o| out.contains(o.as_str())), "{out}");
         }
+    }
+
+    /// A field the row does not mark optional cannot go missing: the old
+    /// silent drop let a misspelt name pass a `lacks` check vacuously.
+    #[test]
+    #[should_panic(expected = "not optional and not given")]
+    fn marker_panics_on_a_missing_field_that_is_not_optional() {
+        marker(
+            "Park",
+            &[
+                ("issue", "5"),
+                ("step", "develop"),
+                ("provider", "0"),
+                ("sig", "a"),
+            ],
+        );
+    }
+
+    /// The row of Finish marks `by` optional: not given, its word is left
+    /// out with the space before it.
+    #[test]
+    fn marker_leaves_out_an_optional_field_not_given() {
+        let m = marker("Finish", &[("issue", "5"), ("result", "opened")]);
+        assert!(m.contains("issue=5") && m.contains("result=opened"), "{m}");
+        assert!(!m.contains("by="), "{m}");
     }
 
     #[test]
