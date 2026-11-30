@@ -8,6 +8,11 @@
 //! named as the stubs read them (the comments of GH say which); every stub
 //! records its calls in `calls/<name>`.
 
+/// GitHub's words, so the stub gh answers the users-id question with the
+/// very word the tests read the calls against (tests/github_words).
+#[path = "../github_words/mod.rs"]
+pub mod github_words;
+
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fs;
@@ -501,8 +506,12 @@ impl World {
     /// input written out, answered by gh_fail() when it names it, and every
     /// login in its answer is given the test's user id.
     pub fn gh_stub(&self, answers: &str) {
+        // The users-id case matches github_words' question with a `*` for
+        // the login. The case expands `$t_users`, so its `*` stays a match
+        // and the word is written once, in tests/github_words.
+        let users = github_words::user_id("*");
         let text = format!(
-            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\n{GH_TAIL}",
+            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\nt_users='{users}'\n{GH_TAIL}",
             self.bash
         );
         write_exe(self.t.join("bin/gh"), text).unwrap();
@@ -1147,7 +1156,9 @@ if [ -n "$f_rc" ]; then
 fi"####;
 
 /// The end of the stub gh: the answer run in the background, so a signal
-/// ends it at once, and every login in it given its user id.
+/// ends it at once, and every login in it given its user id. The users-id
+/// case runs on `$t_users`, the question of github_words with a `*` for
+/// the login, which gh_stub writes ahead of this.
 const GH_TAIL: &str = r####"t_got=$T/gh-out.$$
 exec 3<&0
 ( t_answer "$@" ) <&3 3<&- >"$t_got" 2>"$t_got.e" &
@@ -1159,7 +1170,7 @@ t_rc=$?
 command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
+    $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
   esac
 fi
