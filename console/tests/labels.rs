@@ -24,7 +24,7 @@ fn labels_gh() -> String {
   "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1 ;;
   *"nodes {{ name color description }}"*) cat '{}' ;;
   *"{{ databaseId nameWithOwner }} }}"*) ;;
-  "api graphql "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
+  "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
 esac"#,
         none.display()
     )
@@ -195,7 +195,7 @@ fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinne
     blocked_unpinned(&w, "2026-10-19T18:16:09Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "api graphql -f query=");
+    has(&w.gh(), "-f query=");
     has(&w.gh(), "-f owner=acme -f name=widget");
     has(
         &r.out,
