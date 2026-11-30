@@ -32,15 +32,23 @@ fn other(world: &World) -> Option<Result<String, String>> {
     other_on(&FakeSite::new(world))
 }
 
+/// What `other_switch` says when the mark is still on the control issue.
+const STILL_ON: &str = "the factory stays paused: tehas:pause is still on issue #1";
+
 #[test]
 fn the_label_on_the_issue_holds_the_factory() {
     let on = World::new().ticket(1, |t| t.mark(pause()));
-    assert_eq!(
-        other(&on),
-        Some(Ok(
-            "the factory stays paused: tehas:pause is still on issue #1".to_string()
-        ))
-    );
+    assert_eq!(other(&on), Some(Ok(STILL_ON.to_string())));
+}
+
+#[test]
+fn the_label_on_the_issue_holds_the_factory_without_reading_events() {
+    // With the mark on the issue the answer is already known: the events
+    // are never asked for, so even an events read that would fail changes
+    // nothing.
+    let on = World::new().ticket(1, |t| t.mark(pause()));
+    let site = Faulty::new(FakeSite::new(&on)).on(Op::Tickets(TicketsOp::History), Fault::Timeout);
+    assert_eq!(other_on(&site), Some(Ok(STILL_ON.to_string())));
 }
 
 #[test]
