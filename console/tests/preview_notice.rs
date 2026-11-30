@@ -101,7 +101,7 @@ fn a_new_commit_edits_the_notice_in_place_and_asks_github_for_the_description_it
     let r = preview(&w, "");
     assert_eq!(writes_lines(&w), "2");
     has(
-        &writes(&w).lines().next_back().unwrap().to_string(),
+        writes(&w).lines().next_back().unwrap(),
         "api -X PATCH repos/acme/widget/pulls/12",
     );
     lacks(&told(&w, "12"), &a[..7]);
