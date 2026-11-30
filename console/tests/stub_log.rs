@@ -27,6 +27,7 @@ fn a_stub_records_into_its_own_world_dir_with_a_cleared_environment() {
     let w = World::new("stub-pin");
     w.stub("logger", "echo logged");
     let out = Command::new(w.t().join("bin").join("logger"))
+        .arg("a word")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null())
@@ -38,7 +39,10 @@ fn a_stub_records_into_its_own_world_dir_with_a_cleared_environment() {
         "stderr {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(w.calls("logger"), "logger\n");
+    // The call line is the arguments the stub saw, so a call with none
+    // would leave the file empty; the word shows the call reached the
+    // pinned calls file.
+    assert_eq!(w.calls("logger"), "a word\n");
 }
 
 #[test]
