@@ -6,21 +6,30 @@
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
+use tehas_core::home::State;
 
-/// gh for `tehas labels`. With GH_MADE set, a label exists only once a label
-/// create made it there; FAIL_ON fails any call that holds it; GH_CREATED
-/// answers the question of when the labels were made.
+/// A label of `host/labels.tsv` by the port word in its last column, so a
+/// test never spells the word the table owns.
+fn label_of(word: &str) -> String {
+    common::label_of(word)
+}
+
+/// gh for `tehas labels`, on top of the shared stub's answers. With GH_MADE
+/// set, a label exists only once a label create made it there; FAIL_ON fails
+/// any call that holds it; GH_CREATED answers the question of when the labels
+/// were made. The node-id read and the missing reads are the shared stub's:
+/// this only refuses what GH_MADE has not made.
 fn labels_gh() -> String {
     let none = root().join("test/fixtures/labels-none.json");
     format!(
         r#"case "$*" in *"${{FAIL_ON:-no label fails}}"*) exit 1 ;;
   "label create "*) [ -z "${{GH_MADE:-}}" ] || touch "$GH_MADE/$3" ;;
-  "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1; echo "LA_${{n#tehas:}}" ;;
+  "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1 ;;
   *"nodes {{ name color description }}"*) cat '{}' ;;
-  "api graphql "*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
+  "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
 esac"#,
         none.display()
     )
@@ -53,7 +62,7 @@ fn labels(w: &World, words: &[&str]) -> Run {
 }
 
 fn pins(w: &World) -> PathBuf {
-    w.home.join("state/labels")
+    w.at().state(State::LabelPins)
 }
 
 fn pins_text(w: &World) -> String {
@@ -64,9 +73,16 @@ fn calls_of(w: &World, what: &str) -> usize {
     w.gh().lines().filter(|l| l.contains(what)).count()
 }
 
-/// The seven granting labels, as state/labels pins them.
-const GRANTING: &[&str] = &[
-    "ready", "plan", "refine", "finish", "blocked", "lean", "classic",
+/// The seven granting labels: the id suffix gh answers for each, and the
+/// port word `host/labels.tsv` names it by.
+const GRANTING: &[(&str, &str)] = &[
+    ("ready", "Act::Approve"),
+    ("plan", "Act::Plan"),
+    ("refine", "Act::Refine"),
+    ("finish", "Act::Finish"),
+    ("blocked", "Act::Block"),
+    ("lean", "Choice::Lean"),
+    ("classic", "Choice::Classic"),
 ];
 
 #[test]
@@ -89,43 +105,48 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
         has(&gh, &format!("label create {name} --repo acme/widget"));
     }
     // The question label and the planning labels among them.
-    for name in ["tehas:question", "tehas:plan", "tehas:planning"] {
+    for name in [
+        label_of("State::Question"),
+        label_of("Act::Plan"),
+        label_of("State::Planning"),
+    ] {
         has(&gh, &format!("label create {name} "));
     }
     // Each granting label is pinned to its id once the labels are made.
     let pinned = pins_text(&w);
-    for name in GRANTING {
-        has(
-            &gh,
-            &format!("api repos/acme/widget/labels/tehas:{name} --jq .node_id"),
-        );
+    for (suffix, word) in GRANTING {
+        let name = label_of(word);
+        let read = "api repos/acme/widget/labels/";
+        has(&gh, &format!("{read}{name} "));
         has(
             &r.out,
-            &format!("pinned the label tehas:{name} as LA_{name} in state/labels"),
+            &format!("pinned the label {name} as LA_{suffix} in state/labels"),
         );
-        has(&pinned, &format!("tehas:{name}\tLA_{name}"));
+        has(&pinned, &format!("{name}\tLA_{suffix}"));
     }
     assert_eq!(pinned.lines().count(), 7);
-    lacks(&pinned, "tehas:running");
+    lacks(&pinned, &label_of("State::Running"));
 }
 
 #[test]
 fn once_the_pins_exist_a_label_there_with_no_pin_is_named_and_not_pinned() {
     let w = host("unpinned");
+    let ready = label_of("Act::Approve");
+    let plan = label_of("Act::Plan");
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
-    fs::write(pins(&w), "tehas:ready\tLA_old\n").unwrap();
+    fs::write(pins(&w), format!("{ready}\tLA_old\n")).unwrap();
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
-        "not pinned: the label tehas:ready is LA_ready, and state/labels pins LA_old",
+        &format!("not pinned: the label {ready} is LA_ready, and state/labels pins LA_old"),
     );
     has(
         &r.out,
-        "not pinned: the label tehas:plan (LA_plan) was there before with no pin",
+        &format!("not pinned: the label {plan} (LA_plan) was there before with no pin"),
     );
     // Left as it was.
-    assert_eq!(pins_text(&w), "tehas:ready\tLA_old\n");
+    assert_eq!(pins_text(&w), format!("{ready}\tLA_old\n"));
 }
 
 #[test]
@@ -135,24 +156,28 @@ fn once_the_pins_exist_a_label_this_run_made_is_pinned() {
     fs::create_dir_all(&made).unwrap();
     w.env("GH_MADE", &made.to_string_lossy());
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
-    fs::write(pins(&w), "tehas:ready\tLA_ready\n").unwrap();
-    fs::write(made.join("tehas:ready"), "").unwrap();
+    let ready = label_of("Act::Approve");
+    fs::write(pins(&w), format!("{ready}\tLA_ready\n")).unwrap();
+    fs::write(made.join(&ready), "").unwrap();
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "pinned the label tehas:plan as LA_plan in state/labels",
+        &format!(
+            "pinned the label {} as LA_plan in state/labels",
+            label_of("Act::Plan")
+        ),
     );
     assert_eq!(pins_text(&w).lines().count(), 7);
 }
 
-/// The pins of every granting label but tehas:blocked, and GitHub's answer of
-/// when tehas:ready and tehas:blocked were made.
+/// The pins of every granting label but the blocked one, and GitHub's answer
+/// of when the ready and blocked labels were made.
 fn blocked_unpinned(w: &World, blocked_made: &str) {
     let text: String = GRANTING
         .iter()
-        .filter(|n| **n != "blocked")
-        .map(|n| format!("tehas:{n}\tLA_{n}\n"))
+        .filter(|(suffix, _)| *suffix != "blocked")
+        .map(|(suffix, word)| format!("{}\tLA_{suffix}\n", label_of(word)))
         .collect();
     fs::create_dir_all(pins(w).parent().unwrap()).unwrap();
     fs::write(pins(w), text).unwrap();
@@ -171,11 +196,14 @@ fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinne
     blocked_unpinned(&w, "2026-10-19T18:16:09Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "api graphql -f query=");
+    has(&w.gh(), "-f query=");
     has(&w.gh(), "-f owner=acme -f name=widget");
     has(
         &r.out,
-        "pinned the label tehas:blocked as LA_blocked in state/labels: it was made with the pinned labels",
+        &format!(
+            "pinned the label {} as LA_blocked in state/labels: it was made with the pinned labels",
+            label_of("Act::Block")
+        ),
     );
     assert_eq!(pins_text(&w).lines().count(), 7);
 }
@@ -188,20 +216,24 @@ fn one_made_long_after_the_pinned_ones_is_still_refused() {
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
-        "not pinned: the label tehas:blocked (LA_blocked) was there before with no pin",
+        &format!(
+            "not pinned: the label {} (LA_blocked) was there before with no pin",
+            label_of("Act::Block")
+        ),
     );
-    lacks(&pins_text(&w), "tehas:blocked");
+    lacks(&pins_text(&w), &label_of("Act::Block"));
 }
 
 #[test]
 fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
     let w = host("fails");
-    w.env("FAIL_ON", "tehas:lean");
+    let lean = label_of("Choice::Lean");
+    w.env("FAIL_ON", &lean);
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
-        "tehas labels: could not make the label tehas:lean: ",
+        &format!("tehas labels: could not make the label {lean}: "),
     );
     assert_eq!(calls_of(&w, "label create"), table().len());
 }
@@ -231,9 +263,19 @@ fn an_argument_is_a_usage_error_before_the_settings_are_read() {
 fn a_labels_description_reaches_gh_as_one_argument_as_the_table_has_it() {
     let w = host("description");
     labels(&w, &[]);
+    let ready = label_of("Act::Approve");
+    let row = table()
+        .into_iter()
+        .find(|(name, _)| *name == ready)
+        .unwrap()
+        .1;
+    let cols: Vec<&str> = row.split('\t').collect();
     has(
         &w.gh(),
-        "label create tehas:ready --repo acme/widget --color 0e8a16 --description Tehas: eligible for dispatch (apply by hand to authorize a cycle) --force",
+        &format!(
+            "label create {} --repo acme/widget --color {} --description {} --force",
+            cols[0], cols[1], cols[2]
+        ),
     );
 }
 
@@ -257,29 +299,42 @@ esac"#
 
 fn allowed(w: &World) -> Run {
     w.sh(&format!(
-        "TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS='alice bob' '{}' label allowed 7 tehas:ready",
-        w.console().display()
+        "TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS='alice bob' '{}' label allowed 7 {}",
+        w.console().display(),
+        label_of("Act::Approve")
     ))
 }
 
-/// Each of `logins` applies tehas:ready in turn.
-fn labelled(logins: &[&str]) -> Vec<Value> {
-    logins
+/// Each of `logins` applies the ready label in turn.
+fn labelled(logins: &[&str]) -> String {
+    let list: Vec<Value> = logins
         .iter()
         .enumerate()
         .map(|(i, login)| {
-            json!({"event": "labeled", "label": {"name": "tehas:ready"},
+            json!({"event": "labeled", "label": {"name": label_of("Act::Approve")},
                 "actor": {"login": login}, "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
         })
-        .collect()
+        .collect();
+    Value::from(list).to_string()
 }
 
-fn events(w: &World, list: &[Value]) {
-    fs::write(
-        w.t().join("events.json"),
-        Value::from(list.to_vec()).to_string(),
-    )
-    .unwrap();
+/// As `labelled`, with each actor's id given: None asks with no id at all,
+/// as GitHub returns for an account it cannot name.
+fn labelled_ids(cases: &[(&str, Option<u64>)]) -> String {
+    let list: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (login, id))| {
+            json!({"event": "labeled", "label": {"name": label_of("Act::Approve")},
+                "actor": {"login": login, "id": id.map(|id| json!(id)).unwrap_or(Value::Null)},
+                "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
+        })
+        .collect();
+    Value::from(list).to_string()
+}
+
+fn events(w: &World, text: &str) {
+    fs::write(w.t().join("events.json"), text).unwrap();
 }
 
 #[test]
@@ -296,7 +351,7 @@ fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
     let w = events_host("not");
     events(&w, &labelled(&["alice", "mallory"]));
     assert_eq!(allowed(&w).rc, 1);
-    events(&w, &[]);
+    events(&w, "[]");
     assert_eq!(allowed(&w).rc, 1);
 }
 
@@ -304,16 +359,14 @@ fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
 fn it_does_not_when_the_allowed_login_in_any_case_comes_with_another_user_id_or_none() {
     let w = events_host("ids");
     for (login, id) in [
-        ("bob", json!(99)),
-        ("bob", Value::Null),
-        ("Bob", json!(99)),
-        ("BOB", Value::Null),
+        ("bob", Some(99)),
+        ("bob", None),
+        ("Bob", Some(99)),
+        ("BOB", None),
     ] {
-        let mut list = labelled(&[login]);
-        list[0]["actor"]["id"] = id.clone();
-        events(&w, &list);
+        events(&w, &labelled_ids(&[(login, id)]));
         let r = allowed(&w);
-        assert_eq!(r.rc, 1, "{login} {id}: {}", r.out);
+        assert_eq!(r.rc, 1, "{login} {id:?}: {}", r.out);
         has(&r.out, "does not count");
     }
 }
