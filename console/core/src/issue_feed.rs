@@ -462,6 +462,52 @@ mod tests {
         assert_ne!(zipped(&SUM).key("Map"), zipped(&"b".repeat(64)).key("Map"));
     }
 
+    /// A hundred comments of two KiB each, together past the 128 KiB one
+    /// argument may hold: the read brings them all back, and no argument of
+    /// the call is past what one argument may hold. (The Protolab's shell
+    /// test read comments past the one-argument bound.)
+    #[test]
+    fn comments_past_the_one_argument_bound_are_all_read() {
+        let body = "filler x".repeat(256);
+        struct Big {
+            asked: Vec<Vec<String>>,
+        }
+        impl GhRunner for Big {
+            fn run(&mut self, args: &[&str]) -> Result<String, String> {
+                self.asked
+                    .push(args.iter().map(|a| a.to_string()).collect());
+                let nodes: Vec<Value> = (0..100)
+                    .map(|i| comment(&format!("{i} {body}"), "alice", None))
+                    .collect();
+                Ok(serde_json::json!({"data": {"repository": {"issue": {
+                    "body": "the issue body",
+                    "author": {"login": "alice"},
+                    "comments": {"nodes": nodes},
+                }}}})
+                .to_string())
+            }
+        }
+        let mut gh = Big { asked: Vec::new() };
+        let got = texts("acme/widget", &mut gh, 7).expect("the read answers");
+        let nodes = got["comments"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 100);
+        let read: usize = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                assert_eq!(n["body"].as_str().unwrap(), format!("{i} {body}"));
+                n["body"].as_str().unwrap().len()
+            })
+            .sum();
+        assert!(read > 128 * 1024, "the comments are past the bound: {read}");
+        // The comments come back in the answer, never as an argument.
+        assert_eq!(gh.asked.len(), 1);
+        assert!(
+            gh.asked[0].iter().all(|a| a.len() <= 128 * 1024),
+            "a call kept an argument past the bound"
+        );
+    }
+
     const ZIP: &str = "https://files.example.org/p/proto.zip";
     static SUM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "a".repeat(64));
 
