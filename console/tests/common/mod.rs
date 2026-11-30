@@ -1267,7 +1267,7 @@ pub fn uid(login: &str) -> u64 {
 pub fn schema_errors(schema: &str, value: &str) -> String {
     let file = root().join(format!("api/{schema}.schema.json"));
     let filter = root().join("test/schema.jq");
-    jq_with(
+    jq_args(
         &[
             "-r",
             "--slurpfile",
@@ -1285,7 +1285,7 @@ pub fn schema_errors(schema: &str, value: &str) -> String {
 /// test/schema.jq prints them: "" when it fits.
 pub fn schema_value_errors(schema: &str, value: &str) -> String {
     let filter = root().join("test/schema.jq");
-    jq_with(
+    jq_args(
         &[
             "-r",
             "--argjson",
@@ -1301,10 +1301,22 @@ pub fn schema_value_errors(schema: &str, value: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
-    jq_with(&["-c", filter], input)
+    jq_args(&["-c", filter], input)
 }
 
-fn jq_with(args: &[&str], input: &str) -> String {
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq -r `filter` of `input`, its output without the last newline.
+pub fn raw(filter: &str, input: &str) -> String {
+    jq_args(&["-r", filter], input)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq with these arguments of `input`, its standard output without the
+/// last newline, with its standard error after it where it said anything.
+/// A jq that does not exit 0 is a panic with what it said: a refusal
+/// swallowed into an empty answer is how a sample writer goes quiet and
+/// writes an empty file.
+pub fn jq_args(args: &[&str], input: &str) -> String {
     use std::io::Write;
     let mut child = Command::new("jq")
         .args(args)
@@ -1322,7 +1334,37 @@ fn jq_with(args: &[&str], input: &str) -> String {
     let out = child.wait_with_output().unwrap();
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "jq {} exited {}: {s}",
+        args.join(" "),
+        out.status.code().unwrap_or(-1),
+    );
     s.trim_end_matches('\n').to_string()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The text of a file, with its path in the message when it cannot be read.
+pub fn read(p: &Path) -> String {
+    fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Every path under `dir`, sorted, as `find .` names them.
+pub fn tree(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() && !p.is_symlink() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
