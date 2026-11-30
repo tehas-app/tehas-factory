@@ -29,15 +29,6 @@ const LOAD: Duration = Duration::from_secs(2);
 const FLOOR: usize = 5;
 /// Past this a process still short of `FLOOR` is starved, whatever the machine.
 const STARVED: Duration = Duration::from_secs(120);
-/// The store's notice of a wait on a lock: one line for the first look at it,
-/// on standard error, given to a build with debug assertions that was asked for
-/// it by the variable of `src/db.rs`. That line is what says a call sat on the
-/// store, and nothing else says it: a call that took a second because the rest
-/// of the gate had every CPU busy did not wait for anything, and no time
-/// measured around a child process tells the two apart. A call that met no lock
-/// prints nothing at all, so the healthy case costs no line and no wait. What
-/// `met_lock` counts is these lines.
-const RETRY: &str = "store debug: busy retry 0";
 /// The waits of one call that the load is allowed to cause. Eight writers
 /// opening one database at once do arrive at its lock together, and the one
 /// SQLite turns away is asked again a millisecond later: in load after load the
@@ -99,10 +90,20 @@ fn store(home: &Path, args: &[&str]) -> Command {
 
 /// How many times a call of the store was kept waiting for a lock another
 /// process held: the store says so itself, and an elapsed time says nothing.
+/// The notice is one line for the first look at the lock, on standard error,
+/// given to a build with debug assertions that was asked for it by the
+/// variable of `src/db.rs`. That line is what says a call sat on the store,
+/// and nothing else says it: a call that took a second because the rest of
+/// the gate had every CPU busy did not wait for anything, and no time
+/// measured around a child process tells the two apart. A call that met no
+/// lock prints nothing at all, so the healthy case costs no line and no wait.
+/// The line of the first try is the prefix of `store::TEST_BUSY_PREFIX` and
+/// a `0`.
 fn met_lock(out: &Output) -> usize {
+    let retry = format!("{}0", store::TEST_BUSY_PREFIX);
     String::from_utf8_lossy(&out.stderr)
         .lines()
-        .filter(|line| *line == RETRY)
+        .filter(|line| *line == retry)
         .count()
 }
 
@@ -196,7 +197,7 @@ fn said_busy(out: &Output) -> bool {
                 .unwrap_or(line)
                 .split_whitespace()
                 .next()
-                == Some("busy")
+                == Some(store::BUSY_WORD)
         })
 }
 
