@@ -273,6 +273,12 @@ fn sign_in_full(f: &Fix, host: &str, now: u64) -> (String, String) {
     )
 }
 
+/// The list the web part names; every answer carries it, a page or not.
+/// Written out, not `csp::PERMISSIONS`, so the constant cannot drift from
+/// the spec unnoticed.
+const PERMISSIONS: &str =
+    "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
+
 const BASE: [(&str, &str); 5] = [
     ("Cache-Control", "private, no-store"),
     ("Vary", "Cookie"),
@@ -285,10 +291,10 @@ fn assert_base(r: &Response, what: &str) {
     for (k, v) in BASE {
         assert_eq!(r.header(k), Some(v), "{k} on {what}");
     }
-    let pp = r.header("Permissions-Policy").unwrap_or("");
-    assert!(
-        pp.starts_with(csp::PERMISSIONS),
-        "Permissions-Policy on {what}: {pp}"
+    assert_eq!(
+        r.header("Permissions-Policy"),
+        Some(PERMISSIONS),
+        "Permissions-Policy on {what}"
     );
     assert!(
         r.header("Content-Security-Policy").is_some(),
@@ -375,11 +381,11 @@ fn every_answer_carries_the_gates_headers_errors_included() {
 }
 
 #[test]
-fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
+fn a_page_carries_the_browsers_policy_and_the_same_permissions_as_a_file() {
     let f = fixture();
     let c = sign_in(&f, P, T0);
     let r = f.gate.answer(&nav(P, "/", &c), T0);
-    assert_eq!(r.header("Permissions-Policy"), Some(csp::PAGE_PERMISSIONS));
+    assert_eq!(r.header("Permissions-Policy"), Some(PERMISSIONS));
     assert_eq!(
         r.header("Cross-Origin-Opener-Policy"),
         Some("same-origin-allow-popups")
@@ -394,7 +400,19 @@ fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
         js.header("Content-Type"),
         Some("text/javascript; charset=utf-8")
     );
-    assert_eq!(js.header("Permissions-Policy"), Some(csp::PERMISSIONS));
+    assert_eq!(
+        js.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
+    let kept = f.dir.join("plugins/floorplan/keep/p-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("v2.html"), "<p>v2</p>").unwrap();
+    let framed = f.gate.answer(&fetch(P, "/_frame/p-1/v2.html", &c), T0);
+    assert_eq!(framed.status, 200);
+    assert_eq!(
+        framed.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
 }
 
 #[test]
@@ -739,6 +757,65 @@ fn a_session_ends_after_two_hours_unused_or_twelve_in_all() {
         assert_eq!(ok(t), 200, "{t}");
     }
     assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
+}
+
+/// A hand-off to another name keeps the GitHub sign-in's start: the new
+/// session ends 12 hours after that sign-in, not 12 hours after the hand-off.
+#[test]
+fn a_hand_off_keeps_the_first_sign_ins_start() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 3600;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late,
+    );
+    assert_eq!(took.status, 303);
+    let d = format!("{}={}", auth::SESSION, set(&took, auth::SESSION).unwrap());
+    let ok = |t| f.gate.answer(&fetch(Q, "/_session", &d), t).status;
+    assert_eq!(ok(T0 + auth::TOTAL), 200);
+    assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
+}
+
+/// A code made in the last seconds of the 12 hours and taken after them
+/// opens no session.
+#[test]
+fn a_hand_off_taken_after_the_twelve_hours_is_refused() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 10;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late + 30,
+    );
+    assert_eq!(took.status, 403);
+    assert!(set(&took, auth::SESSION).is_none());
 }
 
 #[test]
@@ -1378,7 +1455,7 @@ fn the_listener_writes_the_answer_and_closes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let ask = |raw: &str| {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.write_all(raw.as_bytes()).unwrap();
@@ -1541,6 +1618,162 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
             .status,
         404
     );
+}
+
+/// A gate listening on the loopback, `most` connections and `bodies` of them
+/// reading a body.
+fn listening(most: usize, bodies: usize) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(fixture().gate);
+    std::thread::spawn(move || serve(listener, gate, most, bodies));
+    addr
+}
+
+/// Sends `raw` and reads the answer, given at most 5 seconds.
+fn exchange(addr: std::net::SocketAddr, raw: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out
+}
+
+#[test]
+fn a_route_that_takes_no_body_is_answered_without_reading_one() {
+    let f = fixture();
+    let with = |method: &str, host: &str, target: &str| {
+        let mut r = post(host, target, "");
+        r.method = method.into();
+        f.gate.takes_body(&r)
+    };
+    assert!(with("POST", P, "/_actions/refresh"));
+    assert!(with("POST", P, "/_signout"));
+    assert!(with("POST", S, "/_signout"));
+    assert!(!with("GET", P, "/_actions/refresh"));
+    assert!(!with("HEAD", P, "/"));
+    assert!(!with("POST", P, "/"));
+    assert!(!with("POST", P, "/_session"));
+    assert!(!with("POST", P, "/_auth/take"));
+    assert!(!with("POST", S, "/_actions/refresh"));
+    assert!(!with("POST", "plugin-other.example.org", "/_signout"));
+    assert!(!with("PUT", P, "/_signout"));
+
+    // A body announced and never sent: the answer comes at once, not at the
+    // request's deadline.
+    let addr = listening(4, 1);
+    let started = std::time::Instant::now();
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nContent-Length: 16384\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_body_is_read_under_one_total_deadline_and_refused_past_it() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A byte every 50 ms: no single read waits long, so only a deadline for
+    // the whole body stops it.
+    std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(
+            b"POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nContent-Length: 64\r\n\r\n",
+        )
+        .unwrap();
+        for _ in 0..64 {
+            std::thread::sleep(Duration::from_millis(50));
+            if s.write_all(b"x").is_err() {
+                return;
+            }
+        }
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    let head = http::read_head(&mut stream, Instant::now() + Duration::from_secs(5)).unwrap();
+    assert_eq!(head.length, 64);
+    let started = Instant::now();
+    let read = http::read_body(&mut stream, head, started + Duration::from_millis(400));
+    assert_eq!(read.err(), Some(408));
+    assert!(started.elapsed() < Duration::from_millis(1500));
+
+    // A body sent in time is read, and the route answers.
+    let addr = listening(4, 1);
+    let out = exchange(
+        addr,
+        "POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nOrigin: https://plugins.example.org\r\nContent-Length: 5\r\n\r\nhello",
+    );
+    assert!(out.starts_with("HTTP/1.1 401 "), "{out}");
+}
+
+#[test]
+fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let addr = listening(8, 2);
+    // Fewer slow presses than the gate has connections, so every 503 comes
+    // from the body limit. Each announces a body and sends none of it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut held = Vec::new();
+    for _ in 0..6 {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(b"POST /_actions/refresh HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n")
+            .unwrap();
+        let mut reader = s.try_clone().unwrap();
+        held.push(s);
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = reader.read_to_string(&mut out);
+            let _ = tx.send(out);
+        });
+    }
+    // Two read their bodies; every other is refused at once.
+    for _ in 0..4 {
+        let out = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    drop(held);
+}
+
+#[test]
+fn an_answer_reaches_the_client_before_a_body_the_gate_did_not_read() {
+    use std::io::{Read, Write};
+    // A route that takes no body, and a press refused at the body limit:
+    // part of the body is sent with the head and never read. Closing on
+    // unread bytes would reset the connection and lose the answer.
+    let cases = [
+        ("/_session", listening(4, 1), "HTTP/1.1 "),
+        ("/_actions/refresh", listening(4, 0), "HTTP/1.1 503 "),
+    ];
+    for (target, addr, want) in cases {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = format!(
+            "POST {target} HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 8192));
+        s.write_all(&raw).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut out = String::new();
+        let read = s.read_to_string(&mut out);
+        assert!(read.is_ok(), "{target}: {read:?}");
+        assert!(out.starts_with(want), "{target}: {out}");
+    }
 }
 
 /// `n` asks on `host`, each from a new browser: the state each sends on.

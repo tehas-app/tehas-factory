@@ -168,6 +168,37 @@ What to weigh:
 - **`hook:after:change.offered`.** The status's summary, 140 characters, is public to
   every reader of the repository. The findings stay behind the sign-in.
 
+### A skill's file
+
+A skill is a Markdown file under `skills/`, at most 2048 bytes. It opens
+with a frontmatter that says the line a chat shows for it and the chats it
+shows in:
+
+```
+---
+description: Interview the person, one question at a time
+chats: [obeya, wizard]
+---
+```
+
+- Each line is `key: value`, with a space after the colon. `key:value`
+  is not read as a key.
+- `description` is one line of at most 120 characters, not blank. Quote it
+  with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
+  as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
+  A quoted value holds no backslash and no inner quote of its own kind.
+  Quote a value YAML reads as a null, a bool or a number, such as `~`,
+  `null`, `yes`, `off` or `123`: plain, it is refused.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
+  with no empty item. A skill with no `chats` shows in no chat; the plugin
+  is not refused. An empty list, `chats: []`, is refused.
+- Any other key, a missing `description`, or an unknown chat refuses the
+  plugin at `tehas update`, and the reason names the field.
+
+A chat gets only the text after the frontmatter. That text keeps the
+rules a skill always had: no `#` or `##` heading and no HTML comment
+outside a fenced block.
+
 ### The build
 
 The image is built at `tehas update` from the pinned commit and nothing
@@ -193,21 +224,25 @@ else:
 ### The view and the sign-in
 
 A view is served only by the gate, `tehas-plugin-gate`, at
-`plugin-<name>.<domain>`, and only to a person who signed in with GitHub
-and has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes
-through the factory's GitHub App at `plugins.<domain>`. The gate checks the
-person's permission again every 10 minutes and on every press, by user id,
-and keeps no GitHub token. A session ends after 2 hours unused or 12 in all,
-and a restart of the gate signs everyone out. The gate reads its settings
-when it starts, so `tehas update` restarts a running gate: a changed
-`TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in signs in
-again.
+`plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
+has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
+the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+permission again every 10 minutes and on every press, by user id, and keeps
+no GitHub token. A session ends after 2 hours unused or 12 hours after the
+GitHub sign-in. Signing in on a second plugin name from the same sign-in
+does not start the 12 hours again, and a sign-in code taken after them opens
+nothing. A restart of the gate signs everyone out. The gate reads its
+settings when it starts, so `tehas update` restarts a running gate: a
+changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
+signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page that names
-another site loads nothing from it. No address carries a secret: the one
-value in an address is the sign-in's code, which lives 60 seconds and works
-once. A request from a preview or another site cannot press an action.
+inline blocks tehas saw when the view was swapped in. Every answer of the
+gate, a page, a file, an error or a redirect, denies the camera, the
+microphone, geolocation, USB, payment and reading the clipboard. A page that
+names another site loads nothing from it. No address carries a secret: the
+one value in an address is the sign-in's code, which lives 60 seconds and
+works once. A request from a preview or another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
 and at most 4 trips to GitHub for one sign-in. When that many are open, a

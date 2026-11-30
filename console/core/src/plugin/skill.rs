@@ -1,31 +1,222 @@
-//! A skill's text: Markdown a plugin keeps in its repository, which a chat
+//! A skill's file: Markdown a plugin keeps in its repository, which a chat
 //! host puts in its instructions once a person has read and granted it
 //! (docs/specs/2026-11-21-plugins-v2-chats.md, "Skills"). tehas reads it from
 //! the pinned commit, never from what a run wrote, so the text a person read
-//! is the text a chat gets. Here is only the check of the bytes.
+//! is the text a chat gets. The file opens with a frontmatter that says the
+//! line a chat shows for the skill and the chats it shows in (#3371); the
+//! text a chat gets is what follows it. Here is only the check of the bytes.
 
-/// The most bytes of one skill.
+use super::manifest::{ABOUT_MAX, CHATS};
+
+/// The most bytes of one skill's file, its frontmatter included.
 pub const BYTES_MAX: usize = 2048;
 
-/// The text of a skill's file, or why it is refused: UTF-8, at most
-/// [`BYTES_MAX`] bytes, not blank, no control character but a newline, and,
-/// outside a fenced block, no HTML comment, which a chat would not show and
-/// a model would still read, and no `#` or `##` heading, ATX or setext,
-/// which would read as one of the host's own sections. Fences are found as
-/// CommonMark finds them.
-pub fn text(bytes: &[u8]) -> Result<&str, String> {
+/// A skill's file as read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct File {
+    /// The frontmatter's `description`: the line a chat shows for it.
+    pub about: String,
+    /// The frontmatter's `chats`: one or more, or none when it has no
+    /// `chats`, and then the skill shows in no chat.
+    pub chats: Vec<String>,
+    /// What a chat gets: the file after its frontmatter.
+    pub text: String,
+}
+
+/// A skill's file, or why it is refused. The whole file is UTF-8, at most
+/// [`BYTES_MAX`] bytes, with no control character but a newline. It opens
+/// with a frontmatter (see [`front`]), and the text after it is held to
+/// [`text`]'s rules, the same rules a whole file was held to before a
+/// frontmatter was read: a frontmatter loosens nothing a chat gets.
+pub fn read(bytes: &[u8]) -> Result<File, String> {
     if bytes.len() > BYTES_MAX {
         return Err(format!("over {BYTES_MAX} bytes"));
     }
     let Ok(s) = std::str::from_utf8(bytes) else {
         return Err("not UTF-8".to_string());
     };
-    if s.trim().is_empty() {
-        return Err("empty".to_string());
-    }
     let control = |c: char| (c.is_control() && c != '\n') || c == '\u{2028}' || c == '\u{2029}';
     if s.chars().any(control) {
         return Err("a control character other than a newline".to_string());
+    }
+    let (front, body) = split(s)?;
+    let (about, chats) = fields(front)?;
+    text(body)?;
+    Ok(File {
+        about,
+        chats,
+        text: body.to_string(),
+    })
+}
+
+/// The frontmatter and the text after it. The first line is `---`, and the
+/// frontmatter runs to the next line that is `---`.
+fn split(s: &str) -> Result<(&str, &str), String> {
+    let Some(rest) = s.strip_prefix("---\n") else {
+        return Err("frontmatter is missing: the file opens with a --- line".to_string());
+    };
+    let mut at = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.strip_suffix('\n').unwrap_or(line) == "---" {
+            return Ok((&rest[..at], &rest[at + line.len()..]));
+        }
+        at += line.len();
+    }
+    Err("frontmatter: no closing --- line".to_string())
+}
+
+/// The frontmatter's `description` and `chats`, in the small part of YAML
+/// a person reads as written: `key: value` lines, a value plain or quoted
+/// with no escape, and `chats` as `[a, b]` or as `- a` lines under it. A key
+/// the host does not read is refused, as a manifest's unknown field is.
+/// No `chats` is no chat: the skill shows in none and the plugin is not
+/// refused. This is #3371's fallback until its two conditions for "no chats
+/// means every chat" are built: `tehas plugin review` printing each skill's
+/// chat set, and a signed entry that may only narrow it.
+fn fields(front: &str) -> Result<(String, Vec<String>), String> {
+    let mut about: Option<String> = None;
+    let mut chats: Option<Vec<String>> = None;
+    let mut lines = front.lines().peekable();
+    while let Some(line) = lines.next() {
+        // YAML reads `key:value` as one plain scalar, not a key.
+        let Some((key, value)) = line
+            .split_once(": ")
+            .or_else(|| line.strip_suffix(':').map(|k| (k, "")))
+        else {
+            return Err(format!("frontmatter: {line:?} is not a key: value line"));
+        };
+        let value = value.trim_matches(' ');
+        match key {
+            "description" if about.is_some() => {
+                return Err("frontmatter.description: there twice".to_string())
+            }
+            "description" => {
+                let v = scalar(value).map_err(|why| format!("frontmatter.description: {why}"))?;
+                if v.trim().is_empty() || v.chars().count() > ABOUT_MAX {
+                    return Err(format!(
+                        "frontmatter.description: expected 1 to {ABOUT_MAX} characters"
+                    ));
+                }
+                about = Some(v.to_string());
+            }
+            "chats" if chats.is_some() => return Err("frontmatter.chats: there twice".to_string()),
+            "chats" => {
+                let items: Vec<&str> = if value.is_empty() {
+                    let mut items = Vec::new();
+                    while let Some(item) = lines
+                        .peek()
+                        .and_then(|l| l.trim_start_matches(' ').strip_prefix("- "))
+                    {
+                        items.push(item.trim_matches(' '));
+                        lines.next();
+                    }
+                    items
+                } else if let Some(inner) =
+                    value.strip_prefix('[').and_then(|v| v.strip_suffix(']'))
+                {
+                    let items: Vec<&str> = if inner.trim_matches(' ').is_empty() {
+                        Vec::new()
+                    } else {
+                        inner.split(',').map(|i| i.trim_matches(' ')).collect()
+                    };
+                    // YAML refuses `[a,,b]`; a trailing comma is refused too.
+                    if items.iter().any(|i| i.is_empty()) {
+                        return Err("frontmatter.chats: an empty item".to_string());
+                    }
+                    items
+                } else {
+                    return Err(
+                        "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"
+                            .to_string(),
+                    );
+                };
+                chats = Some(chat_list(&items)?);
+            }
+            _ => {
+                return Err(format!(
+                    "frontmatter.{key}: not read: a skill's frontmatter holds description and chats"
+                ))
+            }
+        }
+    }
+    let about = about.ok_or("frontmatter.description is missing")?;
+    let chats = chats.unwrap_or_default();
+    Ok((about, chats))
+}
+
+/// One or more of [`CHATS`], each once.
+fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
+    if items.is_empty() {
+        return Err("frontmatter.chats: expected at least one chat".to_string());
+    }
+    let mut got: Vec<String> = Vec::new();
+    for c in items {
+        if !CHATS.contains(c) {
+            return Err(format!(
+                "frontmatter.chats: {c:?} is not a chat: one of {}",
+                CHATS.join(", ")
+            ));
+        }
+        if got.iter().any(|g| g == c) {
+            return Err(format!("frontmatter.chats: {c} is there twice"));
+        }
+        got.push(c.to_string());
+    }
+    Ok(got)
+}
+
+/// A value as YAML reads it, when that is the text as written: quoted with
+/// no escape or inner quote, or plain with nothing YAML would read as a
+/// sign, a mapping, a comment, a null, a bool or a number.
+fn scalar(v: &str) -> Result<&str, &'static str> {
+    for q in ['"', '\''] {
+        if let Some(inner) = v.strip_prefix(q) {
+            return inner
+                .strip_suffix(q)
+                .filter(|i| !i.contains(q) && !i.contains('\\'))
+                .ok_or("a quoted value holds no escape and no inner quote");
+        }
+    }
+    let sign = v.starts_with(|c: char| "[]{}&*!|>%@`#,?:-".contains(c));
+    if sign || v.contains(": ") || v.contains(" #") || v.ends_with(':') {
+        return Err(
+            "quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\"",
+        );
+    }
+    if not_text(v) {
+        return Err("quote a value YAML reads as a null, a bool or a number");
+    }
+    Ok(v)
+}
+
+/// Whether YAML 1.1 or 1.2 reads a plain value as a null, a bool or a
+/// number, which GitHub's frontmatter table would then show as one.
+fn not_text(v: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "~", "null", "true", "false", "yes", "no", "on", "off", "y", "n", ".inf", ".nan",
+    ];
+    if WORDS.contains(&v.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let n = v.strip_prefix('+').unwrap_or(v).replace('_', "");
+    let radix = |p: &str, r: u32| {
+        n.strip_prefix(p)
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_digit(r)))
+    };
+    radix("0x", 16)
+        || radix("0o", 8)
+        || radix("0b", 2)
+        || (n.starts_with(|c: char| c.is_ascii_digit() || c == '.') && n.parse::<f64>().is_ok())
+}
+
+/// Whether a skill's text is one a chat may get: not blank and, outside a
+/// fenced block, no HTML comment, which a chat would not show and a model
+/// would still read, and no `#` or `##` heading, ATX or setext, which would
+/// read as one of the host's own sections. Fences are found as CommonMark
+/// finds them.
+fn text(s: &str) -> Result<(), String> {
+    if s.trim().is_empty() {
+        return Err("empty".to_string());
     }
     // A host's own sections are `#` and `##` headings, so a skill's would
     // read as one of them: a skill starts its headings at `###`. A fenced
@@ -68,7 +259,7 @@ pub fn text(bytes: &[u8]) -> Result<&str, String> {
         }
         para = !t.trim().is_empty();
     }
-    Ok(s)
+    Ok(())
 }
 
 /// The line after 0 to 3 leading spaces, or None if it has more.
@@ -91,31 +282,40 @@ fn fence(l: &str) -> Option<(char, usize, &str)> {
 mod tests {
     use super::*;
 
+    const FRONT: &str = "---\ndescription: Interview the person\nchats: [obeya]\n---\n";
+
+    /// The text a chat gets of a file of `bytes` after a good frontmatter.
+    fn body(bytes: &[u8]) -> Result<String, String> {
+        let mut all = FRONT.as_bytes().to_vec();
+        all.extend_from_slice(bytes);
+        read(&all).map(|f| f.text)
+    }
+
     #[test]
     fn plain_markdown_is_the_skill() {
         let s = "### Interview\n\n- Ask one question at a time, #12 or #hashtag.\n";
-        assert_eq!(text(s.as_bytes()), Ok(s));
+        assert_eq!(body(s.as_bytes()), Ok(s.into()));
         let template = "### Write it\n\n```\n## Problem\n## Acceptance criteria\n```\n";
-        assert_eq!(text(template.as_bytes()), Ok(template));
+        assert_eq!(body(template.as_bytes()), Ok(template.into()));
         for s in [
             "Intro.\n\n---\n",
             "```x``` is inline.\n",
             "````\n## Open to the end\n```\n",
         ] {
-            assert_eq!(text(s.as_bytes()), Ok(s), "{s:?}");
+            assert_eq!(body(s.as_bytes()), Ok(s.into()), "{s:?}");
         }
         assert_eq!(
-            text("x".repeat(BYTES_MAX).as_bytes()).map(str::len),
-            Ok(BYTES_MAX)
+            body("x".repeat(BYTES_MAX - FRONT.len()).as_bytes()).map(|t| t.len()),
+            Ok(BYTES_MAX - FRONT.len())
         );
     }
 
     #[test]
     fn what_a_person_could_not_read_as_shown_is_refused() {
         let cases: [(&[u8], &str); 11] = [
-            (&[b'x'; BYTES_MAX + 1], "over 2048 bytes"),
+            (&[b'x'; BYTES_MAX - 40], "over 2048 bytes"),
             (b"\xff\xfe", "not UTF-8"),
-            (b" \n\t\n", "empty"),
+            (b" \n \n", "empty"),
             (b"a\r\nb", "a control character other than a newline"),
             (
                 "a\u{2028}b".as_bytes(),
@@ -144,7 +344,7 @@ mod tests {
             ),
         ];
         for (bytes, why) in cases {
-            assert_eq!(text(bytes), Err(why.to_string()), "{bytes:?}");
+            assert_eq!(body(bytes), Err(why.to_string()), "{bytes:?}");
         }
     }
 
@@ -161,12 +361,150 @@ mod tests {
             "Intro\n  ---  \n",
         ] {
             let why = "a line is a # or ## heading: a skill's headings start at ###";
-            assert_eq!(text(s.as_bytes()), Err(why.to_string()), "{s:?}");
+            assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
         }
         let s = "text <!-- x -->\n";
         assert_eq!(
-            text(s.as_bytes()),
+            body(s.as_bytes()),
             Err("a line opens an HTML comment".into())
         );
+    }
+
+    /// The frontmatter gives the line a chat shows and the chats; the text
+    /// a chat gets is what follows it, without the frontmatter.
+    #[test]
+    fn the_frontmatter_says_the_about_and_the_chats() {
+        let f = read(
+            b"---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Grill\n",
+        )
+        .unwrap();
+        assert_eq!(
+            f,
+            File {
+                about: "Interview the person".into(),
+                chats: vec!["obeya".into(), "wizard".into()],
+                text: "### Grill\n".into(),
+            }
+        );
+        let f =
+            read(b"---\nchats:\n  - assistant\n  - plugin\ndescription: \"Ask: why\"\n---\nAsk.\n")
+                .unwrap();
+        assert_eq!(f.chats, ["assistant", "plugin"]);
+        assert_eq!(f.about, "Ask: why");
+        assert_eq!(f.text, "Ask.\n");
+        let f = read(b"---\ndescription: 'One at a time'\nchats: [obeya]\n---\nAsk.\n").unwrap();
+        assert_eq!(f.about, "One at a time");
+        let f = read(b"---\ndescription: A:b and c\nchats: [obeya]\n---\nAsk.\n").unwrap();
+        assert_eq!(f.about, "A:b and c");
+    }
+
+    /// #3371's fallback: a frontmatter with no `chats` is read, and the
+    /// skill shows in no chat. An empty list is still refused.
+    #[test]
+    fn no_chats_is_no_chat() {
+        let f = read(b"---\ndescription: Interview\n---\nAsk.\n").unwrap();
+        assert_eq!(f.chats, Vec::<String>::new());
+        assert_eq!(f.about, "Interview");
+        assert_eq!(f.text, "Ask.\n");
+        assert_eq!(
+            read(b"---\ndescription: x\nchats: []\n---\nAsk.\n"),
+            Err("frontmatter.chats: expected at least one chat".to_string())
+        );
+    }
+
+    /// Each refusal of a frontmatter names the field it is about.
+    #[test]
+    fn a_frontmatter_the_host_cannot_read_as_written_is_refused() {
+        let long = format!(
+            "---\ndescription: {}\n---\nAsk.\n",
+            "x".repeat(ABOUT_MAX + 1)
+        );
+        let cases: Vec<(&str, &str)> = vec![
+            ("### Grill\n", "frontmatter is missing: the file opens with a --- line"),
+            ("Intro\n---\ndescription: x\n---\nAsk.\n", "frontmatter is missing: the file opens with a --- line"),
+            ("---\ndescription: x\nAsk.\n", "frontmatter: no closing --- line"),
+            ("---\n---\nAsk.\n", "frontmatter.description is missing"),
+            ("---\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description is missing"),
+            ("---\ndescription:x\nchats: [obeya]\n---\nAsk.\n", "frontmatter: \"description:x\" is not a key: value line"),
+            ("---\ndescription: \"   \"\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
+            ("---\ndescription: 'it''s'\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
+            ("---\ndescription:\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
+            (&long, "frontmatter.description: expected 1 to 120 characters"),
+            ("---\ndescription: a\ndescription: b\n---\nAsk.\n", "frontmatter.description: there twice"),
+            ("---\ndescription: Ask: why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: Ask # why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: Ask:\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: >\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
+            ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
+            ("---\ndescription: x\nname: grill\n---\nAsk.\n", "frontmatter.name: not read: a skill's frontmatter holds description and chats"),
+            ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
+            ("---\ndescription: x\nchats: [slack]\n---\nAsk.\n", "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin"),
+            ("---\ndescription: x\nchats: [obeya, obeya]\n---\nAsk.\n", "frontmatter.chats: obeya is there twice"),
+            ("---\ndescription: x\nchats: []\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
+            ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
+            ("---\ndescription: x\nchats: obeya\n---\nAsk.\n", "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"),
+            ("---\ndescription: x\nchats: [obeya]\nchats: [wizard]\n---\nAsk.\n", "frontmatter.chats: there twice"),
+            ("---\ndescription: x\nchats: [obeya,, wizard]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+            ("---\ndescription: x\nchats: [, obeya]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+            ("---\ndescription: x\nchats: [obeya,]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+        ];
+        for (s, why) in cases {
+            assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{s:?}");
+        }
+    }
+
+    /// A plain value YAML reads as a null, a bool or a number is refused,
+    /// so the text the host reads is the text a person sees. Quoted, it is
+    /// text.
+    #[test]
+    fn a_plain_null_bool_or_number_is_refused_and_quoted_is_text() {
+        let why = "frontmatter.description: quote a value YAML reads as a null, a bool or a number";
+        for v in [
+            "~", "null", "Null", "NULL", "true", "True", "FALSE", "yes", "No", "on", "OFF", "y",
+            "N", "123", "1.5", "+1", ".5", "1e3", "0x1F", "0o17", "1_000", ".inf", ".NaN",
+        ] {
+            let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{v:?}");
+            let s = format!("---\ndescription: \"{v}\"\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(
+                read(s.as_bytes()).map(|f| f.about),
+                Ok(v.to_string()),
+                "{v:?}"
+            );
+        }
+        for v in ["2 at a time", "nullable", "Yesterday", "1.5x", "Infinity"] {
+            let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(
+                read(s.as_bytes()).map(|f| f.about),
+                Ok(v.to_string()),
+                "{v:?}"
+            );
+        }
+    }
+
+    /// The text after a frontmatter is held to every rule a whole file was
+    /// held to, so reading a frontmatter loosens nothing a chat gets. Before,
+    /// a file that opened with a frontmatter was refused as a setext heading.
+    #[test]
+    fn a_frontmatter_loosens_nothing_a_chat_gets() {
+        for (s, why) in [
+            ("", "empty"),
+            ("\n\n", "empty"),
+            (
+                "## This chat\n",
+                "a line is a # or ## heading: a skill's headings start at ###",
+            ),
+            (
+                "Intro\n---\n",
+                "a line is a # or ## heading: a skill's headings start at ###",
+            ),
+            (
+                "---\nkey: x\n---\n",
+                "a line is a # or ## heading: a skill's headings start at ###",
+            ),
+            ("<!-- hidden -->\n", "a line opens an HTML comment"),
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
+        }
     }
 }

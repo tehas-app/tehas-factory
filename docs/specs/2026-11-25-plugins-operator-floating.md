@@ -342,10 +342,9 @@ tehas.toml          the standard the repository follows, at its root
   and the kit ships `kit.d.ts` and `solid.d.ts` (part 6), so a TypeScript
   builder gets accurate types. Type checking runs in the builder's CI.
 - **Tests** are built into `dist/test/`. `tehas plugin test` runs them in the
-  engine with a small `test()`/`assert` API and fake host functions. A
-  builder can also run their plugin under Node, for a debugger: through
-  **jco**, which runs components in Node, or against the same fakes. The
-  engine run is the one that counts.
+  engine with a small `test()`/`assert` API, against tehas's fakes of the
+  host functions. That run is the one that counts. A run under Node is not
+  part of 2.0.0; a later minor may add one.
 
 ### 2.1 A note for coding standard v3
 
@@ -440,7 +439,7 @@ rules stay in the normative file.
 
 - **A grant opens a group of imports.** The engine is built once for the
   whole world, so every import is linked. The operator refuses a call its
-  grants don't cover: it throws "not granted" before any work is done
+  grants don't cover: it fails with `not-granted` before any work is done
   (spike). The check is in Rust, in each host function.
 | Function | Grant | Replaces in 1.x | Used by |
 | --- | --- | --- | --- |
@@ -454,6 +453,21 @@ rules stay in the normative file.
 | `wasm.load(name)` | a module listed in the manifest | none | any |
 | `markdown.pages(layout, pages)` | always: a pure string transform | `wiki-render`'s `render.rs` in core | wiki (5, revision 10) |
 | `log(...)` | always | `console` | all |
+
+- **A host function fails with a closed error.** Every fallible import
+  returns a `result` whose error type is `error`, where `error` is the variant of the `types`
+  interface in `api/wit/plugin.wit`. Each case carries a message in
+  tehas's words. The set is closed, so a driver catches a case by name:
+
+  | Case | When |
+  | --- | --- |
+  | `not-granted` | the run's grants don't cover the call; nothing was done |
+  | `refused` | the call is not allowed as asked: a path outside a granted root, a left-out path, a link, `..`, or a bad argument |
+  | `missing` | no such file, commit, module or export |
+  | `budget` | the run's read, token or time budget is spent (H3) |
+  | `too-large` | an answer or a write over its cap |
+  | `timeout` | the call ran past its own deadline (H2); the call is abandoned, and the run goes on or ends on its own limits |
+  | `unavailable` | the host could not serve the call for a reason of its own, not the plugin's, such as a model service that is down; the plugin may go on without that answer |
 
 - **Paths** keep the 1.x mount names (`/work`, `/out`, `/state`, `/product`,
   ...), held by the operator. There are no links and no `..`, and a path
@@ -591,15 +605,16 @@ cycles, the ten-day report and the plugin list.
   budgets (1.4). Between refreshes the operator serves the cached copy, so
   no plugin makes core project more often.
 - **Missing or failing.** A granted name whose source is missing, or whose
-  projection fails its schema, makes `fs.read` throw the named error
-  `no input: /live/<name>.json`, never empty bytes. An ungranted name throws
-  `not granted`. A write under `/live/` is refused.
+  projection fails its schema, makes `fs.read` fail with `missing`, whose
+  message is `no input: /live/<name>.json`, never empty bytes. An ungranted
+  name fails with `not-granted`. A write under `/live/` fails with `refused`.
 - **A view** never reads `/live/`. It gets what the driver wrote to `/out`,
   as `output` (6.3).
 
 **Laws.**
-1. `fs.read("/live/status.json")` without `live:status` is refused. With it
-   and no source, it throws the named error, never empty bytes.
+1. `fs.read("/live/status.json")` without `live:status` fails with
+   `not-granted`. With it and no source, it fails with `missing`, never
+   empty bytes.
 2. A product file at `live/status.json` never reads as `/live/status.json`.
 3. A field added to the source reaches no plugin until the schema names it.
 4. Each projection of a fixed sample fits its schema, a test per name.
@@ -1420,7 +1435,7 @@ Used in this spec:
 | WASI-Virt | 1 | removing standard input and output from the engine, once, at its build |
 | Wizer (`wasmtime wizer`) | 1 | not used now: componentize-js snapshots the engine itself; a later option for snapshots of a plugin's loaded code |
 | wasm-tools (`wasmparser`, `wasmprinter`, `wit-component`) | 1.1, 3 | module checks, disassembly in review, component inspection |
-| wit-bindgen, jco | 2, 5 | the `tehas:plugin` WIT world: Rust bindings, generated `tehas.d.ts`, local runs in Node |
+| wit-bindgen, jco | 2, 5 | the `tehas:plugin` WIT world: Rust bindings (wit-bindgen) and the generated `tehas.d.ts` (jco); not local runs in Node |
 | approved-contributors | 4 | an allowlist for pull requests on core plugin repositories |
 | actions | 4 | wasmtime and wasm-tools in `vet.yml` |
 
