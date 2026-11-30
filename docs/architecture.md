@@ -288,6 +288,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's three other `createdAt` and `updatedAt` lines answer the snapshot's read as GitHub gave it, through the gh stub, and are GitHub's shape. A count here may only fall |
 | github-rest | 6, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 4, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, the keys of the row above. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
+| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 479) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. A written departure from R2's actor choice, `Actor::Operator` (`console/ports/src/account.rs` line 105); it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
 ### The bash that stays (T8)
 
@@ -374,11 +375,41 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 | Cause | untyped-signatures | untyped-fields | Where |
 | --- | --- | --- | --- |
 | A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 75 | 1 | the MCP tools' input and output schemas, which the MCP revisions the server speaks, 2026-07-28 and 2025-11-25, define as JSON Schema documents in a `tools/list` entry's `inputSchema` and `outputSchema`: `console/mcp/src/tools.rs` 21 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`), `sessions.rs` 14 (the schema builders, `tools`), `outcomes_schema.rs` 7, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 1 (`tool`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 9 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
+| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
 | A body passed through whole, checked against its shape, not read | 26 | 0 | the model endpoint of a plugin run, which checks a chat request and its answer and forwards them unchanged: `console/plugin/src/model.rs` 12 and its tests 11; the arguments and the answer of a plugin's tool, which are the plugin's JSON, checked against its schema: `console/mcp/src/plugins.rs` 3 (`call`, `answered`, `exchange`) |
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
 
-Not in this floor: the rest of these files. The MCP tools' answers
+The sixteen of the plugin's manifest and its tool params stand as the
+PM's ruling of 2026-11-30, with tehas-a4's arguments of 2026-11-26
+behind them, item by item. PM tehas-3a, 2026-11-30: sixteen accepted by
+name as written floors (order typed instead). By nature: no end; a
+count here may only fall.
+
+- `console/core/src/plugin/params.rs` 8: `rules` and `check` are the two
+  entries. `rules` judges the schema a manifest brings: a plugin's
+  author's JSON, whole and not yet known good. `check` holds a call's
+  arguments to that schema: the caller's JSON, shaped by it. `walk` and
+  `fits` are their descents: each reads a document it is about to
+  refuse, and a typed read would refuse it before any of the words is
+  made. `types` reads the `type` of any node, and `is_type` answers the
+  seven types of JSON for a value. `find_doc` and `every_keyword` are
+  the tests' own sample documents: the spec's tool, and every keyword at
+  once.
+- `console/core/src/plugin/manifest.rs` 8: `full` and `schema` read the
+  samples under `api/`, `with`, `text_only` and `tooled` edit a sample
+  into the document of a case, and `refusals`, `refusals_of_specs` and
+  `refusals_of_docs` hand the document back to `read` as bytes and
+  answer its refusal words. They build the manifest as a plugin's author
+  writes it, broken on purpose: nulls where a list is expected, entries
+  that are no object, keys that are missing. The reader's interface is
+  bytes, and a test that could only hand it well-formed documents could
+  not test the refusal of a wrongly shaped one. The wire of the reader
+  is typed by the serde structs of that file, so what is left here is
+  the tests' side of it, of the kind of the contract tests that walk any
+  answer above.
+
+Not in this floor: the rest of the files of the table. The MCP tools' answers
 (`status`, `issues`, `console`, `stats`, the sessions' `list`, `one`,
 `failures` and `issue`, `park`, `events`, `logs`), the listing of a
 plugin's tools are typeable and are typed in T7's series. The JSON-RPC
@@ -533,10 +564,22 @@ The causes, per area:
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 15), the pinned tools' release reads
   (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (14 in `gh-argv`). `health.rs` (26 and 4)
-  is mostly tehas's own `updatedAt` key of `running.json` in its tests
-  and gh's error text. `tehas update`'s release list and download have
-  moved onto the code host (#3233 and T4.10b).
+  the gh program and its shim (14 in `gh-argv`). Two written floors,
+  counted inside github-rest as written floors, not `allowed` in
+  `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654,
+  the same as Floor A and #3664): `health.rs`'s 24 are tehas's own
+  cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
+  fixtures) in the sort and project entries, tehas's own state words
+  shared with the cycle-runtime writers, which the private set holds
+  until beta.3; the joint rename is #3657 (milestone 2.0) and the
+  count falls with it. And 18 of ops's 27 `--json` matches are tehas's
+  own flags of `tehas limit/drain/pause` in `holds.rs` (9) and
+  `tehas plugin` in `plugin.rs` (9): tehas's own CLI flags, not
+  GitHub's words, and renaming a user-facing flag is wrong. The other
+  9 are `host_message.rs` 4, `freeze.rs` 2, `disk.rs` 1,
+  `settings.rs` 1 and `tidy.rs` 1, the last gh's own flag.
+  `tehas update`'s release list and download have moved onto the code
+  host (#3233 and T4.10b).
 - **The front pages.** GitHub's field names (`createdAt`, `updatedAt`,
   `closedAt` and the rest) in the pages that draw the queue's JSON,
   which copies GitHub's names unchanged: the factory's issues model 5,
@@ -667,9 +710,14 @@ the tests of that reading: core's retry and fault classifiers
 (`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
-failed end and supervise. The journal's 5 went in #3265. T4 turns them
-into the ports' named outcomes, read in the adapter. End: T4's
-remaining lane, before the beta.
+failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
+are the factory's own viiwork mesh answering its `judge`, a contract
+tehas makes with itself and asked with no GitHub token: the file is
+allowed by name. Whose fault a failed call was is now asked once, of
+`Outcome::sites_fault` on the ports: the end-fault record, the cycle's
+failed end and `retry::githubs_fault` ask it and read no status of
+their own. T4 turns the rest into the ports' named outcomes, read in
+the adapter. End: T4's remaining lane, before the beta.
 
 #### tests-stub-gh
 
@@ -730,7 +778,7 @@ Each check's count at the fork (v1.4.0, a0aa16a5), as `architecture.toml` measur
 | raw-statuses | 259 |
 | tests-stub-gh | 419 |
 
-Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (168, 91 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
+Above its fork value today: none. Below it: github-rest (542, 304 below), gh-argv (149, 259 below), label-words (1421, 457 below), home-layout (36, 1320 below), untyped-signatures (997, 424 below), untyped-fields (23, 43 below), core-inward (0, 3 below), raw-statuses (165, 94 below) and tests-stub-gh (184, 235 below). core-effects is at its fork value (0).
 
 ## Grades
 

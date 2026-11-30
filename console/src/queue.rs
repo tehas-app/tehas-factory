@@ -157,7 +157,7 @@ fn attempt<T>(
             }
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note(home, time::now(), &line);
+            github_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     }
@@ -865,7 +865,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note(home, time::now(), &line);
+            github_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     };
@@ -899,7 +899,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                github_fails::note(home, time::now(), &line);
+                github_fails::note_outcome(home, time::now(), outcome);
             }
             None
         }
@@ -1107,6 +1107,63 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(d.join("args")).unwrap(),
             "q=repo:o/r is:issue 0\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_snapshot_read_records_the_kind_the_answer_names() {
+        use tehas_ports::{Passing, Pool, Sent};
+        let d = temp("fails-kind");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let site = FakeSite::new(&World::new());
+        let mut tickets = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let answers = [
+            (
+                Outcome::Spent {
+                    pool: Pool::Calls,
+                    until: At::new(NOW),
+                },
+                "GitHub's rate limit was reached",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+                "GitHub failed with a server error",
+            ),
+            (
+                Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                },
+                "GitHub did not answer in time",
+            ),
+            (Outcome::Forbidden, "GitHub refused the call"),
+            (Outcome::NotFound, "GitHub's answer could not be read"),
+        ];
+        for (outcome, _) in &answers {
+            let got: Option<u32> =
+                attempt(
+                    h,
+                    "the queue",
+                    None,
+                    &mut *tickets,
+                    |_| Err(outcome.clone()),
+                );
+            assert_eq!(got, None);
+        }
+        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1)
+            .collect();
+        assert_eq!(
+            kept,
+            answers.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
     }
 

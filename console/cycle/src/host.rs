@@ -12,6 +12,7 @@ use tehas_core::call;
 use tehas_core::home::Home;
 use tehas_core::verb::Verb;
 
+use crate::facts::{File, RunLog, WireFile};
 use crate::runner;
 
 /// The files of the protocol a report reads, state/cycles/<issue>.<name>.
@@ -98,8 +99,9 @@ pub struct Start {
     pub status_args: Vec<String>,
 }
 
-/// A file as the facts hold it: its text, {"link": true}, {"unreadable": true}
-/// for a regular file whose read failed, or nothing.
+/// A file of the protocol as the host saw it: [`File`]'s text, link or
+/// unreadable, or nothing for a file that is not there. Its wire shape is
+/// owned by [`WireFile`], which the facts read back.
 ///
 /// A protocol file is read whole, and its size decides nothing. A file is
 /// seen or not seen, as `[ -f ]` sees it: the result of a multi-issue run, with
@@ -107,17 +109,17 @@ pub struct Start {
 /// reading it as absent would report a handoff as a cycle that wrote nothing.
 /// The one file of a cycle with no ceiling is its run log, and that is read at
 /// `runner::LOG_TAIL`.
-fn file(p: &Path) -> Option<Value> {
+fn file(p: &Path) -> Option<File> {
     let m = fs::symlink_metadata(p).ok()?;
     if m.file_type().is_symlink() {
-        return Some(json!({"link": true}));
+        return Some(File::Link);
     }
     if !m.is_file() {
         return None;
     }
     match fs::read(p) {
-        Ok(b) => Some(Value::String(String::from_utf8_lossy(&b).into_owned())),
-        Err(_) => Some(json!({"unreadable": true})),
+        Ok(b) => Some(File::Text(String::from_utf8_lossy(&b).into_owned())),
+        Err(_) => Some(File::Unreadable),
     }
 }
 
@@ -195,8 +197,8 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value
     let issue = s.issue;
     let mut files = Map::new();
     for name in FILES {
-        if let Some(v) = file(&at.cycle_note(issue, name)) {
-            files.insert(name.to_string(), v);
+        if let Some(f) = file(&at.cycle_note(issue, name)) {
+            files.insert(name.to_string(), json!(WireFile::from(f)));
         }
     }
     let workdir = workdir_with(s, env);
@@ -223,7 +225,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value
         "driver_default": env("TEHAS_DRIVER"),
     });
     if let Some(log) = newest_log(&home.join("logs"), issue) {
-        f["run_log"] = run_log(&log);
+        f["run_log"] = json!(run_log(&log));
     }
     f["record"] = store(home, &Verb::CycleShow { issue }).unwrap_or_else(|w| json!({"error": w}));
     f["approval"] =
@@ -261,21 +263,24 @@ fn work_state(workdir: &str, issue: u64) -> Option<Value> {
     crate::last_attempt::state::<Value>(w, issue)
 }
 
-/// The newest run log as the facts hold it: its name and its text, of a log
+/// The newest run log as the host read it: its name and its text, of a log
 /// longer than `LOG_TAIL` only its last `LOG_TAIL` bytes with `truncated`, or
-/// its name and `unreadable` when it cannot be read.
-fn run_log(p: &Path) -> Value {
-    let mut v = json!({"name": p.to_string_lossy()});
+/// the name alone for one that cannot be read. Its wire shape is owned by
+/// [`RunLog`], which the facts read back.
+fn run_log(p: &Path) -> RunLog {
+    let name = p.to_string_lossy().into_owned();
     match runner::log_tail(p) {
-        Some((bytes, whole)) => {
-            v["text"] = json!(String::from_utf8_lossy(&bytes).into_owned());
-            if !whole {
-                v["truncated"] = json!(true);
-            }
-        }
-        None => v["unreadable"] = json!(true),
+        Some((bytes, whole)) => RunLog {
+            name,
+            text: Some(String::from_utf8_lossy(&bytes).into_owned()),
+            truncated: !whole,
+        },
+        None => RunLog {
+            name,
+            text: None,
+            truncated: false,
+        },
     }
-    v
 }
 
 /// When the image `id` was built, as docker prints .Created, or nothing.
@@ -359,7 +364,7 @@ mod tests {
         let d = TestDir::new("host-file-whole");
         let small = d.join("7.progress.json");
         fs::write(&small, "{\"roles\":[]}\n").unwrap();
-        assert_eq!(file(&small), Some(Value::String("{\"roles\":[]}\n".into())));
+        assert_eq!(file(&small), Some(File::Text("{\"roles\":[]}\n".into())));
         // The result of a multi-issue run with a long handoff body: bigger than
         // the run log tehas reads only its end of. It is the cycle's own
         // account of its end, not a file that is not there.
@@ -369,8 +374,8 @@ mod tests {
         assert!(fs::metadata(&big).unwrap().len() > LOG_TAIL);
         let held = file(&big).expect("a big result is not held as an absent one");
         assert_eq!(
-            held.as_str().unwrap(),
-            format!("{{\"handoffBody\":\"{body}\"}}\n")
+            held,
+            File::Text(format!("{{\"handoffBody\":\"{body}\"}}\n"))
         );
         assert_eq!(file(&d.join("7.stopped")), None);
     }
@@ -384,7 +389,7 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads it anyway; there is nothing to see then.
         if fs::read(&p).is_err() {
-            assert_eq!(file(&p), Some(json!({"unreadable": true})));
+            assert_eq!(file(&p), Some(File::Unreadable));
         }
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
     }
@@ -403,13 +408,18 @@ mod tests {
             ),
         )
         .unwrap();
-        let v = run_log(&p);
-        let held = v["text"].as_str().unwrap();
-        assert_eq!(v["name"], p.to_string_lossy().as_ref());
-        assert_eq!(v["truncated"], true);
+        let l = run_log(&p);
+        let held = l.text.clone().expect("the end is held");
+        assert_eq!(l.name, p.to_string_lossy());
+        assert!(l.truncated);
         assert_eq!(held.len(), LOG_TAIL as usize);
         assert!(!held.contains("explore"), "the head was held");
         assert!(held.ends_with("\"step\":\"commit-pr\"}}\n"));
+        // The wire the facts' reader and the report CLI are given.
+        let v = json!(l);
+        assert_eq!(v["name"], p.to_string_lossy().as_ref());
+        assert_eq!(v["text"], held);
+        assert_eq!(v["truncated"], true);
     }
 
     #[test]
@@ -417,14 +427,17 @@ mod tests {
         let d = TestDir::new("host-run-log-whole");
         let p = d.join("work-7-261101-093921.jsonl");
         fs::write(&p, "{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n").unwrap();
-        let v = run_log(&p);
+        let l = run_log(&p);
         assert_eq!(
-            v["text"].as_str().unwrap(),
-            "{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n"
+            l.text.as_deref(),
+            Some("{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n")
         );
-        assert!(v.get("truncated").is_none());
+        assert!(!l.truncated);
+        assert!(json!(l).get("truncated").is_none());
         let gone = run_log(&d.join("work-7-261101-094123.jsonl"));
-        assert_eq!(gone["unreadable"], true);
-        assert!(gone.get("text").is_none());
+        assert_eq!(gone.text, None);
+        let v = json!(gone);
+        assert_eq!(v["unreadable"], true);
+        assert!(v.get("text").is_none());
     }
 }

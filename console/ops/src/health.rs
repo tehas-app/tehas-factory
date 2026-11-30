@@ -2174,6 +2174,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
 mod tests {
     use super::*;
     use std::fs::File;
+    use tehas_core::retry::Fault;
     use tehas_core::testdir::TestDir;
 
     const NOW: i64 = 1_792_245_620; // 2026-10-17T14:00:20Z
@@ -2510,13 +2511,11 @@ mod tests {
             r.at(&["checks", "github"]).dump(),
             r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
-        github_fails::note(&h.0, NOW - 700, "ERROR: gh issue list failed: HTTP 502");
-        github_fails::note(&h.0, NOW - 300, "ERROR: gh api graphql failed: HTTP 502");
-        github_fails::note(
-            &h.0,
-            NOW - 60,
-            "WARN status: gh issue list failed: HTTP 502",
-        );
+        // The kind is named, not read from a logged line: the words classify in
+        // retry's own tests.
+        github_fails::note_label(&h.0, NOW - 700, github_fails::line(Fault::Server));
+        github_fails::note_label(&h.0, NOW - 300, github_fails::line(Fault::Server));
+        github_fails::note_label(&h.0, NOW - 60, github_fails::line(Fault::Server));
         let r = h.report(&Given::default());
         assert_eq!(
             r.get("status").text(),
@@ -2524,11 +2523,7 @@ mod tests {
             "two are below the threshold"
         );
         assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
-        github_fails::note(
-            &h.0,
-            NOW - 20,
-            "ERROR: gh api graphql failed: HTTP 504 (tried 2 times)",
-        );
+        github_fails::note_label(&h.0, NOW - 20, github_fails::line(Fault::Server));
         let r = h.report(&Given::default());
         assert_eq!(
             said(&r),

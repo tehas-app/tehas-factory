@@ -120,10 +120,16 @@ Usage:
 pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Box<dyn Tickets>;
 
 /// `name` is a mark as the site spells it: the console's main gives the
-/// adapter's.
-pub fn main(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) -> u8 {
+/// adapter's. `word` is the program a run asks with: the console's main gives
+/// the adapter's own word for it.
+pub fn main(
+    given: &[String],
+    tickets: &MakeTickets,
+    name: &dyn Fn(&Mark) -> String,
+    word: &str,
+) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run(rest, tickets, name),
+        Some((verb, rest)) if verb == "run" => run(rest, tickets, name, word),
         _ => {
             eprintln!("console tidy: usage: run [--dry-run]");
             2
@@ -131,7 +137,7 @@ pub fn main(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> Str
     }
 }
 
-fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) -> u8 {
+fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, word: &str) -> u8 {
     let labels = Labels::of(name);
     let dry = match arguments(given) {
         Ok(Some(dry)) => dry,
@@ -154,11 +160,14 @@ fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String) 
             return 78;
         }
     };
-    let program =
-        crate::forge::gh_program(Some(&settings.home), &env::var("PATH").unwrap_or_default());
+    let program = crate::forge::gh_program(
+        Some(&settings.home),
+        &env::var("PATH").unwrap_or_default(),
+        word,
+    );
     // With no gh to run, the search is what fails, and the log says so.
     let bounded = || Bounded {
-        program: program.clone().unwrap_or_else(|| "gh".to_string()),
+        program: program.clone().unwrap_or_else(|| word.to_string()),
         bound: Duration::from_secs(settings.wait),
         grace: GRACE,
         token: None,
@@ -986,15 +995,15 @@ mod tests {
         assert_eq!(arguments(&given(&["--dryrun"])), Err("--dryrun"));
         assert_eq!(arguments(&given(&["--dry-run", "--help"])), Err("--help"));
         assert_eq!(arguments(&given(&["--help", "x"])), Err("x"));
-        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label), 64);
+        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label, "prog"), 64);
     }
 
     #[test]
     fn a_verb_that_is_not_run_is_usage() {
-        assert_eq!(main(&given(&[]), &no_tickets, &label), 2);
+        assert_eq!(main(&given(&[]), &no_tickets, &label, "prog"), 2);
         // The verbs of the bash that made these calls itself are gone.
         for verb in ["states", "plan", "issues"] {
-            assert_eq!(main(&given(&[verb]), &no_tickets, &label), 2);
+            assert_eq!(main(&given(&[verb]), &no_tickets, &label, "prog"), 2);
         }
     }
 

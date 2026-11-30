@@ -47,7 +47,7 @@ case "$1 $2" in
   # The verdict question of the sweep and the run, answered by the one
   # helper the preview stubs share (gh-verdict.sh, written into the bin).
   "api graphql")
-    sh "$T/bin/gh-verdict" "$@" ;;
+    "$T/bin/gh-verdict" "$@" ;;
   "api -X")
     # fx/write-fails is a write GitHub does not take. One line a write,
     # whatever text the description has in it. A write of a description is kept
