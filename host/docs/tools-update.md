@@ -392,8 +392,9 @@ naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.
 
 While `~/tehas/state/update-hold` exists it changes nothing and exits 1, naming
-the file; `--check` says the hold is there and reports as usual. The file is
-how a host is kept on an older release: see
+the file; `--check` says the hold is there and reports as usual. A file that
+cannot be read is taken as a hold too: only the file's absence lets a plain
+update through. The file is how a host is kept on an older release: see
 [Rolling back tehas](/host#rolling-back-tehas).
 
 One update runs at a time. A real run holds `$TEHAS_HOME/state/update.lock`,

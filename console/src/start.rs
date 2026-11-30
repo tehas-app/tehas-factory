@@ -140,7 +140,7 @@ fn issue_of(repo: &str, n: u64) -> Result<Value, (u8, String)> {
 /// Why the issue could not be read, from what gh said: its status and a line
 /// in our words, never gh's (Decided 69).
 fn not_read(repo: &str, n: u64, said: &str) -> (u8, String) {
-    match retry::outcome_of(said, Sent::No) {
+    match retry::outcome_of(said, Sent::No, time::now()) {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
         why => (
             exit::FAILED,

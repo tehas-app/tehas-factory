@@ -328,7 +328,8 @@ impl World for Curl<'_> {
             .map_err(|e| format!("cannot run curl: {e}"))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
-            let why = crate::curl::failed(out.status.code(), &said, Sent::No);
+            let why =
+                crate::curl::failed(out.status.code(), &said, Sent::No, tehas_core::time::now());
             return Err(format!("cannot get {url}: {}", why.line()));
         }
         Ok(out.stdout)
