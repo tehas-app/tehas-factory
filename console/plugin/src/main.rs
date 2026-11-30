@@ -27,13 +27,17 @@ const USAGE: &str = "usage: tehas-plugin run <name> --kind refresh|hook [--pr N]
 /// GitHub as the code host of `repo`, asked as the factory through the
 /// instance's gh shim, each call in the forge's bound. The site knows the
 /// factory's account by what `home` records of its bot.
-fn code_host(home: &Path, repo: &str, path: &str) -> Arc<dyn tehas_ports::Site> {
+fn code_host(
+    home: &Path,
+    repo: &str,
+    path: &str,
+) -> Result<Arc<dyn tehas_ports::Site>, tehas_ops::forge::MissingShim> {
     let (login, id) = tehas_core::accounts::bot(home);
     let program = tehas_ops::forge::gh_program(
         Some(&home.display().to_string()),
         path,
         tehas_github::host_gh(),
-    );
+    )?;
     let make: tehas_github::MakeRunner = Arc::new(move |_| match &program {
         Some(p) => Ok(
             Box::new(Bounded::new(p.clone(), tehas_ops::forge::CALL_BOUND))
@@ -44,7 +48,9 @@ fn code_host(home: &Path, repo: &str, path: &str) -> Arc<dyn tehas_ports::Site> 
             sent: tehas_ports::Sent::No,
         }),
     });
-    Arc::new(tehas_github::GitHubSite::new(repo, &login, id, make))
+    Ok(Arc::new(tehas_github::GitHubSite::new(
+        repo, &login, id, make,
+    )))
 }
 
 fn main() {

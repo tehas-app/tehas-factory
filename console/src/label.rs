@@ -47,13 +47,22 @@ pub fn allowed(tickets: &mut dyn Tickets, issue: &str, mark: Option<&Mark>, list
 }
 
 /// The tickets handle of this host: the repository's, through the
-/// instance's gh. None when either is missing.
-fn handle() -> Option<Box<dyn tehas_ports::TicketWrites>> {
-    let repository = repo().filter(|r| repo_shaped(r))?;
+/// instance's gh. None when either is missing; the error is a home whose
+/// shim cannot be run, which is a setting's failure, not a missing handle.
+fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, MissingShim> {
+    let Some(repository) = repo().filter(|r| repo_shaped(r)) else {
+        return Ok(None);
+    };
     let path = env::var("PATH").unwrap_or_default();
     let home = env::var("TEHAS_HOME").ok();
-    let program = gh_program(home.as_deref(), &path, crate::wiring::host_gh())?;
-    Some(crate::wiring::tickets(&repository, &program, CALL_BOUND))
+    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())? else {
+        return Ok(None);
+    };
+    Ok(Some(crate::wiring::tickets(
+        &repository,
+        &program,
+        CALL_BOUND,
+    )))
 }
 
 /// `console label allowed`, for a command of this program.

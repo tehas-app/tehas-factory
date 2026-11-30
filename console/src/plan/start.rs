@@ -167,17 +167,19 @@ fn chose_file(keep: &str, answer: &str) -> bool {
 fn file_plan(w: &Words) -> u8 {
     let home = var("TEHAS_HOME");
     let path = var("PATH");
-    let ports = crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh()).and_then(
-        |program| {
-            crate::wiring::blueprints(
-                &var("TEHAS_REPO"),
-                &program,
-                call::GH_BOUND,
-                Path::new(&home),
-            )
-            .ok()
-        },
-    );
+    let program = match crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh()) {
+        Ok(program) => program,
+        Err(why) => return refuse(format!("tehas plan: {why}")),
+    };
+    let ports = program.and_then(|program| {
+        crate::wiring::blueprints(
+            &var("TEHAS_REPO"),
+            &program,
+            call::GH_BOUND,
+            Path::new(&home),
+        )
+        .ok()
+    });
     let filed = match ports {
         Some((mut read, mut write)) => {
             file::file(Path::new(&w.keep), &w.session, &mut *read, &mut *write)
