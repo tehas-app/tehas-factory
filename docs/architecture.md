@@ -611,10 +611,7 @@ Cause: the dispatcher's decide still reads the queue page by label names
 from the names (`apply_tests.rs` 139, `dispatch/tests/` 316). Core's
 events, question and text modules (`events.rs` 34, `text.rs` 25,
 `question.rs` 17) and its label pins (`label_pins.rs` 44) read and pin the
-words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto
-marks), the console's queue and status, the
-store's approval and plan records, mcp's decisions and the front pages'
-issues model and `epics-view.js` name them too. The move is onto the ports' acts and marks,
+words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto marks), the console's queue and status, the store's approval and plan records and mcp's decisions name them too. F1-4 took out the plan records' tests, 8 of mcp's decisions and the front pages' 2: the empty queue's line of the issues model names `tehas start`, and an epic's row takes the CSS class "saga". The move is onto the ports' acts and marks,
 with the tests on the ports' fakes. End: T2's remaining lane with T4's,
 before the beta.
 
