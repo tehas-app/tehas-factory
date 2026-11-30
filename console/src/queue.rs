@@ -730,16 +730,15 @@ impl<'de> serde::de::Deserialize<'de> for StartRecord {
     }
 }
 
-/// The starts of a read-only instance, every answer read back as a record
-/// or none of them: an answer that is no object leaves no list at all, as
-/// the read that predates this type left it when a record said nothing it
-/// could read.
-fn start_records(answers: &[serde_json::Value]) -> Vec<StartRecord> {
-    answers
-        .iter()
-        .map(|r| serde_json::from_value::<StartRecord>(r.clone()).ok())
-        .collect::<Option<Vec<StartRecord>>>()
-        .unwrap_or_default()
+/// The starts of a read-only instance, whole or none: every answer is read
+/// back as a record, and an answer that is no record leaves no list at all,
+/// as the read that predates this type left it when a record said nothing
+/// it could read. The list reads back through the record type, so raw text
+/// is no way in.
+fn start_records<'de, D: serde::de::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<StartRecord>, D::Error> {
+    <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
 }
 
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
@@ -1040,7 +1039,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = carried(snapshot, &previous, &said);
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-        start_records(&tehas_core::read_only::results(home, &work))
+        start_records(serde_json::Value::Array(tehas_core::read_only::results(
+            home, &work,
+        )))
+        .unwrap_or_default()
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1256,11 +1258,19 @@ mod tests {
         // As the read that predates this type left it: an answer no record
         // can be made from leaves no list of starts, not one record less.
         let good = serde_json::json!({"issue": 7});
-        assert_eq!(start_records(&[good.clone()]).len(), 1);
-        assert_eq!(start_records(&[good.clone(), good.clone()]).len(), 2);
-        assert!(start_records(&[good.clone(), serde_json::json!("[]")]).is_empty());
-        assert!(start_records(&[serde_json::json!([1, 2])]).is_empty());
-        assert!(start_records(&[]).is_empty());
+        assert_eq!(start_records(serde_json::json!([good.clone()])).unwrap().len(), 1);
+        assert_eq!(
+            start_records(serde_json::json!([good.clone(), good.clone()]))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            start_records(serde_json::json!([good.clone(), serde_json::json!("[]")]))
+                .is_err()
+        );
+        assert!(start_records(serde_json::json!([[1, 2]])).is_err());
+        assert!(start_records(serde_json::json!([])).unwrap().is_empty());
     }
 
     const NOW: i64 = 1_790_000_000;
