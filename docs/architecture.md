@@ -526,10 +526,17 @@ The causes, per area:
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 15), the pinned tools' release reads
   (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (14 in `gh-argv`). `health.rs` (26 and 4)
-  is mostly tehas's own `updatedAt` key of `running.json` in its tests
-  and gh's error text. `tehas update`'s release list and download have
-  moved onto the code host (#3233 and T4.10b).
+  the gh program and its shim (14 in `gh-argv`). Two written floors,
+  allowed by name (PM tehas-3a's ruling of 2026-11-30, on #3654):
+  `health.rs`'s 24 are tehas's own cycle-state keys (`updatedAt` and
+  friends in the sort and project entries), tehas's own state words
+  shared with the cycle-runtime writers, which the private set holds
+  until beta.3; the joint rename is #3657 (milestone 2.0) and the
+  count falls with it. And 18 are tehas's own `--json` flags of
+  `tehas limit/drain/pause` in `holds.rs` and `tehas plugin` in
+  `plugin.rs`: tehas's own CLI flags, not GitHub's words, and
+  renaming a user-facing flag is wrong. `tehas update`'s release list
+  and download have moved onto the code host (#3233 and T4.10b).
 - **The front pages.** GitHub's field names (`createdAt`, `updatedAt`,
   `closedAt` and the rest) in the pages that draw the queue's JSON,
   which copies GitHub's names unchanged: the factory's issues model 5,
