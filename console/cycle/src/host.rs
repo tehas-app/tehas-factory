@@ -197,8 +197,8 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value
     let issue = s.issue;
     let mut files = Map::new();
     for name in FILES {
-        if let Some(f) = file(&at.cycle_note(issue, name)) {
-            files.insert(name.to_string(), json!(WireFile::from(f)));
+        if let Some(Ok(w)) = file(&at.cycle_note(issue, name)).map(WireFile::try_from) {
+            files.insert(name.to_string(), json!(w));
         }
     }
     let workdir = workdir_with(s, env);
