@@ -294,7 +294,7 @@ fn a_poll_takes_the_repositorys_name_from_full_name_in_any_case() {
 #[test]
 fn a_repository_answer_that_does_not_name_this_repository_stops_the_poll() {
     let w = World::new("guard");
-    let failed = "repo view failed";
+    let failed = "ERROR: the name of the repository could not be read";
     let unnamed = "ERROR: acme/widget is now unknown on GitHub: set TEHAS_REPO in ";
     let renamed = "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO in ";
     let mut wrong = vec![];

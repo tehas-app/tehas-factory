@@ -501,7 +501,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: gh api repos/acme/widget/issues/9 failed"
+     "ERROR: whether the issue #9 is closed could not be read"
     ],
     "log_lacks": [
      "stop #9"
