@@ -52,7 +52,7 @@ fn handle() -> Option<Box<dyn tehas_ports::TicketWrites>> {
     let repository = repo().filter(|r| repo_shaped(r))?;
     let path = env::var("PATH").unwrap_or_default();
     let home = env::var("TEHAS_HOME").ok();
-    let program = gh_program(home.as_deref(), &path)?;
+    let program = gh_program(home.as_deref(), &path, crate::wiring::host_gh())?;
     Some(crate::wiring::tickets(&repository, &program, CALL_BOUND))
 }
 

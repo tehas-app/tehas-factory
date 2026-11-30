@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::words::label_of;
 use common::*;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -152,8 +153,8 @@ fn the_poll_after_the_index_run_says_how_it_ended_and_starts_the_cycles() {
     let w = World::new("co-index-after");
     // The marks the poll reads and keeps as pins, as a running host has
     // them: an empty answer would keep an empty pins file and refuse the
-    // application below. The name is the one `LABELLED` applies.
-    let named: serde_json::Value = serde_json::from_str(LABELLED).unwrap();
+    // application below. The name is the one `labelled()` applies.
+    let named: serde_json::Value = serde_json::from_str(&labelled()).unwrap();
     w.fx(
         "labels.json",
         &json!([{"id": "LA_ready", "name": named[0]["label"]["name"]}]).to_string(),
@@ -248,15 +249,15 @@ fn a_dry_run_refreshes_no_index() {
 #[test]
 fn a_real_poll_does_not_start_an_issue_the_bot_labelled_and_takes_that_label_off() {
     let w = World::new("co-bot-label");
-    w.fx(
+    w.fx_json(
         "events-7.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:ready"},"actor":{"login":"alice"}},
-       {"event":"labeled","label":{"name":"tehas:ready"},"actor":{"login":"the-bot"}}]"#,
+        &json!([{"event": "labeled", "label": {"name": READY}, "actor": {"login": "alice"}},
+            {"event": "labeled", "label": {"name": READY}, "actor": {"login": "the-bot"}}]),
     );
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
-    lacks(&w.gh(), "--add-label tehas:running");
+    lacks(&w.gh(), &format!("--add-label {}", running()));
     assert_eq!(w.offs(7, Mark::Act(Act::Approve)), 1);
     assert_eq!(w.notes_any(), 1);
 }
@@ -274,12 +275,23 @@ fn a_cycle_does_not_start_when_the_issue_cannot_be_marked_as_running() {
 /// The label that approves a start, as the pins name it.
 const READY: &str = tehas_core::label_pins::GRANTING[0];
 
-const LABELLED: &str = r#"[{"event":"labeled","label":{"name":"tehas:ready"},"actor":{"login":"alice"},"created_at":"2026-01-02T10:00:00Z"}]"#;
+/// The mark of a running cycle, as the table names it.
+fn running() -> &'static str {
+    label_of("State::Running")
+}
+
+/// The labelled event of #7, alice's, at 2026-01-02: the one the pins and
+/// the holds read.
+fn labelled() -> String {
+    format!(
+        r#"[{{"event":"labeled","label":{{"name":"{READY}"}},"actor":{{"login":"alice"}},"created_at":"2026-01-02T10:00:00Z"}}]"#
+    )
+}
 
 #[test]
 fn an_outside_edit_after_the_label_is_not_approved_though_an_allowed_account_edited_after_it() {
     let w = World::new("co-edits");
-    w.fx("events-7.json", LABELLED);
+    w.fx("events-7.json", &labelled());
     w.fx(
         "edit-7.json",
         r#"{"data":{"repository":{"issue":{"lastEditedAt":"2026-01-02T10:05:00Z","editor":{"login":"alice"}}}}}"#,
@@ -291,7 +303,7 @@ fn an_outside_edit_after_the_label_is_not_approved_though_an_allowed_account_edi
     let r = w.dispatch(&["--dry-run"]);
     has(
         &r.out,
-        "skip #7: its text was changed by 'mallory' after alice applied tehas:ready",
+        &format!("skip #7: its text was changed by 'mallory' after alice applied {READY}"),
     );
     has(&w.gh(), "userContentEdits(first: 100)");
     // A history longer than the poll read holds it too.
@@ -302,7 +314,7 @@ fn an_outside_edit_after_the_label_is_not_approved_though_an_allowed_account_edi
     let r = w.dispatch(&["--dry-run"]);
     has(
         &r.out,
-        "skip #7: its text was changed by 'unknown' after alice applied tehas:ready",
+        &format!("skip #7: its text was changed by 'unknown' after alice applied {READY}"),
     );
     // A history GitHub does not give ends the poll.
     w.rm_fx("edits-7.json");
@@ -326,7 +338,7 @@ fn with_the_account_unknown_on_the_list_a_change_by_no_account_is_not_approved_e
         r#"TEHAS_ALLOWED_LABELERS="alice unknown""#,
     ]);
     w.instance(&lines);
-    w.fx("events-7.json", LABELLED);
+    w.fx("events-7.json", &labelled());
     w.fx(
         "edit-7.json",
         r#"{"data":{"repository":{"issue":{"lastEditedAt":"2026-01-02T10:05:00Z","editor":null}}}}"#,
@@ -348,7 +360,7 @@ fn with_the_ghost_on_the_list_an_edit_by_no_account_in_the_history_is_not_approv
         r#"TEHAS_ALLOWED_LABELERS="alice ghost""#,
     ]);
     w.instance(&lines);
-    w.fx("events-7.json", LABELLED);
+    w.fx("events-7.json", &labelled());
     w.fx(
         "edit-7.json",
         r#"{"data":{"repository":{"issue":{"lastEditedAt":"2026-01-02T10:05:00Z","editor":{"login":"alice"}}}}}"#,
@@ -386,7 +398,7 @@ fn a_recorded_body_history_reads_through_the_adapter_to_the_holds() {
         let known = std::fs::read_to_string(&ids).unwrap_or_default();
         w.home_file(&ids, &format!("{known}octo-dev 5001\n"));
         let octo = r#"{"login":"octo-dev","id":5001}"#;
-        let event = LABELLED
+        let event = labelled()
             .replace(r#"{"login":"alice"}"#, octo)
             .replace("2026-01-02T10:00:00Z", label);
         w.fx("events-7.json", &event);
@@ -419,7 +431,7 @@ fn two_edited_with_errors(w: &World, errors: &str) {
     let edited = r#"{"data":{"repository":{"issue":{"lastEditedAt":"2026-01-02T10:05:00Z","editor":{"login":"alice"}}}}}"#;
     let by_alice = r#"{"totalCount":2,"nodes":[{"editedAt":"2026-01-02T10:05:00Z","editor":{"__typename":"User","login":"alice"},"diff":"b"},{"editedAt":"2000-01-01T00:00:00Z","editor":null,"diff":""}]}"#;
     for n in [7, 8] {
-        w.fx(&format!("events-{n}.json"), LABELLED);
+        w.fx(&format!("events-{n}.json"), &labelled());
         w.fx(&format!("edit-{n}.json"), edited);
         w.fx(&format!("edits-{n}.json"), by_alice);
     }
@@ -466,7 +478,7 @@ fn an_error_at_one_issue_s_edit_history_holds_that_issue_alone() {
 #[test]
 fn an_issue_never_edited_asks_for_no_edit_history() {
     let w = World::new("co-never-edited");
-    w.fx("events-7.json", LABELLED);
+    w.fx("events-7.json", &labelled());
     let r = w.dispatch(&["--dry-run"]);
     has(&r.out, "would run a cycle for #7");
     lacks(&w.gh(), "userContentEdits(first");
@@ -481,7 +493,7 @@ fn unstamped_rename(w: &World, actor: Value) -> Run {
     );
     w.fx_json(
         "events-7.json",
-        &json!([{"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": "alice"},
+        &json!([{"event": "labeled", "label": {"name": READY}, "actor": {"login": "alice"},
             "created_at": "2026-01-02T10:00:00Z"}, {"event": "renamed", "actor": actor}]),
     );
     w.dispatch(&["--dry-run"])
@@ -556,9 +568,9 @@ fn an_issue_with_an_open_pull_request_that_closes_it_starts_nothing_and_loses_te
         &format!("skip #7: pull request {PR90} is open and closes it"),
     );
     assert!(w.off(7, Mark::Act(Act::Approve)), "{:?}", w.writes_of(7));
-    lacks(&w.gh(), "--add-label tehas:running");
+    lacks(&w.gh(), &format!("--add-label {}", running()));
     assert_eq!(w.notes(7), 1);
-    assert!(w.said_on(7, &format!("Tehas took `tehas:ready` off this issue and started nothing: {PR90} is open and closes it.")), "{:?}", w.said(7));
+    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue and started nothing: {PR90} is open and closes it.")), "{:?}", w.said(7));
 }
 
 #[test]
@@ -596,8 +608,8 @@ fn an_open_pull_request_into_another_branch_whose_body_closes_it_starts_nothing_
         &format!("skip #7: pull request {PR90} is open and closes it"),
     );
     assert!(w.off(7, Mark::Act(Act::Approve)), "{:?}", w.writes_of(7));
-    lacks(&w.gh(), "--add-label tehas:running");
-    assert!(w.said_on(7, &format!("Tehas took `tehas:ready` off this issue and started nothing: {PR90} is open and closes it.")), "{:?}", w.said(7));
+    lacks(&w.gh(), &format!("--add-label {}", running()));
+    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue and started nothing: {PR90} is open and closes it.")), "{:?}", w.said(7));
 }
 
 /// A poll that starts #7 and says no pull request holds it.
@@ -712,12 +724,12 @@ fn an_open_pull_request_does_not_hold_up_the_issue_behind_it() {
 fn when_the_label_cannot_be_taken_off_nothing_is_said_and_the_next_poll_tries_again() {
     let w = World::new("co-pr-edit-fails");
     closing_prs(&w, 7, &[(PR90, "OPEN")]);
-    w.fx("edit-fails-on", "remove-label tehas:ready\n");
+    w.fx("edit-fails-on", &format!("remove-label {READY}\n"));
     let r = w.poll();
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        "WARN: label change on #7 failed: --remove-label tehas:ready",
+        &format!("WARN: label change on #7 failed: --remove-label {READY}"),
     );
     assert_eq!(w.notes(7), 0);
 }

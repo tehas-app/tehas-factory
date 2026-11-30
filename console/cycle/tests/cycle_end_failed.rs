@@ -129,6 +129,7 @@ fn a_handoff_comment_that_failed_503_is_on_record_as_githubs() {
     let Failure::Answered(answer) = &failed else {
         panic!("{failed:?}")
     };
+    assert_eq!(answer.line(), "the site failed; it may have been sent");
     let result = fs::read_to_string(w.state().join("7.result.json")).unwrap();
     let left = Left {
         issue: 7,

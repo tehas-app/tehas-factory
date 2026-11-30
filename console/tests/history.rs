@@ -8,7 +8,6 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::path::Path;
 use tehas_core::time::iso;
 
 /// The cursors below name these seconds, so a case says what it means.
@@ -697,23 +696,6 @@ fn without_a_console_there_is_nothing_to_run_exit_78() {
         &r.out,
         &format!("no console at {}", w.t().join("no-console").display()),
     );
-}
-
-/// Every path under `dir`, relative to it, in byte order.
-fn tree(dir: &Path) -> Vec<String> {
-    fn go(base: &Path, d: &Path, acc: &mut Vec<String>) {
-        for e in fs::read_dir(d).unwrap() {
-            let p = e.unwrap().path();
-            acc.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
-            if p.is_dir() && !p.is_symlink() {
-                go(base, &p, acc);
-            }
-        }
-    }
-    let mut acc = vec![];
-    go(dir, dir, &mut acc);
-    acc.sort();
-    acc
 }
 
 #[test]
