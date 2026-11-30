@@ -127,6 +127,7 @@ t_stub gh 'case "$1 $2" in
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
   "api repos/acme/widget/issues/7/events?per_page=100") cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
 esac'
+mkdir -p "$T/home/tehas/shim" && printf '#!/bin/sh\nexec gh "$@"\n' >"$T/home/tehas/shim/gh" && chmod +x "$T/home/tehas/shim/gh"
 t_stub curl '
 out="" url=""
 while [ $# -gt 0 ]; do

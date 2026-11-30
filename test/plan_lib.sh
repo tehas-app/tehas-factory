@@ -150,6 +150,8 @@ EOF
 caps_plan() { jq -n '{contract: "0.14.0", features: {planTurns: true}}' >"$T/caps.json"; }
 # An issue's attachments are read by the real attachment checker.
 t_attach_home "$T/home/tehas"
+# With TEHAS_HOME set a command asks GitHub only through the home's shim (#3694).
+mkdir -p "$T/home/tehas/shim" && printf '#!/bin/sh\nexec gh "$@"\n' >"$T/home/tehas/shim/gh" && chmod +x "$T/home/tehas/shim/gh"
 reset() {
   rm -rf "$T"/calls/* "$T/out.json" "$fx/live" "$fx/keeps" "$T/keep"
   asked

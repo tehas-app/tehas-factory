@@ -1304,9 +1304,6 @@ t_run() {
   fi
   # A file may clear $T or name a TMPDIR of its own in T_ENV, which env lets win.
   mkdir -p "$T/tmp"
-  # A set TEHAS_HOME asks GitHub only through the instance's shim (#3694), so
-  # the scratch home has one that hands the words to the gh of the run's PATH.
-  [ -e "$T/home/tehas/shim/gh" ] || { mkdir -p "$T/home/tehas/shim" && printf '#!/bin/sh\nexec gh "$@"\n' >"$T/home/tehas/shim/gh" && chmod +x "$T/home/tehas/shim/gh"; }
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
     TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
