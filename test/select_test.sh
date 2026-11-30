@@ -259,7 +259,7 @@ t_contains "$t_out" "front page files, the crates tehas-mcp"
 t_eq "$(grep -c 'the tests of' <<<"$t_out")" 1
 t_contains "$t_out" "ok    the tests of tehas-mcp"
 t_lacks "$t_out" "the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p tehas-mcp"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p tehas-mcp"
 
 t_case "verify.sh --changed gives cargo every crate of the change"
 gitrepo
@@ -269,7 +269,7 @@ echo "// x" >"$repo/console/dispatch/src/poll.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
@@ -290,7 +290,7 @@ t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the workspace"
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 
 t_case "verify.sh --changed tests the whole workspace when metadata cannot be read"
 gitrepo
@@ -301,7 +301,7 @@ echo "// x" >"$repo/console/mcp/src/tools.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do
@@ -311,7 +311,7 @@ for mode in "" --full; do
   echo "// x" >"$repo/console/mcp/src/tools.rs"
   t_run "cd '$repo' && bash scripts/verify.sh $mode"
   t_contains "$t_out" "ok    the workspace's tests"
-  t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+  t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 done
 
 t_done
