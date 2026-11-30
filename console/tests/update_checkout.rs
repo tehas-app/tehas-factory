@@ -3,9 +3,8 @@
 
 #[path = "update/mod.rs"]
 mod common;
-mod github_words;
 
-use common::{git, has, lacks, s, uid, Host, Run};
+use common::{git, github_words, has, lacks, s, uid, Host, Run};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

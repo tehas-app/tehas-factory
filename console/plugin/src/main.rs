@@ -29,7 +29,11 @@ const USAGE: &str = "usage: tehas-plugin run <name> --kind refresh|hook [--pr N]
 /// factory's account by what `home` records of its bot.
 fn code_host(home: &Path, repo: &str, path: &str) -> Arc<dyn tehas_ports::Site> {
     let (login, id) = tehas_core::accounts::bot(home);
-    let program = tehas_ops::forge::gh_program(Some(&home.display().to_string()), path);
+    let program = tehas_ops::forge::gh_program(
+        Some(&home.display().to_string()),
+        path,
+        tehas_github::host_gh(),
+    );
     let make: tehas_github::MakeRunner = Arc::new(move |_| match &program {
         Some(p) => Ok(
             Box::new(Bounded::new(p.clone(), tehas_ops::forge::CALL_BOUND))

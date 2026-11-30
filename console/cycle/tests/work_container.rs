@@ -1182,6 +1182,29 @@ fn the_watch_loop_stops_a_cycle_by_the_cycle_clock_not_the_wall_clock() {
 }
 
 #[test]
+fn the_watch_loop_waits_for_a_cycle_the_cycle_clock_keeps_inside_its_limits() {
+    // The case above only runs the loop when the runner is loaded enough
+    // for the container to outlast the loop's first look: it passed once by
+    // never looking and failed once when the first look answered on the
+    // wall clock (#3476). This one makes the loop look: the container
+    // stands until the watch has asked the clock three times, the cycle
+    // clock has moved fifty seconds at most against the stall of 60 s and
+    // the limit of 600 s, and the cycle ends on its own.
+    let w = clocked("clock-looks");
+    w.fs("clock.now", "1000\n1010\n1020\n1030\n1040\n1050\n");
+    w.container(r#"for _ in $(seq 1 300); do [ "$(wc -l <"$T/clock.calls" 2>/dev/null || echo 0)" -ge 3 ] && break; "$nap" 0.1; done; says handoff; exit 10"#);
+    let r = w.work7();
+    assert_eq!(r.rc, 10, "{}", r.out);
+    assert!(
+        w.read("clock.calls").lines().count() >= 3,
+        "{}",
+        w.read("clock.calls")
+    );
+    lacks(&r.out, "time limit of 600s passed");
+    lacks(&r.out, "stopping it as stalled");
+}
+
+#[test]
 fn logs_that_stand_still_do_not_move_the_stalls_mark_and_the_mark_is_a_clock_reading() {
     let w = clocked("clock-mark");
     w.rm("clock.calls");

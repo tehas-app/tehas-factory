@@ -7,6 +7,7 @@
 
 use crate::outcomes::BOUND;
 use crate::outcomes::BYS;
+use crate::spec::Spec;
 use crate::tools::WORD;
 use serde_json::{json, Map, Value};
 
@@ -40,13 +41,6 @@ fn count_entry_key(key: &str, desc: &str) -> Value {
     } else {
         counts(desc)
     }
-}
-
-/// A count of the file's own words: a map of keys no spec can name in advance,
-/// served only when every value of it is a whole count, as a map holding a
-/// value of another shape is no count of anything.
-fn count_map() -> Value {
-    json!({})
 }
 
 fn output(props: Vec<(&str, Value)>) -> Value {
@@ -143,30 +137,22 @@ pub fn tool() -> Value {
 /// keys of `ENTRY`, and those of the grouping that names it. The answer is
 /// copied with these, so the schema test compares the schema with what a call
 /// is actually built from.
-pub fn spec(by: &str) -> Value {
-    let mut s = Map::new();
-    match by {
-        "week" => {
-            s.insert("week".into(), json!(true));
-        }
-        _ => {
-            s.insert("tehasVersion".into(), json!(true));
-            s.insert("rukasVersion".into(), json!(true));
-        }
-    }
+pub fn spec(by: &str) -> Spec {
+    let mut s = match by {
+        "week" => Spec::keys(&["week"]),
+        _ => Spec::keys(&["tehasVersion", "rukasVersion"]),
+    };
     for (key, _) in ENTRY {
-        // `runs` is a scalar the spec names; a map of counts holds the file's
-        // own words, so its spec names no keys of its own: `tools::pick`
-        // copies it whole when every value of it is a count, and drops it
-        // when the file were to hold a value of another shape there.
-        s.insert(
-            key.into(),
+        // `runs` is a scalar; the other keys are maps of the file's own words
+        // to counts.
+        s = s.with(
+            key,
             if key == "runs" {
-                json!(true)
+                Spec::Keep
             } else {
-                count_map()
+                Spec::Counts
             },
         );
     }
-    Value::Object(s)
+    s
 }

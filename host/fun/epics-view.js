@@ -63,7 +63,7 @@
   function render(list, v, opened) {
     list.replaceChildren(
       ...v.epics.map((e) => {
-        const d = el("details", "epic");
+        const d = el("details", "saga");
         d.open = opened.has(e.number);
         d.addEventListener("toggle", () => (d.open ? opened.add(e.number) : opened.delete(e.number)));
         const s = el("summary", "epic-row");
