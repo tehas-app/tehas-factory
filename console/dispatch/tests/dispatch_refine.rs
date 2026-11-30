@@ -4,13 +4,38 @@
 
 mod common;
 
+use common::words::{ask_words, label_of, marker};
 use common::Part::{Off, On};
 use common::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use tehas_core::home::{self, Home};
+use tehas_core::label_pins::GRANTING;
 use tehas_ports::{Act, Mark, State};
+
+const PLAN: &str = GRANTING[1];
+const REFINE: &str = GRANTING[2];
+
+fn needs() -> &'static str {
+    label_of("State::NeedsPerson")
+}
+
+fn question() -> &'static str {
+    label_of("State::Question")
+}
+
+fn planning() -> &'static str {
+    label_of("State::Planning")
+}
+
+fn replaced() -> &'static str {
+    label_of("State::Replaced")
+}
+
+fn refined() -> &'static str {
+    label_of("State::Refined")
+}
 
 /// Issue 7's cycle was started on `who`'s tehas:ready of `body` and parked at
 /// explore as intent-park, its question 4001 on record and unanswered. The
@@ -18,7 +43,7 @@ use tehas_ports::{Act, Mark, State};
 fn refine_park(w: &World, reason: &str, extra: &str, body: &str, who: &str) {
     w.reset();
     w.fx("ready.json", "[]");
-    let labels: Vec<Value> = ["needs-human-attention", "tehas:question", extra]
+    let labels: Vec<Value> = [needs(), question(), extra]
         .iter()
         .filter(|l| !l.is_empty())
         .map(|l| json!({"name": l}))
@@ -63,7 +88,7 @@ fn plan_ended(w: &World, end: i64, status: &str) {
             "--by",
             "alice",
             "--label",
-            "tehas:plan",
+            PLAN,
             "--brief-file",
             &brief,
         ],
@@ -138,7 +163,7 @@ fn a_cycle_parked_as_underspecified_is_refined_with_the_refine_brief_on_the_word
     let p = &w.row(&["plan-show", "7"])["planning"];
     assert_eq!(
         json!([p["by"], p["label"], p["auto"]]),
-        json!(["alice", "tehas:refine", true])
+        json!(["alice", REFINE, true])
     );
     has(&w.gh(), "its cycle parked as `underspecified`, and the start of that cycle by @alice authorizes one refine.");
     assert!(
@@ -163,10 +188,7 @@ fn a_cycle_parked_as_underspecified_is_refined_with_the_refine_brief_on_the_word
         .and_then(|r| r.last())
         .cloned()
         .unwrap_or_default();
-    assert_eq!(
-        json!([last["label"], last["auto"]]),
-        json!(["tehas:refine", true])
-    );
+    assert_eq!(json!([last["label"], last["auto"]]), json!([REFINE, true]));
 }
 
 #[test]
@@ -200,7 +222,7 @@ fn an_issue_that_had_a_planning_session_before_is_not_refined() {
 fn a_refine_whose_first_label_change_fails_opens_no_session_and_is_not_tried_again() {
     let w = World::new("refine");
     parked_underspecified(&w);
-    w.fx("edit-fails-on", "--add-label tehas:planning\n");
+    w.fx("edit-fails-on", &format!("--add-label {}\n", planning()));
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "could not mark #7 as planning");
@@ -261,7 +283,7 @@ fn a_refine_that_files_one_issue_links_both_ways_and_closes_the_original_as_repl
         w.writes_of(7)
     );
     assert!(w.closed(7), "{:?}", w.writes_of(7));
-    lacks(&gh, "tehas:question kind=plan");
+    lacks(&gh, &ask_words("plan"));
     assert!(
         !w.changes(7, &[On(Mark::State(State::Question))]),
         "{:?}",
@@ -271,10 +293,8 @@ fn a_refine_that_files_one_issue_links_both_ways_and_closes_the_original_as_repl
     let mut out = w.record().into_os_string();
     out.push(".out");
     assert!(!std::path::Path::new(&out).exists());
-    has(
-        &r.out,
-        &format!("planning #7 ended: tehas:replaced by {I12}"),
-    );
+    let replaced = replaced();
+    has(&r.out, &format!("planning #7 ended: {replaced} by {I12}"));
 }
 
 #[test]
@@ -342,11 +362,12 @@ fn a_sub_issue_link_that_fails_is_a_warning_and_the_rest_goes_on() {
 fn a_label_change_that_fails_is_repeated_by_the_next_poll_and_replaced_by_is_said_once() {
     let w = World::new("refine");
     filed_by_refine(&w, ONE_PART, &[I12]);
-    w.fx("edit-fails-on", "--add-label tehas:replaced\n");
+    let replaced = replaced();
+    w.fx("edit-fails-on", &format!("--add-label {replaced}\n"));
     let r = w.poll();
     has(
         &r.out,
-        "could not mark #7 tehas:replaced; the next poll replaces it",
+        &format!("could not mark #7 {replaced}; the next poll replaces it"),
     );
     lacks(&w.gh(), "Replaced by");
     assert!(!w.closed(7));
@@ -375,7 +396,7 @@ fn an_original_that_carries_the_mark_already_is_only_closed_nothing_is_said_or_l
     );
     // The marks the replace reads now stand in the ticket read, where
     // the labels of the issue's view used to answer it.
-    w.fx_json("labels-7.json", &json!([{"name": "tehas:replaced"}]));
+    w.fx_json("labels-7.json", &json!([{"name": replaced()}]));
     w.poll();
     assert!(w.closed(7), "{:?}", w.writes_of(7));
     assert!(w.patched(12).is_empty());
@@ -389,9 +410,10 @@ fn an_original_that_carries_the_mark_already_is_only_closed_nothing_is_said_or_l
 fn a_mark_an_earlier_refine_left_marks_nothing_the_new_filed_issue_is_linked_and_named() {
     let w = World::new("refine");
     filed_by_refine(&w, ONE_PART, &[I12]);
-    w.fx(
+    w.fx_json(
         "issue-7.json",
-        r#"{"title":"Faster search","body":"Make it fast.","labels":[{"name":"tehas:refined"}]}"#,
+        &json!({"title": "Faster search", "body": "Make it fast.",
+            "labels": [{"name": refined()}]}),
     );
     w.poll();
     let gh = w.gh();
@@ -518,6 +540,12 @@ fn a_refine_turn_that_filed_nothing_asks_as_before() {
     let w = World::new("refine");
     w.to_refine();
     w.poll();
-    has(&w.gh(), "<!-- tehas:question kind=plan issue=7 turn=1 -->");
+    has(
+        &w.gh(),
+        &marker(
+            "Question",
+            &[("kind", "plan"), ("issue", "7"), ("turn", "1")],
+        ),
+    );
     lacks(&w.gh(), "Replaced by");
 }
