@@ -5,9 +5,9 @@
 //! token's parts are beside the code.
 
 mod common;
-mod github_words;
 
 use common::*;
+use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -34,6 +34,9 @@ case "$*" in
   printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)"; fi ;;
 */repos/*/installation*) printf "{\"id\":174742089}" ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
+# The log holds each argument from its last space on, a trimmed view the
+# test reads for the page's query alone; this match is what holds the
+# request to GitHub's path, as it sees all of curl's arguments.
 *installation/repositories*page=2*) printf '%s\n' "${*##* }" >>"$T/calls/pages"
   printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}" ;;
 *installation/repositories*) if [ -n "${REPOS_PAGED:-}" ]; then
@@ -126,6 +129,49 @@ fn mints(w: &World) -> usize {
         .count()
 }
 
+/// The claims of the first JWT that matter here: the app it names and its
+/// times, read with serde_json from the payload of the bearer the curl stub
+/// kept on `calls/auth`.
+fn jwt_claims(w: &World) -> (String, i64, i64) {
+    let auth = w.calls("auth");
+    let bearer = auth
+        .lines()
+        .next()
+        .expect("a bearer line")
+        .split("Bearer ")
+        .nth(1)
+        .expect("the bearer");
+    let payload = bearer.split('.').nth(1).expect("the payload part");
+    let claims: Value =
+        serde_json::from_slice(&b64url_decode(payload)).expect("the payload is JSON");
+    let iss = claims["iss"].as_str().expect("the issuer").to_string();
+    let iat = claims["iat"].as_i64().expect("the issue time");
+    let exp = claims["exp"].as_i64().expect("the expiry");
+    (iss, iat, exp)
+}
+
+/// base64url, the way a JSON Web Token writes a part, back to bytes.
+/// `tehas_core::file` owns the other direction.
+fn b64url_decode(word: &str) -> Vec<u8> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = Vec::new();
+    let mut value = 0u32;
+    let mut bits = 0;
+    for c in word.bytes() {
+        let six = LETTERS
+            .iter()
+            .position(|&l| l == c)
+            .expect("not a base64url letter") as u32;
+        value = (value << 6) | six;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((value >> bits) as u8);
+        }
+    }
+    out
+}
+
 /// The settings loaded as a login shell loads them, then `console ids record`.
 fn ids_record(w: &World) -> Run {
     let r = root();
@@ -179,32 +225,10 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     lacks(&w.calls("openssl"), "Bearer");
 
     // The JWT names the app and lasts at most ten minutes.
-    let auth = w.calls("auth");
-    let jwt = auth
-        .lines()
-        .next()
-        .unwrap()
-        .split("Bearer ")
-        .nth(1)
-        .unwrap();
-    let mut payload = jwt
-        .split('.')
-        .nth(1)
-        .unwrap()
-        .replace('_', "/")
-        .replace('-', "+");
-    while !payload.len().is_multiple_of(4) {
-        payload.push('=');
-    }
-    let claim = |test: &str| {
-        jq(
-            &format!("@base64d | fromjson | {test}"),
-            &format!("\"{payload}\""),
-        )
-    };
-    assert_eq!(claim(".iss == \"5452597\""), "true");
-    assert_eq!(claim(".exp - .iat <= 600"), "true");
-    assert_eq!(claim(&format!(".iat <= {}", now())), "true");
+    let (iss, iat, exp) = jwt_claims(&w);
+    assert_eq!(iss, "5452597");
+    assert!(exp - iat <= 600, "the JWT lasts {exp} - {iat} seconds");
+    assert!(iat <= now(), "the JWT is issued later than now");
 }
 
 #[test]
@@ -337,6 +361,8 @@ fn check_reads_every_page_of_the_repositories_and_stops_at_one_not_full() {
     let r = token(&w, "--check");
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "it reaches acme/widget");
+    // The query alone is counted; the stub's page-2 match over all of
+    // curl's arguments holds the request to GitHub's path.
     has(&w.calls("pages"), "?per_page=100&page=2");
 
     reset(&w);

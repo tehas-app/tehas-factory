@@ -120,7 +120,8 @@ fn spec_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
 
 fn spec_paths_of(name: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    spec_paths(&mcp::tools::spec_of(name).unwrap(), "", &mut out);
+    let spec = serde_json::to_value(mcp::tools::spec_of(name).unwrap()).unwrap();
+    spec_paths(&spec, "", &mut out);
     // call_held adds it to every answer, so it is not in any tool's spec.
     out.insert("api".into());
     out
