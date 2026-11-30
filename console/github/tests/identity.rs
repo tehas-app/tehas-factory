@@ -296,31 +296,43 @@ fn a_bot_account_read_that_fails_stays_its_failure() {
     }
 }
 
-/// A rate limit is a spent budget whatever status carries it and in any
-/// case. No recording holds a 403 that names a limit, so each failure is
-/// a recorded one edited: the 403 given the limit's words, and the limit
-/// in gh's own case, as the relay's runner keeps it.
+/// gh's error stream for a 403 limit, status first as gh prints an
+/// HTTPError, through each runner's digest: `Bounded`'s `why` and the relay
+/// runner's `gh_why`. Each is the recorded `gh api` sample edited to that
+/// form, once on one line and once with the words on a line of their own.
 #[test]
-fn a_rate_limit_is_spent_whatever_status_or_case_it_comes_in() {
-    let forbidden = recorded("me-forbidden.fail");
-    let limit = recorded("me-rate-limit.fail");
+fn a_403_rate_limit_from_gh_is_spent_on_either_runner() {
+    let sample =
+        std::fs::read_to_string(here().join("tests/samples/change-read/read-rate-limited.stderr"))
+            .unwrap();
+    let words = sample
+        .trim_end()
+        .strip_prefix("gh: ")
+        .and_then(|w| w.strip_suffix(" (HTTP 403)"))
+        .unwrap();
+    let url = "(https://api.github.com/users/901)";
     let spent = Err(Outcome::Spent {
         pool: Pool::Calls,
         until: At::new(replay_now() + 60),
     });
-    for why in [
-        forbidden.replace("403", "403: rate limit"),
-        forbidden.replace("403", "403: API Rate Limit exceeded"),
-        limit.replace("rate limit", "Secondary Rate Limit"),
-        format!("gh exited 1{}", limit.replace("rate limit", "Rate Limit")),
+    let forbidden =
+        "HTTP 403: Resource not accessible by integration (https://api.github.com/users/901)";
+    for (raw, want) in [
+        (format!("HTTP 403: {words} {url}"), &spent),
+        (format!("HTTP 403: Forbidden {url}\n{words}"), &spent),
+        (forbidden.to_string(), &Err(Outcome::Forbidden)),
     ] {
-        let why = why.trim_end().to_string();
-        let stub = Stub {
-            answers: vec![Err(why.clone()), Err(why.clone())],
-            asked: Asked::default(),
-        };
-        let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
-        assert_eq!(gh.standing(&AccountId::new("901")), spent, "{why}");
+        for why in [
+            tehas_core::forge::why(&raw, Some(1)),
+            format!("gh exited 1{}", tehas_core::call::gh_why(&raw)),
+        ] {
+            let stub = Stub {
+                answers: vec![Err(why.clone()), Err(why.clone())],
+                asked: Asked::default(),
+            };
+            let mut gh = GitHub::new(PROJECT, Box::new(stub)).on_clock(replay_now);
+            assert_eq!(&gh.standing(&AccountId::new("901")), want, "{raw} as {why}");
+        }
     }
 }
 

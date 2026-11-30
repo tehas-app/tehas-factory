@@ -164,7 +164,7 @@ fn read_of(err: &str) -> Said {
     // The words gh prints for a limit need no status line of their own: an
     // answer that says them is a limit whether or not it named a number, which
     // is the whole-stream `case` of the shim read the same way.
-    let limited = low.contains("rate limit");
+    let limited = crate::forge::limit_said(&low).is_some();
     let mut class = if limited {
         Class::Limit
     } else {

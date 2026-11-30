@@ -385,8 +385,8 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         why,
         sent: Sent::Maybe,
     };
-    // A limit is spent whatever status carries it, a 403 among them.
-    if rate::said(why) {
+    // Both runners' digests put a limit's words before any status.
+    if tehas_core::forge::limit_said(why).is_some() {
         return rate::spent(Pool::Calls, now, None);
     }
     let status = why.match_indices("HTTP ").find_map(|(i, _)| {
@@ -396,6 +396,7 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
     match status {
         Some("401") => Outcome::SignedOut,
         Some("410") => Outcome::NotFound,
+        Some("429") => rate::spent(Pool::Calls, now, None),
         Some("403") => Outcome::Forbidden,
         // GitHub refusing the input: nothing was made.
         Some("422") => Outcome::Refused(Refusal::Invalid),
@@ -472,26 +473,20 @@ mod tests {
         }
     }
 
-    /// A limit is read before a 403 is read as a refusal, and in any case.
+    /// The relay's runner keeps gh's case in its digest.
     #[test]
-    fn a_limit_on_a_403_or_in_capitals_is_spent() {
+    fn a_limit_in_capitals_is_spent() {
         let spent = Outcome::Spent {
             pool: Pool::Calls,
             until: At::new(60),
         };
         for why in [
-            ": HTTP 403: API rate limit exceeded",
-            "gh exited 1: HTTP 403: secondary rate limit",
-            ": Rate Limit",
+            "gh exited 1: Rate Limit",
             "gh exited 1: Secondary Rate Limit",
         ] {
             assert_eq!(of(why), spent, "{why}");
         }
         assert_eq!(of(": HTTP 403"), Outcome::Forbidden);
-        assert_eq!(
-            of(": HTTP 403: x-ratelimit-remaining: 0"),
-            Outcome::Forbidden
-        );
     }
 
     #[test]

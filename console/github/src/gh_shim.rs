@@ -324,9 +324,15 @@ pub(crate) fn refused(w: &Write) -> String {
 }
 
 /// GitHub refused the call for a rate limit: gh failed and its error stream
-/// names a limit, as the adapter reads one (`rate::said`).
+/// says 429, or 403 and a limit's words (`forge::limit_said`), which GitHub
+/// puts on lines of their own. Never the words alone: a write sent again
+/// after a later step of it failed can make a second issue.
 pub(crate) fn rate_limited(rc: i32, stderr: &[u8]) -> bool {
-    rc != 0 && crate::rate::said(&String::from_utf8_lossy(stderr))
+    let text = String::from_utf8_lossy(stderr);
+    let low = text.to_lowercase();
+    rc != 0
+        && (low.contains("http 429")
+            || low.contains("http 403") && tehas_core::forge::limit_said(&text).is_some())
 }
 
 /// A call that reads standard input, which a second attempt could not read.
@@ -826,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_limit_is_a_failed_call_that_names_one() {
+    fn a_rate_limit_is_a_failed_429_or_a_403_that_says_so() {
         assert!(rate_limited(1, b"HTTP 429: Too Many Requests"));
         assert!(rate_limited(
             1,
@@ -842,8 +848,15 @@ mod tests {
         ));
         assert!(rate_limited(
             1,
+            b"API rate limit exceeded for installation\nHTTP 403: Forbidden"
+        ));
+        // The words alone, or with another status, are no retry.
+        assert!(!rate_limited(
+            1,
             b"GraphQL: API rate limit exceeded for installation ID 1"
         ));
+        assert!(!rate_limited(1, b"label 'Rate Limit' not found"));
+        assert!(!rate_limited(1, b"HTTP 404: rate limit docs not found"));
         assert!(!rate_limited(1, b"HTTP 404: Not Found"));
         assert!(!rate_limited(0, b"HTTP 429"));
     }
