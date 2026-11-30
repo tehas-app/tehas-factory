@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::words::{label_of, marker};
 use common::*;
 use serde_json::{json, Value};
 use std::fs;
@@ -11,21 +12,6 @@ use tehas_core::home::{Home, State};
 use tehas_core::label_pins::GRANTING;
 
 const READY: &str = GRANTING[0];
-
-/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
-/// owner, spells it.
-fn label_of(word: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/labels.tsv"
-    ))
-    .lines()
-    .find(|l| l.split('\t').next_back() == Some(word))
-    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
-    .split('\t')
-    .next()
-    .unwrap()
-}
 
 fn needs() -> &'static str {
     label_of("State::NeedsPerson")
@@ -37,37 +23,6 @@ fn question() -> &'static str {
 
 fn escalated() -> &'static str {
     label_of("State::Escalated")
-}
-
-/// The open text of the row of kind `kind` in `host/markers.tsv`, the
-/// markers' one owner.
-fn open(kind: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/markers.tsv"
-    ))
-    .lines()
-    .filter(|l| !l.starts_with('#') && !l.is_empty())
-    .find_map(|l| {
-        let mut c = l.split('\t');
-        (c.next() == Some(kind)).then(|| c.next()).flatten()
-    })
-    .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
-}
-
-/// The marker of `kind` as its row writes it, each `{name}` of `fields`
-/// given its value. A field not given is left out with the space before it.
-fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
-    open(kind)
-        .split(' ')
-        .filter_map(|w| {
-            let w = fields
-                .iter()
-                .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
-            (!w.contains('{')).then_some(w)
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 // --- The millwright ---------------------------------------------------------------

@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::words::label_of;
 use common::{has, lacks, park_body, World};
 use serde_json::json;
 use tehas_core::label_pins::GRANTING;
@@ -10,21 +11,6 @@ use tehas_ports::{Act, Mark};
 
 const READY: &str = GRANTING[0];
 const LEAN: &str = GRANTING[5];
-
-/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
-/// owner, spells it.
-fn label_of(word: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/labels.tsv"
-    ))
-    .lines()
-    .find(|l| l.split('\t').next_back() == Some(word))
-    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
-    .split('\t')
-    .next()
-    .unwrap()
-}
 
 fn needs() -> &'static str {
     label_of("State::NeedsPerson")

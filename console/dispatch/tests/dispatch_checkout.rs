@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::words::label_of;
 use common::*;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -273,21 +274,6 @@ fn a_cycle_does_not_start_when_the_issue_cannot_be_marked_as_running() {
 
 /// The label that approves a start, as the pins name it.
 const READY: &str = tehas_core::label_pins::GRANTING[0];
-
-/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
-/// owner, spells it.
-fn label_of(word: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/labels.tsv"
-    ))
-    .lines()
-    .find(|l| l.split('\t').next_back() == Some(word))
-    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
-    .split('\t')
-    .next()
-    .unwrap()
-}
 
 /// The mark of a running cycle, as the table names it.
 fn running() -> &'static str {
