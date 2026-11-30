@@ -26,7 +26,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: gh repo view failed"
+     "ERROR: the name of the repository could not be read"
     ],
     "log_lacks": [
      "nothing to do"
@@ -379,7 +379,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "gh api repos/acme/widget/issues/1/events?per_page=100 failed"
+     "ERROR: the label events of #1 could not be read"
     ]
    }
   },

@@ -1634,7 +1634,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: gh issue view failed"
+     "ERROR: the issue #7 could not be read"
     ],
     "nothing": true
    }

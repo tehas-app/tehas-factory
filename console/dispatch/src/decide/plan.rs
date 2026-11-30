@@ -381,7 +381,7 @@ impl Poll<'_> {
                     return Ok(());
                 }
                 Some(View::Failed) => {
-                    return Err(self.fail("ERROR: gh issue view failed", 1));
+                    return Err(self.fail(format!("ERROR: the issue #{n} could not be read"), 1));
                 }
                 Some(View::Read(_)) => {}
             }
@@ -592,7 +592,9 @@ impl Poll<'_> {
                         return Ok(());
                     }
                     Some(View::Failed) => {
-                        return Err(self.fail("ERROR: gh issue view failed", 1));
+                        return Err(
+                            self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)
+                        );
                     }
                     Some(View::Read(v)) => v,
                 };
