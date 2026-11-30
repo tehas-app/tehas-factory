@@ -311,11 +311,16 @@ was read or the instance directory is not known. Health itself runs no docker
 and builds nothing: it reads the file. A value that could not be read is `null` and
 decides nothing. `checks.rukas` is `null` on a host with no pi-rukas.
 
-`checks.manager` is `{version}` of the program that manages this factory,
-from `TEHAS_MANAGER_VERSION` in `~/.config/tehas/env`, which that program
-writes. A factory that runs on its own has no `checks.manager`, and its status is
-decided as before. A value that is not `vX.Y.Z`, with an optional `-<suffix>`
-of letters, digits and dots, is left out the same way, and nothing fails.
+`checks.manager` is `{version, name}` of the program that manages this
+factory, from `TEHAS_MANAGER_VERSION` and `TEHAS_MANAGER_NAME` in
+`~/.config/tehas/env`, which that program writes. `name` is what that
+program calls itself, such as `industry`; it is left out when no name was
+written, or when the name is not letters, digits, `-`, `_` and `.`, at
+most 40 bytes. A factory that runs on its own has no `checks.manager`,
+and its status is decided as before. A value that is not `vX.Y.Z`, with
+an optional `-<suffix>` of letters, digits and dots, is left out the
+same way, and nothing fails. The front page shows `name version`, and
+falls back to the word `manager` when no name is written.
 
 `checks.testFeatures` is `{read, features, lab}`, there only while
 `TEHAS_TEST_FEATURES` is set in the environment health runs in or this is a
