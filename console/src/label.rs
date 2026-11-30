@@ -70,8 +70,13 @@ pub fn allowed_issue(issue: &str, mark: Option<&Mark>) -> u8 {
     if issue.parse::<u64>().is_err() {
         return 2;
     }
-    let Some(mut tickets) = handle() else {
-        return 2;
+    let mut tickets = match handle() {
+        Ok(Some(tickets)) => tickets,
+        Ok(None) => return 2,
+        Err(why) => {
+            eprintln!("console label: {why}");
+            return 78;
+        }
     };
     let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
     allowed(&mut *tickets, issue, mark, &list)
