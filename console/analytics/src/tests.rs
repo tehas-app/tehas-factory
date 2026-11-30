@@ -1397,6 +1397,50 @@ fn programs_that_open_a_new_database_at_once_all_get_it() {
 }
 
 #[test]
+fn openers_of_a_new_database_never_race_the_journal_switch() {
+    // The journal switch needs an exclusive lock, and SQLite answers it with
+    // busy or locked at once, without waiting out the busy timeout, when
+    // another opener holds the lock the switch is coming for. The open is to
+    // keep openers out of one another's way, so a switch is never refused
+    // and needs no retry of its own. The barrier lines the openers up: with
+    // contending openers no round can miss the race.
+    for round in 0..20 {
+        let home = scratch(&format!("wal-race-{round}"));
+        let file = db::path(&home);
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let openers: Vec<_> = (0..8)
+            .map(|i| {
+                let file = file.clone();
+                let gate = gate.clone();
+                std::thread::spawn(move || {
+                    gate.wait();
+                    let (conn, moved) = db::open(&file, 1_792_000_000)
+                        .map_err(|e| format!("opener {i}: open failed: {e}"))?;
+                    db::event(&conn, i, "ready", 1_792_000_000)
+                        .map_err(|e| format!("opener {i}: first write failed: {e}"))?;
+                    Ok::<_, String>(moved)
+                })
+            })
+            .collect();
+        for o in openers {
+            match o.join().unwrap() {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("a valid database was moved aside"),
+                Err(why) => panic!("{why}"),
+            }
+        }
+        assert_eq!(
+            db::switch_refusals(&file),
+            0,
+            "round {round}: an opener was refused the journal switch"
+        );
+        let conn = Connection::open(&file).unwrap();
+        assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM issue_events"), 8);
+        assert_eq!(one::<String>(&conn, "PRAGMA journal_mode"), "wal");
+    }
+}
+
+#[test]
 fn a_database_that_cannot_be_written_is_an_error_and_stays() {
     let now = 1_792_000_000;
     // A file of its own that may not be written.

@@ -20,12 +20,13 @@ pub const RETENTION_DAYS: i64 = 365;
 
 const DAY: i64 = 86_400;
 
-/// How long to keep trying the journal switch, and how often, when another
-/// opener holds the lock it needs.
-const WAL_WAIT: Duration = Duration::from_secs(5);
-// Past the busy timeout, or a second try never starts.
+/// How long the open waits when a write lock is held past the busy timeout,
+/// and how often it tries the whole open again. The journal switch needs no
+/// wait of its own: the open holds the file's turn, so openers queue for it
+/// and never refuse one another's switch.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
-const WAL_RETRY: Duration = Duration::from_millis(50);
+// Past the busy timeout, or a second try never starts.
+const OPEN_RETRY: Duration = Duration::from_millis(50);
 
 pub const EVENTS: [&str; 7] = [
     "ready", "started", "ended", "awaiting", "merged", "closed", "stopped",
@@ -45,6 +46,11 @@ pub fn path(home: &Path) -> PathBuf {
 /// failure, a full disk, a file it may not write, a lock still held after
 /// OPEN_WAIT, is an error and leaves the file as it is. The second value is where a file was
 /// moved, if one was.
+///
+/// One opener works on a file at a time: the open holds an advisory lock on
+/// the file from its making to the end of the work, so openers of the same
+/// file queue for it instead of racing it. That is what lets the journal
+/// switch go through once, with nothing to retry.
 pub fn open(file: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -52,7 +58,7 @@ pub fn open(file: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), Stri
     let until = Instant::now() + OPEN_WAIT;
     let opened = loop {
         match try_open(file, now) {
-            Err(Unusable::Busy(_)) if Instant::now() < until => std::thread::sleep(WAL_RETRY),
+            Err(Unusable::Busy(_)) if Instant::now() < until => std::thread::sleep(OPEN_RETRY),
             opened => break opened,
         }
     };
@@ -142,12 +148,20 @@ fn classify(e: rusqlite::Error) -> Unusable {
 
 fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {
     // Made 0600 before SQLite sees it; its -wal and -shm take the same mode.
-    OpenOptions::new()
+    // The handle stays open until the open is through, and its advisory lock
+    // is the file's turn: one opener works while the rest wait.
+    let turn = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(file)
         .map_err(|e| Unusable::Failed(format!("cannot open {}: {e}", file.display())))?;
+    // SQLite answers the journal switch with busy or locked at once, without
+    // waiting out the busy timeout, when another opener holds the lock the
+    // switch is coming for. Mid-turn there is no such other opener.
+    turn.lock().map_err(|e| {
+        Unusable::Failed(format!("cannot take the turn of {}: {e}", file.display()))
+    })?;
     let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o600));
     let mut conn = Connection::open_with_flags(
         file,
@@ -170,39 +184,56 @@ fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {
     settle(&mut conn, version, now)?;
     rewrite_hows(&mut conn)?;
     // Only now: a file that is moved aside is moved as it was found.
-    set_wal(&mut conn)?;
+    set_wal(&mut conn, file)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(classify)?;
     Ok(conn)
 }
 
-/// Puts the database in WAL mode. Reading it first matters when several
-/// programs open the same new file at once: the switch needs an exclusive
-/// lock and SQLite can answer SQLITE_BUSY or SQLITE_LOCKED at once there
-/// instead of waiting out the busy timeout, so a switch that is refused is
-/// tried again until the one that holds the lock has made it.
-fn set_wal(conn: &mut Connection) -> Result<(), Unusable> {
-    let mut deadline = None;
-    loop {
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(classify)?;
-        if mode.eq_ignore_ascii_case("wal") {
-            return Ok(());
-        }
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Ok(()) => return Ok(()),
-            Err(e) if is_busy(&e) => {
-                let now = Instant::now();
-                let until = *deadline.get_or_insert(now + WAL_WAIT);
-                if now >= until {
-                    return Err(classify(e));
-                }
-                std::thread::sleep(WAL_RETRY);
-            }
-            Err(e) => return Err(classify(e)),
+/// Puts the database in WAL mode. Reading it first leaves a database that
+/// is there already alone: it reads `wal` and nothing is switched. Only a
+/// new file is switched, by the one opener that holds the file's turn, so
+/// the exclusive lock the switch needs is not one another opener is coming
+/// for at the same moment; the switch is asked once.
+fn set_wal(conn: &mut Connection, file: &Path) -> Result<(), Unusable> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(classify)?;
+    if mode.eq_ignore_ascii_case("wal") {
+        return Ok(());
+    }
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| {
+            note_switch_refused(file, &e);
+            classify(e)
+        })?;
+    Ok(())
+}
+
+/// The database files whose open SQLite refused the journal switch as busy
+/// or locked. An open that contends with another opener records itself here.
+#[cfg(test)]
+static SWITCH_REFUSED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn note_switch_refused(file: &Path, e: &rusqlite::Error) {
+    if is_busy(e) {
+        if let Ok(mut refused) = SWITCH_REFUSED.lock() {
+            refused.push(file.to_path_buf());
         }
     }
+}
+
+#[cfg(not(test))]
+fn note_switch_refused(_file: &Path, _e: &rusqlite::Error) {}
+
+/// How many times an open of `file` was refused the journal switch.
+#[cfg(test)]
+pub(crate) fn switch_refusals(file: &Path) -> usize {
+    SWITCH_REFUSED
+        .lock()
+        .map(|r| r.iter().filter(|f| *f == file).count())
+        .unwrap_or_default()
 }
 
 fn is_busy(e: &rusqlite::Error) -> bool {
