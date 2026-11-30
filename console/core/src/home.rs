@@ -22,6 +22,8 @@ pub enum State {
     AccountIds,
     /// The analytics program's database.
     AnalyticsDb,
+    /// Held while a program opens the analytics database.
+    AnalyticsLock,
     /// The store's backups.
     Backups,
     /// The login of the app the factory acts as.
@@ -121,6 +123,7 @@ impl State {
         match self {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
+            State::AnalyticsLock => "state/analytics.db.lock",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
@@ -434,6 +437,7 @@ mod tests {
         let cases = [
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
+            (State::AnalyticsLock, "/h/state/analytics.db.lock"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
