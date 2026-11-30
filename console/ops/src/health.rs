@@ -3271,21 +3271,21 @@ mod tests {
         assert_eq!(r.at(&["checks", "manager", "name"]).text(), "industry");
         assert_eq!(r.at(&["checks", "manager", "version"]).text(), "v0.9.0");
         // No name keeps the block as it was.
-        let J::Obj(m) = with(Some("v0.9.0"), None).at(&["checks", "manager"]) else {
+        let r = with(Some("v0.9.0"), None);
+        let J::Obj(m) = r.at(&["checks", "manager"]) else {
             panic!("no manager")
         };
         assert!(!m.iter().any(|(k, _)| k == "name"), "{m:?}");
         // A name that is no name is left out and the version stays.
         let long = "x".repeat(41);
         for bad in ["", "a b", "<b>", "ünîcode", long.as_str()] {
-            let J::Obj(m) = with(Some("v0.9.0"), Some(bad)).at(&["checks", "manager"]) else {
+            let r = with(Some("v0.9.0"), Some(bad));
+            let J::Obj(m) = r.at(&["checks", "manager"]) else {
                 panic!("no manager")
             };
             assert!(!m.iter().any(|(k, _)| k == "name"), "{bad:?}");
             assert_eq!(
-                with(Some("v0.9.0"), Some(bad))
-                    .at(&["checks", "manager", "version"])
-                    .text(),
+                r.at(&["checks", "manager", "version"]).text(),
                 "v0.9.0",
                 "{bad:?}"
             );
