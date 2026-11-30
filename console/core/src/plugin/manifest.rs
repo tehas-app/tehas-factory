@@ -12,6 +12,7 @@
 //! entry must be asked for by the name it carries, and an ask must be a
 //! grant 2.0 knows. Each is named where it is read.
 
+use super::grant::{self, Schedule};
 use super::needs::Need;
 use super::{is_action_id, is_name, params};
 use serde_json::{Map, Value};
@@ -23,6 +24,10 @@ pub const LABEL_MAX: usize = 24;
 pub const PATH_MAX: usize = 255;
 /// The most asks. The table is silent on a count, so 1.x's bound stands.
 pub const ASKS_MAX: usize = 32;
+
+/// Floating 1.6: the most `clock:` words, and times a day over them all.
+const CLOCK_WORDS_MAX: usize = 4;
+const CLOCK_TIMES_MAX: usize = 24;
 /// The most actions. The table is silent, so 1.x's bound stands.
 pub const ACTIONS_MAX: usize = 2;
 /// The most skills. The table is silent, so 1.x's bound stands.
@@ -698,13 +703,15 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
                     out.say(format!("asks: {word} is asked twice"));
                     continue;
                 }
-                match super::grant::check(word) {
+                match grant::check(word) {
                     Ok(()) => asks.push(word.to_string()),
                     Err(why) => out.say(format!("asks: {word}: {why}")),
                 }
             }
         }
     }
+
+    schedules(&asks, &mut out);
 
     let driver = field("driver").and_then(|v| file_path(v, "driver", "dist/", &mut out));
     let timeout = field("timeout").and_then(|v| seconds(v, "timeout", TIMEOUT, &mut out));
@@ -806,6 +813,52 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             v1: V1::default(),
         }),
         _ => Err(vec!["the manifest could not be read".to_string()]),
+    }
+}
+
+/// Floating 1.6's laws over all of a plugin's schedule asks: one kind
+/// (law 13), at most 4 `clock:` words and 24 times a day, and a 1h floor
+/// for `every:` with `model`. Each word's grammar is the grant module's.
+fn schedules(asks: &[String], out: &mut Refusals) {
+    let mut every = Vec::new();
+    let mut clocks = Vec::new();
+    for word in asks {
+        match grant::schedule(word) {
+            Some(Schedule::Every(minutes)) => every.push((word, minutes)),
+            Some(Schedule::Clock { days, times }) => clocks.push((days, times)),
+            None => {}
+        }
+    }
+    if !every.is_empty() && !clocks.is_empty() {
+        out.say("asks: every: and clock: together, and a plugin holds one schedule kind");
+    }
+    if clocks.len() > CLOCK_WORDS_MAX {
+        out.say(format!("asks: clock: at most {CLOCK_WORDS_MAX} words"));
+    }
+    for (d, name) in grant::DAYS.iter().enumerate() {
+        let mut times: Vec<u16> = clocks
+            .iter()
+            .filter(|(days, _)| days & (1 << d) != 0)
+            .flat_map(|(_, times)| times.iter().copied())
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+        if times.len() > CLOCK_TIMES_MAX {
+            out.say(format!(
+                "asks: clock: at most {CLOCK_TIMES_MAX} times a day, and {name} has {}",
+                times.len()
+            ));
+            break;
+        }
+    }
+    if asks.iter().any(|a| grant::is_model_budget(a)) {
+        for (word, minutes) in every {
+            if minutes < 60 {
+                out.say(format!(
+                    "asks: {word}: under the 1h floor of a plugin that asks model"
+                ));
+            }
+        }
     }
 }
 
@@ -2499,5 +2552,102 @@ mod tests {
             "expected 1 to 12 characters",
         );
         reads(&bare());
+    }
+
+    fn asks(words: &[&str]) -> String {
+        set(&bare(), "asks", json!(words))
+    }
+
+    /// Floating 5.5: at most 4 `live:` names, which the closed list of four
+    /// and each ask given once make so. A fifth name is not a name.
+    #[test]
+    fn live_asks_at_most_the_four_names() {
+        let four = [
+            "live:status",
+            "live:running",
+            "live:analytics",
+            "live:plugins",
+        ];
+        assert_eq!(reads(&asks(&four)).asks, four);
+        let mut five = four.to_vec();
+        five.push("live:cycles");
+        refuses(
+            &asks(&five),
+            "asks: live:cycles: live: cycles is not one of",
+        );
+    }
+
+    /// Floating 1.6, law 13: a plugin holds `every:` or `clock:`, never
+    /// both.
+    #[test]
+    fn a_plugin_holds_one_schedule_kind() {
+        refuses(
+            &asks(&["every:1h", "clock:daily@06:00"]),
+            "asks: every: and clock: together, and a plugin holds one schedule kind",
+        );
+        reads(&asks(&["every:1h"]));
+        reads(&asks(&["clock:daily@06:00"]));
+    }
+
+    /// Floating 1.6: at most 4 `clock:` words.
+    #[test]
+    fn a_plugin_holds_at_most_4_clock_words() {
+        let four = [
+            "clock:mon@06:00",
+            "clock:tue@06:00",
+            "clock:wed@06:00",
+            "clock:thu@06:00",
+        ];
+        reads(&asks(&four));
+        let mut five = four.to_vec();
+        five.push("clock:fri@06:00");
+        refuses(&asks(&five), "asks: clock: at most 4 words");
+    }
+
+    /// Floating 1.6: at most 24 times a day, counted over every `clock:`
+    /// word that runs on that day. A time two words share is one time.
+    #[test]
+    fn a_plugin_runs_at_most_24_times_a_day() {
+        let hours = |from: u16, to: u16| -> String {
+            (from..to)
+                .map(|h| format!("{h:02}:00"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let day = [
+            format!("clock:daily@{}", hours(0, 8)),
+            format!("clock:daily@{}", hours(8, 16)),
+            format!("clock:mon-fri@{}", hours(16, 24)),
+        ];
+        let words: Vec<&str> = day.iter().map(String::as_str).collect();
+        reads(&asks(&words));
+        let mut more = words.clone();
+        more.push("clock:sat,mon@00:30,08:00");
+        refuses(
+            &asks(&more),
+            "asks: clock: at most 24 times a day, and mon has 25",
+        );
+        let mut shared = words.clone();
+        shared.push("clock:mon@00:00");
+        reads(&asks(&shared));
+    }
+
+    /// Floating 1.6: a 1h floor for `every:` when the plugin asks `model`,
+    /// and 1m without it. `model:images` is no token budget.
+    #[test]
+    fn every_has_a_1h_floor_with_model() {
+        refuses(
+            &asks(&["model:1000", "every:30m"]),
+            "asks: every:30m: under the 1h floor of a plugin that asks model",
+        );
+        refuses(
+            &asks(&["every:59m", "model:1"]),
+            "asks: every:59m: under the 1h floor",
+        );
+        reads(&asks(&["model:1000", "every:1h"]));
+        reads(&asks(&["model:1000", "every:90m"]));
+        reads(&asks(&["every:1m"]));
+        reads(&asks(&["model:images", "every:1m"]));
+        reads(&asks(&["model:1000", "clock:daily@06:00"]));
     }
 }

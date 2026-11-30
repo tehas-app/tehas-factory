@@ -26,6 +26,16 @@
 /// The most characters a parameterised name's value may hold.
 const VALUE_MAX: usize = 64;
 
+/// The names of `live:`, floating 5.5. Four, so a plugin's at most 4 asks
+/// follow from each being asked once.
+const LIVE: [&str; 4] = ["status", "running", "analytics", "plugins"];
+
+/// The days of `clock:`, from `mon`.
+pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// The longest `every:` period, 720h, in minutes.
+const EVERY_MAX: u64 = 720 * 60;
+
 /// The names with no value on them, each §5's at the line noted.
 const PLAIN: [&str; 18] = [
     "product",         // :217
@@ -71,15 +81,17 @@ pub fn check(word: &str) -> Result<(), String> {
         "action" | "tool" | "view" | "skill" if super::is_action_id(value) => Ok(()),
         // :218. Which feeds exist is the host's and the vetted entry's, so
         // only that the name is a word is checked here.
-        "feed" | "live" if is_value(value) => Ok(()),
+        "feed" if is_value(value) => Ok(()),
+        // Floating 5.5: a closed list; a later minor may add a name.
+        "live" if LIVE.contains(&value) => Ok(()),
+        "live" => Err(format!("live: {value} is not one of {}", LIVE.join(", "))),
         // :219.
         "industry" if is_value(value) => Ok(()),
-        // :221. No interval grammar exists in either document, so the shape
-        // is all the reader can ask for.
-        "every" if is_value(value) => Ok(()),
-        // :221-222. The one spelled example is `clock:mon-fri@06:00`, so the
-        // value may hold an `@` and a `:`.
-        "clock" if is_schedule(value) => Ok(()),
+        // Floating 1.6. The laws over all of a plugin's asks, one kind, four
+        // words, 24 times a day and the floor with `model`, are the
+        // manifest reader's.
+        "every" => every(value).map(|_| ()),
+        "clock" => clock(value).map(|_| ()),
         // :222 and :231. The policy an admin attaches to a gate
         // (`hook:before:<event>=<policy>`) is the grant's, never a
         // manifest's, so a `=` in an ask names nothing.
@@ -113,11 +125,115 @@ fn is_number(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A schedule: `daily@06:00`, `mon-fri@06:00`.
-fn is_schedule(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@:_-.".contains(&b))
+/// Whether `word` is a token budget, `model:<tokens>`: the ask the 1h floor
+/// of `every:` follows.
+pub fn is_model_budget(word: &str) -> bool {
+    word.strip_prefix("model:").is_some_and(is_number)
+}
+
+/// A schedule word, read: `every:` in minutes, or `clock:` as a set of days
+/// (bit 0 `mon` to bit 6 `sun`) and minutes of the day.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Schedule {
+    Every(u32),
+    Clock { days: u8, times: Vec<u16> },
+}
+
+/// The schedule `word` asks, or `None` when it is not a well formed
+/// `every:` or `clock:` word.
+pub fn schedule(word: &str) -> Option<Schedule> {
+    match word.split_once(':')? {
+        ("every", v) => every(v).ok().map(Schedule::Every),
+        ("clock", v) => clock(v)
+            .ok()
+            .map(|(days, times)| Schedule::Clock { days, times }),
+        _ => None,
+    }
+}
+
+/// `<n>m` or `<n>h`, 1m to 720h, in its largest whole unit. The minutes.
+fn every(v: &str) -> Result<u32, String> {
+    let split = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    let (n, unit) = v.split_at(split);
+    if n.is_empty() {
+        return Err("every: expected <n>m or <n>h, such as every:5m".to_string());
+    }
+    if unit.is_empty() {
+        return Err(format!("every: {v} has no unit, and means every:{v}h"));
+    }
+    let per = match unit {
+        "m" => 1,
+        "h" => 60,
+        _ => return Err(format!("every: the unit is m or h, not {unit}")),
+    };
+    let minutes = n.parse::<u64>().ok().and_then(|n| n.checked_mul(per));
+    let minutes = match minutes {
+        Some(0) => return Err("every: the period is at least 1m".to_string()),
+        Some(m) if m <= EVERY_MAX => m,
+        _ => return Err("every: the period is at most 720h".to_string()),
+    };
+    let one = if minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
+    };
+    if one != v {
+        return Err(format!("every: {v} is written every:{one}"));
+    }
+    Ok(minutes as u32)
+}
+
+/// `<days>@<times>`: the days as bits, and the times as minutes of the day.
+fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
+    let Some((days, times)) = v.split_once('@') else {
+        return Err("clock: expected <days>@<times>, such as clock:mon-fri@06:00".to_string());
+    };
+    let mut set = 0u8;
+    if days == "daily" {
+        set = 0x7f;
+    } else {
+        for item in days.split(',') {
+            let (a, b) = match item.split_once('-') {
+                Some((a, b)) => (day(a), day(b)),
+                None => (day(item), day(item)),
+            };
+            let (Some(a), Some(b)) = (a, b) else {
+                return Err(format!(
+                    "clock: {item} is not daily, a day of mon to sun or a range of them"
+                ));
+            };
+            if item.contains('-') && a >= b {
+                return Err(format!("clock: the range {item} does not run forward"));
+            }
+            for (d, name) in DAYS.iter().enumerate().take(b + 1).skip(a) {
+                if set & (1 << d) != 0 {
+                    return Err(format!("clock: {name} is named twice"));
+                }
+                set |= 1 << d;
+            }
+        }
+    }
+    let mut minutes = Vec::new();
+    for t in times.split(',') {
+        let m = time(t).ok_or_else(|| format!("clock: {t} is not a time of 00:00 to 23:59"))?;
+        if minutes.contains(&m) {
+            return Err(format!("clock: {t} is named twice"));
+        }
+        minutes.push(m);
+    }
+    Ok((set, minutes))
+}
+
+fn day(s: &str) -> Option<usize> {
+    DAYS.iter().position(|d| *d == s)
+}
+
+/// `HH:MM`, 24-hour, as minutes of the day.
+fn time(t: &str) -> Option<u16> {
+    let (h, m) = t.split_once(':')?;
+    let two = |s: &str| (s.len() == 2 && is_number(s)).then(|| s.parse::<u16>().ok())?;
+    let (h, m) = (two(h)?, two(m)?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 /// `<when>:<event>`, as `hook:` wants. Which points exist is part 5's list
@@ -131,7 +247,7 @@ fn is_hook(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, PLAIN};
+    use super::{check, is_model_budget, schedule, Schedule, PLAIN};
 
     fn ok(word: &str) {
         assert_eq!(check(word), Ok(()), "{word}");
@@ -160,7 +276,7 @@ mod tests {
             "skill:grill",
             "feed:mesh",
             "feed:host",
-            "live:cycles",
+            "live:status",
             "every:1m",
             "clock:daily@06:00",
             "clock:mon-fri@06:00",
@@ -269,5 +385,145 @@ mod tests {
         for word in ["skills:course", "views:host"] {
             assert!(refused(word).starts_with("is not a grant"), "{word}");
         }
+    }
+
+    fn refused_for(word: &str, field: &str) -> String {
+        let why = refused(word);
+        assert!(why.starts_with(&format!("{field}: ")), "{word}: {why}");
+        why
+    }
+
+    /// Floating 5.5: the names are a closed list of four, and a near miss
+    /// such as `live:cycles` is refused naming the field.
+    #[test]
+    fn live_names_are_the_closed_list() {
+        for word in [
+            "live:status",
+            "live:running",
+            "live:analytics",
+            "live:plugins",
+        ] {
+            ok(word);
+        }
+        for word in [
+            "live:cycles",
+            "live:Status",
+            "live:status.json",
+            "live:queue",
+        ] {
+            refused_for(word, "live");
+        }
+    }
+
+    /// Floating 1.6: the period runs from 1m to 720h.
+    #[test]
+    fn every_runs_from_1m_to_720h() {
+        for word in [
+            "every:1m",
+            "every:59m",
+            "every:90m",
+            "every:1h",
+            "every:720h",
+        ] {
+            ok(word);
+        }
+        assert!(refused_for("every:0m", "every").contains("at least 1m"));
+        assert!(refused_for("every:0h", "every").contains("at least 1m"));
+        assert!(refused_for("every:721h", "every").contains("at most 720h"));
+        assert!(refused_for("every:43201m", "every").contains("at most 720h"));
+        let huge = format!("every:{}h", "9".repeat(40));
+        assert!(refused_for(&huge, "every").contains("at most 720h"));
+    }
+
+    /// Floating 1.6: the unit is m or h, and a bare number is refused with
+    /// the word it meant.
+    #[test]
+    fn every_takes_minutes_or_hours() {
+        assert!(refused_for("every:30s", "every").contains("m or h"));
+        assert!(refused_for("every:1d", "every").contains("m or h"));
+        assert!(refused_for("every:6", "every").contains("every:6h"));
+        assert!(refused_for("every:m", "every").contains("every:5m"));
+        assert!(refused_for("every:-1m", "every").contains("every:5m"));
+    }
+
+    /// Floating 1.6: one schedule has one spelling, its largest whole unit.
+    #[test]
+    fn every_is_written_in_its_largest_whole_unit() {
+        assert!(refused_for("every:60m", "every").contains("every:1h"));
+        assert!(refused_for("every:120m", "every").contains("every:2h"));
+        assert!(refused_for("every:05m", "every").contains("every:5m"));
+        assert!(refused_for("every:01h", "every").contains("every:1h"));
+        ok("every:90m");
+        ok("every:2h");
+    }
+
+    /// Floating 1.6: days are `daily`, or a list of `mon` to `sun` and
+    /// forward ranges of them, each day named once.
+    #[test]
+    fn clock_days_are_daily_or_a_list_of_mon_to_sun() {
+        for word in [
+            "clock:daily@06:00",
+            "clock:mon@06:00",
+            "clock:mon-fri@06:00",
+            "clock:mon,wed,fri@06:00",
+            "clock:mon-wed,sat-sun@06:00",
+        ] {
+            ok(word);
+        }
+        for word in [
+            "clock:tue-mon@06:00",
+            "clock:mon-mon@06:00",
+            "clock:monday@06:00",
+            "clock:daily,mon@06:00",
+            "clock:mon,mon@06:00",
+            "clock:mon-fri,wed@06:00",
+            "clock:mon,@06:00",
+            "clock:@06:00",
+            "clock:Mon@06:00",
+        ] {
+            refused_for(word, "clock");
+        }
+    }
+
+    /// Floating 1.6: times are 24-hour `HH:MM` from 00:00 to 23:59, with no
+    /// seconds, each named once.
+    #[test]
+    fn clock_times_are_hh_mm_from_00_00_to_23_59() {
+        ok("clock:daily@00:00");
+        ok("clock:daily@23:59");
+        ok("clock:daily@06:00,18:00");
+        for word in [
+            "clock:daily@24:00",
+            "clock:daily@12:60",
+            "clock:daily@6:00",
+            "clock:daily@06:00:00",
+            "clock:daily@0600",
+            "clock:daily@06:00,06:00",
+            "clock:daily@06:00,",
+            "clock:daily@",
+            "clock:daily",
+            "clock:06:00",
+        ] {
+            refused_for(word, "clock");
+        }
+    }
+
+    /// The typed reading the manifest's laws count with.
+    #[test]
+    fn a_schedule_word_reads_as_its_schedule() {
+        assert_eq!(schedule("every:90m"), Some(Schedule::Every(90)));
+        assert_eq!(schedule("every:2h"), Some(Schedule::Every(120)));
+        assert_eq!(
+            schedule("clock:mon-wed,sun@18:00,06:30"),
+            Some(Schedule::Clock {
+                days: 0b100_0111,
+                times: vec![1080, 390]
+            })
+        );
+        assert_eq!(schedule("every:60m"), None);
+        assert_eq!(schedule("product"), None);
+        assert!(is_model_budget("model:1000"));
+        assert!(!is_model_budget("model:images"));
+        assert!(!is_model_budget("product"));
     }
 }
