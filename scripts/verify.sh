@@ -239,7 +239,7 @@ fi
 cargo_pid="" cargo_tmp=$tmp/cargo-tmp
 if has cargo && [ "$cargo_wanted" = 1 ]; then
   mkdir -p "$cargo_tmp"
-  TMPDIR=$cargo_tmp cargo test --locked --quiet "${tested[@]}" >"$tmp/cargo" 2>&1 &
+  TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
   cargo_pid=$!
 fi
 

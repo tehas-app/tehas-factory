@@ -7,16 +7,19 @@
 //! question about one issue that fails that way is settled by the issue's
 //! REST read: not there, or a pull request, is `NotFound`.
 
+use std::num::NonZeroU32;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
+use crate::items::{alias, PER_QUESTION};
 use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    Filter, Got, Happened, HappenedKind, Item, ItemName, Outcome, Part, ProjectName, Ref, Refusal,
-    Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent, TicketKey, TicketState,
-    Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part, ProjectName,
+    Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent, TicketKey,
+    TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -29,7 +32,7 @@ pub const CUT_TEXT: usize = 200;
 
 /// The most pages one read asks for after its first, a hundred items each.
 /// A list longer than that is `Unread(Cut)`.
-const PAGES_MAX: usize = 100;
+pub(crate) const PAGES_MAX: usize = 100;
 
 /// An account, with the user id the vouch reads beside every login.
 pub(crate) const ACTOR: &str =
@@ -52,13 +55,15 @@ const EVENTS: [(HappenedKind, &str, &str, &str); 14] = [
         HappenedKind::Marked,
         "LABELED_EVENT",
         "LabeledEvent",
-        "label { name }",
+        // The label's id beside its name: a mark renamed keeps its old id,
+        // and a caller that pins a mark reads the event's id against the pin.
+        "label { id name }",
     ),
     (
         HappenedKind::Unmarked,
         "UNLABELED_EVENT",
         "UnlabeledEvent",
-        "label { name }",
+        "label { id name }",
     ),
     (
         HappenedKind::Assigned,
@@ -256,6 +261,21 @@ pub(crate) fn digest_fields() -> String {
 /// The ticket an issue is a part of, if any.
 const PARENT: &str = "parent { number repository { databaseId nameWithOwner } }";
 
+/// The question of the ticket each issue is a part of, one alias a number.
+fn parents_question(numbers: &[u64]) -> String {
+    let mut q = String::from(
+        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId",
+    );
+    for n in numbers {
+        q.push_str(&format!(
+            " {}: issue(number: {n}) {{ number {PARENT} }}",
+            alias(*n)
+        ));
+    }
+    q.push_str(" } }");
+    q
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Who {
     #[serde(rename = "__typename")]
@@ -278,6 +298,9 @@ impl Who {
 #[derive(Deserialize)]
 pub(crate) struct Name {
     pub(crate) name: String,
+    /// The site's id of the named thing, when the question asked it.
+    #[serde(default)]
+    pub(crate) id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -310,7 +333,7 @@ pub(crate) struct Named {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Info {
-    has_next_page: Option<bool>,
+    pub(crate) has_next_page: Option<bool>,
     end_cursor: Option<String>,
     pub(crate) has_previous_page: Option<bool>,
     start_cursor: Option<String>,
@@ -362,6 +385,14 @@ struct Answer {
     parent: Option<Option<Named>>,
 }
 
+/// An issue of the parents' question.
+#[derive(Deserialize)]
+struct Parented {
+    number: Option<u64>,
+    #[serde(default, deserialize_with = "given")]
+    parent: Option<Option<Named>>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Node {
@@ -401,7 +432,7 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 /// A field that says whether it was there: `Some(None)` for an empty one.
-fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
@@ -438,24 +469,48 @@ pub(crate) struct Pages {
 }
 
 impl Pages {
+    /// The pages of a list read forward, or back from its end.
+    pub(crate) fn new(back: bool) -> Self {
+        Pages {
+            seen: Vec::new(),
+            back,
+        }
+    }
+
     /// The cursor of the page after this one, None after the last. A page
     /// that does not say whether there is more, or says so with no cursor
-    /// or one already used, is `Unread(Inconsistent)`.
+    /// or one already used, is `Unread(Inconsistent)`. Past `PAGES_MAX`
+    /// cursors the list is `Unread(Cut)`.
     pub(crate) fn next(&mut self, info: Option<Info>) -> Got<Option<String>> {
+        match self.after(info)? {
+            None => Ok(None),
+            Some(cursor) => self.turn(cursor, PAGES_MAX)?.ok_or(CUT).map(Some),
+        }
+    }
+
+    /// The cursor of the page after this one as the page says it, None
+    /// after the last: `Unread(Inconsistent)` where it does not say whether
+    /// there is more, or says so with no cursor.
+    pub(crate) fn after(&self, info: Option<Info>) -> Got<Option<String>> {
         let info = info.ok_or(INCONSISTENT)?;
         let (more, cursor) = match self.back {
             true => (info.has_previous_page, info.start_cursor),
             false => (info.has_next_page, info.end_cursor),
         };
-        if !more.ok_or(INCONSISTENT)? {
-            return Ok(None);
+        match more.ok_or(INCONSISTENT)? {
+            false => Ok(None),
+            true => cursor.map(Some).ok_or(INCONSISTENT),
         }
-        let cursor = cursor.ok_or(INCONSISTENT)?;
+    }
+
+    /// Turns to the page at `cursor`: `Unread(Inconsistent)` for a cursor
+    /// already used, None without turning once `most` cursors are used.
+    pub(crate) fn turn(&mut self, cursor: String, most: usize) -> Got<Option<String>> {
         if self.seen.contains(&cursor) {
             return Err(INCONSISTENT);
         }
-        if self.seen.len() >= PAGES_MAX {
-            return Err(CUT);
+        if self.seen.len() >= most {
+            return Ok(None);
         }
         self.seen.push(cursor.clone());
         Ok(Some(cursor))
@@ -578,14 +633,38 @@ impl GitHub {
         asked.ok_or(MALFORMED)?.map(|p| self.named(&p)).transpose()
     }
 
-    /// The ticket an issue is a part of: one question, for a digest read
-    /// over REST, which leaves `parent_issue_url` out of an issue that is a
-    /// part of none, so its absence cannot be told from an answer cut short.
-    pub(crate) fn parent(&mut self, key: &TicketKey) -> Got<Option<Ref<TicketKey>>> {
-        let issue = number(key)?;
-        let question = format!("query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ databaseId issue(number: $number) {{ number {PARENT} }} }} }}");
-        let first = self.ask_issue(issue, &question, None, false)?;
-        self.parent_of(first.parent)
+    /// The ticket each issue is a part of, in the order asked: one aliased
+    /// question for up to a hundred distinct numbers. A digest read over
+    /// REST needs it, since REST leaves `parent_issue_url` out of an issue
+    /// that is a part of none, so its absence cannot be told from an answer
+    /// cut short.
+    pub(crate) fn parents(&mut self, numbers: &[u64]) -> Vec<Got<Option<Ref<TicketKey>>>> {
+        let mut got = Vec::with_capacity(numbers.len());
+        // A spent budget spends the questions after it: they are not asked.
+        let mut spent: Option<Outcome> = None;
+        for chunk in numbers.chunks(PER_QUESTION) {
+            if let Some(o) = &spent {
+                got.extend(chunk.iter().map(|_| Err(o.clone())));
+                continue;
+            }
+            let aliases: Vec<String> = chunk.iter().map(|n| alias(*n)).collect();
+            let nodes: Vec<Got<Parented>> =
+                self.ask_aliased("the parents' question", &parents_question(chunk), &aliases);
+            if let Some(Err(first @ Outcome::Spent { .. })) = nodes.first() {
+                let first = first.clone();
+                if nodes.iter().all(|n| n.as_ref().err() == Some(&first)) {
+                    spent = Some(first);
+                }
+            }
+            got.extend(chunk.iter().zip(nodes).map(|(n, node)| {
+                let node = node?;
+                if node.number != Some(*n) {
+                    return Err(INCONSISTENT);
+                }
+                self.parent_of(node.parent)
+            }));
+        }
+        got
     }
 
     /// A ticket's parts, whole: `Tickets::parts`.
@@ -645,7 +724,7 @@ impl GitHub {
         loop {
             let out = self
                 .ask("the list of issues", &question, None, cursor.as_deref())
-                .map_err(|e| self.outcome(&e))?;
+                .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
             for node in page.nodes {
@@ -653,21 +732,7 @@ impl GitHub {
                 if all.iter().any(|d| d.key == digest.key) {
                     return Err(INCONSISTENT);
                 }
-                let takes = filter
-                    .open
-                    .is_none_or(|o| o == (digest.state == TicketState::Open))
-                    && filter.carrying.iter().all(|m| digest.marks.contains(m))
-                    && (filter.carrying_any.is_empty()
-                        || filter.carrying_any.iter().any(|m| digest.marks.contains(m)))
-                    && filter
-                        .kind
-                        .as_ref()
-                        .is_none_or(|k| digest.kind.as_ref() == Some(k))
-                    && filter
-                        .target
-                        .as_ref()
-                        .is_none_or(|t| digest.target.as_ref().is_some_and(|d| d.id == *t));
-                if takes {
+                if filter_takes(filter, &digest) {
                     all.push(digest);
                 }
             }
@@ -685,6 +750,119 @@ impl GitHub {
         });
         Ok(Whole::new(all))
     }
+
+    /// The newest `first` tickets the filter takes, newest `updated`
+    /// first: `Tickets::recent`. The state, the marks and the order are
+    /// the search's own, asked in the one question; `more` when GitHub
+    /// says a ticket waits past what the question took. The answer is
+    /// never `Unread(Cut)`: the newest `first` is all the caller asked.
+    pub(crate) fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        let q = format!("{} sort:updated-desc", search_words(self, filter)?);
+        let out = self.search("the recent issues", &q, first.get())?;
+        let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        let mut took = Took::default();
+        for node in page.nodes {
+            let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+            if filter_takes(filter, &digest) {
+                took.items.push(digest);
+            }
+        }
+        took.more = page
+            .page_info
+            .and_then(|i| i.has_next_page)
+            .unwrap_or(false);
+        Ok(took)
+    }
+
+    /// How many tickets the filter takes, as the site counts them:
+    /// `Tickets::count`. The search's figure, so it keeps rising past any
+    /// list's bound. A kind or a target is a filter the search cannot
+    /// express: `Refused(Unsupported)`.
+    pub(crate) fn count(&mut self, filter: &Filter) -> Got<u64> {
+        let q = search_words(self, filter)?;
+        let out = self.search("the count of issues", &q, 0)?;
+        let held: Count = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        Ok(held.issue_count)
+    }
+
+    /// The one search question of the two reads: the first `first` hits
+    /// of the search `query` holds; `0` asks the whole figure alone.
+    fn search(&mut self, call: &str, query: &str, first: u32) -> Got<String> {
+        let q = format!("q={query}");
+        let question = format!("query={}", search_question(first));
+        self.call(call, &["api", "graphql", "-f", &q, "-f", &question])
+            .map_err(|e| self.outcome_queue_read(&e))
+    }
+}
+
+/// Does the filter take this digest? The page is the site's, so every
+/// item of it is held to the caller's filter again.
+fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
+    filter
+        .open
+        .is_none_or(|o| o == (digest.state == TicketState::Open))
+        && filter.carrying.iter().all(|m| digest.marks.contains(m))
+        && (filter.carrying_any.is_empty()
+            || filter.carrying_any.iter().any(|m| digest.marks.contains(m)))
+        && filter
+            .kind
+            .as_ref()
+            .is_none_or(|k| digest.kind.as_ref() == Some(k))
+        && filter
+            .target
+            .as_ref()
+            .is_none_or(|t| digest.target.as_ref().is_some_and(|d| d.id == *t))
+}
+
+/// The site's search words a filter is: this project's issues, open or
+/// closed when the filter says, every `carrying` mark as a word a hit
+/// must hold and the `carrying_any` marks as one word any of which
+/// matches. A kind or a target is no search word: `Refused(Unsupported)`,
+/// as `Tickets::count` promises.
+fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
+    if filter.kind.is_some() || filter.target.is_some() {
+        return Err(Outcome::Refused(Refusal::Unsupported));
+    }
+    let invalid = Outcome::Refused(Refusal::Invalid);
+    let named = |m: &Mark| -> Got<String> {
+        let word = table::label(m).ok_or_else(|| invalid.clone())?;
+        serde_json::to_string(&word).map_err(|_| invalid.clone())
+    };
+    let mut q = format!("repo:{} is:issue", gh.repo);
+    match filter.open {
+        Some(true) => q.push_str(" is:open"),
+        Some(false) => q.push_str(" is:closed"),
+        None => {}
+    }
+    for m in &filter.carrying {
+        q.push_str(&format!(" label:{}", named(m)?));
+    }
+    if !filter.carrying_any.is_empty() {
+        let names: Got<Vec<String>> = filter.carrying_any.iter().map(named).collect();
+        q.push_str(&format!(" label:{}", names?.join(",")));
+    }
+    Ok(q)
+}
+
+/// The search question: `first` hits of the search `$q` holds, each read
+/// by [`GitHub::digest_from`]; `first: 0` asks the figure alone.
+fn search_question(first: u32) -> String {
+    if first == 0 {
+        "query($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }".to_string()
+    } else {
+        format!(
+            "query($q: String!) {{ search(type: ISSUE, query: $q, first: {first}) \
+             {{ pageInfo {{ hasNextPage }} nodes {{ ... on Issue {{ {} }} }} }} }}",
+            digest_fields()
+        )
+    }
+}
+
+/// The figure of a count answer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Count {
+    issue_count: u64,
 }
 
 impl GitHub {
@@ -774,10 +952,7 @@ impl GitHub {
     ) -> Got<Took<TicketEvent>> {
         let asks = events(kinds, window);
         let question = of_issue(&asks);
-        let mut pages = Pages {
-            seen: Vec::new(),
-            back: matches!(window, Window::Last(_)),
-        };
+        let mut pages = Pages::new(matches!(window, Window::Last(_)));
         let mut all: Vec<TicketEvent> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -797,6 +972,7 @@ impl GitHub {
                 let mut event = TicketEvent::new(what);
                 event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
                 event.at = e.created_at.as_deref().map(time).transpose()?;
+                event.mark_id = e.label.as_ref().and_then(|l| l.id.clone()).map(MarkId::new);
                 read.push(event);
             }
             let next = pages.next(page.page_info)?;

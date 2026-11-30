@@ -21,11 +21,22 @@ use serde_json::Value;
 use std::cmp::Ordering;
 pub use tehas_core::forge::{says_not_found, why};
 
+/// The host's own gh: the program the cycle runs under, named once here.
+/// It is found on `PATH`, where `host/env.sh` puts the instance's shim
+/// first and a person's shell without one asks their own gh. A caller
+/// builds a runner or a read from this word and never spells it.
+pub fn host_gh() -> &'static str {
+    "gh"
+}
+
 /// One label event, as the REST list gives it. `at` is None for an event with
 /// no stamp: it sorts before every stamped one and answers as the empty time.
 pub struct Event {
     pub event: String,
     pub label: String,
+    /// The label's node id, when the answer gives one: the id a mark is
+    /// pinned by, which stays through a rename.
+    pub label_id: Option<String>,
     pub actor: String,
     pub at: Option<String>,
 }
@@ -159,6 +170,11 @@ fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
+            label_id: o
+                .get("label")
+                .and_then(|l| l.get("node_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             actor: o
                 .get("actor")
                 .and_then(|a| a.get("login"))
@@ -334,4 +350,19 @@ pub fn parse_typed_by(out: &str, name: &str) -> Result<Option<Approval>, String>
         Some(_) => return Err("a type event's stamp is no text".to_string()),
     };
     Ok(Some(Approval { actor, at }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The word is pinned: the programs' wiring builds its host runners from
+    /// [`super::host_gh`] and names the program nowhere else, so a change
+    /// here is a change to what every factory runs under.
+    #[test]
+    fn the_host_s_own_gh_is_named_once_in_the_adapter() {
+        assert_eq!(super::host_gh(), "gh");
+        // A runner built from it names that program alone.
+        let b =
+            tehas_core::forge::Bounded::new(super::host_gh(), std::time::Duration::from_secs(1));
+        assert_eq!(b.program, "gh");
+    }
 }

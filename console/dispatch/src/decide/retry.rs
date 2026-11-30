@@ -675,7 +675,9 @@ impl Poll<'_> {
                     self.need("view");
                     continue;
                 }
-                Some(View::Failed) => return Err(self.fail("ERROR: gh issue view failed", 1)),
+                Some(View::Failed) => {
+                    return Err(self.fail(format!("ERROR: the labels of #{n} could not be read"), 1))
+                }
                 Some(View::Read(v)) => v,
             };
             let have = view.labels;

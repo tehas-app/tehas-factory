@@ -40,6 +40,11 @@ pub(crate) struct ItemRec {
     pub kind: Option<Kind>,
     pub priority: Priority,
     pub marks: Vec<Mark>,
+    /// The label names no mark gives (`World::label`), each with the
+    /// count of `marks` it stands after: the site holds labels in the
+    /// order they were put on, so a mark put on later stands after them.
+    /// None is a name a mark here gives (`holds_label`).
+    pub labels: Vec<(usize, String)>,
     pub target: Option<TargetId>,
     pub author: Option<Account>,
     pub editor: Option<Account>,
@@ -68,11 +73,26 @@ pub(crate) struct CommentRec {
     pub edited: Option<At>,
     pub body: String,
     pub markers: Vec<Marker>,
+    /// The text as given to the world, markers and all; None when only
+    /// the body and its typed markers were given.
+    pub raw: Option<String>,
     pub revision: u64,
     pub seq: u64,
     pub edits: Vec<Edit>,
     pub gone: bool,
     pub link: WebLink,
+}
+
+/// A note on a file of a change, as a test gave it.
+#[derive(Debug, Clone)]
+pub(crate) struct NoteRec {
+    pub id: u64,
+    pub login: String,
+    pub at: At,
+    pub edited: Option<At>,
+    pub body: String,
+    pub path: Option<RepoPath>,
+    pub line: Option<u32>,
 }
 
 /// A change.
@@ -94,12 +114,18 @@ pub(crate) struct ChangeRec {
     pub closes: Vec<BlueprintNo>,
     pub files: Vec<ChangedFile>,
     pub reviews: Vec<Review>,
+    /// Reviews a test gave the world: id, login, time and text.
+    pub given_reviews: Vec<(u64, String, At, String)>,
+    /// Notes a test gave the world, as their reviewer left them on files.
+    pub given_notes: Vec<NoteRec>,
     pub comments: Vec<CommentId>,
     pub events: Vec<ChangeEvent>,
     pub created: At,
     pub edited: Option<At>,
     pub editor: Option<Account>,
     pub seq: u64,
+    /// Whether the head of this change lives in another repository.
+    pub fork: bool,
 }
 
 /// A commit: its parents, message, author and every file at it.
@@ -153,6 +179,9 @@ pub(crate) struct State {
     pub default_branch: Branch,
     pub items: Vec<ItemRec>,
     pub comments: Vec<CommentRec>,
+    /// Issues whose comments the site refuses to give: the read of
+    /// them fails, as a refused read of one issue fails.
+    pub broken_comments: Vec<u64>,
     pub changes: Vec<ChangeRec>,
     pub accounts: Vec<AccountRec>,
     pub targets: Vec<Target>,
@@ -244,7 +273,7 @@ impl State {
         let (old, new) = (super::site::mark_name(from), super::site::mark_name(to));
         self.mark_ids.retain(|(n, _)| *n != new && *n != old);
         if let Some(id) = id {
-            self.mark_ids.push((new, id));
+            self.mark_ids.push((new.clone(), id));
         }
         let rename = |m: &mut Mark| {
             if m == from {
@@ -253,6 +282,9 @@ impl State {
         };
         for item in &mut self.items {
             item.marks.iter_mut().for_each(rename);
+            if item.marks.contains(to) {
+                item.labels.retain(|(_, n)| !super::same_label(n, &new));
+            }
             for e in &mut item.history {
                 if let crate::Happened::Marked(m) | crate::Happened::Unmarked(m) = &mut e.what {
                     rename(m);
@@ -289,6 +321,7 @@ impl State {
             default_branch: Branch::new("main").expect("a branch"),
             items: Vec::new(),
             comments: Vec::new(),
+            broken_comments: Vec::new(),
             changes: Vec::new(),
             accounts: Vec::new(),
             targets: Vec::new(),
@@ -654,6 +687,7 @@ impl State {
             kind: None,
             priority: Priority::Normal,
             marks: Vec::new(),
+            labels: Vec::new(),
             target: None,
             author,
             editor: None,
@@ -680,6 +714,7 @@ impl State {
         author: Option<Account>,
         body: &str,
         markers: Vec<Marker>,
+        raw: Option<String>,
         now: At,
     ) -> CommentId {
         let id = CommentId::new(self.fresh_id("comment"));
@@ -693,6 +728,7 @@ impl State {
             edited: None,
             body: body.to_string(),
             markers,
+            raw,
             revision: 1,
             seq,
             edits: Vec::new(),
@@ -700,6 +736,44 @@ impl State {
             link,
         });
         id
+    }
+
+    /// A comment with a number and a time a test gave it.
+    pub fn new_comment_at(
+        &mut self,
+        author: Option<Account>,
+        id: CommentId,
+        body: &str,
+        created: At,
+        edited: Option<At>,
+    ) -> CommentId {
+        let seq = self.bump();
+        let link = self.comment_link(&id);
+        self.comments.push(CommentRec {
+            id: id.clone(),
+            author,
+            editor: None,
+            created,
+            edited,
+            body: body.to_string(),
+            markers: Vec::new(),
+            raw: Some(body.to_string()),
+            revision: 1,
+            seq,
+            edits: Vec::new(),
+            gone: false,
+            link,
+        });
+        id
+    }
+
+    /// Whether a login may write to the project, as its standing here
+    /// says; None for a name the site does not know.
+    pub fn may_write(&self, login: &str) -> Option<bool> {
+        self.accounts
+            .iter()
+            .find(|a| a.login == login)
+            .map(|a| a.standing >= crate::Standing::Write)
     }
 
     /// The item changed: a new revision, seen by the next delta.

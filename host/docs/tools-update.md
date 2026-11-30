@@ -181,8 +181,16 @@ is now tehas-app/tehas-factory`: remove the line or name the new one. An
 update from the checkout says the same of its `origin`, as "From the
 checkout" says.
 The list and the download use `gh` when it is signed in, which
-reaches a private repository with the bot's token, and `curl` from the public
-address otherwise.
+reaches a private repository with the bot's token. When `gh` has no
+credential, its credential is refused, it may not read the repository, or
+there is no `gh` to run, they read GitHub's API with no credential instead,
+through `curl`: a public repository alone. A failure of GitHub's, or one that
+may have reached it, fails the update as it is and never changes the way.
+Either way, the list reads every release, and each of the three files is
+fetched alone through a scratch directory under the system's temporary
+directory; a file over 1 GiB is refused before it is fetched, and one served
+at another size is refused. With no credential, a file is fetched from
+GitHub's API and its file hosts alone, following at most two redirects.
 
 The newest is the newest release, never a prerelease (`vX.Y.Z-alpha.N`,
 `-beta.N` or `-rc.N`): a plain `tehas update` passes over them, and a host
@@ -384,8 +392,9 @@ naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.
 
 While `~/tehas/state/update-hold` exists it changes nothing and exits 1, naming
-the file; `--check` says the hold is there and reports as usual. The file is
-how a host is kept on an older release: see
+the file; `--check` says the hold is there and reports as usual. A file that
+cannot be read is taken as a hold too: only the file's absence lets a plain
+update through. The file is how a host is kept on an older release: see
 [Rolling back tehas](/host#rolling-back-tehas).
 
 One update runs at a time. A real run holds `$TEHAS_HOME/state/update.lock`,
@@ -743,15 +752,15 @@ poll that holds the lock longer stops the run with exit 1 and `a poll is running
 ...; nothing was installed`. A home without the marker `.tehas-home` gets it
 here once the home is proved tehas's.
 
-**From v0.30 only.** This release migrates a store that v0.30.0 or a later
-release wrote, at schema 12 or newer. Before its first copy, while it holds
+**From v1.4 only.** This release migrates a store that v1.4.0 or a later
+release wrote, at schema 23 or newer. Before its first copy, while it holds
 the dispatcher's lock, the run asks the store it installs to judge the
 database there with a dry run (`store migrate --dry-run --backup
 state/backup`). The dry run opens the database to write, so it takes the
 store's write lock for a moment, writes the copies the migration would put in
 `state/backup` (two when the schema changes, so the disk needs room for two
 copies of the database) and removes them. An older store stops the run with
-exit 78, the store's line, `... older than v0.30.0 wrote: update to a v0.30
+exit 78, the store's line, `... older than v1.4 wrote: update to a v1.4
 release first, then to this one`, and `this release cannot migrate ...;
 nothing was installed`: no file is copied, the database is left as it was and
 no backup of it is written. A backup directory the store refuses, or a copy it

@@ -19,7 +19,7 @@
 //! and one inside a long line skips to the next.
 
 use crate::args::{Arg, Args, Shape};
-use crate::tools::{bad, epoch, ToolError};
+use crate::tools::{bad, ToolError};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::LazyLock;
 use tehas_core::mask::mask;
+use tehas_core::time::from_iso;
 
 /// The logs, by the word an event names them with, and their file names.
 const LOGS: [(&str, &str); 2] = [("dispatch", "dispatch.log"), ("refresh", "refresh.log")];
@@ -341,7 +342,7 @@ impl Stream {
         let s = String::from_utf8_lossy(raw);
         let s = s.strip_suffix('\r').unwrap_or(&s);
         let (time, text) = match (s.get(..20), s.get(20..21)) {
-            (Some(t), Some(" ")) if epoch(t).is_some() => (Some(t.to_string()), &s[21..]),
+            (Some(t), Some(" ")) if from_iso(t).is_some() => (Some(t.to_string()), &s[21..]),
             _ => (None, s),
         };
         if text.trim().is_empty() {
@@ -508,22 +509,29 @@ fn merge(streams: &[Stream], limit: usize) -> (Vec<(usize, usize)>, [usize; 2]) 
     (out, taken)
 }
 
-fn event(s: &Stream, l: &Line) -> Value {
+/// One event of an answer: the line after its time, masked and cut, with
+/// the kind its first words name and the issue it names among them. A key
+/// it does not hold is left out of the answer, as the map once left it out.
+#[derive(serde::Serialize)]
+struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<String>,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<u64>,
+    log: &'static str,
+    text: String,
+}
+
+fn event(s: &Stream, l: &Line) -> Event {
     let text = mask(&l.text);
-    let mut e = Map::new();
-    if let Some(t) = &l.time {
-        e.insert("time".into(), json!(t));
+    Event {
+        time: l.time.clone(),
+        kind: kind_of(s.log, &text),
+        issue: issue_of(&text),
+        log: s.log,
+        text: text.chars().take(TEXT_CUT).collect(),
     }
-    e.insert("kind".into(), json!(kind_of(s.log, &text)));
-    if let Some(n) = issue_of(&text) {
-        e.insert("issue".into(), json!(n));
-    }
-    e.insert("log".into(), json!(s.log));
-    e.insert(
-        "text".into(),
-        json!(text.chars().take(TEXT_CUT).collect::<String>()),
-    );
-    Value::Object(e)
 }
 
 /// What `factory_events` takes: the most events of an answer and the place
@@ -586,7 +594,10 @@ pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<Map<String, Value>
     let next = [streams[0].after(taken[0])?, streams[1].after(taken[1])?];
     let events: Vec<Value> = picked
         .iter()
-        .map(|(s, i)| event(&streams[*s], &streams[*s].lines[*i]))
+        .map(|(s, i)| {
+            serde_json::to_value(event(&streams[*s], &streams[*s].lines[*i]))
+                .expect("an event serialises")
+        })
         .collect();
     let mut out = Map::new();
     out.insert("events".into(), Value::Array(events));

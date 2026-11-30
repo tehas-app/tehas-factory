@@ -8,7 +8,6 @@
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 /// Each item's text, in characters, and the whole blob, in bytes.
@@ -69,11 +68,16 @@ fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
         if !matches!(how, "answer" | "reply") {
             return None;
         }
-        m.insert("source".into(), json!("pr-comment"));
+        // GitHub keeps a pull request's conversation comment as an issue
+        // comment, and the old record names no pull request.
+        m.insert("source".into(), json!("issue-comment"));
         m.insert("id".into(), json!(id));
         m.insert("by".into(), by.clone());
         m.insert("at".into(), at.clone());
-        m.insert("url".into(), json!(""));
+        m.insert(
+            "url".into(),
+            json!(tehas_core::forge::issue_comment_url(repo, id)),
+        );
         m.insert("text".into(), json!(cut(text)));
         return Some(Value::Object(m));
     }
@@ -143,10 +147,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
             if items.is_empty() {
                 return None;
             }
-            let sha256 = Sha256::digest(text.as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let sha256 = tehas_core::sum::sha256_hex(text.as_bytes());
             return Some(Blob {
                 bytes: text.len(),
                 sha256,
@@ -164,19 +165,110 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
 mod tests {
     use super::*;
 
-    fn said(source: &str, id: u64, at: &str, text: &str) -> Value {
-        json!({"source": source, "id": id, "by": "alice", "at": at, "url": format!("u{id}"), "text": text})
+    /// The runner's `parseItem` (pi-rukas v0.16.0,
+    /// extension/src/work-driver-issue-comments.ts): an item it would drop
+    /// without a word fails here instead.
+    mod runner {
+        use regex::Regex;
+        use serde_json::Value;
+        use std::sync::LazyLock;
+
+        static ISO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z")
+                .unwrap()
+        });
+        static LOGIN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap());
+        static URL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
+        static FILE_PATH: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[^`\p{Cc}]{1,300}\z").unwrap());
+
+        const COMMON: [&str; 6] = ["source", "id", "by", "at", "url", "text"];
+
+        /// The keys beyond the common six, required and optional.
+        fn spec(source: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+            Some(match source {
+                "issue-comment" => (&[], &[]),
+                "pr-comment" | "review" => (&["pr"], &[]),
+                "review-comment" => (&["pr", "path"], &["line"]),
+                "fixer" | "refresh" => (&[], &["pr"]),
+                _ => return None,
+            })
+        }
+
+        /// The items of a blob's text that the runner drops, each as JSON.
+        /// A blob it rejects whole, as `readBlob` does, gives one entry that
+        /// says so.
+        pub fn drops(blob: &str, issue: u64) -> Vec<String> {
+            let v: Value = serde_json::from_str(blob).unwrap();
+            if v["version"] != 1 || !v["items"].is_array() {
+                return vec!["the whole blob: bad-blob".into()];
+            }
+            if !v["until"].as_str().is_some_and(|s| ISO.is_match(s)) {
+                return vec!["the whole blob: bad-blob".into()];
+            }
+            if v["issue"] != issue {
+                return vec!["the whole blob: issue-mismatch".into()];
+            }
+            let pos_int = |v: &Value| v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53);
+            let is = |v: Option<&Value>, re: &Regex| {
+                v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
+            };
+            let keeps = |item: &Value| {
+                let Some(o) = item.as_object() else {
+                    return false;
+                };
+                let Some((need, may)) = o.get("source").and_then(Value::as_str).and_then(spec)
+                else {
+                    return false;
+                };
+                let allowed =
+                    |k: &str| COMMON.contains(&k) || need.contains(&k) || may.contains(&k);
+                if o.keys().any(|k| !allowed(k)) {
+                    return false;
+                }
+                if COMMON.iter().chain(need).any(|k| !o.contains_key(*k)) {
+                    return false;
+                }
+                pos_int(&o["id"])
+                    && o["text"].is_string()
+                    && is(o.get("by"), &LOGIN)
+                    && is(o.get("at"), &ISO)
+                    && is(o.get("url"), &URL)
+                    && o.get("pr").is_none_or(pos_int)
+                    && o.get("path").is_none_or(|p| is(Some(p), &FILE_PATH))
+                    && o.get("line").is_none_or(pos_int)
+            };
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| !keeps(i))
+                .map(Value::to_string)
+                .collect()
+        }
     }
+
+    fn said(source: &str, id: u64, at: &str, text: &str) -> Value {
+        json!({"source": source, "id": id, "by": "alice", "at": at,
+            "url": format!("https://github.com/acme/widget/issues/42#issuecomment-{id}"), "text": text})
+    }
+
+    const ISSUE: u64 = 42;
 
     fn of(how: &str, ctx: Value) -> Option<Blob> {
         blob(
             &json!({"how": how, "at": "2026-11-04T10:12:00Z", "retry_context": ctx}),
-            42,
+            ISSUE,
             "acme/widget",
         )
     }
 
+    /// The blob's items, when the runner keeps each one.
     fn items(b: &Blob) -> Vec<Value> {
+        let dropped = runner::drops(&b.text, ISSUE);
+        assert!(dropped.is_empty(), "the runner drops {dropped:?}");
         let v: Value = serde_json::from_str(&b.text).unwrap();
         v["items"].as_array().unwrap().clone()
     }
@@ -209,7 +301,8 @@ mod tests {
         let got = items(&b);
         assert_eq!(
             got[0],
-            json!({"source": "issue-comment", "id": 123, "by": "alice", "at": "2026-11-03T09:00:00Z", "url": "u123", "text": "one"})
+            json!({"source": "issue-comment", "id": 123, "by": "alice", "at": "2026-11-03T09:00:00Z",
+                "url": "https://github.com/acme/widget/issues/42#issuecomment-123", "text": "one"})
         );
         assert_eq!(got[1]["text"], "talk\nmore");
         assert_eq!(got[1]["pr"], 57);
@@ -217,7 +310,8 @@ mod tests {
         assert_eq!(
             got[3],
             json!({"source": "review-comment", "id": 126, "pr": 57, "path": "src/x.rs", "line": 88,
-                "by": "alice", "at": "2026-11-03T09:03:00Z", "url": "u126", "text": "line"})
+                "by": "alice", "at": "2026-11-03T09:03:00Z",
+                "url": "https://github.com/acme/widget/issues/42#issuecomment-126", "text": "line"})
         );
         assert_eq!((b.count, b.dropped, b.bytes), (4, 0, b.text.len()));
         assert_eq!(b.sha256.len(), 64);
@@ -237,10 +331,10 @@ mod tests {
         no_pr["pr"] = json!("57");
         for bad in [
             said("issue-comment", 1, "now", "x"),
-            json!({"source": "issue-comment", "id": "1", "by": "alice", "at": "2026", "url": "u", "text": "x"}),
-            json!({"source": "issue-comment", "id": 1, "by": "a b", "at": "2026", "url": "u", "text": "x"}),
+            json!({"source": "issue-comment", "id": "1", "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
+            json!({"source": "issue-comment", "id": 1, "by": "a b", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             json!({"source": "issue-comment", "id": 1, "by": "alice", "at": "2026", "text": "x"}),
-            json!({"source": "other", "id": 1, "by": "alice", "at": "2026", "url": "u", "text": "x"}),
+            json!({"source": "other", "id": 1, "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             no_pr,
         ] {
             assert_eq!(of("reply", json!([bad])), None, "{bad}");
@@ -251,17 +345,53 @@ mod tests {
     fn a_refresh_task_goes_only_with_a_refresh() {
         let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
         let b = of("refresh", json!([task])).unwrap();
-        assert_eq!(items(&b)[0]["source"], "refresh");
-        assert_eq!(items(&b)[0]["text"], "Merge it.");
+        let v: Value = serde_json::from_str(&b.text).unwrap();
+        assert_eq!(v["items"][0]["source"], "refresh");
+        assert_eq!(v["items"][0]["text"], "Merge it.");
         assert_eq!(of("approved", json!([task])), None);
     }
 
+    /// The refresh note has id 0, and the runner wants a positive id. Its fix
+    /// is the runner's, trail-openers/pi-rukas#2724: until it lands a refresh
+    /// cycle does not see the note. This test says so; it does not hide it.
     #[test]
-    fn a_record_of_before_names_its_pull_request_comments_by_source() {
+    fn the_runner_drops_the_refresh_note_until_pi_rukas_2724() {
+        let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
+        let b = of("refresh", json!([task])).unwrap();
+        let v: Value = serde_json::from_str(&b.text).unwrap();
+        assert_eq!(v["items"][0]["id"], 0);
+        assert_eq!(runner::drops(&b.text, ISSUE), [v["items"][0].to_string()]);
+    }
+
+    /// A record with no `at` gives `until` null, and the runner rejects the
+    /// whole blob. The mirror says so, so `items` fails on such a blob.
+    #[test]
+    fn the_mirror_rejects_a_blob_the_runner_rejects_whole() {
+        let ctx = json!([said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")]);
+        let no_at = blob(
+            &json!({"how": "reply", "retry_context": ctx}),
+            ISSUE,
+            "acme/widget",
+        );
+        let b = no_at.unwrap();
+        assert_eq!(runner::drops(&b.text, ISSUE), ["the whole blob: bad-blob"]);
+        let b = of("reply", ctx).unwrap();
+        assert_eq!(
+            runner::drops(&b.text, ISSUE + 1),
+            ["the whole blob: issue-mismatch"]
+        );
+        assert!(runner::drops(&b.text, ISSUE).is_empty());
+    }
+
+    #[test]
+    fn a_record_of_before_gives_its_pull_request_comments_as_issue_comments() {
         let old = json!({"source": "pr-comment:7", "by": "alice", "at": "2026-11-03T09:00:00Z", "text": "x"});
         let b = of("reply", json!([old])).unwrap();
-        assert_eq!(items(&b)[0]["source"], "pr-comment");
-        assert_eq!(items(&b)[0]["id"], 7);
+        assert_eq!(
+            items(&b)[0],
+            json!({"source": "issue-comment", "id": 7, "by": "alice", "at": "2026-11-03T09:00:00Z",
+                "url": tehas_core::forge::issue_comment_url("acme/widget", 7), "text": "x"})
+        );
     }
 
     #[test]

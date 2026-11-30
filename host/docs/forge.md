@@ -35,11 +35,13 @@ method no command asks yet answers `Refused(Unsupported)` before any call.
 
 | Method | Asked by | GitHub mapping |
 | --- | --- | --- |
-| `several(keys)` | `tehas resume`, for the marks on the control issue, and `tehas stop`, for the running mark | `GET repos/<owner>/<name>/issues/<n>` per key: the title, state and its reason, type, labels, milestone, author, times and link. An answer without one of the fields every issue has is `Unread(Malformed)`. |
+| `several(keys)` | `tehas resume`, for the marks on the control issue, and `tehas stop`, for the running mark | `GET repos/<owner>/<name>/issues/<n>` per key: the title, state and its reason, type, labels, milestone, author, times and link. An answer without one of the fields every issue has is `Unread(Malformed)`. Then one GraphQL question of the ticket each issue read is a part of, an alias an issue, a hundred issues a question: REST leaves the parent out of an issue that has none. So n keys cost n REST calls and one question for each hundred. A repeated key is read over REST each time it is given but asked of GraphQL once, and a key whose REST read failed is not asked. A question answered with a spent budget spends the keys of the questions after it, which are not asked. |
+| `several_with_closers(keys)` | `console tidy run`, for what closed the issues that may earn `tehas:shipped` | One GraphQL question fifty keys, each issue under an alias of its number: its digest, as `several` reads it, its newest close event's closer, and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged, as `closed_since` counts them. A number that is no issue is `NotFound`, alone. |
 | `history(key, window, kinds)` | `tehas resume` and `console label allowed` | The paginated events call below, marks going on and off alone. A login is folded to lower case by `accounts::folded`, the fold the user id check uses too, so it matches the allowed list in any case. |
 | `prepare()` | `tehas labels` | `gh label create <name> --repo <owner>/<name> --color <c> --description <d> --force` for each row of `host/labels.tsv`, compiled into the adapter. A label that cannot be made stops none of the others; the first that failed is the answer, with its name (`Unprepared`). |
 | `ensure_mark(spec)` | nothing yet | The same call for one label, with the colour and text the spec gives. |
-| `mark(key, mark)`, `unmark(key, mark)` | `unmark`: `tehas stop`, the running mark | `add_label` and `remove_label` below, of the mark's label. |
+| `closed_since(since, bound)` | `tehasbot status`, for the shipped issues closed since its last read | One GraphQL question a page: the repository's closed issues filtered by `since`, each with its newest close event's closer and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged. More than `bound` is `Unread(Cut)`; an answer with errors is `Unread(Inconsistent)`. |
+| `mark(key, mark)`, `unmark(key, mark)` | `mark`: `tehasbot status`, for `tehas:shipped` on each closed issue a merged pull request closed that does not carry it yet. `unmark`: `tehas stop`, the running mark | `add_label` and `remove_label` below, of the mark's label. |
 | `close(key, reason)` | nothing yet (T4.7) | The issue read, then `PATCH repos/<owner>/<name>/issues/<n>` of `state` and `state_reason` (`completed`, `not_planned`, `duplicate`). A closed issue is done with nothing sent. |
 | `assign(key, who)` | nothing yet (T4.7) | `GET user/<id>` for the account's login, then `POST repos/<owner>/<name>/issues/<n>/assignees`. GitHub answers 201 and drops a login it cannot assign, so the answer's assignees are read: the account missing is `Refused(Invalid)`. A bot or an organisation is `Refused(Invalid)` with nothing sent. |
 | `add_part(parent, child)` | nothing yet (T4.7) | `GET repos/<owner>/<name>/issues/<child>/parent`: already this parent's part is done, another parent's is `Refused(Invalid)` and never moved. Else the child's issue read for its id, then `POST repos/<owner>/<name>/issues/<parent>/sub_issues`. |
@@ -152,13 +154,14 @@ These still reach GitHub without the port, through `gh` in the bash or the
 dispatcher:
 
 - blockers: `tehas:blocked` and the `<!-- tehas:blocked by=... -->` comment
-  marker, with the open or closed state of each issue it names (see
-  [Operating](/operating));
+  marker;
 - the issue's text, its comments and the edits made to them, which the
   approval of a changed text and the question flow read;
 - the pull requests of a cycle: opening, reading and refreshing them;
-- the dispatcher's poll, which reads the queue through GitHub's GraphQL API
-  in `console/dispatch`;
+- the dispatcher's poll, which reads the queue and the open or closed state
+  of each issue a hold's blockers names through the board, tickets and
+  code host ports (see [Operating](/operating)), answered by the GitHub
+  adapter in `console/github`;
 - the pins of `tehas labels`: each granting label's node id and when it was
   made, which the port has no call for.
 

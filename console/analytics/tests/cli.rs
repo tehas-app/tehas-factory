@@ -47,7 +47,7 @@ fn a_wrong_argument_is_a_usage_error() {
         &["run", "3"],
         &["plan", "3", "--rc", "0"],
         &["event", "3", "shipped"],
-        &["report", "--text"],
+        &["report"],
     ] {
         let (code, err) = status(Some(h), args);
         assert_eq!(code, 64, "{args:?}");
@@ -83,20 +83,37 @@ fn an_event_makes_the_database_and_a_run_without_history_is_65() {
     );
 }
 
+/// Openers each in a process of its own, the case the threads of
+/// `tests.rs` cannot make: each exits, closing its connection while the
+/// others work, and none loses its write. The database's turn, its lock
+/// file, is what serialises them.
 #[test]
-fn report_prints_one_line_of_json_with_its_version() {
-    let home = scratch("report");
-    let out = Command::new(ANALYTICS)
-        .args(["report", "--json"])
-        .env("TEHAS_HOME", home.path())
-        .output()
+fn programs_that_open_the_database_at_once_all_write_their_event() {
+    let home = scratch("events-at-once");
+    let h = home.to_str().unwrap();
+    let children: Vec<_> = (1..=8i64)
+        .map(|i| {
+            Command::new(ANALYTICS)
+                .args(["event", &i.to_string(), "ready"])
+                .env_remove("TEHAS_HOME")
+                .env("TEHAS_HOME", h)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "an opener failed: {said}");
+        assert_eq!(said, "", "an opener spoke");
+    }
+    let conn =
+        rusqlite::Connection::open(Home::new(home.path()).state(State::AnalyticsDb)).unwrap();
+    let events: i64 = conn
+        .query_row("SELECT count(*) FROM issue_events", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    assert!(out.stderr.is_empty());
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().count(), 1);
-    assert!(
-        text.starts_with('{') && text.contains("\"report\":1"),
-        "{text}"
-    );
+    assert_eq!(events, 8, "an opener lost its write");
 }

@@ -11,7 +11,8 @@
 use crate::run::iso_ms;
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection};
-use serde_json::{json, Map, Value};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 pub use tehas_core::snapshot::{log_files, log_names};
 use tehas_core::snapshot::{
@@ -28,7 +29,8 @@ const DAY: i64 = 86_400;
 const FILED_AFTER: i64 = 120;
 
 // The column of a field in its table: the file's name with an underscore
-// before each capital, which is how the schema names every column but one.
+// before each capital, which is how the schema names every column but the
+// ones named below.
 fn column(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 4);
     for c in key.chars() {
@@ -49,21 +51,32 @@ const META: [(&str, &str); 1] = [(
     "(SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'image:' || runs.image)",
 )];
 
+// The field whose file name is not its column name: the change's number,
+// which the runs table still holds in the column `pr`. The schema is public
+// at 8; the file answers with 2.0's word.
+const RENAMED: [(&str, &str); 1] = [("change", "pr")];
+
 fn select(table: &str, fields: &[Field], tail: &str) -> String {
     let names: Vec<String> = fields
         .iter()
         .map(|f| {
-            META.iter()
-                .find(|(key, _)| *key == f.0)
-                .map_or_else(|| column(f.0), |(_, sql)| sql.to_string())
+            if let Some((_, sql)) = META.iter().find(|(key, _)| *key == f.0) {
+                return sql.to_string();
+            }
+            if let Some((_, col)) = RENAMED.iter().find(|(key, _)| *key == f.0) {
+                return (*col).to_string();
+            }
+            column(f.0)
         })
         .collect();
     format!("SELECT {} FROM {table} {tail}", names.join(", "))
 }
 
-// One row as an object: camelCase keys, NULLs left out.
-fn object(row: &rusqlite::Row, fields: &[Field]) -> rusqlite::Result<Map<String, Value>> {
-    let mut o = Map::new();
+// One row as its fields' JSON text, keyed by field name: camelCase keys,
+// NULLs left out. The snapshot is JSON text from here on: what flows
+// between these functions is what the file will hold.
+fn object(row: &rusqlite::Row, fields: &[Field]) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut o = BTreeMap::new();
     for (i, (key, kind, _)) in fields.iter().enumerate() {
         let v = match (row.get_ref(i)?, kind) {
             (ValueRef::Null, _) => continue,
@@ -74,9 +87,59 @@ fn object(row: &rusqlite::Row, fields: &[Field]) -> rusqlite::Result<Map<String,
             (ValueRef::Text(t), _) => json!(String::from_utf8_lossy(t)),
             (ValueRef::Blob(_), _) => continue,
         };
-        o.insert((*key).to_string(), v);
+        o.insert((*key).to_string(), v.to_string());
     }
     Ok(o)
+}
+
+// One object of JSON text as the file writes it: keys in order, compact.
+fn render(fields: &BTreeMap<String, String>) -> String {
+    let body = fields
+        .iter()
+        .map(|(k, v)| format!("{}:{v}", json!(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{body}}}")
+}
+
+// A list of such objects.
+fn render_list(items: &[BTreeMap<String, String>]) -> String {
+    format!(
+        "[{}]",
+        items.iter().map(render).collect::<Vec<_>>().join(",")
+    )
+}
+
+// The seconds of a column of a name given, read as the object prints it:
+// an integer is the time `iso` turns back, text is the time written out.
+fn time_of(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<i64>> {
+    Ok(match row.get_ref(i)? {
+        ValueRef::Integer(n) => iso_ms(&iso(n)).map(|ms| ms / 1000),
+        ValueRef::Text(t) => iso_ms(&String::from_utf8_lossy(t)).map(|ms| ms / 1000),
+        _ => None,
+    })
+}
+
+fn text_of(row: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
+    Ok(match row.get_ref(i)? {
+        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+        _ => String::new(),
+    })
+}
+
+fn int_of(row: &rusqlite::Row, i: usize) -> rusqlite::Result<i64> {
+    Ok(match row.get_ref(i)? {
+        ValueRef::Integer(n) => n,
+        _ => 0,
+    })
+}
+
+// The column of a field named in the contract.
+fn col(fields: &[Field], key: &str) -> usize {
+    fields
+        .iter()
+        .position(|f| f.0 == key)
+        .expect("a field of the snapshot's contract")
 }
 
 /// The private file of the MCP server under `<dir>`, written from `lines`:
@@ -110,57 +173,71 @@ pub fn lines(conn: &Connection, home: &Path, now: i64) -> rusqlite::Result<Vec<S
         &ROLE_FIELDS,
         "WHERE run_id = ?1 ORDER BY role",
     ))?;
+    let (id_i, kind_i, issue_i, started_i, ended_i) = (
+        col(&RUN_FIELDS, "id"),
+        col(&RUN_FIELDS, "kind"),
+        col(&RUN_FIELDS, "issue"),
+        col(&RUN_FIELDS, "started"),
+        col(&RUN_FIELDS, "ended"),
+    );
     let found = runs
         .query_map(params![now - SESSIONS_DAYS * DAY], |r| {
-            object(r, &RUN_FIELDS)
+            Ok((
+                object(r, &RUN_FIELDS)?,
+                text_of(r, id_i)?,
+                text_of(r, kind_i)?,
+                int_of(r, issue_i)?,
+                time_of(r, started_i)?,
+                time_of(r, ended_i)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let ledger = ledger(home);
     let logs_dir = home.join("logs");
     let names = log_names(&logs_dir);
-    for mut run in found {
-        let id = run["id"].as_str().unwrap_or_default().to_string();
+    for (mut run, id, kind, issue, started, ended) in found {
         let child = |stmt: &mut rusqlite::Statement, fields: &[Field]| {
-            stmt.query_map(params![id], |r| object(r, fields).map(Value::Object))?
+            stmt.query_map(params![id], |r| object(r, fields))?
                 .collect::<rusqlite::Result<Vec<_>>>()
         };
         run.insert(
             "steps".into(),
-            Value::Array(child(&mut steps, &STEP_FIELDS)?),
+            render_list(&child(&mut steps, &STEP_FIELDS)?),
         );
         run.insert(
             "roles".into(),
-            Value::Array(child(&mut roles, &ROLE_FIELDS)?),
+            render_list(&child(&mut roles, &ROLE_FIELDS)?),
         );
-        let kind = run["kind"].as_str().unwrap_or_default().to_string();
-        let issue = run["issue"].as_i64().unwrap_or_default();
-        let started = secs(&run, "started").unwrap_or_default();
         let logs = log_files(
             &logs_dir,
             &names,
             &kind,
             issue,
-            started,
-            secs(&run, "ended"),
+            started.unwrap_or_default(),
+            ended,
             now,
         );
-        let logs: Vec<Value> = logs
+        let logs: Vec<String> = logs
             .into_iter()
-            .map(|(word, name, bytes)| json!({"word": word, "name": name, "bytes": bytes}))
+            .map(|(word, name, bytes)| {
+                json!({"word": word, "name": name, "bytes": bytes}).to_string()
+            })
             .collect();
-        run.insert("logs".into(), Value::Array(logs));
+        run.insert("logs".into(), format!("[{}]", logs.join(",")));
         if kind == "plan" {
-            let upto = secs(&run, "ended").unwrap_or(now) + FILED_AFTER;
-            let filed: Vec<Value> = ledger
+            let upto = ended.unwrap_or(now) + FILED_AFTER;
+            let filed: Vec<String> = ledger
                 .iter()
-                .filter(|l| l.source == issue && l.at >= started && l.at <= upto)
-                .map(|l| json!({"issue": l.filed, "url": l.url}))
+                .filter(|l| {
+                    l.source == issue && l.at >= started.unwrap_or_default() && l.at <= upto
+                })
+                .map(|l| json!({"issue": l.filed, "url": l.url}).to_string())
                 .collect();
             if !filed.is_empty() {
-                run.insert("filed".into(), Value::Array(filed));
+                run.insert("filed".into(), format!("[{}]", filed.join(",")));
             }
         }
-        out.push(Value::Object(run).to_string());
+        out.push(render(&run));
     }
     Ok(out)
 }
@@ -174,22 +251,21 @@ struct Filed {
 
 /// A line of state/refined.jsonl as the poll writes it.
 #[derive(serde::Deserialize)]
-struct FiledLine {
+pub(crate) struct FiledLine {
     at: String,
     source: i64,
     filed: i64,
     url: String,
 }
 
-// state/refined.jsonl, read by the report's own ledger reader, the same
-// bounded plain-file rule: anything unreadable, a link, or a line of another
-// shape is no filed issue.
+// state/refined.jsonl under the bounded plain-file rule: anything
+// unreadable, a link, or a line of another shape is no filed issue.
 fn ledger(home: &Path) -> Vec<Filed> {
-    crate::report::ledger_lines(home, tehas_core::home::State::Refined)
+    ledger_lines(home)
         .into_iter()
         .filter_map(|l: FiledLine| {
             Some(Filed {
-                at: crate::report::ledger_at(&l.at)?,
+                at: ledger_at(&l.at)?,
                 source: l.source,
                 filed: Some(l.filed).filter(|n| *n >= 1)?,
                 url: l.url.starts_with("https://").then_some(l.url)?,
@@ -198,6 +274,34 @@ fn ledger(home: &Path) -> Vec<Filed> {
         .collect()
 }
 
-fn secs(run: &Map<String, Value>, key: &str) -> Option<i64> {
-    iso_ms(run.get(key)?.as_str()?).map(|ms| ms / 1000)
+/// The bounds a ledger timestamp may fall inside, in milliseconds.
+const LEDGER_AT_MIN: i64 = 1_735_689_600_000; // 2025-01-01T00:00:00Z
+const LEDGER_AT_MAX: i64 = 4_102_444_800_000; // 2100-01-01T00:00:00Z
+
+/// A ledger line's `at` in Unix seconds, or nothing: an ISO time as the
+/// writer prints it, inside the bounds above.
+fn ledger_at(at: &str) -> Option<i64> {
+    let ms = iso_ms(at)?;
+    (LEDGER_AT_MIN..=LEDGER_AT_MAX)
+        .contains(&ms)
+        .then_some(ms / 1000)
+}
+
+/// The lines of refined.jsonl, each read as a `FiledLine`; a line of another
+/// shape, or of `LEDGER_MAX_LINE` bytes or more, is skipped. What the file is
+/// not (no file, a link, a device, too long, not text) is no lines at all.
+pub(crate) fn ledger_lines(home: &Path) -> Vec<FiledLine> {
+    let Some(text) = crate::run::read_ledger(
+        home,
+        tehas_core::home::State::Refined,
+        crate::LEDGER_MAX_BYTES,
+    ) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|l| l.len() < crate::LEDGER_MAX_LINE)
+        // An object only: serde would read a struct from an array too.
+        .filter(|l| l.trim_start().starts_with('{'))
+        .filter_map(|l| serde_json::from_str::<FiledLine>(l).ok())
+        .collect()
 }

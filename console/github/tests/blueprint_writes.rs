@@ -53,10 +53,13 @@ struct Call {
 type Calls = Arc<Mutex<Vec<Call>>>;
 
 /// Answers each call from the list in turn and writes every call down. A
-/// call past the list fails.
+/// call past the list fails. With a `site`, the question of the
+/// repository's name is answered from it, as GitHub answers it for the
+/// fixture project, and the list is kept for the other calls.
 struct Script {
     answers: VecDeque<Result<String, String>>,
     calls: Calls,
+    site: Option<&'static str>,
 }
 
 impl Script {
@@ -65,11 +68,26 @@ impl Script {
             args: args.iter().map(|a| a.to_string()).collect(),
             input: input.map(str::to_string),
         });
+        if let Some(site) = self.site.filter(|_| input.is_none() && is_name(args)) {
+            return Ok(site.to_string());
+        }
         self.answers
             .pop_front()
             .unwrap_or_else(|| Err("no answer".into()))
     }
 }
+
+/// The question of the repository's name, as the adapter asks it.
+fn is_name(args: &[&str]) -> bool {
+    args.get(1) == Some(&"graphql")
+        && args
+            .last()
+            .is_some_and(|q| q.ends_with("{ databaseId nameWithOwner } }"))
+}
+
+/// GitHub's answer to the question of the name for the fixture project:
+/// its database id and the name it has.
+const HERE: &str = r#"{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}"#;
 
 impl GhRunner for Script {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
@@ -85,10 +103,21 @@ impl GhRunner for Script {
 const BOT_ID: u64 = 100001;
 
 fn adapter(answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
+    script_of(Some(HERE), answers)
+}
+
+/// The adapter over a script that answers every call from the list, the
+/// question of the name too.
+fn scripted(answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
+    script_of(None, answers)
+}
+
+fn script_of(site: Option<&'static str>, answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
     let calls = Calls::default();
     let script = Script {
         answers: answers.into(),
         calls: Arc::clone(&calls),
+        site,
     };
     let gh = GitHub::new(PROJECT, Box::new(script)).on_clock(now);
     (gh, calls)
@@ -101,6 +130,7 @@ fn adapter_ours(answers: Vec<Result<String, String>>) -> (Box<dyn BlueprintWrite
     let script = Script {
         answers: answers.into(),
         calls: Arc::clone(&calls),
+        site: Some(HERE),
     };
     (ours(Box::new(script), Some(BOT_ID)), calls)
 }
@@ -202,6 +232,30 @@ fn new_blueprint(title: &str, body: &str) -> NewBlueprint {
     }
 }
 
+/// The question of this project's name as the adapter asks it, once, when
+/// an answer names another repository.
+const NAME_QUESTION: [&str; 8] = [
+    "api",
+    "graphql",
+    "-f",
+    "owner=acme",
+    "-f",
+    "name=widget",
+    "-f",
+    "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
+];
+
+/// Each call as `name` where it is exactly that question, else `call`.
+fn kinds(calls: &[Call]) -> Vec<&'static str> {
+    calls
+        .iter()
+        .map(|c| match c.input.is_none() && c.args == NAME_QUESTION {
+            true => "name",
+            false => "call",
+        })
+        .collect()
+}
+
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
@@ -218,9 +272,9 @@ fn an_open_sends_a_200_kib_body_and_its_title_on_standard_input_alone() {
         "https://github.com/acme/widget/issues/42"
     );
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(kinds(&calls), ["name", "call"]);
     assert_eq!(
-        calls[0].args,
+        calls[1].args,
         args(&[
             "api",
             "-X",
@@ -232,7 +286,7 @@ fn an_open_sends_a_200_kib_body_and_its_title_on_standard_input_alone() {
     );
     kept_out_of_argv(&calls, &body);
     kept_out_of_argv(&calls, TITLE);
-    assert_eq!(input(&calls[0]), sent(Some(TITLE), Some(&body)));
+    assert_eq!(input(&calls[1]), sent(Some(TITLE), Some(&body)));
 }
 
 #[test]
@@ -250,7 +304,7 @@ fn a_comment_sends_a_200_kib_body_on_standard_input_and_answers_the_comments_lin
         "https://github.com/acme/widget/issues/7#issuecomment-2501234567"
     );
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(kinds(&calls), ["call", "name", "call"]);
     // The issue is read first, so a pull request's number gets no comment.
     assert_eq!(
         calls[0],
@@ -260,7 +314,7 @@ fn a_comment_sends_a_200_kib_body_on_standard_input_and_answers_the_comments_lin
         }
     );
     assert_eq!(
-        calls[1].args,
+        calls[2].args,
         args(&[
             "api",
             "-X",
@@ -271,7 +325,33 @@ fn a_comment_sends_a_200_kib_body_on_standard_input_and_answers_the_comments_lin
         ])
     );
     kept_out_of_argv(&calls, &body);
-    assert_eq!(input(&calls[1]), sent(None, Some(&body)));
+    assert_eq!(input(&calls[2]), sent(None, Some(&body)));
+}
+
+/// An instance that still names the project's old name comments on it as
+/// here, by the name GitHub gives with the repository's id.
+#[test]
+fn a_renamed_project_still_gets_its_comment_by_its_repository_id() {
+    let calls = Calls::default();
+    let script = Script {
+        answers: vec![
+            Ok(sample("issue-7.json")),
+            Ok(
+                r#"{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}"#
+                    .into(),
+            ),
+            Ok(sample("comment-created.json")),
+        ]
+        .into(),
+        calls: Arc::clone(&calls),
+        site: None,
+    };
+    let mut gh = GitHub::new("acme/widget-before", Box::new(script)).on_clock(now);
+    let got = gh.comment(no(7), "b", &[]).unwrap();
+    assert_eq!(got.id, CommentId::new("2501234567"));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[1].args[..2], args(&["api", "graphql"]));
 }
 
 #[test]
@@ -291,7 +371,7 @@ fn an_edit_reads_the_issue_then_sends_a_200_kib_body_and_title_on_standard_input
         .unwrap();
     assert_eq!(got.as_str(), "https://github.com/acme/widget/issues/7");
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(kinds(&calls), ["call", "name", "call"]);
     assert_eq!(
         calls[0],
         Call {
@@ -300,7 +380,7 @@ fn an_edit_reads_the_issue_then_sends_a_200_kib_body_and_title_on_standard_input
         }
     );
     assert_eq!(
-        calls[1].args,
+        calls[2].args,
         args(&[
             "api",
             "-X",
@@ -312,7 +392,7 @@ fn an_edit_reads_the_issue_then_sends_a_200_kib_body_and_title_on_standard_input
     );
     kept_out_of_argv(&calls, &body);
     kept_out_of_argv(&calls, TITLE);
-    assert_eq!(input(&calls[1]), sent(Some(TITLE), Some(&body)));
+    assert_eq!(input(&calls[2]), sent(Some(TITLE), Some(&body)));
 }
 
 #[test]
@@ -329,7 +409,7 @@ fn an_edit_sends_only_what_it_is_given() {
     )
     .unwrap();
     assert_eq!(
-        input(&calls.lock().unwrap()[1]),
+        input(&calls.lock().unwrap()[2]),
         sent(None, Some("New body."))
     );
 }
@@ -363,7 +443,7 @@ fn a_label_or_a_comment_does_not_move_the_revision() {
     let (mut gh, calls) = adapter(vec![Ok(v.to_string()), Ok(read)]);
     let got = gh.edit(no(7), Some("x"), None, &MarkerEdit::default(), &since);
     assert!(got.is_ok(), "{got:?}");
-    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(calls.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -404,7 +484,7 @@ fn the_read_before_an_edit_or_a_comment_fails_with_no_write_and_says_it_was_not_
             failed("rate-limited.stderr"),
             Outcome::Spent {
                 pool: Pool::Calls,
-                until: At::new(now()),
+                until: At::new(now() + 60),
             },
         ),
     ];
@@ -479,7 +559,7 @@ fn an_edit_that_would_drop_a_marker_is_refused_and_a_title_alone_is_made() {
     );
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(
-        input(&calls.lock().unwrap()[1]),
+        input(&calls.lock().unwrap()[2]),
         sent(Some("Retitled"), None)
     );
 }
@@ -569,6 +649,7 @@ fn a_repository_that_is_no_owner_and_name_gets_no_write() {
         let script = Script {
             answers: VecDeque::new(),
             calls: Arc::clone(&calls),
+            site: Some(HERE),
         };
         let mut gh = GitHub::new(repo, Box::new(script));
         let invalid = Err(Outcome::Refused(Refusal::Invalid));
@@ -627,7 +708,7 @@ fn every_failure_of_a_write_is_its_named_outcome_sent_once_and_echoes_no_input()
     };
     let spent = Outcome::Spent {
         pool: Pool::Writes,
-        until: At::new(now()),
+        until: At::new(now() + 60),
     };
     let cases = [
         (failed("not-found.stderr"), Outcome::NotFound),
@@ -744,6 +825,9 @@ impl GhRunner for NoInput {
             args: args.iter().map(|a| a.to_string()).collect(),
             input: None,
         });
+        if is_name(args) {
+            return Ok(HERE.into());
+        }
         Ok(sample("issue-7.json"))
     }
 }
@@ -758,13 +842,16 @@ fn a_runner_that_takes_no_input_sends_nothing_and_never_puts_the_text_in_an_argu
     let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
     assert_eq!(gh.open(&new_blueprint(TITLE, "b")).map(|_| ()), unsupported);
     assert_eq!(gh.comment(no(7), "b", &[]).map(|_| ()), unsupported);
-    // The comment's read alone: no write went out.
+    // The question of the name and the comment's read alone: no write
+    // went out.
+    let calls = calls.lock().unwrap();
+    assert_eq!(kinds(&calls), ["name", "call"]);
     assert_eq!(
-        *calls.lock().unwrap(),
-        [Call {
+        calls[1],
+        Call {
             args: args(&["api", "repos/acme/widget/issues/7"]),
             input: None
-        }]
+        }
     );
 }
 
@@ -795,6 +882,9 @@ impl GhRunner for Site {
             return Ok(
                 r#"{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}"#.into(),
             );
+        }
+        if is_name(args) {
+            return Ok(HERE.into());
         }
         if args != ["api", "repos/acme/widget/issues/7"] {
             return Err(format!("no recording of {args:?}"));
@@ -887,8 +977,8 @@ fn an_edit_that_may_have_landed_is_settled_by_one_read_and_never_sent_again() {
             "https://github.com/acme/widget/issues/7",
             "{why}"
         );
-        assert_eq!(calls.len(), 3, "{why}");
-        assert_eq!(calls[2].args, args(&["api", "repos/acme/widget/issues/7"]));
+        assert_eq!(calls.len(), 4, "{why}");
+        assert_eq!(calls[3].args, args(&["api", "repos/acme/widget/issues/7"]));
         assert_eq!(calls.iter().filter(|c| c.input.is_some()).count(), 1);
         // Still at the old revision: it was not sent.
         let (got, _) = settled(&why, Ok(read.clone()));
@@ -899,7 +989,7 @@ fn an_edit_that_may_have_landed_is_settled_by_one_read_and_never_sent_again() {
         // The settling read fails: still maybe.
         let (got, calls) = settled(&why, Err(failed("server-error.stderr")));
         assert_eq!(got, Err(maybe(passing)), "{why}");
-        assert_eq!(calls.len(), 3, "{why}");
+        assert_eq!(calls.len(), 4, "{why}");
     }
 }
 
@@ -908,7 +998,7 @@ fn an_edit_refused_for_sure_is_not_settled() {
     for why in [failed("forbidden.stderr"), failed("validation.stderr")] {
         let (got, calls) = settled(&why, Ok(sample("issue-7.json")));
         assert!(got.is_err(), "{why}");
-        assert_eq!(calls.len(), 2, "no settling read: {why}");
+        assert_eq!(calls.len(), 3, "no settling read: {why}");
     }
 }
 
@@ -949,7 +1039,7 @@ fn every_reason_bounded_gives_maps_as_before_the_relays_runner() {
     };
     let spent = Outcome::Spent {
         pool: Pool::Calls,
-        until: At::new(now()),
+        until: At::new(now() + 60),
     };
     let cases = [
         ("not found", Outcome::NotFound),
@@ -1253,11 +1343,11 @@ fn a_comments_edit_reads_it_then_sends_its_body_on_standard_input_keeping_its_ma
         "https://github.com/acme/widget/issues/7#issuecomment-2501230002"
     );
     let calls = calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].args, args(&["api", QUESTION_PATH]));
     assert_eq!(calls[0].input, None);
-    assert_eq!(calls[1].args, patch_of(QUESTION_PATH));
-    assert_eq!(sent_body(&calls[1]), want);
+    assert_eq!(calls[2].args, patch_of(QUESTION_PATH));
+    assert_eq!(sent_body(&calls[2]), want);
     let back = tehas_github::markers::read(&want, Some(no(7)));
     assert_eq!(back.text, text);
     assert!(matches!(back.markers.as_slice(), [Marker::Question { .. }]));
@@ -1307,7 +1397,98 @@ fn a_comment_deleted_between_the_read_and_the_write_is_gone() {
     let (mut gh, calls) = adapter_ours(vec![Ok(read), Err(failed("not-found.stderr"))]);
     let got = gh.edit_comment(&question_id(), "b", &MarkerEdit::default(), &since);
     assert_eq!(got, Err(Outcome::Conflict(Lost::Gone)));
-    assert_eq!(calls.lock().unwrap().len(), 2, "no settling read");
+    assert_eq!(calls.lock().unwrap().len(), 3, "no settling read");
+}
+
+/// The window the port promises to state (ports spec, open question 6):
+/// GitHub cannot compare and write a comment in one step, so an edit that
+/// lands after the read answers and before the `PATCH` is overwritten.
+/// The window is the read's answer to the `PATCH`, with nothing but the
+/// write's own read-only question of the repository's name between them;
+/// an edit before the read is a conflict.
+#[test]
+fn an_edit_between_the_read_and_the_patch_is_overwritten_the_window_the_port_names() {
+    struct Between {
+        body: Arc<Mutex<String>>,
+        theirs: Option<String>,
+        calls: Calls,
+    }
+    impl GhRunner for Between {
+        fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            self.calls.lock().unwrap().push(Call {
+                args: args.iter().map(|a| a.to_string()).collect(),
+                input: None,
+            });
+            // The write confirms the repository first. The question reads
+            // nothing of the comment and lands no edit: it answers the
+            // name and leaves the window to the read and the `PATCH`.
+            if is_name(args) {
+                return Ok(HERE.into());
+            }
+            let answer = comment_with(&self.body.lock().unwrap());
+            // Another account's edit lands as soon as the read has answered.
+            if let Some(theirs) = self.theirs.take() {
+                *self.body.lock().unwrap() = theirs;
+            }
+            Ok(answer)
+        }
+        fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+            self.calls.lock().unwrap().push(Call {
+                args: args.iter().map(|a| a.to_string()).collect(),
+                input: Some(input.to_string()),
+            });
+            let v: Value = serde_json::from_str(input).map_err(|_| "no JSON".to_string())?;
+            *self.body.lock().unwrap() = v["body"].as_str().ok_or("no body")?.to_string();
+            Ok(comment_with(&self.body.lock().unwrap()))
+        }
+    }
+    let read = sample(QUESTION);
+    let asked = "Which defaults: the shipped ones or the site's?";
+    let theirs = raw_body(&read).replace(asked, "A maintainer's words.");
+    let ours_text = "Which defaults: the shipped ones.";
+    let body = Arc::new(Mutex::new(raw_body(&read)));
+    let calls = Calls::default();
+    let runner = Between {
+        body: Arc::clone(&body),
+        theirs: Some(theirs.clone()),
+        calls: Arc::clone(&calls),
+    };
+    let mut gh = ours(Box::new(runner), Some(BOT_ID));
+    let since = comment_revision_of(&read);
+    let got = gh.edit_comment(&question_id(), ours_text, &MarkerEdit::default(), &since);
+    assert_eq!(
+        got.map(|l| l.as_str().to_string()),
+        Ok("https://github.com/acme/widget/issues/7#issuecomment-2501230002".into()),
+        "the overwrite is not seen: the write answers made"
+    );
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.len(),
+        3,
+        "the read, the question of the name, then the PATCH"
+    );
+    assert_eq!(calls[0].args, args(&["api", QUESTION_PATH]));
+    assert_eq!(calls[1].args, NAME_QUESTION);
+    assert_eq!(calls[2].args, patch_of(QUESTION_PATH));
+    let now = body.lock().unwrap().clone();
+    assert!(!now.contains("A maintainer's words."), "their edit is lost");
+    assert_eq!(
+        tehas_github::markers::read(&now, Some(no(7))).text,
+        ours_text
+    );
+
+    // The same edit landing before the read is the conflict the revision
+    // catches, with nothing sent.
+    let calls = Calls::default();
+    let runner = Between {
+        body: Arc::new(Mutex::new(theirs)),
+        theirs: None,
+        calls: Arc::clone(&calls),
+    };
+    let mut gh = ours(Box::new(runner), Some(BOT_ID));
+    let got = gh.edit_comment(&question_id(), ours_text, &MarkerEdit::default(), &since);
+    assert_eq!(got, Err(Outcome::Conflict(Lost::Changed)));
+    assert_eq!(calls.lock().unwrap().len(), 1, "the read alone");
 }
 
 #[test]
@@ -1321,19 +1502,24 @@ fn a_comment_on_a_pull_request_or_of_another_comment_is_not_edited() {
     let mut elsewhere: Value = serde_json::from_str(&read).unwrap();
     elsewhere["html_url"] =
         "https://github.com/acme/gadget/issues/7#issuecomment-2501230002".into();
-    for (answer, want) in [
-        (on_pull, Outcome::NotFound),
-        (other, Outcome::Unread(Unread::Inconsistent)),
-        (elsewhere, Outcome::Unread(Unread::Inconsistent)),
+    for (answer, want, asked) in [
+        (on_pull, Outcome::NotFound, &["call"][..]),
+        (other, Outcome::Unread(Unread::Inconsistent), &["call"]),
+        (
+            elsewhere,
+            Outcome::Unread(Unread::Inconsistent),
+            &["call", "name"],
+        ),
         (
             Value::String("no comment".into()),
             Outcome::Unread(Unread::Malformed),
+            &["call"],
         ),
     ] {
         let (mut gh, calls) = adapter_ours(vec![Ok(answer.to_string())]);
         let got = gh.edit_comment(&question_id(), "b", &MarkerEdit::default(), &since);
         assert_eq!(got, Err(want.clone()), "{answer}");
-        assert_eq!(calls.lock().unwrap().len(), 1, "no write: {answer}");
+        assert_eq!(kinds(&calls.lock().unwrap()), asked, "no write: {answer}");
     }
 }
 
@@ -1428,8 +1614,8 @@ fn a_comments_edit_that_may_have_landed_is_settled_by_one_read_and_never_sent_ag
             "https://github.com/acme/widget/issues/7#issuecomment-2501230002",
             "{why}"
         );
-        assert_eq!(calls.len(), 3, "{why}");
-        assert_eq!(calls[2].args, args(&["api", QUESTION_PATH]));
+        assert_eq!(calls.len(), 4, "{why}");
+        assert_eq!(calls[3].args, args(&["api", QUESTION_PATH]));
         assert_eq!(calls.iter().filter(|c| c.input.is_some()).count(), 1);
         let (got, _) = comment_settled(&why, Ok(read.clone()));
         assert_eq!(
@@ -1453,7 +1639,7 @@ fn a_comments_edit_that_may_have_landed_is_settled_by_one_read_and_never_sent_ag
     for why in [failed("forbidden.stderr"), failed("validation.stderr")] {
         let (got, calls) = comment_settled(&why, Ok(read.clone()));
         assert!(got.is_err(), "{why}");
-        assert_eq!(calls.len(), 2, "{why}");
+        assert_eq!(calls.len(), 3, "{why}");
     }
 }
 
@@ -1467,6 +1653,9 @@ struct CommentSite {
 
 impl GhRunner for CommentSite {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        if is_name(args) {
+            return Ok(HERE.into());
+        }
         let comment = comment_with(&self.body.lock().unwrap());
         match args {
             ["api", "repos/acme/widget/issues/7"] => {
@@ -1609,6 +1798,7 @@ fn a_handle_that_knows_no_bot_id_edits_no_comment() {
     let script = || Script {
         answers: vec![Ok(read.clone()), Ok(read.clone())].into(),
         calls: Arc::clone(&calls),
+        site: Some(HERE),
     };
     let mut site_without = ours(Box::new(script()), None);
     let mut bare = GitHub::new(PROJECT, Box::new(script())).on_clock(now);
@@ -1657,6 +1847,9 @@ fn the_law_of_editing_only_our_own_comment_holds_over_the_adapter() {
     }
     impl GhRunner for Comments {
         fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            if is_name(args) {
+                return Ok(HERE.into());
+            }
             let path = |id: u64| format!("repos/acme/widget/issues/comments/{id}");
             match args {
                 ["api", "repos/acme/widget/issues/7"] => {
@@ -1756,6 +1949,7 @@ fn the_operators_handle_edits_not_even_the_bots_comment() {
     let script = Script {
         answers: vec![Ok(read.clone()), Ok(read.clone())].into(),
         calls: Arc::clone(&calls),
+        site: Some(HERE),
     };
     let mut h = handle_as(
         &tehas_ports::Actor::Operator,
@@ -1770,4 +1964,165 @@ fn the_operators_handle_edits_not_even_the_bots_comment() {
     );
     assert_eq!(got, Err(Outcome::Forbidden));
     assert!(calls.lock().unwrap().is_empty(), "no request, no PATCH");
+}
+
+/// An open confirms the repository by the question of its name, the
+/// next open asks nothing, and one under another owner is refused with
+/// nothing posted.
+#[test]
+fn an_open_confirms_the_repository_and_refuses_one_under_another_owner() {
+    let (mut gh, calls) = scripted(vec![
+        Ok(HERE.into()),
+        Ok(sample("issue-created.json")),
+        Ok(sample("issue-created.json")),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(gh.open(&new_blueprint(TITLE, "b")).unwrap().id, no(42));
+    }
+    assert_eq!(
+        kinds(&calls.lock().unwrap()),
+        ["name", "call", "call"],
+        "confirmed once"
+    );
+    let moved = HERE.replace("acme/widget", "mallory/widget");
+    let (mut gh, calls) = scripted(vec![Ok(moved), Ok(sample("issue-created.json"))]);
+    assert_eq!(
+        gh.open(&new_blueprint(TITLE, "b")),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert_eq!(kinds(&calls.lock().unwrap()), ["name"], "nothing posted");
+}
+
+/// The repository the recording names: this repository, as GitHub holds it.
+const LIVE_REPO: &str = "tehas-app/tehas-factory";
+
+/// The question of the name as the adapter asks it for `LIVE_REPO`.
+const LIVE_NAME_QUESTION: [&str; 8] = [
+    "api",
+    "graphql",
+    "-f",
+    "owner=tehas-app",
+    "-f",
+    "name=tehas-factory",
+    "-f",
+    "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
+];
+
+/// The script of these tests, answering the question of the name by
+/// reading the recording at the moment it is asked, and every other call
+/// from the list in turn.
+struct Recorded {
+    answers: VecDeque<Result<String, String>>,
+    calls: Calls,
+    live: PathBuf,
+}
+
+impl Recorded {
+    fn note(&mut self, args: &[&str], input: Option<&str>) {
+        self.calls.lock().unwrap().push(Call {
+            args: args.iter().map(|a| a.to_string()).collect(),
+            input: input.map(str::to_string),
+        });
+    }
+}
+
+impl GhRunner for Recorded {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.note(args, None);
+        if is_name(args) {
+            return std::fs::read_to_string(&self.live)
+                .map_err(|e| format!("{}: {e}", self.live.display()));
+        }
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer".into()))
+    }
+
+    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+        self.note(args, Some(input));
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer".into()))
+    }
+}
+
+/// The name a write confirms against is GitHub's own answer, recorded live
+/// on 2026-11-28 (`tests/recorded/repository/here/live.source.md`): the
+/// writes port's `open` reaches `confirm_here` and `ask_name`, the question
+/// is answered from the recording and not from a hand-made const, the
+/// recording carries this repository's id and name, the confirmation
+/// succeeds, and the write proceeds behind it. No test calls GitHub.
+#[test]
+fn the_repositories_name_answer_is_recorded_live() {
+    let live =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/repository/here/live.json");
+    // The recording is the live answer: this repository, by id and name.
+    let recorded = std::fs::read_to_string(&live).unwrap();
+    let v: Value = serde_json::from_str(recorded.trim()).unwrap();
+    assert_eq!(v["data"]["repository"]["databaseId"], 1411216280u64);
+    assert_eq!(v["data"]["repository"]["nameWithOwner"], LIVE_REPO);
+
+    let created = sample("issue-created.json").replace("acme/widget", LIVE_REPO);
+    let calls = Calls::default();
+    let runner = Mutex::new(Some(Box::new(Recorded {
+        answers: vec![Ok(created)].into(),
+        calls: Arc::clone(&calls),
+        live,
+    }) as Box<dyn GhRunner>));
+    // The handle comes from the site, as a factory's write handle does.
+    let make: tehas_github::MakeRunner = Arc::new(move |_: &tehas_ports::Actor| {
+        Ok(runner.lock().unwrap().take().expect("one handle"))
+    });
+    let site = tehas_github::GitHubSite::new(LIVE_REPO, "tehas-bot[bot]", Some(BOT_ID), make)
+        .on_clock(now);
+    let mut h = tehas_ports::Site::blueprint_writes(
+        &site,
+        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+        tehas_ports::Caller::new("test.blueprint-writes"),
+    )
+    .unwrap();
+
+    let got = h.open(&new_blueprint(TITLE, "b")).unwrap();
+    assert_eq!(got.id, no(42));
+    assert_eq!(
+        got.link.as_str(),
+        format!("https://github.com/{LIVE_REPO}/issues/42")
+    );
+    let calls = calls.lock().unwrap();
+    // The confirmation asked its one question, the recording answered it,
+    // and the write went out behind it.
+    assert_eq!(calls.len(), 2, "the question of the name, then the POST");
+    assert_eq!(calls[0].args, LIVE_NAME_QUESTION);
+    assert_eq!(calls[0].input, None);
+    let path = format!("repos/{LIVE_REPO}/issues");
+    assert_eq!(
+        calls[1].args,
+        args(&["api", "-X", "POST", path.as_str(), "--input", "-"])
+    );
+}
+
+/// An id unlike the one the handle read earlier refuses the comment.
+#[test]
+fn a_comment_whose_repository_id_is_not_the_one_the_handle_read_is_refused() {
+    // A read of the open changes, none, with the repository's id.
+    let read = r#"{"data":{"repository":{"databaseId":7001,"pullRequests":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#;
+    let other_id = HERE.replace("7001", "7002");
+    let (mut gh, calls) = scripted(vec![
+        Ok(read.into()),
+        Ok(issue_7("t", "b")),
+        Ok(other_id),
+        Ok(sample("comment-created.json")),
+    ]);
+    let filter = tehas_ports::ChangeFilter::default();
+    let bound = tehas_ports::Bound::new(5).unwrap();
+    assert!(tehas_ports::CodeHost::changes(&mut gh, &filter, bound)
+        .unwrap()
+        .items()
+        .is_empty());
+    assert_eq!(
+        gh.comment(no(7), "b", &[]),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(kinds(&calls), ["call", "call", "name"], "nothing posted");
 }

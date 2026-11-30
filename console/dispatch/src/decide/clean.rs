@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::json;
 use tehas_core::accounts::account;
 use tehas_core::events::label_actor;
+use tehas_core::units;
 
 const RUNNING: &str = "tehas:running";
 const PLANNING: &str = "tehas:planning";
@@ -146,7 +147,7 @@ impl Poll<'_> {
                 0
             };
             let due = quiet_due(asks, r.asked, now);
-            let unit = format!("tehas-cycle@{n}.service");
+            let unit = units::cycle(n);
             if self.dry {
                 match due {
                     Due::Stop => self.log(format!("would stop {unit}: {why}")),
@@ -217,8 +218,10 @@ impl Poll<'_> {
                 continue;
             }
             let Some(work) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-                let repo = self.c.repo.clone();
-                return Err(self.fail(format!("ERROR: gh api repos/{repo}/issues/{n} failed"), 1));
+                return Err(self.fail(
+                    format!("ERROR: whether the issue #{n} is closed could not be read"),
+                    1,
+                ));
             };
             let state = match &work {
                 Work::Issue(w) => w.state.as_deref().unwrap_or("").to_ascii_lowercase(),
@@ -269,7 +272,9 @@ impl Poll<'_> {
             return Ok(());
         };
         let mut list = match marked {
-            Marked::Failed => return Err(self.fail("ERROR: gh issue list failed", 1)),
+            Marked::Failed => {
+                return Err(self.fail("ERROR: the issues marked as running could not be read", 1))
+            }
             Marked::Listed(a) => a.clone(),
             Marked::Unreadable => {
                 return Err(self.fail("ERROR: unreadable list of issues marked as running", 1))
@@ -304,8 +309,7 @@ impl Poll<'_> {
                 continue;
             }
             let Some(work) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-                let repo = self.c.repo.clone();
-                return Err(self.fail(format!("ERROR: gh api repos/{repo}/issues/{n} failed"), 1));
+                return Err(self.fail(format!("ERROR: the issue #{n} could not be read"), 1));
             };
             let labels = match &work {
                 Work::Unreadable => None,

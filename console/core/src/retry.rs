@@ -164,7 +164,7 @@ fn read_of(err: &str) -> Said {
     // The words gh prints for a limit need no status line of their own: an
     // answer that says them is a limit whether or not it named a number, which
     // is the whole-stream `case` of the shim read the same way.
-    let limited = low.contains("rate limit");
+    let limited = crate::forge::limit_said(&low).is_some();
     let mut class = if limited {
         Class::Limit
     } else {
@@ -316,22 +316,48 @@ pub fn fault_of(err: &str) -> Fault {
     }
 }
 
+/// The whole seconds a limit that named no reset time holds its budget out.
+/// An `until` not ahead of now holds nothing at all: the pool reads healthy
+/// again at once and a limited host asks again. A minute is the span the
+/// sandbox's limiter resets on, the same span `host/sandbox/gh-shim` waits
+/// out of its own: a hold shorter than that clears nothing it waits for,
+/// and a longer one idles on no word the answer gave. The one owner of the
+/// number: the readers of a limit answer ask [`spent`] - here and
+/// `console/ops/src/curl.rs` - and the adapter's cap of a far reset is its
+/// own (`console/github/src/rate.rs`).
+pub const SPENT_FLOOR: i64 = 60;
+
+/// `pool` spent at `now`: out until `until` - the reset time the answer
+/// named, or a `retry-after` count of seconds past `now` - and until
+/// [`SPENT_FLOOR`] past `now` when it named none or one already past. No
+/// limit holds a budget for less than the floor; a cap on a named time far
+/// off is the adapter's to add, over the value this gives.
+pub fn spent(pool: tehas_ports::Pool, now: i64, until: Option<i64>) -> tehas_ports::Outcome {
+    let until = until
+        .filter(|&u| u > now)
+        .unwrap_or_else(|| now.saturating_add(SPENT_FLOOR));
+    tehas_ports::Outcome::Spent {
+        pool,
+        until: tehas_ports::At::new(until),
+    }
+}
+
 /// The ports' outcome of a failed gh or git call, from what it said, so the
 /// line a command prints is its own context and `Outcome::line()`, never gh's
 /// words (the ports spec, Decided 69, B7a). `sent` is whether a request that
-/// got no answer may have reached the site: `Sent::Maybe` for a write.
-pub fn outcome_of(err: &str, sent: Sent) -> tehas_ports::Outcome {
-    use tehas_ports::{At, Outcome, Passing, Pool, Refusal, Unread};
+/// got no answer may have reached the site: `Sent::Maybe` for a write. `now`
+/// is the whole second the answer is read at: gh names no time of a limit's
+/// own, and [`spent`] holds it from there.
+pub fn outcome_of(err: &str, sent: Sent, now: i64) -> tehas_ports::Outcome {
+    use tehas_ports::{Outcome, Passing, Pool, Refusal, Unread};
     let low = err
         .to_ascii_lowercase()
         .replace("returned error: ", "http ");
     let said = read_of(&low);
     match (said.class, said.code) {
-        // When the budget is back is not read here; only the line is.
-        (Class::Limit, _) => Outcome::Spent {
-            pool: Pool::Unknown,
-            until: At::new(0),
-        },
+        // The answer said a limit and named no time: the floor holds the
+        // budget out, so the pool is not asked again at once.
+        (Class::Limit, _) => spent(Pool::Unknown, now, None),
         (_, Some(401)) => Outcome::SignedOut,
         (Class::Unknown403, _) => Outcome::Forbidden,
         (_, Some(404 | 410)) => Outcome::NotFound,
@@ -550,31 +576,39 @@ mod tests {
     fn a_failed_call_is_an_outcome_in_our_words() {
         use tehas_ports::{Outcome, Passing, Refusal, Unread};
         let status = |n: u32| format!("fatal: The requested URL returned error: {n}");
-        let read = |n| outcome_of(&status(n), Sent::No);
+        let read = |n| outcome_of(&status(n), Sent::No, NOW);
         assert_eq!(read(401), Outcome::SignedOut);
         assert_eq!(read(403), Outcome::Forbidden);
         assert_eq!(read(404), Outcome::NotFound);
         assert_eq!(read(422), Outcome::Refused(Refusal::Unknown));
         assert!(matches!(read(429), Outcome::Spent { .. }));
         assert!(matches!(
-            outcome_of("API rate limit exceeded for 203.0.113.5", Sent::No),
+            outcome_of("API rate limit exceeded for 203.0.113.5", Sent::No, NOW),
             Outcome::Spent { .. }
         ));
         assert_eq!(
-            outcome_of(&status(502), Sent::Maybe),
+            outcome_of(&status(502), Sent::Maybe, NOW),
             Outcome::Unavailable {
                 why: Passing::Server,
                 sent: Sent::Maybe
             }
         );
         assert_eq!(
-            outcome_of("Post \"https://api.example.test\": i/o timeout", Sent::No),
+            outcome_of(
+                "Post \"https://api.example.test\": i/o timeout",
+                Sent::No,
+                NOW
+            ),
             Outcome::Unavailable {
                 why: Passing::Timeout,
                 sent: Sent::No
             }
         );
-        let down = outcome_of("dial tcp: lookup api.example.test: no such host", Sent::No);
+        let down = outcome_of(
+            "dial tcp: lookup api.example.test: no such host",
+            Sent::No,
+            NOW,
+        );
         assert_eq!(
             down,
             Outcome::Unavailable {
@@ -584,10 +618,72 @@ mod tests {
         );
         assert!(!down.line().contains("example"));
         assert_eq!(
-            outcome_of("something else", Sent::No),
+            outcome_of("something else", Sent::No, NOW),
             Outcome::Unread(Unread::Unknown)
         );
-        assert_eq!(outcome_of("", Sent::No), Outcome::Unread(Unread::Unknown));
+        assert_eq!(
+            outcome_of("", Sent::No, NOW),
+            Outcome::Unread(Unread::Unknown)
+        );
+    }
+
+    /// The whole second every case reads an answer at: a spent budget's
+    /// `until` is held from here.
+    const NOW: i64 = 1_800_000_000;
+
+    /// The `until` a spent outcome holds, the case's fail on anything else.
+    fn held_until(o: tehas_ports::Outcome) -> i64 {
+        match o {
+            tehas_ports::Outcome::Spent { until, .. } => until.secs(),
+            o => panic!("{o:?} is no spent budget"),
+        }
+    }
+
+    #[test]
+    fn a_limit_that_names_no_reset_holds_for_the_floor() {
+        // An answer that said a limit and no reset time used to be spent
+        // from before the epoch: a hold of no time, and the limited host
+        // asked again at once. Such an answer now waits at least the floor.
+        for err in [
+            "API rate limit exceeded for user",
+            "error: API Secondary Rate Limit exceeded",
+            // The limit whose status line is not a refusal's: the answer
+            // still said a limit and named no time, so the floor holds.
+            "HTTP 200: rate limit remaining 0",
+        ] {
+            assert!(
+                held_until(outcome_of(err, Sent::No, NOW)) >= NOW + SPENT_FLOOR,
+                "{err:?} held the budget for less than the floor"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reset_the_answer_named_is_kept_and_the_floor_holds_what_named_none() {
+        // The one rule every reader of a limit asks of `spent`: a reset
+        // ahead of now stands as the answer gave it, and only a none or one
+        // already past takes the floor. The adapter's cap of a far reset is
+        // its own, held in its rate.rs and pinned there.
+        assert_eq!(
+            held_until(spent(tehas_ports::Pool::Calls, NOW, Some(NOW + 600))),
+            NOW + 600
+        );
+        assert_eq!(
+            held_until(spent(tehas_ports::Pool::Calls, NOW, Some(NOW + 5))),
+            NOW + 5,
+            "a short real reset stays short"
+        );
+        assert_eq!(
+            held_until(spent(tehas_ports::Pool::Calls, NOW, None)),
+            NOW + SPENT_FLOOR
+        );
+        for past in [NOW, NOW - 5, 0, i64::MIN] {
+            assert_eq!(
+                held_until(spent(tehas_ports::Pool::Calls, NOW, Some(past))),
+                NOW + SPENT_FLOOR,
+                "a reset at {past} holds nothing of itself"
+            );
+        }
     }
 
     /// The clock every case is measured against: a fixed second, so none of

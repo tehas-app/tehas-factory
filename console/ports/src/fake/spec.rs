@@ -16,11 +16,13 @@ pub struct TicketSpec {
     pub(crate) markers: Vec<Marker>,
     pub(crate) marks: Vec<(Mark, Option<String>)>,
     pub(crate) closed: Option<CloseReason>,
+    pub(crate) closer: Option<Closer>,
     pub(crate) kind: Option<Kind>,
     pub(crate) priority: Option<Priority>,
     pub(crate) target: Option<TargetId>,
     pub(crate) author: Option<String>,
     pub(crate) comments: Vec<(String, String, Vec<Marker>)>,
+    pub(crate) notes: Vec<(u64, String, At, Option<At>, String)>,
     pub(crate) assignees: Vec<String>,
     pub(crate) parts: Vec<TicketKey>,
     pub(crate) blockers: Vec<Item>,
@@ -75,6 +77,14 @@ impl TicketSpec {
         self
     }
 
+    /// Closed, for this reason, by `closer` in place of the operator's
+    /// account: a commit that said it closes it, say.
+    pub fn closed_by(mut self, reason: CloseReason, closer: Closer) -> Self {
+        self.closed = Some(reason);
+        self.closer = Some(closer);
+        self
+    }
+
     /// Its type.
     pub fn kind(mut self, kind: Kind) -> Self {
         self.kind = Some(kind);
@@ -111,6 +121,21 @@ impl TicketSpec {
     pub fn comment_marked(mut self, login: &str, body: &str, markers: Vec<Marker>) -> Self {
         self.comments
             .push((login.to_string(), body.to_string(), markers));
+        self
+    }
+
+    /// A comment numbered `id` by the site, by `login`, written at `at`.
+    pub fn note(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
+        self.notes
+            .push((id, login.to_string(), at, None, body.to_string()));
+        self
+    }
+
+    /// A comment as `note` gives it, edited at `edited`: its later time,
+    /// which a window of the reads can see.
+    pub fn note_edited(mut self, id: u64, login: &str, at: At, edited: At, body: &str) -> Self {
+        self.notes
+            .push((id, login.to_string(), at, Some(edited), body.to_string()));
         self
     }
 
@@ -200,9 +225,7 @@ impl TicketSpec {
                 e.mark_id = s.mark_id(&mark);
                 s.items[at].history.push(e);
             }
-            if !s.items[at].marks.contains(&mark) {
-                s.items[at].marks.push(mark);
-            }
+            s.items[at].put_mark(&mark);
         }
         for (what, by, when) in self.events {
             let by = by.map(|l| s.account(&l, realm));
@@ -222,14 +245,29 @@ impl TicketSpec {
         };
         for (login, body, markers) in self.comments {
             let author = Some(s.account(&login, comment_realm));
-            let id = s.new_comment(author, &body, markers, now);
+            let raw = markers.is_empty().then(|| body.clone());
+            let id = s.new_comment(author, &body, markers, raw, now);
+            s.items[at].comments.push(id);
+        }
+        for (id, login, created, edited, body) in self.notes {
+            let author = Some(s.account(&login, comment_realm));
+            let id = s.new_comment_at(
+                author,
+                crate::CommentId::new(id.to_string()),
+                &body,
+                created,
+                edited,
+            );
             s.items[at].comments.push(id);
         }
         for (name, bytes) in self.attachments {
             s.attach(at, name, bytes);
         }
         if let Some(reason) = self.closed {
-            let closer = Some(Closer::Account(s.account(OPERATOR, realm)));
+            let closer = Some(match self.closer {
+                Some(closer) => closer,
+                None => Closer::Account(s.account(OPERATOR, realm)),
+            });
             let item = &mut s.items[at];
             item.open = false;
             item.reason = Some(reason.clone());
@@ -251,6 +289,7 @@ pub struct BlueprintSpec {
     pub(crate) markers: Vec<Marker>,
     pub(crate) comments: Vec<(String, String, Vec<Marker>)>,
     pub(crate) comments_as: Vec<(crate::Account, String)>,
+    pub(crate) notes: Vec<(u64, String, At, String)>,
     pub(crate) closed: bool,
     pub(crate) author: Option<String>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
@@ -297,6 +336,13 @@ impl BlueprintSpec {
         self
     }
 
+    /// A comment numbered `id` by the site, by `login`, written at `at`.
+    pub fn note(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
+        self.notes
+            .push((id, login.to_string(), at, body.to_string()));
+        self
+    }
+
     /// Closed.
     pub fn closed(mut self) -> Self {
         self.closed = true;
@@ -336,11 +382,23 @@ impl BlueprintSpec {
         item.markers.extend(self.markers);
         for (login, body, markers) in self.comments {
             let author = Some(s.account(&login, Realm::CodeHost));
-            let id = s.new_comment(author, &body, markers, now);
+            let raw = markers.is_empty().then(|| body.clone());
+            let id = s.new_comment(author, &body, markers, raw, now);
             s.items[at].comments.push(id);
         }
         for (author, body) in self.comments_as {
-            let id = s.new_comment(Some(author), &body, Vec::new(), now);
+            let id = s.new_comment(Some(author), &body, Vec::new(), Some(body.clone()), now);
+            s.items[at].comments.push(id);
+        }
+        for (id, login, created, body) in self.notes {
+            let author = Some(s.account(&login, Realm::CodeHost));
+            let id = s.new_comment_at(
+                author,
+                crate::CommentId::new(id.to_string()),
+                &body,
+                created,
+                None,
+            );
             s.items[at].comments.push(id);
         }
         for (name, bytes) in self.attachments {
@@ -366,9 +424,13 @@ pub struct ChangeSpec {
     pub(crate) closes: Vec<BlueprintNo>,
     pub(crate) files: Vec<ChangedFile>,
     pub(crate) comments: Vec<(String, String)>,
+    pub(crate) talks: Vec<(u64, String, At, String)>,
+    pub(crate) reviews: Vec<(u64, String, At, String)>,
+    pub(crate) notes: Vec<super::state::NoteRec>,
     pub(crate) events: Vec<(String, crate::ChangeHappened)>,
     pub(crate) state: Option<ChangeState>,
     pub(crate) merge_state: Option<Mergeable>,
+    pub(crate) fork: bool,
 }
 
 impl ChangeSpec {
@@ -418,6 +480,51 @@ impl ChangeSpec {
         self
     }
 
+    /// A comment of its conversation: numbered `id`, by `login`, at `at`,
+    /// with this text.
+    pub fn talk(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
+        self.talks
+            .push((id, login.to_string(), at, body.to_string()));
+        self
+    }
+
+    /// A review its reviewer submitted: numbered `id`, by `login`, at
+    /// `at`, with this text.
+    pub fn review(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
+        self.reviews
+            .push((id, login.to_string(), at, body.to_string()));
+        self
+    }
+
+    /// A note its reviewer left on a file: numbered `id`, by `login`, at
+    /// `at`, on `path` at `line`, with this text.
+    pub fn note(mut self, id: u64, login: &str, at: At, body: &str, path: &str, line: u32) -> Self {
+        self.notes.push(super::state::NoteRec {
+            id,
+            login: login.to_string(),
+            at,
+            edited: None,
+            body: body.to_string(),
+            path: Some(RepoPath::new(path).expect("a path")),
+            line: Some(line),
+        });
+        self
+    }
+
+    /// A note with no file to name.
+    pub fn note_free(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
+        self.notes.push(super::state::NoteRec {
+            id,
+            login: login.to_string(),
+            at,
+            edited: None,
+            body: body.to_string(),
+            path: None,
+            line: None,
+        });
+        self
+    }
+
     /// An event of its activity, by `login`, now.
     pub fn event(mut self, login: &str, what: crate::ChangeHappened) -> Self {
         self.events.push((login.to_string(), what));
@@ -433,6 +540,13 @@ impl ChangeSpec {
     /// Whether it can merge.
     pub fn merge_state(mut self, m: Mergeable) -> Self {
         self.merge_state = Some(m);
+        self
+    }
+
+    /// Whether the head lives in another repository: a fork's change, whose
+    /// head is no branch of this one.
+    pub fn fork(mut self, yes: bool) -> Self {
+        self.fork = yes;
         self
     }
 }

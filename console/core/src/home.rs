@@ -22,14 +22,14 @@ pub enum State {
     AccountIds,
     /// The analytics program's database.
     AnalyticsDb,
+    /// Held while a program opens the analytics database.
+    AnalyticsLock,
     /// The store's backups.
     Backups,
     /// The login of the app the factory acts as.
     BotLogin,
     /// What the last poll logged of the branch check.
     BranchCheck,
-    /// When the word list was last read.
-    Buzzwords,
     /// The last result of `tehas check-product`.
     CheckProduct,
     /// Held while `tehas clean` runs.
@@ -103,8 +103,6 @@ pub enum State {
     RukasImage,
     /// The pi-rukas commit last asked of upstream.
     RukasTarget,
-    /// The ledger of the sizes of the issues started.
-    Sizes,
     /// The record of the starts.
     Starts,
     /// The state store.
@@ -125,10 +123,10 @@ impl State {
         match self {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
+            State::AnalyticsLock => "state/analytics.db.lock",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
-            State::Buzzwords => "state/buzzwords.at",
             State::CheckProduct => "state/check-product.json",
             State::CleanLock => "state/clean.lock",
             State::CodeIndex => "state/index",
@@ -165,7 +163,6 @@ impl State {
             State::ReleaseHistory => "state/release-history",
             State::RukasImage => "state/rukas-image",
             State::RukasTarget => "state/rukas-target",
-            State::Sizes => "state/sizes.jsonl",
             State::Starts => "state/starts.json",
             State::StoreDb => "state/tehas.db",
             State::UpdateHold => "state/update-hold",
@@ -310,9 +307,11 @@ impl Home {
         self.root.join(CYCLES)
     }
 
-    /// `state/cycles/<issue>.<note>`.
-    pub fn cycle_note(&self, issue: impl Into<i128>, note: &str) -> PathBuf {
+    /// `state/cycles/<issue>.<note>`, the note named by
+    /// `crate::cycle_notes::Note`.
+    pub fn cycle_note(&self, issue: impl Into<i128>, note: impl AsRef<str>) -> PathBuf {
         let issue = issue.into();
+        let note = note.as_ref();
         self.cycles_dir().join(format!("{issue}.{note}"))
     }
 
@@ -438,10 +437,10 @@ mod tests {
         let cases = [
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
+            (State::AnalyticsLock, "/h/state/analytics.db.lock"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
-            (State::Buzzwords, "/h/state/buzzwords.at"),
             (State::CheckProduct, "/h/state/check-product.json"),
             (State::CleanLock, "/h/state/clean.lock"),
             (State::CodeIndex, "/h/state/index"),
@@ -478,7 +477,6 @@ mod tests {
             (State::ReleaseHistory, "/h/state/release-history"),
             (State::RukasImage, "/h/state/rukas-image"),
             (State::RukasTarget, "/h/state/rukas-target"),
-            (State::Sizes, "/h/state/sizes.jsonl"),
             (State::Starts, "/h/state/starts.json"),
             (State::StoreDb, "/h/state/tehas.db"),
             (State::UpdateHold, "/h/state/update-hold"),

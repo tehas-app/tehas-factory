@@ -184,6 +184,17 @@ impl Site {
         if args.starts_with(&["api", "-X", "GET", "search/issues"]) {
             return Ok(self.search_page(args));
         }
+        // The question of the repository's name, before a write.
+        if args.starts_with(&["api", "graphql"])
+            && args
+                .last()
+                .is_some_and(|q| q.ends_with("{ databaseId nameWithOwner } }"))
+        {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}"#
+                    .into(),
+            );
+        }
         if args.starts_with(&["api", "graphql"]) {
             return self.graphql_answer(args);
         }
@@ -723,7 +734,7 @@ fn every_failure_of_the_read_is_its_named_outcome_never_an_empty_blueprint() {
     };
     let spent = Outcome::Spent {
         pool: Pool::Calls,
-        until: At::new(now()),
+        until: At::new(now() + 60),
     };
     let cases = [
         (Err(failed("read-not-found.stderr")), Outcome::NotFound),
@@ -1137,7 +1148,7 @@ fn a_failed_editor_read_fails_the_answer() {
             Err(failed("read-rate-limited.stderr")),
             Outcome::Spent {
                 pool: Pool::Priced,
-                until: At::new(now()),
+                until: At::new(now() + 60),
             },
         ),
         // A comment deleted since its page: GraphQL's NOT_FOUND.

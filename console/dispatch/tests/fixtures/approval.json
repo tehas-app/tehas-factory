@@ -401,7 +401,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: gh issue view failed"
+     "ERROR: the labels of the control issue #1 could not be read"
     ]
    }
   },
@@ -416,7 +416,40 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: gh issue list failed"
+     "ERROR: the list of issues awaiting merge could not be read"
+    ]
+   }
+  },
+  {
+   "case": "when the ready list cannot be read nothing is dispatched",
+   "snapshot": {
+    "ready": {
+     "failed": true
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the list of issues marked as ready could not be read"
+    ]
+   }
+  },
+  {
+   "case": "when the blocked list cannot be read nothing is dispatched",
+   "snapshot": {
+    "ready": [],
+    "blocked": {
+     "failed": true
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the list of issues marked as blocked could not be read"
     ]
    }
   },
@@ -434,7 +467,10 @@
    "expect": {
     "exit": 1,
     "picked": [],
-    "nothing": true
+    "nothing": true,
+    "log": [
+     "ERROR: the label events of #7 could not be read"
+    ]
    }
   },
   {
@@ -584,7 +620,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: gh api repos/acme/widget/issues/7 failed"
+     "ERROR: whether #7 is still open could not be read"
     ]
    }
   },

@@ -1,8 +1,9 @@
 //! The code host handle of `Actor::Anonymous` (Decided 76): a public
 //! project's releases and tags, read through [`Curl`] with no credential
-//! and never through gh. It answers `releases`, `latest_release`, `tags`
-//! and `resolve_tag`; every other read is `Refused(Unsupported)` before any
-//! request, and a write handle is never made (`site.rs`).
+//! and never through gh. It answers `releases`, `recent_releases`,
+//! `latest_release`, `tags`, `resolve_tag` and `download`; every other read
+//! is `Refused(Unsupported)` before any request, and a write handle is
+//! never made (`site.rs`).
 //!
 //! GitHub answers 404 alike for a project that is not there and for one
 //! that is private, so either is `Refused(Unsupported)`, never `NotFound`.
@@ -14,40 +15,61 @@
 //! caller, `Holder::Anonymous`, in the `Calls` pool: a spent budget is kept
 //! in the ledger, and a call while it is spent answers `Spent` with no
 //! request. The factory's budget is never asked.
+//!
+//! `download` fetches one public release file: the release of the tag is
+//! read first, and a file it does not list is `NotFound`, one it lists as
+//! larger than the limit `Unread(TooLarge)`, both before any fetch. The
+//! file is asked of the API by its id, and at most `curl::REDIRECTS` redirects
+//! are followed, each to one of `curl::HOSTS` exactly over `https`; any
+//! other is `Refused(Unsupported)` with nothing written. The bytes go to a
+//! file in a directory of the adapter's own, held to the limit on the
+//! stream (no more than `limit` bytes ever reach the temporary directory)
+//! and to the listed size after, then streamed into the caller's writer, so
+//! `limit` bounds the disk a download takes, not its memory;
+//! the directory is removed whatever happens. The whole call is bound by
+//! `curl::DOWNLOAD_LIMIT` and the deadline. `archive` stays
+//! `Refused(Unsupported)`.
+//!
+//! Only the API's answers touch the ledger: a redirect's or a file's
+//! answer from another host neither spends nor heals the anonymous
+//! budget. A 2xx from the API that ignored `Accept` and sent the asset's
+//! JSON in place of its bytes fails on its size as `Unread(Inconsistent)`,
+//! on purpose: it is never parsed.
 
 use std::num::NonZeroU32;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use super::code_host::download::Scratch;
 use super::{site::count, unsupported};
-use crate::curl::{self, Answer, Curl};
-use crate::markers;
+use crate::curl::{self, Answer, Curl, API, DOWNLOAD_LIMIT, REDIRECTS};
+use crate::{markers, rate};
 use tehas_ports::{
     Access, At, Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent,
     ChangeFilter, ChangeNo, ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId,
-    Compared, Cursor, Did, Facts, Failure, FileName, Got, HealthState, Holder, HolderId, HostId,
-    Ledger, MeterRow, Outcome, Passing, Pool, PortName, Refusal, Release, ReleaseFile, ReleaseId,
+    Compared, Cursor, Did, Facts, FileName, Got, HealthState, Holder, HolderId, HostId, Ledger,
+    MeterRow, Notices, Outcome, Passing, Pool, PortName, Refusal, Release, ReleaseFile, ReleaseId,
     Remote, RepoPath, Report, Reports, Rev, Sent, SiteId, Tag, TagName, Took, Unread, WebLink,
-    Whole, Whose, Window,
+    Whole, Whose, Window, ALL_MAX,
 };
 
 /// The host the ledger keeps GitHub's health and budgets under.
 const HOST: &str = "github.com";
 
-/// How many seconds of failures the ledger is asked to keep.
-const FAILURES_KEPT: u32 = 600;
-
 /// The most tags a tag object is peeled through.
 const PEELS: usize = 4;
 
-/// What a site needs to make anonymous handles: curl and the ledger.
+/// What a site needs to make anonymous handles: curl, the ledger, and the
+/// sink each change of health is told to.
 #[derive(Clone)]
 pub(super) struct Public {
     pub(super) curl: Curl,
     pub(super) ledger: Arc<dyn Ledger>,
+    pub(super) notices: Arc<dyn Notices>,
 }
 
 /// One anonymous code host handle of a repository.
@@ -55,6 +77,10 @@ pub(super) struct Anonymous {
     repo: String,
     curl: Curl,
     ledger: Arc<dyn Ledger>,
+    notices: Arc<dyn Notices>,
+    /// Whether this handle has told `LedgerDown`: once per handle, as the
+    /// fake does.
+    told_down: AtomicBool,
     meter: Arc<Mutex<Vec<MeterRow>>>,
     caller: Caller,
     deadline: Option<At>,
@@ -74,6 +100,8 @@ impl Anonymous {
             repo: repo.to_string(),
             curl: public.curl.clone(),
             ledger: Arc::clone(&public.ledger),
+            notices: Arc::clone(&public.notices),
+            told_down: AtomicBool::new(false),
             meter,
             caller,
             deadline,
@@ -87,21 +115,47 @@ impl Anonymous {
 
     /// One GET of `path`, the answer None for a 404. At or past the
     /// deadline, or while the ledger holds the budget spent, no request is
-    /// made. A redirect within the API's host is followed once.
+    /// made. A redirect within the API's host is followed once. A redirect
+    /// with no place to go, or a second one, is `Unread(Malformed)`: its
+    /// body is never read as the answer.
     fn get(&mut self, path: &str) -> Got<Option<Answer>> {
+        let malformed = Outcome::Unread(Unread::Malformed);
+        let redirect = |a: &Option<Answer>| a.as_ref().filter(|a| is_redirect(a.status)).is_some();
         let mut answer = self.once(path)?;
-        if let Some(to) = answer
-            .as_ref()
-            .filter(|a| matches!(a.status, 301 | 302 | 307 | 308))
-            .and_then(|a| a.header("location"))
-        {
-            let to = curl::api_path(to).ok_or(Outcome::Unread(Unread::Malformed))?;
-            answer = self.once(to)?;
+        if redirect(&answer) {
+            let to = answer
+                .as_ref()
+                .and_then(|a| a.header("location"))
+                .and_then(curl::api_path)
+                .ok_or(malformed.clone())?
+                .to_string();
+            answer = self.once(&to)?;
+        }
+        if redirect(&answer) {
+            return Err(malformed);
         }
         Ok(answer)
     }
 
     fn once(&mut self, path: &str) -> Got<Option<Answer>> {
+        let curl = self.curl.clone();
+        self.ask(Duration::MAX, true, |left| curl.get(path, left))
+    }
+
+    /// One request by `run`, given the time left of `bound` and the
+    /// deadline. At or past the deadline `run` is not called. The call is
+    /// metered. An `api` call, one to the API's host, draws on the anonymous
+    /// budget: while the ledger holds it spent `run` is not called, and its
+    /// answer is given to the ledger. Any other host's answer (a download's
+    /// redirect or file) never touches the ledger: its rate headers and
+    /// refusals are not the API's, so they neither spend nor heal its
+    /// budget, and are read by [`read_other`].
+    fn ask(
+        &mut self,
+        bound: Duration,
+        api: bool,
+        run: impl FnOnce(Duration) -> Result<Answer, Outcome>,
+    ) -> Got<Option<Answer>> {
         let now = (self.now)();
         let left = match self.deadline {
             Some(d) if now >= d.secs() => {
@@ -113,16 +167,22 @@ impl Anonymous {
             Some(d) => Duration::from_secs((d.secs() - now) as u64),
             None => Duration::MAX,
         };
+        if !api {
+            count(&self.meter, self.caller, PortName::CodeHost, Pool::Calls);
+            return run(left.min(bound)).and_then(read_other);
+        }
         if let Some(spent) = self.spent(now) {
             return Err(spent);
         }
         count(&self.meter, self.caller, PortName::CodeHost, Pool::Calls);
-        let answer = self.curl.get(path, left).and_then(|a| read_status(a, now));
+        let answer = run(left.min(bound)).and_then(|a| read_status(a, now));
         self.observe(now, &answer);
         answer
     }
 
-    /// `Spent` when the ledger holds the anonymous budget out at `now`.
+    /// `Spent` when the ledger holds the anonymous budget out at `now`. A
+    /// ledger that cannot be read is reported and taken as no hold: the
+    /// call goes out rather than the host being kept out on a guess.
     fn spent(&self, now: i64) -> Option<Outcome> {
         let host = HostId::new(HOST);
         let whose = Whose::Pool(Self::holder(), Pool::Calls);
@@ -134,13 +194,19 @@ impl Anonymous {
                 pool: Pool::Calls,
                 until,
             }),
-            _ => None,
+            Ok(_) => None,
+            Err(_) => {
+                self.ledger_down(At::new(now));
+                None
+            }
         }
     }
 
-    /// Give an answer to the ledger: its budget, each state `tehas_ports::keys`
-    /// names, and a failure of the supplier. A ledger that fails is passed
-    /// by: the answer still goes to the caller.
+    /// Give an answer to the ledger: first its budget, then the answer
+    /// itself to `tehas_ports::observe`, the one rule of the ledger and the
+    /// sink shared with the fake. A ledger that fails fails toward
+    /// reporting: the answer still goes to the caller, and the ledger-down
+    /// notice is told once per handle.
     fn observe(&self, now: i64, answer: &Got<Option<Answer>>) {
         let host = HostId::new(HOST);
         let holder = Self::holder();
@@ -152,31 +218,40 @@ impl Anonymous {
                 a.header("x-ratelimit-reset").and_then(|v| v.parse().ok()),
             ) {
                 let budget = tehas_ports::Budget::new(left, At::new(resets));
-                let _ = self.ledger.put_budget(&host, &holder, Pool::Calls, budget);
+                if self
+                    .ledger
+                    .put_budget(&host, &holder, Pool::Calls, budget)
+                    .is_err()
+                {
+                    self.ledger_down(at);
+                }
             }
         }
         let seen = answer.as_ref().map(drop).map_err(Clone::clone);
-        for whose in tehas_ports::keys(&holder, &seen, &[Pool::Calls]) {
-            let Ok(was) = self.ledger.health(&host, &whose) else {
-                continue;
-            };
-            let realm = tehas_ports::Realm::CodeHost;
-            let (new, _) = tehas_ports::next(&host, &whose, realm, at, &was, &seen);
-            if new != was {
-                let _ = self.ledger.swap_health(&host, &whose, &was, &new);
-            }
-        }
-        if let Err(o) = &seen {
-            let kept = match o {
-                Outcome::Unavailable { why, .. } => *why != Passing::Broken,
-                Outcome::Spent { .. } => true,
-                _ => false,
-            };
-            if kept {
-                let f = Failure::new(at, SiteId::new(self.repo.clone()), o.clone());
-                let _ = self.ledger.failed(&host, f, FAILURES_KEPT);
-            }
-        }
+        let site = SiteId::new(self.repo.clone());
+        let o = tehas_ports::Observer {
+            ledger: &*self.ledger,
+            sink: &*self.notices,
+            told_down: &self.told_down,
+            host: &host,
+            holder: &holder,
+            realm: tehas_ports::Realm::CodeHost,
+            site: &site,
+            at,
+        };
+        tehas_ports::observe(&o, &seen, &[Pool::Calls]);
+    }
+
+    /// `Health::LedgerDown`, once per handle, by the rule in
+    /// `tehas_ports::ledger_down`.
+    fn ledger_down(&self, at: At) {
+        tehas_ports::ledger_down(
+            &*self.notices,
+            &self.told_down,
+            &HostId::new(HOST),
+            tehas_ports::Realm::CodeHost,
+            at,
+        );
     }
 
     /// Every page of a list, from `first` on by each page's next link, or
@@ -218,6 +293,38 @@ impl Anonymous {
     }
 }
 
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 307 | 308)
+}
+
+/// A tag's name as a path, each segment escaped.
+fn segments(tag: &TagName) -> String {
+    tag.as_str()
+        .split('/')
+        .map(curl::escape)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The fetched file, `size` bytes, streamed into `into`: it is never read
+/// whole, so the memory a download takes does not grow with `limit`. Its
+/// size was held to the listed one before, so a short file here is
+/// `Unread(Inconsistent)`; one that cannot be read, or a writer that fails,
+/// `Unread(Malformed)`, as the ports' fake answers a writer that fails.
+fn copy(path: &std::path::Path, size: u64, into: &mut dyn std::io::Write) -> Did {
+    use std::io::Read;
+    let malformed = Outcome::Unread(Unread::Malformed);
+    let f = std::fs::File::open(path).map_err(|_| malformed.clone())?;
+    if f.metadata().map_err(|_| malformed.clone())?.len() != size {
+        return Err(Outcome::Unread(Unread::Inconsistent));
+    }
+    let copied = std::io::copy(&mut f.take(size), into).map_err(|_| malformed)?;
+    if copied != size {
+        return Err(Outcome::Unread(Unread::Inconsistent));
+    }
+    Ok(())
+}
+
 /// A private or missing project, alike.
 fn refused<T>() -> Got<T> {
     Err(Outcome::Refused(Refusal::Unsupported))
@@ -234,12 +341,21 @@ fn read_status(a: Answer, now: i64) -> Got<Option<Answer>> {
                 .and_then(|v| v.parse::<i64>().ok());
             let after = a.header("retry-after").and_then(|v| v.parse::<i64>().ok());
             let out = a.header("x-ratelimit-remaining") == Some("0");
-            match (out, reset, after) {
-                (true, Some(reset), _) => Err(spent(reset)),
-                (_, _, Some(after)) => Err(spent(now + after)),
-                _ if a.status == 429 => Err(spent(now + 60)),
-                _ => Err(Outcome::Forbidden),
-            }
+            let until = match (out, reset, after) {
+                (true, Some(reset), _) => Some(reset),
+                (_, _, Some(after)) => Some(now.saturating_add(after)),
+                _ => None,
+            };
+            // A spent budget or a `retry-after` is a limit even when its
+            // time cannot be read (no reset, or a date): it holds the floor.
+            let limited = out || a.header("retry-after").is_some() || a.status == 429;
+            Err(rate::limited(
+                limited,
+                Pool::Calls,
+                now,
+                until,
+                Outcome::Forbidden,
+            ))
         }
         401 => Err(Outcome::Forbidden),
         500..=599 => Err(Outcome::Unavailable {
@@ -250,10 +366,21 @@ fn read_status(a: Answer, now: i64) -> Got<Option<Answer>> {
     }
 }
 
-fn spent(until: i64) -> Outcome {
-    Outcome::Spent {
-        pool: Pool::Calls,
-        until: At::new(until),
+/// An answer of a host other than the API's, by its status: a body or a
+/// redirect to read, None for a 404, else the outcome. Its rate headers are
+/// not the API's budget: a 429 or a `retry-after` is the site's failure for
+/// this call alone, and a 401 or 403 (a storage refusal, an expired
+/// signature) is `Forbidden`.
+fn read_other(a: Answer) -> Got<Option<Answer>> {
+    match a.status {
+        200..=299 | 301 | 302 | 307 | 308 => Ok(Some(a)),
+        404 => Ok(None),
+        401 | 403 if a.header("retry-after").is_none() => Err(Outcome::Forbidden),
+        401 | 403 | 429 | 500..=599 => Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        }),
+        _ => Err(Outcome::Unread(Unread::Malformed)),
     }
 }
 
@@ -288,6 +415,7 @@ struct RestRelease {
     draft: bool,
     prerelease: bool,
     published_at: Option<String>,
+    created_at: Option<String>,
     body: Option<String>,
     html_url: String,
     assets: Vec<RestAsset>,
@@ -295,11 +423,25 @@ struct RestRelease {
 
 #[derive(Deserialize)]
 struct RestAsset {
+    id: u64,
     name: String,
     size: u64,
 }
 
 impl RestRelease {
+    /// The time the release was made, the same strict read as its
+    /// `published_at`: GitHub gives it for every release of the list.
+    fn created(&self) -> Got<Option<At>> {
+        self.created_at
+            .as_deref()
+            .map(|t| {
+                tehas_core::time::from_iso(t)
+                    .map(At::new)
+                    .ok_or(Outcome::Unread(Unread::Malformed))
+            })
+            .transpose()
+    }
+
     fn release(self) -> Got<Release> {
         let malformed = |_| Outcome::Unread(Unread::Malformed);
         let tag = TagName::new(self.tag_name).map_err(malformed)?;
@@ -425,14 +567,7 @@ impl CodeHost for Anonymous {
     /// The tag's ref, and an annotated tag's object peeled to its commit.
     fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId> {
         let repo = self.repo_path()?.to_string();
-        let path = format!(
-            "repos/{repo}/git/ref/tags/{}",
-            name.as_str()
-                .split('/')
-                .map(curl::escape)
-                .collect::<Vec<_>>()
-                .join("/")
-        );
+        let path = format!("repos/{repo}/git/ref/tags/{}", segments(name));
         let Some(found) = self.get(&path)? else {
             return self.missing(Outcome::NotFound);
         };
@@ -466,8 +601,25 @@ impl CodeHost for Anonymous {
         Ok(Whole::new(releases))
     }
 
-    fn recent_releases(&mut self, _: NonZeroU32) -> Got<Took<Release>> {
-        unsupported()
+    /// The newest `first` releases, the read the token's handle makes over
+    /// the same list: every release read whole up to `ALL_MAX`, newest made
+    /// first by GitHub's `created_at`, the timeless last and ties keeping
+    /// the site's order. An anonymous reader is shown no draft, so none can
+    /// be among the answers.
+    fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
+        let repo = self.repo_path()?.to_string();
+        let listed: Vec<RestRelease> =
+            self.list(format!("repos/{repo}/releases?per_page=100"), ALL_MAX)?;
+        let mut keyed = Vec::with_capacity(listed.len());
+        for release in listed {
+            keyed.push((release.created()?, release));
+        }
+        keyed.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let items = keyed
+            .into_iter()
+            .map(|(_, release)| release.release())
+            .collect::<Got<Vec<_>>>()?;
+        Ok(super::code_host::releases::took(items, first))
     }
 
     /// GitHub's latest release; a project that answers with none has none.
@@ -494,8 +646,70 @@ impl CodeHost for Anonymous {
         unsupported()
     }
 
-    fn download(&mut self, _: &TagName, _: &FileName, _: u64, _: &mut dyn std::io::Write) -> Did {
-        unsupported()
+    /// See the module: the release, then the file by its id.
+    fn download(
+        &mut self,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Did {
+        let started = Instant::now();
+        let repo = self.repo_path()?.to_string();
+        let Some(found) = self.get(&format!("repos/{repo}/releases/tags/{}", segments(tag)))?
+        else {
+            return self.missing(Outcome::NotFound);
+        };
+        let release: RestRelease = json(&found)?;
+        let asset = release
+            .assets
+            .into_iter()
+            .find(|a| a.name == file.as_str())
+            .ok_or(Outcome::NotFound)?;
+        if asset.size > limit {
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        let scratch = Scratch::new().ok_or(Outcome::Unread(Unread::Unknown))?;
+        let path = scratch.file();
+        let mut address = format!("{API}repos/{repo}/releases/assets/{}", asset.id);
+        for hop in 0..=REDIRECTS {
+            let bound = DOWNLOAD_LIMIT.saturating_sub(started.elapsed());
+            if bound.is_zero() {
+                return Err(Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::Maybe,
+                });
+            }
+            let curl = self.curl.clone();
+            let api = curl::parse_address(&address).is_some_and(|p| p.host == curl::API_HOST);
+            let answer = self
+                .ask(bound, api, |left| curl.fetch(&address, left, limit, &path))?
+                .ok_or(Outcome::NotFound)?;
+            // A 2xx is the file's bytes. One from the API that ignored
+            // `Accept` and sent the asset's JSON is held to the listed size
+            // and fails as `Inconsistent`, on purpose: it is never parsed.
+            if (200..300).contains(&answer.status) {
+                if answer.written != asset.size {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                return copy(&path, asset.size, into);
+            }
+            if !is_redirect(answer.status) {
+                return Err(Outcome::Unread(Unread::Malformed));
+            }
+            // A redirect with no place to go is not GitHub's answer.
+            let to = answer
+                .header("location")
+                .filter(|to| !to.is_empty())
+                .ok_or(Outcome::Unread(Unread::Malformed))?;
+            // Every redirect is held to the hosts and https again, and
+            // only two are followed.
+            if hop == REDIRECTS || !curl::address_ok(to) {
+                return Err(Outcome::Refused(Refusal::Unsupported));
+            }
+            address = to.to_string();
+        }
+        Err(Outcome::Refused(Refusal::Unsupported))
     }
 
     fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {

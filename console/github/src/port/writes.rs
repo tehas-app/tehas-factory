@@ -8,18 +8,20 @@
 //! the text goes as JSON on gh's standard input, never in an argument,
 //! which holds at most 128 KiB and is seen by every process on the host.
 //! It reads the issue first, so a pull request's number is `NotFound` with
-//! nothing sent.
+//! nothing sent. A mark, an unmark and a label made read nothing first.
+//! Every write confirms the repository first (`GitHub::confirm_here`).
 
-use super::blueprint_writes::{ends_with_folded, read_comment, revision, text_revision, unsent};
-use super::{label_of, number, unsupported};
+use super::blueprint_writes::{read_comment, revision, text_revision};
+use super::named::Named;
+use super::{label_of, number, unsent, unsupported};
 use crate::forge::uri;
 use crate::vocabulary::LabelHeld;
 use crate::{markers, table, GitHub};
 use serde_json::Value;
 use tehas_ports::{
-    Applied, At, CloseReason, CommentId, Did, Got, Item, Kind, Lost, Mark, MarkSpec, Marker,
-    MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Sent, Step, StepPart,
-    TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, Unread, WebLink,
+    Applied, At, CloseReason, Closed, CommentId, Did, Got, Item, Kind, Lost, Mark, MarkSpec,
+    Marker, MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Sent, Step,
+    StepPart, TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, Unread, WebLink,
 };
 
 impl TicketWrites for GitHub {
@@ -108,6 +110,7 @@ impl TicketWrites for GitHub {
             args.extend(["--description", about]);
         }
         args.push("--force");
+        self.confirm_here()?;
         self.call("the label", &args)
             .map(|_| ())
             .map_err(|e| self.outcome(&e))
@@ -115,28 +118,36 @@ impl TicketWrites for GitHub {
 
     fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let (issue, label) = (number(key)?, label_of(mark)?);
+        self.confirm_here()?;
         self.add_label(issue, &label).map_err(|e| self.outcome(&e))
     }
 
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let (issue, label) = (number(key)?, label_of(mark)?);
+        self.confirm_here()?;
         self.remove_label(issue, &label)
             .map_err(|e| self.outcome(&e))
+    }
+
+    fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        self.close_at(key, reason).map(|_| ())
     }
 
     /// The issue read, then one `PATCH` of its state and the reason GitHub
     /// keeps (`completed`, `not_planned`, `duplicate`; REST names no
     /// original of a duplicate). A closed issue is done with nothing sent and
-    /// keeps the reason it has: closed is closed.
-    fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+    /// keeps the reason it has: closed is closed. The answer is the
+    /// `closed_at` of whichever answer found the issue closed: the raiser
+    /// of the fact keys on the site's moment, not its own.
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
         let issue = number(key)?;
         let path = format!("{}/issues/{issue}", self.issues()?);
         let out = self
             .issue_answer(issue)
             .map_err(|e| unsent(self.outcome(&e)))?;
-        issue_of(&out, &self.repo)?;
+        self.as_here(|repo| issue_of(&out, repo))?;
         if state_of(&out)? == "closed" {
-            return Ok(());
+            return closed_at_of(&out);
         }
         let why = match reason {
             CloseReason::Done => "completed",
@@ -146,7 +157,7 @@ impl TicketWrites for GitHub {
         let input = serde_json::json!({ "state": "closed", "state_reason": why }).to_string();
         let answer = self.send("PATCH", &path, &input)?;
         match state_of(&answer)? {
-            "closed" => Ok(()),
+            "closed" => closed_at_of(&answer),
             _ => Err(Outcome::Unread(Unread::Inconsistent)),
         }
     }
@@ -166,7 +177,7 @@ impl TicketWrites for GitHub {
         let input = serde_json::json!({ "body": text }).to_string();
         let out = self.send("POST", &path, &input)?;
         let no = key.same_item().ok_or(Outcome::Refused(Refusal::Invalid))?;
-        read_comment(&out, &self.repo, no)
+        self.as_here(|repo| read_comment(&out, repo, no))
     }
 
     fn file(&mut self, _: &NewTicket) -> Got<Posted<TicketKey>> {
@@ -229,7 +240,7 @@ impl TicketWrites for GitHub {
         }
         let failed = match self.send("PATCH", &path, &Value::Object(fields).to_string()) {
             Ok(out) => {
-                let edited = issue_of(&out, &self.repo)?;
+                let edited = self.as_here(|repo| issue_of(&out, repo))?;
                 if edited.number != issue {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
@@ -323,7 +334,7 @@ impl TicketWrites for GitHub {
         match self.call("the parent", &["api", &asked]) {
             // A parent of another repository is another parent.
             Ok(out) => {
-                return match issue_of(&out, &self.repo) {
+                return match self.as_here(|repo| issue_of(&out, repo)) {
                     Ok(p) if p.number == up => Ok(()),
                     Ok(_) | Err(Outcome::Unread(Unread::Inconsistent)) => {
                         Err(Outcome::Refused(Refusal::Invalid))
@@ -337,7 +348,7 @@ impl TicketWrites for GitHub {
         let out = self
             .issue_answer(down)
             .map_err(|e| unsent(self.outcome(&e)))?;
-        issue_of(&out, &self.repo)?;
+        self.as_here(|repo| issue_of(&out, repo))?;
         let id = serde_json::from_str::<Value>(out.trim())
             .ok()
             .and_then(|v| v.get("id").and_then(Value::as_u64))
@@ -369,7 +380,7 @@ impl TicketWrites for GitHub {
 /// request is `NotFound`.
 fn read_first(gh: &mut GitHub, issue: u64) -> Got<Issue> {
     let out = gh.issue_answer(issue).map_err(|e| unsent(gh.outcome(&e)))?;
-    let read = issue_of(&out, &gh.repo)?;
+    let read = gh.as_here(|repo| issue_of(&out, repo))?;
     if read.number != issue {
         return Err(Outcome::Unread(Unread::Inconsistent));
     }
@@ -390,7 +401,7 @@ struct Issue {
 /// field every issue has is `Unread(Malformed)`; a pull request is
 /// `NotFound`, no ticket; a link that is not this project's issue of that
 /// number is `Unread(Inconsistent)`.
-fn issue_of(out: &str, repo: &str) -> Got<Issue> {
+fn issue_of(out: &str, repo: Named) -> Got<Issue> {
     let malformed = Outcome::Unread(Unread::Malformed);
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| malformed.clone())?;
     let number = v
@@ -411,7 +422,7 @@ fn issue_of(out: &str, repo: &str) -> Got<Issue> {
     if v.get("pull_request").is_some_and(|p| !p.is_null()) {
         return Err(Outcome::NotFound);
     }
-    if !ends_with_folded(url, &format!("/{repo}/issues/{number}")) {
+    if !repo.ends(url, "", &format!("/issues/{number}")) {
         return Err(Outcome::Unread(Unread::Inconsistent));
     }
     Ok(Issue {
@@ -463,5 +474,14 @@ fn state_of(out: &str) -> Got<&'static str> {
         Some("open") => Ok("open"),
         Some("closed") => Ok("closed"),
         _ => Err(MALFORMED),
+    }
+}
+
+/// The `closed_at` of an issue's answer, when it has one.
+fn closed_at_of(out: &str) -> Got<Option<At>> {
+    let v: Value = serde_json::from_str(out.trim()).map_err(|_| MALFORMED)?;
+    match v.get("closed_at").and_then(Value::as_str) {
+        Some(s) => crate::ticket::time(s).map(Some),
+        None => Ok(None),
     }
 }

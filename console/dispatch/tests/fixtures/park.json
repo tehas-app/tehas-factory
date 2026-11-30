@@ -2494,6 +2494,52 @@
    }
   },
   {
+   "case": "when the view of a park owed a retry cannot be read the poll ends",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "body": {
+    "7": "Words."
+   },
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "failed": true
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the labels of #7 could not be read"
+    ]
+   }
+  },
+  {
    "case": "a park of a provider outage is retried as today, on its own body",
    "world": "parked",
    "park_q": [
