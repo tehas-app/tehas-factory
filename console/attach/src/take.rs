@@ -792,14 +792,20 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
         };
         let body = answer["body"].as_str().unwrap_or_default();
         let links = link::links(body).into_iter().map(source).collect();
-        (Ordered::Plain(Value::Null), links)
+        (Ordered::Null, links)
     } else {
         let values = given::values_of(run.record).map_err(|_| not_read())?;
         let record = values
             .first()
             .filter(|r| r.is_object())
             .ok_or_else(not_read)?;
-        let plain = |key: &str| Ordered::Plain(record[key].clone());
+        let plain = |key: &str| match record[key].clone() {
+            Value::Null => Ordered::Null,
+            Value::Bool(b) => Ordered::Bool(b),
+            Value::Number(n) => Ordered::Num(n),
+            Value::String(s) => Ordered::Str(s),
+            v => Ordered::Many(v.to_string()),
+        };
         let approval = Ordered::map([
             ("at", plain("at")),
             ("by", plain("by")),
@@ -810,7 +816,7 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
     let unavailable = if links.is_empty() {
         Ordered::text(manifest::NO_LINKS)
     } else {
-        Ordered::Plain(Value::Null)
+        Ordered::Null
     };
 
     let mut take = Take {
@@ -876,7 +882,7 @@ fn write_comments(
         .map_err(|_| ())?;
     let entry = Ordered::map([
         ("file", Ordered::text(comments::FILE)),
-        ("bytes", Ordered::Plain(b.bytes.into())),
+        ("bytes", Ordered::Num(b.bytes.into())),
         ("sha256", Ordered::text(&b.sha256)),
     ]);
     Ok(Some((entry, (b.count, b.dropped))))
@@ -909,7 +915,13 @@ pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
     let given = write_comments(dir, run.record, &number, run.repo).map_err(|()| written())?;
     let counts = given.as_ref().map_or((0, 0), |(_, c)| *c);
     let entry = given.map(|(e, _)| e);
-    let plain = |key: &str| Ordered::Plain(record[key].clone());
+    let plain = |key: &str| match record[key].clone() {
+        Value::Null => Ordered::Null,
+        Value::Bool(b) => Ordered::Bool(b),
+        Value::Number(n) => Ordered::Num(n),
+        Value::String(s) => Ordered::Str(s),
+        v => Ordered::Many(v.to_string()),
+    };
     let approval = Ordered::map([
         ("at", plain("at")),
         ("by", plain("by")),
