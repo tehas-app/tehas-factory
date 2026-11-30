@@ -1254,7 +1254,7 @@ fn prune_removes_rows_older_than_365_days_and_keeps_a_running_run_s_events() {
     let now = 1_792_000_000;
     let old = now - 366 * DAY;
     let kept = now - 300 * DAY;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     for (id, issue, ended) in [("old", 1, old), ("new", 2, kept)] {
         conn.execute(
             "INSERT INTO runs (id, kind, issue, started, ended) VALUES (?1, 'work', ?2, ?3, ?3)",
@@ -1320,7 +1320,7 @@ fn prune_removes_rows_older_than_365_days_and_keeps_a_running_run_s_events() {
 fn prune_brings_the_retention_of_an_older_database_up_to_date() {
     let home = scratch("meta-retention");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     conn.execute(
         "UPDATE meta SET value = '10' WHERE key = 'retention_days'",
         [],
@@ -1341,7 +1341,7 @@ fn a_database_another_program_made_meanwhile_is_not_moved_aside() {
     // Both read user_version 0; the other made the schema before this one
     // took the write lock.
     let mut late = Connection::open(&file).unwrap();
-    db::open(&file, now).unwrap();
+    db::open(&home, now).unwrap();
     assert!(db::settle(&mut late, 0, now + 5).is_ok());
     assert_eq!(
         one::<String>(&late, "SELECT value FROM meta WHERE key = 'created'"),
@@ -1354,18 +1354,21 @@ fn a_database_another_program_made_meanwhile_is_not_moved_aside() {
 fn programs_that_open_a_new_database_at_once_all_get_it() {
     // The journal switch is where the openers contend, so the eight-opener
     // run is repeated rather than run once: one pass can miss the lock race.
-    // A failure names every opener of its round: the step each was at, how
-    // long it took, and the error, so a rare one says where the wait was.
+    // The barrier lines the openers up, so no round can miss it. A failure
+    // names every opener of its round: the step each was at, how long it
+    // took, and the error, so a rare one says where the wait was.
     for round in 0..20 {
         let home = scratch(&format!("concurrent-{round}"));
-        let file = db::path(&home);
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
         let openers: Vec<_> = (0..8)
             .map(|i| {
-                let file = file.clone();
+                let home_path = home.path().to_path_buf();
+                let gate = gate.clone();
                 std::thread::spawn(move || {
+                    gate.wait();
                     let start = std::time::Instant::now();
                     let ms = || start.elapsed().as_millis();
-                    let (conn, moved) = db::open(&file, 1_792_000_000)
+                    let (conn, moved) = db::open(&home_path, 1_792_000_000)
                         .map_err(|e| format!("opener {i}: open failed at {} ms: {e}", ms()))?;
                     let opened = ms();
                     db::event(&conn, i, "ready", 1_792_000_000).map_err(|e| {
@@ -1390,52 +1393,9 @@ fn programs_that_open_a_new_database_at_once_all_get_it() {
             assert!(moved.is_none(), "a valid database was moved aside");
         }
         assert!(!h(&home).state_dir().join("analytics.db.broken").exists());
-        let conn = Connection::open(&file).unwrap();
+        let conn = Connection::open(db::path(&home)).unwrap();
         assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM issue_events"), 8);
         assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM meta"), 3);
-    }
-}
-
-#[test]
-fn openers_of_a_new_database_never_race_the_journal_switch() {
-    // The journal switch needs an exclusive lock, and SQLite answers it with
-    // busy or locked at once, without waiting out the busy timeout, when
-    // another opener holds the lock the switch is coming for. The open is to
-    // keep openers out of one another's way, so a switch is never refused
-    // and needs no retry of its own. The barrier lines the openers up: with
-    // contending openers no round can miss the race.
-    for round in 0..20 {
-        let home = scratch(&format!("wal-race-{round}"));
-        let file = db::path(&home);
-        let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
-        let openers: Vec<_> = (0..8)
-            .map(|i| {
-                let file = file.clone();
-                let gate = gate.clone();
-                std::thread::spawn(move || {
-                    gate.wait();
-                    let (conn, moved) = db::open(&file, 1_792_000_000)
-                        .map_err(|e| format!("opener {i}: open failed: {e}"))?;
-                    db::event(&conn, i, "ready", 1_792_000_000)
-                        .map_err(|e| format!("opener {i}: first write failed: {e}"))?;
-                    Ok::<_, String>(moved)
-                })
-            })
-            .collect();
-        for o in openers {
-            match o.join().unwrap() {
-                Ok(None) => {}
-                Ok(Some(_)) => panic!("a valid database was moved aside"),
-                Err(why) => panic!("{why}"),
-            }
-        }
-        assert_eq!(
-            db::switch_refusals(&file),
-            0,
-            "round {round}: an opener was refused the journal switch"
-        );
-        let conn = Connection::open(&file).unwrap();
-        assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM issue_events"), 8);
         assert_eq!(one::<String>(&conn, "PRAGMA journal_mode"), "wal");
     }
 }
@@ -1630,7 +1590,7 @@ fn a_write_lock_held_past_the_busy_timeout_is_waited_out() {
         std::thread::sleep(std::time::Duration::from_secs(6));
         holder.execute_batch("COMMIT").unwrap();
     });
-    let (conn, moved) = db::open(&file, now).unwrap();
+    let (conn, moved) = db::open(&home, now).unwrap();
     release.join().unwrap();
     assert_eq!(moved, None);
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), db::SCHEMA_VERSION);
@@ -1650,7 +1610,7 @@ fn a_database_of_schema_1_to_3_or_9_is_kept_aside() {
             ))
             .unwrap();
         }
-        let (conn, moved) = db::open(&file, 1_792_000_000).unwrap();
+        let (conn, moved) = db::open(&home, 1_792_000_000).unwrap();
         assert_eq!(
             moved,
             Some(
@@ -1730,6 +1690,7 @@ fn prune_deletes_a_kept_schema_365_days_after_its_last_write() {
                 "analytics.db",
                 "analytics.db-wal",
                 "analytics.db-shm",
+                "analytics.db.lock",
                 "cycles",
             ]
             .contains(&n.as_str())
@@ -1762,7 +1723,7 @@ fn prune_aside_returns_the_expired_files_it_could_not_delete() {
     let file = db::path(&home);
     // Held open and read, so the database's -wal and -shm exist while the
     // directory is read-only.
-    let (held, _) = db::open(&file, now).unwrap();
+    let (held, _) = db::open(&home, now).unwrap();
     let _: i64 = held
         .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
         .unwrap();
@@ -2023,7 +1984,7 @@ fn the_arguments_are_checked() {
 #[test]
 fn schema_is_pinned() {
     let home = scratch("pinned");
-    let (conn, _) = db::open(&db::path(&home), 0).unwrap();
+    let (conn, _) = db::open(&home, 0).unwrap();
     let mut dump = format!(
         "user_version {}\n",
         one::<i64>(&conn, "PRAGMA user_version")
@@ -2917,7 +2878,7 @@ fn an_export_of_no_runs_leaves_out_from_and_to() {
     );
     // From and to span the runs: the oldest start, the newest end, and the
     // start of a run that has no end.
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     for (id, started, ended) in [
         ("a", now - 500, Some(now - 400)),
         ("b", now - 900, None),
@@ -2973,7 +2934,7 @@ fn sessions_output(home: &Path, now: i64) -> Vec<Value> {
 fn sessions_lists_thirty_days_newest_first() {
     let home = scratch("sessions-days");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     for (id, days) in [("work-1-a", 1), ("work-2-b", 29), ("work-3-c", 31)] {
         add_run(&conn, id, 1, now - days * DAY);
     }
@@ -2990,7 +2951,7 @@ fn sessions_lists_thirty_days_newest_first() {
 fn sessions_break_ties_by_id_descending() {
     let home = scratch("sessions-ties");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_run(&conn, "work-1-a", 1, now - 100);
     add_run(&conn, "work-2-a", 2, now - 100);
     let out = sessions_output(&home, now);
@@ -3001,7 +2962,7 @@ fn sessions_break_ties_by_id_descending() {
 fn sessions_carry_steps_roles_and_camel_case() {
     let home = scratch("sessions-fields");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_run(&conn, "work-7-x", 7, now - 3600);
     conn.execute(
         "UPDATE runs SET failure_kind = 'cap', rukas_version = 'v0.14.0', review_held = 0, provider_outage = 1 WHERE id = 'work-7-x'",
@@ -3159,7 +3120,7 @@ fn sessions_written_makes_its_own_private_directory() {
     // file mode 600, so a poll of status writes nothing with its own hands.
     let home = scratch("sessions-written");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     conn.execute(
         "INSERT INTO runs (id, kind, issue, how, started, ended) VALUES ('work-1-a', 'work', 1, 'agent', ?1, ?2)",
         rusqlite::params![now - 3600, now - 3000],
@@ -3185,7 +3146,7 @@ fn sessions_written_makes_its_own_private_directory() {
 fn plan_sessions_carry_filed() {
     let home = scratch("sessions-filed");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     let started = now - 3600;
     conn.execute(
         "INSERT INTO runs (id, kind, issue, how, started, ended) VALUES ('plan-5-x', 'plan', 5, 'refine', ?1, ?2)",
@@ -3500,7 +3461,7 @@ fn outcomes_weeks_begin_on_monday() {
 fn outcomes_header_names_the_file_and_the_grouping() {
     let home = scratch("outcomes-header");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     let head = outcomes_output(&conn, now, &ofilter(None, None, None, None, "version"))[0].clone();
     assert_eq!(head["api"], 1);
     assert_eq!(head["file"], "outcomes.jsonl");
@@ -3518,7 +3479,7 @@ fn outcomes_header_names_the_file_and_the_grouping() {
 fn outcomes_per_version_pair_the_most_runs_first() {
     let home = scratch("outcomes-versions");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     for n in 0..3 {
         add_outcome_run(
             &conn,
@@ -3554,7 +3515,7 @@ fn outcomes_per_version_pair_the_most_runs_first() {
 fn outcomes_per_week_newest_first() {
     let home = scratch("outcomes-weeks");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -3598,7 +3559,7 @@ fn outcomes_per_week_newest_first() {
 fn outcomes_count_how_the_cycle_ended() {
     let home = scratch("outcomes-ended");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -3714,7 +3675,7 @@ fn outcomes_count_how_the_cycle_ended() {
 fn outcomes_counts_a_run_that_never_ended_on_its_start() {
     let home = scratch("outcomes-never-ended");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     conn.execute(
         "INSERT INTO runs (id, kind, issue, started, tehas_version, outcome) \
          VALUES ('work-1-a', 'work', 1, ?1, 'v1', 'merged')",
@@ -3730,7 +3691,7 @@ fn outcomes_counts_a_run_that_never_ended_on_its_start() {
 fn outcomes_reaches_past_the_thirty_day_window() {
     let home = scratch("outcomes-long");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -3769,7 +3730,7 @@ fn outcomes_reaches_past_the_thirty_day_window() {
 fn outcomes_holds_no_issue_cause_or_log() {
     let home = scratch("outcomes-no-leak");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     conn.execute(
         "INSERT INTO runs (id, kind, issue, started, ended, tehas_version, outcome, \
          failure_cause, failure_kind) \
@@ -3794,7 +3755,7 @@ fn outcomes_holds_no_issue_cause_or_log() {
 fn outcomes_filters_by_version_and_window() {
     let home = scratch("outcomes-filters");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -3902,7 +3863,7 @@ fn outcomes_filters_by_version_and_window() {
 fn outcomes_written_to_a_directory_is_the_file_the_reader_opens() {
     let home = scratch("outcomes-written");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -3984,7 +3945,7 @@ fn outcomes_out_is_a_directory_written_by_the_program_alone() {
     // nothing.
     let home = scratch("outcomes-out-command");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_outcome_run(
         &conn,
         "work-1-a",
@@ -4027,7 +3988,7 @@ fn a_build_time_reaches_every_run_of_its_image() {
     let now = started + 3700;
     let image = format!("sha256:{}", "a".repeat(64));
     let other = format!("sha256:{}", "b".repeat(64));
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     add_run(&conn, "work-1-old", 1, started - 7200);
     add_run(&conn, "work-2-other", 2, started - 3600);
     conn.execute(
@@ -4112,7 +4073,7 @@ fn a_build_time_without_an_image_is_not_kept() {
 fn prune_drops_the_build_time_of_an_image_no_run_names() {
     let home = scratch("image-built-prune");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     let kept = format!("sha256:{}", "c".repeat(64));
     let gone = format!("sha256:{}", "d".repeat(64));
     add_run(&conn, "work-1-a", 1, now - DAY);
@@ -4327,7 +4288,7 @@ fn file_and_mtime(dir: &Path, name: &str) -> (Vec<u8>, std::time::SystemTime) {
 /// lines already written by a call of the same time.
 fn home_of_one_ended_run(name: &str, at: i64) -> (TestDir, PathBuf) {
     let home = scratch(name);
-    let (conn, _) = db::open(&db::path(&home), at).unwrap();
+    let (conn, _) = db::open(&home, at).unwrap();
     one_ended_run(&conn, "work-1-a", at - 3600);
     drop(conn);
     let dir = out_setup(&home, at);
@@ -4416,7 +4377,7 @@ fn out_of_two_calls_with_no_change_touches_nothing() {
     // day the line names. The call that crosses midnight is
     // out_of_a_new_day_writes_the_file_again.
     let now = 1_792_000_000i64 - 1_792_000_000i64.rem_euclid(86_400) + 43_200;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     conn.execute("DELETE FROM runs", []).unwrap();
     one_ended_run(&conn, "work-1-a", now - 3600);
     drop(conn);
@@ -4533,7 +4494,7 @@ fn out_of_a_live_run_leaves_no_line_and_writes_again() {
     // live run writes both files again.
     let home = scratch("out-live-run");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     one_live_run(&conn, "work-1-a", now - 600);
     drop(conn);
     let dir = home.join("mcp");
@@ -4632,7 +4593,7 @@ fn out_of_a_stamp_of_the_other_command_leaves_the_file_too() {
     // and the other way round: the names keep them apart.
     let home = scratch("out-two-stamps");
     let now = 1_792_000_000;
-    let (conn, _) = db::open(&db::path(&home), now).unwrap();
+    let (conn, _) = db::open(&home, now).unwrap();
     // One run of the work the snapshot keeps and one of the outcome the
     // counts group by, so the two files hold different words at one and the
     // same time: which line was believed is then told by the file it was read
@@ -4842,7 +4803,7 @@ const SCHEMA_4: [(&str, &str); 2] = [
 #[test]
 fn a_new_database_is_schema_8_with_no_watts_no_contractor_no_cost_and_no_view() {
     let home = scratch("schema-8-new");
-    let (conn, _) = db::open(&db::path(&home), 0).unwrap();
+    let (conn, _) = db::open(&home, 0).unwrap();
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8);
     assert!(!columns(&conn, "samples").contains(&"watts".to_string()));
     assert!(!columns(&conn, "runs").contains(&"contractor_id".to_string()));
@@ -4883,11 +4844,11 @@ fn schema_5_file(file: &Path) {
 #[test]
 fn a_schema_5_file_migrates_in_place_and_keeps_every_row_without_its_contractor() {
     let fresh = scratch("schema-8-fresh-from-5");
-    let (made, _) = db::open(&db::path(&fresh), 0).unwrap();
+    let (made, _) = db::open(&fresh, 0).unwrap();
     let home = scratch("schema-5");
     let file = db::path(&home);
     schema_5_file(&file);
-    let (conn, moved) = db::open(&file, 200).unwrap();
+    let (conn, moved) = db::open(&home, 200).unwrap();
     assert_eq!(moved, None, "a file of schema 5 is not moved aside");
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8);
     assert_eq!(
@@ -4919,7 +4880,7 @@ fn a_schema_5_file_migrates_in_place_and_keeps_every_row_without_its_contractor(
     drop(conn);
     // Opened again it is an 8 already: nothing is written.
     let before = fs::read(&file).unwrap();
-    let (again, moved) = db::open(&file, 300).unwrap();
+    let (again, moved) = db::open(&home, 300).unwrap();
     assert_eq!(moved, None);
     drop(again);
     assert!(fs::read(&file).unwrap() == before, "a second open wrote");
@@ -4928,12 +4889,12 @@ fn a_schema_5_file_migrates_in_place_and_keeps_every_row_without_its_contractor(
 #[test]
 fn a_schema_4_file_of_either_age_migrates_in_place_to_the_shape_of_a_new_one() {
     let fresh = scratch("schema-8-fresh");
-    let (made, _) = db::open(&db::path(&fresh), 0).unwrap();
+    let (made, _) = db::open(&fresh, 0).unwrap();
     for (age, fixture) in SCHEMA_4 {
         let home = scratch(&format!("schema-4-{age}"));
         let file = db::path(&home);
         schema_4_file(&file, fixture);
-        let (conn, moved) = db::open(&file, 200).unwrap();
+        let (conn, moved) = db::open(&home, 200).unwrap();
         assert_eq!(moved, None, "{age}: a file of schema 4 is not moved aside");
         assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8, "{age}");
         assert_eq!(shape(&conn), shape(&made), "{age}");
@@ -4971,7 +4932,7 @@ fn a_schema_4_file_of_either_age_migrates_in_place_to_the_shape_of_a_new_one() {
         drop(conn);
         // Opened again it is an 8 already: nothing is written.
         let before = fs::read(&file).unwrap();
-        let (again, moved) = db::open(&file, 300).unwrap();
+        let (again, moved) = db::open(&home, 300).unwrap();
         assert_eq!(moved, None, "{age}");
         assert_eq!(shape(&again), shape(&made), "{age}");
         drop(again);
@@ -4990,7 +4951,7 @@ fn a_schema_4_file_another_program_migrated_meanwhile_is_not_migrated_again() {
     // Both read user_version 4; the other migrated before this one took the
     // write lock.
     let mut late = Connection::open(&file).unwrap();
-    db::open(&file, 200).unwrap();
+    db::open(&home, 200).unwrap();
     assert!(db::settle(&mut late, 4, 300).is_ok());
     assert_eq!(one::<i64>(&late, "PRAGMA user_version"), 8);
     assert!(!columns(&late, "samples").contains(&"watts".to_string()));
@@ -5005,9 +4966,9 @@ fn programs_that_open_a_schema_4_file_at_once_all_get_it_migrated() {
         schema_4_file(&file, SCHEMA_4[round % 2].1);
         let openers: Vec<_> = (0..8)
             .map(|i| {
-                let file = file.clone();
+                let home_path = home.path().to_path_buf();
                 std::thread::spawn(move || {
-                    let (conn, moved) = db::open(&file, 1_792_000_000).unwrap();
+                    let (conn, moved) = db::open(&home_path, 1_792_000_000).unwrap();
                     db::event(&conn, i, "ready", 1_792_000_000).unwrap();
                     moved
                 })
@@ -5057,11 +5018,11 @@ fn schema_6_file(file: &Path) {
 #[test]
 fn a_schema_6_file_takes_the_words_of_2_0_and_keeps_every_row() {
     let fresh = scratch("schema-8-fresh-from-6");
-    let (made, _) = db::open(&db::path(&fresh), 0).unwrap();
+    let (made, _) = db::open(&fresh, 0).unwrap();
     let home = scratch("schema-6");
     let file = db::path(&home);
     schema_6_file(&file);
-    let (conn, moved) = db::open(&file, 200).unwrap();
+    let (conn, moved) = db::open(&home, 200).unwrap();
     assert_eq!(moved, None, "a file of schema 6 is not moved aside");
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8);
     assert_eq!(
@@ -5114,7 +5075,7 @@ fn a_schema_6_file_takes_the_words_of_2_0_and_keeps_every_row() {
     drop(conn);
     // Opened again it is an 8 already: nothing is written.
     let before = fs::read(&file).unwrap();
-    let (again, moved) = db::open(&file, 300).unwrap();
+    let (again, moved) = db::open(&home, 300).unwrap();
     assert_eq!(moved, None);
     drop(again);
     assert!(fs::read(&file).unwrap() == before, "a second open wrote");
@@ -5161,11 +5122,11 @@ fn schema_7_file(file: &Path) {
 #[test]
 fn a_schema_7_file_loses_cost_and_the_views_and_keeps_every_row() {
     let fresh = scratch("schema-8-fresh-from-7");
-    let (made, _) = db::open(&db::path(&fresh), 0).unwrap();
+    let (made, _) = db::open(&fresh, 0).unwrap();
     let home = scratch("schema-7");
     let file = db::path(&home);
     schema_7_file(&file);
-    let (conn, moved) = db::open(&file, 200).unwrap();
+    let (conn, moved) = db::open(&home, 200).unwrap();
     assert_eq!(moved, None, "a file of schema 7 is not moved aside");
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8);
     assert_eq!(
@@ -5209,7 +5170,7 @@ fn a_schema_7_file_loses_cost_and_the_views_and_keeps_every_row() {
     drop(conn);
     // Opened again it is an 8 already: nothing is written.
     let before = fs::read(&file).unwrap();
-    let (again, moved) = db::open(&file, 300).unwrap();
+    let (again, moved) = db::open(&home, 300).unwrap();
     assert_eq!(moved, None);
     drop(again);
     assert!(fs::read(&file).unwrap() == before, "a second open wrote");
@@ -5233,7 +5194,7 @@ const SCHEMA_TEXT: &str = include_str!("schema.sql");
 fn an_open_rewrites_the_hows_of_before_2_0_once_and_the_sessions_list_them() {
     let home = scratch("old-hows");
     let now = 1_792_000_000;
-    drop(db::open(&db::path(&home), now).unwrap());
+    drop(db::open(&home, now).unwrap());
     let conn = Connection::open(db::path(&home)).unwrap();
     add_run(&conn, "work-7-old", 7, now - 3600);
     add_run(&conn, "work-8-old", 8, now - 3600);
@@ -5245,7 +5206,7 @@ fn an_open_rewrites_the_hows_of_before_2_0_once_and_the_sessions_list_them() {
     let version: i64 = one(&conn, "PRAGMA user_version");
     drop(conn);
     for _ in 0..2 {
-        let (c, _) = db::open(&db::path(&home), now).unwrap();
+        let (c, _) = db::open(&home, now).unwrap();
         assert_eq!(
             one::<i64>(&c, "SELECT count(*) FROM runs WHERE how = 'retry-tick'"),
             0
