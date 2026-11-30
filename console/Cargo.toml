@@ -33,6 +33,7 @@ publish = false
 attach = { path = "attach" }
 libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["std"] }
+serde = "1"
 serde_json = "1"
 sha2 = "0.10"
 signal-hook = "0.3"
