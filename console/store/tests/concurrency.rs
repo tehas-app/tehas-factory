@@ -54,7 +54,7 @@ const LOAD_WAITS: usize = 100;
 /// that is the trouble rather than a starved holder cannot retry its way
 /// through the case. The healthy run answers none, and load after load has
 /// shown zero or one.
-const BUSY_ROOM: usize = WRITERS;
+const BUSY_ROOM: usize = WRITERS as usize;
 /// The waits of one reader's call. Load after load has shown one at most.
 const READER_WAITS: usize = 2;
 const ROWS_PER_WRITE: u32 = 3;
