@@ -8,6 +8,11 @@
 //! named as the stubs read them (the comments of GH say which); every stub
 //! records its calls in `calls/<name>`.
 
+/// GitHub's words, so the stub gh answers the users-id question with the
+/// very word the tests read the calls against (tests/github_words).
+#[path = "../github_words/mod.rs"]
+pub mod github_words;
+
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fs;
@@ -517,8 +522,12 @@ impl World {
     /// input written out, answered by gh_fail() when it names it, and every
     /// login in its answer is given the test's user id.
     pub fn gh_stub(&self, answers: &str) {
+        // The users-id case matches github_words' question with a `*` for
+        // the login. The case expands `$t_users`, so its `*` stays a match
+        // and the word is written once, in tests/github_words.
+        let users = github_words::user_id("*");
         let text = format!(
-            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\n{GH_TAIL}",
+            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\nt_users='{users}'\n{GH_TAIL}",
             self.bash
         );
         write_exe(self.t.join("bin/gh"), text).unwrap();
@@ -1193,7 +1202,9 @@ if [ -n "$f_rc" ]; then
 fi"####;
 
 /// The end of the stub gh: the answer run in the background, so a signal
-/// ends it at once, and every login in it given its user id.
+/// ends it at once, and every login in it given its user id. The users-id
+/// case runs on `$t_users`, the question of github_words with a `*` for
+/// the login, which gh_stub writes ahead of this.
 const GH_TAIL: &str = r####"t_got=$T/gh-out.$$
 exec 3<&0
 ( t_answer "$@" ) <&3 3<&- >"$t_got" 2>"$t_got.e" &
@@ -1205,7 +1216,7 @@ t_rc=$?
 command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
+    $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
   esac
 fi
@@ -1313,7 +1324,7 @@ pub fn uid(login: &str) -> u64 {
 pub fn schema_errors(schema: &str, value: &str) -> String {
     let file = root().join(format!("api/{schema}.schema.json"));
     let filter = root().join("test/schema.jq");
-    jq_with(
+    jq_checked(
         &[
             "-r",
             "--slurpfile",
@@ -1331,7 +1342,7 @@ pub fn schema_errors(schema: &str, value: &str) -> String {
 /// test/schema.jq prints them: "" when it fits.
 pub fn schema_value_errors(schema: &str, value: &str) -> String {
     let filter = root().join("test/schema.jq");
-    jq_with(
+    jq_checked(
         &[
             "-r",
             "--argjson",
@@ -1347,7 +1358,7 @@ pub fn schema_value_errors(schema: &str, value: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
-    jq_with(&["-c", filter], input)
+    jq_checked(&["-c", filter], input)
 }
 
 /// jq run with these arguments over `input`: `input` on its standard input,
@@ -1371,6 +1382,12 @@ fn jq_spawn(args: &[&str], input: &str) -> std::process::Output {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
+/// jq -r `filter` of `input`, its output without the last newline.
+pub fn raw(filter: &str, input: &str) -> String {
+    jq_checked(&["-r", filter], input)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
 /// jq with these arguments of `input`, its standard output without the last
 /// newline. A panic when jq's exit status says no: a filter that failed must
 /// not read on as the empty text it printed.
@@ -1387,11 +1404,28 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
         .to_string()
 }
 
-fn jq_with(args: &[&str], input: &str) -> String {
-    let out = jq_spawn(args, input);
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
-    s.trim_end_matches('\n').to_string()
+#[allow(dead_code)] // each test file uses a part of this module
+/// The text of a file, with its path in the message when it cannot be read.
+pub fn read(p: &Path) -> String {
+    fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Every path under `dir`, sorted, as `find .` names them.
+pub fn tree(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() && !p.is_symlink() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
