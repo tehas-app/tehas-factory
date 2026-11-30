@@ -576,7 +576,10 @@ struct Changed {
 /// archive share the link.
 #[derive(Debug)]
 struct Row {
-    link: String,
+    /// None when the entry refused to be read: its link is not text. The
+    /// comparison reads the entries in order and can answer before it
+    /// reaches such a row; reaching one says none, as the base did.
+    link: Option<String>,
     /// The key of the comparison: the link and the path, one above the other.
     at: String,
     path: String,
@@ -604,8 +607,11 @@ impl Changed {
         }
         let mut new_paths = Paths::new();
         for row in &new.rows {
+            // Where the base read the entry and refused it, the comparison
+            // says none: nothing stands before it to answer with.
+            let link = row.link.as_ref()?;
             match old.get(&row.at) {
-                Some(sum) if !sum.is_null() && *sum != row.sha => return Some(row.link.clone()),
+                Some(sum) if !sum.is_null() && *sum != row.sha => return Some(link.clone()),
                 _ => {}
             }
             if let Some(zip) = &row.zip {
@@ -638,27 +644,38 @@ impl<'de> Deserialize<'de> for Changed {
         };
         let mut rows = Vec::new();
         for e in entries("images").into_iter().chain(entries("files")) {
-            let link = get(&e, "link")
-                .ok()
-                .and_then(Value::as_str)
-                .ok_or_else(|| D::Error::custom("a link is not text"))?
-                .to_string();
-            let path = get(&e, "path")
-                .ok()
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let zip = get(&e, "zip")
-                .ok()
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            rows.push(Row {
-                at: format!("{link}\n{path}"),
-                link,
-                path,
-                sha: get(&e, "sha256").cloned().unwrap_or(Value::Null),
-                zip,
-            });
+            // The base read an entry's link first and refused the whole
+            // comparison on a link that is not text, before reading what
+            // stands behind it. So a refused entry stays a row without a
+            // link and its other fields stay unread: the loop answers
+            // before it reaches one, and says none when it reaches one.
+            let row = match get(&e, "link").ok().and_then(Value::as_str) {
+                None => Row {
+                    link: None,
+                    at: String::new(),
+                    path: String::new(),
+                    sha: Value::Null,
+                    zip: None,
+                },
+                Some(link) => {
+                    let path = get(&e, "path")
+                        .ok()
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Row {
+                        link: Some(link.to_string()),
+                        at: format!("{link}\n{path}"),
+                        path,
+                        sha: get(&e, "sha256").cloned().unwrap_or(Value::Null),
+                        zip: get(&e, "zip")
+                            .ok()
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    }
+                }
+            };
+            rows.push(row);
         }
         Ok(Changed {
             approval: approval.clone(),
@@ -677,6 +694,10 @@ pub fn changed(kept: &str, new: &str) -> Option<String> {
     let kept: Vec<Value> = values(kept).ok()?;
     kept.into_iter()
         .filter_map(|k| serde_json::from_value::<Changed>(k).ok())
+        // The base read the earlier manifest whole before the new one and
+        // dropped it on any refused entry: a manifest with one holds
+        // nothing to compare, even where the refused entry stands last.
+        .filter(|k| k.rows.iter().all(|r| r.link.is_some()))
         .find_map(|k| k.changed_from(&new))
 }
 

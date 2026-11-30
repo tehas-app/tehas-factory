@@ -284,6 +284,35 @@ fn a_manifest_that_cannot_be_written_leaves_no_new_file_and_refuses() {
 }
 
 #[test]
+fn an_earlier_manifest_that_lists_no_files_keeps_its_images() {
+    // `// []` read a missing or false files of an earlier manifest empty,
+    // and a null length is nought: the images alone keep the manifest, and
+    // the files of the answer are what the kept manifest gave.
+    let image = json!({"link": LINK, "file": "image-1.png", "sha256": "S"});
+    let approval = json!({"at": "2026-01-01T00:00:00Z", "by": "alice", "how": "approved"});
+    for (name, kept_files) in [
+        ("no files key", None),
+        ("files null", Some(Value::Null)),
+        ("files false", Some(Value::Bool(false))),
+    ] {
+        let mut kept = json!({"images": [image.clone()], "approval": approval});
+        if let Some(f) = kept_files.clone() {
+            kept["files"] = f;
+        }
+        let dir = TestDir::new("attach-given");
+        let file = dir.join("7.manifest.json");
+        let rec = dir.join("record.json");
+        fs::write(&rec, record().to_string()).unwrap();
+        fs::write(&file, kept.to_string()).unwrap();
+        let gap = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0", "1");
+        assert!(gap.unwrap().is_some(), "{name}");
+        let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written["images"], json!([image.clone()]), "{name}");
+        assert_eq!(written.get("files"), kept_files.as_ref(), "{name}");
+    }
+}
+
+#[test]
 fn the_same_link_of_the_same_approval_must_keep_its_bytes() {
     let approval = json!({"at": "1", "by": "a", "how": "approved"});
     let m = |sum: &str, a: &Value| {
@@ -300,6 +329,41 @@ fn the_same_link_of_the_same_approval_must_keep_its_bytes() {
         None
     );
     assert_eq!(changed("{", &m("b", &approval)), None);
+}
+
+#[test]
+fn a_new_entry_the_readers_refuse_holds_the_comparison_only_where_it_stands() {
+    // The comparison read the new entries in order and answered on the
+    // first that changed, before it read the entries behind it: an entry
+    // it would refuse cannot hide a change that stands before it, and it
+    // says none only where the loop reaches it.
+    let approval = json!({"at": "1", "by": "a", "how": "approved"});
+    let good = |sum: &str| json!({"link": LINK, "sha256": sum});
+    let kept = json!({"images": [good("a"), good("b")], "approval": approval}).to_string();
+    let behind = |bad: Value| json!({"images": [good("x"), bad], "approval": approval}).to_string();
+    assert_eq!(
+        changed(&kept, &behind(json!(5))).as_deref(),
+        Some(LINK),
+        "an entry that is no object"
+    );
+    assert_eq!(
+        changed(&kept, &behind(json!({"link": 5, "sha256": "b"}))).as_deref(),
+        Some(LINK),
+        "a link that is not text"
+    );
+    let before = |bad: Value| json!({"images": [bad, good("x")], "approval": approval}).to_string();
+    assert_eq!(changed(&kept, &before(json!(5))), None);
+    assert_eq!(
+        changed(&kept, &before(json!({"link": 5, "sha256": "b"}))),
+        None
+    );
+    // An earlier manifest with such an entry holds nothing to compare,
+    // whole: the comparison read it first, refused it, and read no more.
+    let bad_kept = json!({"images": [{"link": 5, "sha256": "a"}, good("b")],
+        "approval": approval})
+    .to_string();
+    let new = json!({"images": [good("x"), good("y")], "approval": approval}).to_string();
+    assert_eq!(changed(&bad_kept, &new), None);
 }
 
 #[test]
