@@ -1993,6 +1993,114 @@ fn an_open_confirms_the_repository_and_refuses_one_under_another_owner() {
     assert_eq!(kinds(&calls.lock().unwrap()), ["name"], "nothing posted");
 }
 
+/// The repository the recording names: this repository, as GitHub holds it.
+const LIVE_REPO: &str = "tehas-app/tehas-factory";
+
+/// The question of the name as the adapter asks it for `LIVE_REPO`.
+const LIVE_NAME_QUESTION: [&str; 8] = [
+    "api",
+    "graphql",
+    "-f",
+    "owner=tehas-app",
+    "-f",
+    "name=tehas-factory",
+    "-f",
+    "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
+];
+
+/// The script of these tests, answering the question of the name by
+/// reading the recording at the moment it is asked, and every other call
+/// from the list in turn.
+struct Recorded {
+    answers: VecDeque<Result<String, String>>,
+    calls: Calls,
+    live: PathBuf,
+}
+
+impl Recorded {
+    fn note(&mut self, args: &[&str], input: Option<&str>) {
+        self.calls.lock().unwrap().push(Call {
+            args: args.iter().map(|a| a.to_string()).collect(),
+            input: input.map(str::to_string),
+        });
+    }
+}
+
+impl GhRunner for Recorded {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.note(args, None);
+        if is_name(args) {
+            return std::fs::read_to_string(&self.live)
+                .map_err(|e| format!("{}: {e}", self.live.display()));
+        }
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer".into()))
+    }
+
+    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+        self.note(args, Some(input));
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer".into()))
+    }
+}
+
+/// The name a write confirms against is GitHub's own answer, recorded live
+/// on 2026-11-28 (`tests/recorded/repository/here/live.source.md`): the
+/// writes port's `open` reaches `confirm_here` and `ask_name`, the question
+/// is answered from the recording and not from a hand-made const, the
+/// recording carries this repository's id and name, the confirmation
+/// succeeds, and the write proceeds behind it. No test calls GitHub.
+#[test]
+fn the_repositories_name_answer_is_recorded_live() {
+    let live =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/repository/here/live.json");
+    // The recording is the live answer: this repository, by id and name.
+    let recorded = std::fs::read_to_string(&live).unwrap();
+    let v: Value = serde_json::from_str(recorded.trim()).unwrap();
+    assert_eq!(v["data"]["repository"]["databaseId"], 1411216280u64);
+    assert_eq!(v["data"]["repository"]["nameWithOwner"], LIVE_REPO);
+
+    let created = sample("issue-created.json").replace("acme/widget", LIVE_REPO);
+    let calls = Calls::default();
+    let runner = Mutex::new(Some(Box::new(Recorded {
+        answers: vec![Ok(created)].into(),
+        calls: Arc::clone(&calls),
+        live,
+    }) as Box<dyn GhRunner>));
+    // The handle comes from the site, as a factory's write handle does.
+    let make: tehas_github::MakeRunner = Arc::new(move |_: &tehas_ports::Actor| {
+        Ok(runner.lock().unwrap().take().expect("one handle"))
+    });
+    let site = tehas_github::GitHubSite::new(LIVE_REPO, "tehas-bot[bot]", Some(BOT_ID), make)
+        .on_clock(now);
+    let mut h = tehas_ports::Site::blueprint_writes(
+        &site,
+        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+        tehas_ports::Caller::new("test.blueprint-writes"),
+    )
+    .unwrap();
+
+    let got = h.open(&new_blueprint(TITLE, "b")).unwrap();
+    assert_eq!(got.id, no(42));
+    assert_eq!(
+        got.link.as_str(),
+        format!("https://github.com/{LIVE_REPO}/issues/42")
+    );
+    let calls = calls.lock().unwrap();
+    // The confirmation asked its one question, the recording answered it,
+    // and the write went out behind it.
+    assert_eq!(calls.len(), 2, "the question of the name, then the POST");
+    assert_eq!(calls[0].args, LIVE_NAME_QUESTION);
+    assert_eq!(calls[0].input, None);
+    let path = format!("repos/{LIVE_REPO}/issues");
+    assert_eq!(
+        calls[1].args,
+        args(&["api", "-X", "POST", path.as_str(), "--input", "-"])
+    );
+}
+
 /// An id unlike the one the handle read earlier refuses the comment.
 #[test]
 fn a_comment_whose_repository_id_is_not_the_one_the_handle_read_is_refused() {
