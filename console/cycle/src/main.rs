@@ -531,7 +531,7 @@ fn finish_ports(home: &Path, repo: &str) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let (login, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", finish::cmd::BOUND);
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
         b.grace = finish::cmd::GRACE;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
@@ -557,7 +557,7 @@ fn host_site(
 ) -> tehas_github::GitHubSite {
     let (login, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", bound);
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), bound);
         b.grace = grace;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });

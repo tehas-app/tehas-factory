@@ -352,14 +352,21 @@ pub fn wait(
     }
 }
 
-/// What a failed gh call's line says of its error: ": " and the first words
-/// of a fixed list in what gh printed, or nothing. Only these words, as an
-/// agent can write the rest; the bash's gh_json uses the same list.
+/// What a failed gh call's line says of its error: ": " and a limit's words
+/// anywhere in it, in gh's case (`forge::limit_said`), unless a signal that
+/// the call may have been sent is anywhere in it too (`forge::unsure_said`),
+/// which is said instead; else the first words of a fixed list in what gh
+/// printed, or nothing. Only these words, as an agent can write the rest.
 pub fn gh_why(err: &str) -> String {
+    if let Some(w) = crate::forge::limit_said(err) {
+        return format!(": {}", crate::forge::unsure_said(err).unwrap_or(w));
+    }
     static WORDS: OnceLock<Regex> = OnceLock::new();
     let words = WORDS.get_or_init(|| {
-        Regex::new(r"(?i)HTTP [0-9]{3}|secondary rate limit|rate limit|timed? ?out|connection (reset|refused)|no such host|unexpected EOF")
-            .expect("the list is a regex")
+        Regex::new(
+            r"(?i)HTTP [0-9]{3}|timed? ?out|connection (reset|refused)|no such host|unexpected EOF",
+        )
+        .expect("the list is a regex")
     });
     err.lines()
         .find_map(|l| words.find(l))
@@ -575,6 +582,17 @@ mod tests {
             ": connection reset"
         );
         assert_eq!(gh_why("request timed out"), ": timed out");
+        // A limit before any other word, wherever it is, in gh's case
+        // (with a status first: tests/identity.rs of tehas-github), but
+        // never before a sign the call may have been sent.
+        assert_eq!(
+            gh_why("first line\nAPI Rate Limit exceeded\nconnection refused"),
+            ": Rate Limit"
+        );
+        assert_eq!(
+            gh_why("request timed out\nAPI Rate Limit exceeded"),
+            ": timed out"
+        );
         assert_eq!(gh_why("something an agent wrote"), "");
         assert_eq!(gh_why(""), "");
     }

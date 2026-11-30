@@ -3,6 +3,7 @@
 
 #[path = "update/mod.rs"]
 mod common;
+mod github_words;
 
 use common::{git, has, lacks, s, uid, Host, Run};
 use std::fs;
@@ -686,7 +687,7 @@ fn an_update_asks_github_for_the_ids_and_runs_on_when_they_are_the_recorded_ones
     let h = host(0, "echo \"installed: nothing\"");
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&h.calls("gh"), "api users/alice --jq .id");
+    has(&h.calls("gh"), &github_words::user_id("alice"));
     assert_eq!(h.calls("install"), "install ");
 }
 

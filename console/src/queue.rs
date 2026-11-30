@@ -112,6 +112,9 @@ const READ_WAIT: Duration = SEARCH_WAIT;
 struct Reads {
     home: PathBuf,
     budget: Budget,
+    /// The host's own gh, from the wiring in `main.rs`: this reads it and
+    /// names the program nowhere else.
+    gh: &'static str,
 }
 
 fn clock() -> Option<u64> {
@@ -123,18 +126,20 @@ fn sleep_secs(secs: u64) {
 }
 
 impl Reads {
-    fn new(home: &Path) -> Reads {
+    fn new(home: &Path, gh: &'static str) -> Reads {
         Reads {
             home: home.to_path_buf(),
             budget: Budget::new(),
+            gh,
         }
     }
 
     /// What gh printed, or None when the read failed and said so.
     fn read(&mut self, args: &[&str]) -> Option<String> {
         let given = words(args);
+        let gh = self.gh;
         let outcome = retry_with(
-            &mut || call::run_full("gh", &given, None, READ_WAIT, SEARCH_GRACE, &[]),
+            &mut || call::run_full(gh, &given, None, READ_WAIT, SEARCH_GRACE, &[]),
             &mut self.budget,
             clock,
             &mut sleep_secs,
@@ -822,7 +827,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     platform::write(home, live);
     rukas::write(home, live);
 
-    let mut reads = Reads::new(home);
+    let mut reads = Reads::new(home, crate::wiring::host_gh());
     let mut stale: Vec<&str> = Vec::new();
     let issues = reads
         .read(&[
@@ -866,7 +871,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
-    let mut handle = crate::wiring::tickets(repo, "gh", READ_WAIT);
+    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
     let since = shipped_since(&previous, time::now());
     let read = shipped::since(&mut *handle, since, &controls);
     let nodes: Option<Vec<J>> = match &read {
@@ -1034,6 +1039,36 @@ mod tests {
     use std::cell::Cell;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
+
+    /// The words a read gives reach the host's gh as given, and the run
+    /// keeps the name-based environment a call of gh is owed: the stub is
+    /// named gh, so TEHAS_GH_RETRY=0 goes with it.
+    #[test]
+    fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
+        let d = tehas_core::testdir::TestDir::new("queue-read-gh");
+        let gh = d.join(crate::wiring::host_gh());
+        tehas_core::testing::write_exe(
+            &gh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$* ${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
+                d.join("args").display()
+            ),
+        )
+        .unwrap();
+        // Reads keeps the program's word for the run's life, so the word is
+        // given for keeps; the directory is the test's own and goes with it.
+        let gh: &'static str =
+            Box::leak(gh.into_os_string().into_string().unwrap().into_boxed_str());
+        let mut reads = Reads::new(&d, gh);
+        assert_eq!(
+            reads.read(&["issue", "list", "--repo", "o/r"]).as_deref(),
+            Some("answered\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("args")).unwrap(),
+            "issue list --repo o/r 0\n"
+        );
+    }
 
     #[test]
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
