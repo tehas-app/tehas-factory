@@ -57,7 +57,7 @@ cases!(opened_between_branches_is_never_built {
     a_pull_request_opened_by_first_timer_between_branches_of_the_repository_is_never_built: "FIRST_TIMER";
     a_pull_request_opened_by_mannequin_between_branches_of_the_repository_is_never_built: "MANNEQUIN";
     a_pull_request_opened_by_lowercase_member_between_branches_of_the_repository_is_never_built: "member";
-    a_pull_request_opened_by_lowercase_owner_between_branches_of_the_repository_is_never_built: "Owner";
+    a_pull_request_opened_by_a_capitalised_owner_between_branches_of_the_repository_is_never_built: "Owner";
 });
 
 fn a_list_that_does_not_say_who_opened_it_builds_and_removes_nothing(shape: &str) {
@@ -103,7 +103,7 @@ fn a_list_that_does_not_say_who_opened_it_builds_and_removes_nothing(shape: &str
 // The sweep keeps on it, and so does the run: nothing is built and nothing
 // that serves is removed.
 cases!(a_list_that_does_not_say_who_opened_it_builds_and_removes_nothing {
-    a_list_that_delits_the_association_builds_and_removes_nothing: "del(.author_association)";
+    a_list_that_deletes_the_association_builds_and_removes_nothing: "del(.author_association)";
     a_list_with_a_null_association_builds_and_removes_nothing: ".author_association = null";
     a_list_with_the_association_as_a_list_builds_and_removes_nothing: ".author_association = [\"OWNER\"]";
     a_list_with_the_association_as_a_word_builds_and_removes_nothing: ".author_association = true";
