@@ -365,6 +365,21 @@ fn queue(path: &Path, counts: &Echo) -> Option<Queue> {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Maybe(Option<Echo>);
 
+impl Maybe {
+    fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl Serialize for Maybe {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(echo) => echo.serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Maybe {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Maybe, D::Error> {
         Ok(Maybe(Some(Echo(Clean::deserialize(d)?))))
@@ -374,11 +389,12 @@ impl<'de> Deserialize<'de> for Maybe {
 /// A row of running.json: a cycle or the last one, as the live writer and the
 /// older shape of the file write it. Every key stands for what the file did
 /// not write, which the answers print as null, running as false.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Row {
     console: Echo,
     issue: Echo,
+    #[serde(skip_serializing_if = "Maybe::is_none")]
     running: Maybe,
     status: Echo,
     step: Echo,
@@ -386,7 +402,9 @@ struct Row {
     started_at: Echo,
     #[serde(rename = "updatedAt")]
     updated_at: Echo,
+    #[serde(skip_serializing_if = "Maybe::is_none")]
     cycles: Maybe,
+    #[serde(skip_serializing_if = "Maybe::is_none")]
     last: Maybe,
 }
 
@@ -804,9 +822,21 @@ mod tests {
     fn the_old_shape_of_one_running_cycle_is_one_row() {
         let d = tehas_core::testdir::TestDir::new("snapshot-cycle-old");
         let p = d.join("running.json");
+        // The row writes itself, so the file carries the names the row reads
+        // them under. The exact bytes of the keys are pinned by the
+        // integration world in console/tests/top/mod.rs.
+        let row = Row {
+            issue: Echo::of("7".to_string()),
+            running: Maybe(Some(Echo::of("true".to_string()))),
+            status: Echo::of(r#""working""#.to_string()),
+            step: Echo::of(r#""build""#.to_string()),
+            started_at: Echo::of("1793404800".to_string()),
+            updated_at: Echo::of("1793408400".to_string()),
+            ..Default::default()
+        };
         fs::write(
             &p,
-            r#"{"running":true,"issue":7,"status":"working","step":"build","startedAt":1793404800,"updatedAt":1793408400}"#,
+            serde_json::to_string(&row).expect("the row writes itself"),
         )
         .expect("write");
         let c = cycle(&p).expect("the cycle file");
