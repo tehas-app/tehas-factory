@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use tehas_core::home::State;
 use tehas_core::testing::{copy_exe, write_exe};
 use tehas_core::time::{iso, now};
 
@@ -59,7 +60,7 @@ fn installed(w: &World, line: &str) {
 
 /// The app's login on the host.
 fn millwright(w: &World) {
-    w.home_file("state/github/login", "millbot[bot]\n");
+    w.home_file(w.at().state(State::BotLogin), "millbot[bot]\n");
 }
 
 fn api(w: &World, words: &[&str]) -> Run {
@@ -68,7 +69,10 @@ fn api(w: &World, words: &[&str]) -> Run {
 
 /// bin/tehas api as a shell snippet with these words.
 fn api_sh(w: &World, rest: &str) -> Run {
-    w.sh(&format!("{} api {rest}", root().join("bin/tehas").display()))
+    w.sh(&format!(
+        "{} api {rest}",
+        root().join("bin/tehas").display()
+    ))
 }
 
 /// A poll on the store at `at`, 24 seconds long.
@@ -232,7 +236,10 @@ fn json_the_version_the_release_the_repository_and_the_features() {
         "refresh-pr-json",
     ] {
         assert_eq!(
-            format!("{gone} {}", jq(&format!(".features | index({})", q(gone)), o)),
+            format!(
+                "{gone} {}",
+                jq(&format!(".features | index({})", q(gone)), o)
+            ),
             format!("{gone} null")
         );
     }
@@ -696,7 +703,11 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
             "del(.poll.last.ageMin) | .poll.hour.polls = -1",
             &sample
         )),
-        [".poll.last: ageMin is missing", ".poll.hour.polls: -1 is under 0"].join("\n")
+        [
+            ".poll.last: ageMin is missing",
+            ".poll.hour.polls: -1 is under 0"
+        ]
+        .join("\n")
     );
 }
 
