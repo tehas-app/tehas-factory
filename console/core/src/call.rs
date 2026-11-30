@@ -353,12 +353,13 @@ pub fn wait(
 }
 
 /// What a failed gh call's line says of its error: ": " and a limit's words
-/// anywhere in it, in gh's case (`forge::limit_said`), else the first words
-/// of a fixed list in what gh printed, or nothing. Only these words, as an
-/// agent can write the rest.
+/// anywhere in it, in gh's case (`forge::limit_said`), unless a signal that
+/// the call may have been sent is anywhere in it too (`forge::unsure_said`),
+/// which is said instead; else the first words of a fixed list in what gh
+/// printed, or nothing. Only these words, as an agent can write the rest.
 pub fn gh_why(err: &str) -> String {
     if let Some(w) = crate::forge::limit_said(err) {
-        return format!(": {w}");
+        return format!(": {}", crate::forge::unsure_said(err).unwrap_or(w));
     }
     static WORDS: OnceLock<Regex> = OnceLock::new();
     let words = WORDS.get_or_init(|| {
@@ -582,10 +583,15 @@ mod tests {
         );
         assert_eq!(gh_why("request timed out"), ": timed out");
         // A limit before any other word, wherever it is, in gh's case
-        // (with a status first: tests/identity.rs of tehas-github).
+        // (with a status first: tests/identity.rs of tehas-github), but
+        // never before a sign the call may have been sent.
+        assert_eq!(
+            gh_why("first line\nAPI Rate Limit exceeded\nconnection refused"),
+            ": Rate Limit"
+        );
         assert_eq!(
             gh_why("request timed out\nAPI Rate Limit exceeded"),
-            ": Rate Limit"
+            ": timed out"
         );
         assert_eq!(gh_why("something an agent wrote"), "");
         assert_eq!(gh_why(""), "");
