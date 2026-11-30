@@ -8,6 +8,67 @@ use common::*;
 use serde_json::{json, Value};
 use std::fs;
 use tehas_core::home::{Home, State};
+use tehas_core::label_pins::GRANTING;
+
+const READY: &str = GRANTING[0];
+
+/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
+/// owner, spells it.
+fn label_of(word: &str) -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/labels.tsv"
+    ))
+    .lines()
+    .find(|l| l.split('\t').next_back() == Some(word))
+    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
+    .split('\t')
+    .next()
+    .unwrap()
+}
+
+fn needs() -> &'static str {
+    label_of("State::NeedsPerson")
+}
+
+fn question() -> &'static str {
+    label_of("State::Question")
+}
+
+fn escalated() -> &'static str {
+    label_of("State::Escalated")
+}
+
+/// The open text of the row of kind `kind` in `host/markers.tsv`, the
+/// markers' one owner.
+fn open(kind: &str) -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/markers.tsv"
+    ))
+    .lines()
+    .filter(|l| !l.starts_with('#') && !l.is_empty())
+    .find_map(|l| {
+        let mut c = l.split('\t');
+        (c.next() == Some(kind)).then(|| c.next()).flatten()
+    })
+    .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
+}
+
+/// The marker of `kind` as its row writes it, each `{name}` of `fields`
+/// given its value. A field not given is left out with the space before it.
+fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
+    open(kind)
+        .split(' ')
+        .filter_map(|w| {
+            let w = fields
+                .iter()
+                .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
+            (!w.contains('{')).then_some(w)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 // --- The millwright ---------------------------------------------------------------
 
@@ -17,9 +78,10 @@ use tehas_core::home::{Home, State};
 fn millwright_ready(w: &World, starts: Option<u32>) {
     w.reset();
     w.slots(1, &[]);
-    w.fx(
+    w.fx_json(
         "ready.json",
-        r#"[{"number":7,"labels":[{"name":"tehas:ready"},{"name":"needs-human-attention"},{"name":"tehas:question"},{"name":"tehas:millwright-escalated"}]}]"#,
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": needs()},
+            {"name": question()}, {"name": escalated()}]}]),
     );
     ready_by(w, 7, "tehas-bot");
     body_of(w, 7, "Words.");
@@ -48,7 +110,7 @@ fn millwright(starts: Option<u32>) -> World {
 fn ready_by(w: &World, n: u64, who: &str) {
     w.fx_json(
         &format!("events-{n}.json"),
-        &json!([{"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": who},
+        &json!([{"event": "labeled", "label": {"name": READY}, "actor": {"login": who},
             "created_at": "2026-10-02T00:00:00Z"}]),
     );
 }
@@ -83,7 +145,7 @@ fn the_millwright_s_tehas_ready_on_an_issue_alice_approved_starts_nothing() {
     assert_eq!(w.calls("fake-start"), "");
     has(
         &r.out,
-        "clear #7: tehas:ready off, applied by 'tehas-bot' who may not authorise work here",
+        &format!("clear #7: {READY} off, applied by 'tehas-bot' who may not authorise work here"),
     );
     lacks(&r.out, "labelled by the millwright");
 }
@@ -94,20 +156,21 @@ fn the_millwright_s_tehas_ready_on_an_issue_alice_approved_starts_nothing() {
 fn with_the_millwright_app_called_unknown_a_tehas_ready_by_no_account_starts_nothing() {
     let w = millwright(Some(0));
     app_unknown(&w);
-    w.fx(
+    w.fx_json(
         "events-7.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:ready"},"actor":null,"created_at":"2026-10-02T00:00:00Z"}]"#,
+        &json!([{"event": "labeled", "label": {"name": READY}, "actor": null,
+            "created_at": "2026-10-02T00:00:00Z"}]),
     );
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.calls("fake-start"), "");
     has(
         &r.out,
-        "skip #7: tehas:ready was applied by 'unknown', not an allowed account",
+        &format!("skip #7: {READY} was applied by 'unknown', not an allowed account"),
     );
     has(
         &r.out,
-        "clear #7: tehas:ready off, applied by 'unknown' who may not authorise work here",
+        &format!("clear #7: {READY} off, applied by 'unknown' who may not authorise work here"),
     );
     lacks(&r.out, "labelled by the millwright");
 }
@@ -126,16 +189,17 @@ fn an_account_with_a_name_like_the_app_s_is_an_outsider() {
         let said = tehas_core::accounts::folded(tehas_core::accounts::account(who));
         has(
             &r.out,
-            &format!(
-                "clear #7: tehas:ready off, applied by '{said}' who may not authorise work here"
-            ),
+            &format!("clear #7: {READY} off, applied by '{said}' who may not authorise work here"),
         );
     }
 }
 
 // --- The millwright's planning answers ---------------------------------------
 
-const FMARK: &str = "<!-- tehas:millwright issue=7 action=answer -->";
+/// The millwright's answer marker on #7, as `host/markers.tsv` writes it.
+fn fmark() -> String {
+    marker("Millwright", &[("issue", "7"), ("action", "answer")])
+}
 
 /// Issue 7 has a planning question open in a session `by` started, with as
 /// many turns as the last of `answers` on record names.
@@ -170,7 +234,7 @@ fn freply(body: &str, id: u64) -> Value {
 }
 
 fn marked(text: &str) -> String {
-    format!("{FMARK}\n{text}")
+    format!("{}\n{text}", fmark())
 }
 
 fn unticked() -> String {
@@ -413,7 +477,7 @@ fn a_host_note_after_a_plan_question_is_no_millwright_reply_two_polls_post_nothi
     for note in [
         "The millwright's tick was not taken as an answer: it was unticked. A person answers this question.",
         "Tehas did not take the box ticked in this question as an answer: the millwright saved the comment after another account did.",
-        "The label `tehas:ready` was removed: mallory is not an account that may authorise work.",
+        format!("The label `{READY}` was removed: mallory is not an account that may authorise work.").as_str(),
     ] {
         millwright_planning(&w, json!([]), "alice");
         w.comments(7, &unticked(), "", freply(note, 4010));

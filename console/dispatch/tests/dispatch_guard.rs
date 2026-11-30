@@ -12,8 +12,47 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::{self, Home};
+use tehas_core::label_pins::GRANTING;
 use tehas_core::testing::{copy_exe, write_exe};
 use tehas_ports::{Act, Mark, State};
+
+const READY: &str = GRANTING[0];
+const BLOCKED: &str = GRANTING[4];
+
+/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
+/// owner, spells it.
+fn label_of(word: &str) -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/labels.tsv"
+    ))
+    .lines()
+    .find(|l| l.split('\t').next_back() == Some(word))
+    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
+    .split('\t')
+    .next()
+    .unwrap()
+}
+
+fn needs() -> &'static str {
+    label_of("State::NeedsPerson")
+}
+
+fn question() -> &'static str {
+    label_of("State::Question")
+}
+
+fn pause() -> &'static str {
+    label_of("Act::Pause")
+}
+
+fn awaiting() -> &'static str {
+    label_of("State::AwaitingMerge")
+}
+
+fn shipped() -> &'static str {
+    label_of("State::Shipped")
+}
 
 fn tehasbot(w: &World) -> String {
     w.front()
@@ -368,21 +407,22 @@ fn an_error_with_no_word_of_the_list_keeps_the_words_the_poll_has_always_had() {
 /// A question waiting on #8 and #9 blocked: what the rules after the pause
 /// read of them, their comments and their blockers' states.
 fn asking_and_blocked(w: &World) {
-    w.fx(
+    w.fx_json(
         "asking.json",
-        r#"[{"number":8,"labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}]"#,
+        &json!([{"number": 8, "labels": [{"name": needs()}, {"name": question()}]}]),
     );
-    w.fx(
+    w.fx_json(
         "ready.json",
-        r#"[{"number":7,"labels":[{"name":"tehas:ready"}]},{"number":9,"labels":[{"name":"tehas:blocked"}]}]"#,
+        &json!([{"number": 7, "labels": [{"name": READY}]},
+            {"number": 9, "labels": [{"name": BLOCKED}]}]),
     );
-    w.fx(
+    w.fx_json(
         "events-8.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:question"},"actor":{"login":"alice"}}]"#,
+        &json!([{"event": "labeled", "label": {"name": question()}, "actor": {"login": "alice"}}]),
     );
-    w.fx(
+    w.fx_json(
         "events-9.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:blocked"},"actor":{"login":"alice"}}]"#,
+        &json!([{"event": "labeled", "label": {"name": BLOCKED}, "actor": {"login": "alice"}}]),
     );
     // One comment each, so the unpaused poll pays the page read and the
     // paused one has something to skip.
@@ -394,7 +434,7 @@ fn asking_and_blocked(w: &World) {
 fn a_paused_poll_reads_no_comments_or_blockers_of_the_issues_it_would_decide_on() {
     let w = World::new("guard");
     asking_and_blocked(&w);
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.fx_json("control.json", &json!({"labels": [{"name": pause()}]}));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
@@ -856,7 +896,7 @@ fn wide_issue(w: &World, n: u32) {
     w.fx_json(
         "work-7.json",
         &serde_json::json!({"number": 7, "state": "open", "title": "Wide",
-            "body": wide_body(n), "labels": [{"name": "tehas:ready"}]}),
+            "body": wide_body(n), "labels": [{"name": READY}]}),
     );
 }
 
@@ -872,7 +912,8 @@ fn when_the_labels_cannot_be_changed_nothing_is_said_on_the_issue_and_the_poll_g
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     // The site's reason, in tehas's words.
-    has(&r.out, "WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: this actor may not do this");
+    let needs = needs();
+    has(&r.out, &format!("WARN: label change on #7 failed: --remove-label {READY} --add-label {needs}: this actor may not do this"));
     assert_eq!(w.notes(7), 0);
     assert_eq!(w.started(), "");
 }
@@ -1028,9 +1069,10 @@ fn host_poll(w: &World) {
         "TEHAS_DISPATCH_CMD",
         &tree.join("tehas-dispatch").to_string_lossy(),
     );
-    w.fx(
+    w.fx_json(
         "closed.json",
-        r#"[{"number":44,"state":"CLOSED","labels":[{"name":"tehas:awaiting-merge"},{"name":"tehas:shipped"}]}]"#,
+        &json!([{"number": 44, "state": "CLOSED",
+            "labels": [{"name": awaiting()}, {"name": shipped()}]}]),
     );
 }
 
@@ -1043,7 +1085,7 @@ fn the_poll_runs_the_consoles_tidy_on_a_host_and_a_dry_run_edits_nothing() {
         tehasbot(&w)
     ));
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "tidy #44: would remove tehas:awaiting-merge");
+    has(&r.out, &format!("tidy #44: would remove {}", awaiting()));
     lacks(&r.out, "No such file");
     lacks(&w.gh(), "issue edit");
     assert_eq!(w.marks(None), 0);
@@ -1053,7 +1095,7 @@ fn the_poll_runs_the_consoles_tidy_on_a_host_and_a_dry_run_edits_nothing() {
         tehasbot(&w)
     ));
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "tidy #44: removed tehas:awaiting-merge");
+    has(&r.out, &format!("tidy #44: removed {}", awaiting()));
     lacks(&r.out, "No such file");
     has(&w.gh(), "issue edit 44");
 }
@@ -1074,8 +1116,9 @@ fn an_issue_over_the_ceiling_is_held_its_label_comes_off_needs_human_attention_g
         "{:?}",
         w.writes_of(7)
     );
-    assert!(w.said_on(7, "Tehas took `tehas:ready` off this issue, put `needs-human-attention` on it and started nothing. Its body names 6 files, more than the 3 of `TEHAS_SIZE_MAX_FILES`"), "{:?}", w.said(7));
-    has(&gh, "apply `tehas:ready` again to start one of them");
+    let needs = needs();
+    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue, put `{needs}` on it and started nothing. Its body names 6 files, more than the 3 of `TEHAS_SIZE_MAX_FILES`")), "{:?}", w.said(7));
+    has(&gh, &format!("apply `{READY}` again to start one of them"));
     // One label change and one comment: the comment of a start is not there.
     assert_eq!(w.marks(Some(7)), 2, "{:?}", w.writes_of(7));
     assert_eq!(w.notes(7), 1, "{gh}");

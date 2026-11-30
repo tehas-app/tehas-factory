@@ -9,7 +9,48 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use tehas_core::home::{self, Home};
+use tehas_core::label_pins::GRANTING;
 use tehas_ports::{Act, Mark, State};
+
+const PLAN: &str = GRANTING[1];
+const REFINE: &str = GRANTING[2];
+
+/// The open text of the row of kind `kind` in `host/markers.tsv`, the
+/// markers' one owner.
+fn open(kind: &str) -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/markers.tsv"
+    ))
+    .lines()
+    .filter(|l| !l.starts_with('#') && !l.is_empty())
+    .find_map(|l| {
+        let mut c = l.split('\t');
+        (c.next() == Some(kind)).then(|| c.next()).flatten()
+    })
+    .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
+}
+
+/// The marker of `kind` as its row writes it, each `{name}` of `fields`
+/// given its value. A field not given is left out with the space before it.
+fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
+    open(kind)
+        .split(' ')
+        .filter_map(|w| {
+            let w = fields
+                .iter()
+                .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
+            (!w.contains('{')).then_some(w)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A question marker's words before its issue: what a gh log line holds.
+fn ask_words(kind: &str) -> String {
+    let m = marker("Question", &[("kind", kind), ("issue", "0"), ("turn", "0")]);
+    m[5..m.find(" issue=").unwrap()].to_string()
+}
 
 fn v(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
@@ -114,7 +155,7 @@ fn a_turn_that_hands_back_a_plan_for_its_issue_writes_it_there_and_ends_the_sess
         w.writes_of(7)
     );
     assert_eq!(holding(&gh, "This issue now holds the plan."), 1);
-    lacks(&gh, "tehas:question kind=plan");
+    lacks(&gh, &ask_words("plan"));
     assert_eq!(w.rec_open(), "none");
     assert!(!out_left(&w));
 }
@@ -171,8 +212,8 @@ fn a_refining_session_keeps_its_label_on_record_in_each_line_of_history_and_in_t
     w.to_refine();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.rec()["label"], json!("tehas:refine"));
-    assert_eq!(last_plan_row(&w)["label"], json!("tehas:refine"));
+    assert_eq!(w.rec()["label"], json!(REFINE));
+    assert_eq!(last_plan_row(&w)["label"], json!(REFINE));
 }
 
 // A person who applies the label to a parked issue asks for a session, as
@@ -207,7 +248,7 @@ fn tehas_refine_on_a_parked_issue_starts_a_session_with_the_refine_brief_and_tak
     // A retry that was not ticked answers for nothing, and the park's id goes with
     // the label: the boxes of the old park must not answer for the new session.
     assert_eq!(w.park_q(7), "none");
-    assert_eq!(last_plan_row(&w)["label"], json!("tehas:refine"));
+    assert_eq!(last_plan_row(&w)["label"], json!(REFINE));
 }
 
 #[test]
@@ -240,7 +281,7 @@ fn tehas_plan_on_a_parked_issue_starts_a_session_from_the_issue_s_text_and_needs
         "{:?}",
         w.writes_of(7)
     );
-    has(&w.gh(), "authorized by @alice's `tehas:plan` label");
+    has(&w.gh(), &format!("authorized by @alice's `{PLAN}` label"));
     assert_eq!(w.park_q(7), "none");
 }
 
@@ -288,7 +329,7 @@ fn a_refining_turn_that_files_an_issue_notes_it_in_the_ledger_of_refined_issues_
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(!ledger.exists());
-    assert_eq!(last_plan_row(&w)["label"], json!("tehas:plan"));
+    assert_eq!(last_plan_row(&w)["label"], json!(PLAN));
 }
 
 #[test]
@@ -384,19 +425,17 @@ fn a_plan_label_from_the_bot_or_a_stranger_starts_nothing_and_is_taken_off_the_i
         w.to_plan();
         w.fx_json(
             "events-7.json",
-            &json!([{"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": other}}]),
+            &json!([{"event": "labeled", "label": {"name": PLAN}, "actor": {"login": other}}]),
         );
         let r = w.poll();
         assert_eq!(w.plan_calls(), "");
         has(
             &r.out,
-            &format!("skip #7: tehas:plan was applied by '{other}', not an allowed account"),
+            &format!("skip #7: {PLAN} was applied by '{other}', not an allowed account"),
         );
         has(
             &r.out,
-            &format!(
-                "clear #7: tehas:plan off, applied by '{other}' who may not authorise work here"
-            ),
+            &format!("clear #7: {PLAN} off, applied by '{other}' who may not authorise work here"),
         );
         assert_eq!(w.offs(7, Mark::Act(Act::Plan)), 1);
         assert_eq!(w.notes_any(), 1);
@@ -436,10 +475,16 @@ fn a_plan_label_from_an_allowed_account_starts_a_session_from_the_issue_s_text()
         "{:?}",
         w.writes_of(7)
     );
-    has(&gh, "authorized by @alice's `tehas:plan` label");
+    has(&gh, &format!("authorized by @alice's `{PLAN}` label"));
     has(&gh, "1. Adopt all");
     lacks(&gh, "- [ ]");
-    has(&gh, "<!-- tehas:question kind=plan issue=7 turn=1 -->");
+    has(
+        &gh,
+        &marker(
+            "Question",
+            &[("kind", "plan"), ("issue", "7"), ("turn", "1")],
+        ),
+    );
     assert!(
         w.changes(
             7,
@@ -455,7 +500,7 @@ fn a_plan_label_from_an_allowed_account_starts_a_session_from_the_issue_s_text()
         rec_jq(&w, "del(.startedAt)"),
         json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
             "pending": false, "failed": false, "running": false, "comment": 4002, "by": "alice",
-            "label": "tehas:plan", "answers": []})
+            "label": PLAN, "answers": []})
     );
     assert!(!out_left(&w));
     // The brief was the turn's until it ended; the record keeps the text.
@@ -498,7 +543,7 @@ fn a_refine_label_from_an_allowed_account_starts_a_session_with_the_refine_brief
         "{:?}",
         w.writes_of(7)
     );
-    has(&w.gh(), "authorized by @alice's `tehas:refine` label");
+    has(&w.gh(), &format!("authorized by @alice's `{REFINE}` label"));
 }
 
 // tehas:question excludes none of them; the park's boxes are read first, so a
