@@ -225,7 +225,22 @@ pub struct World {
 #[allow(dead_code)] // each test file uses a part of this module
 impl World {
     pub fn new(name: &str) -> World {
-        let t = TestDir::new(&format!("status-{name}"));
+        World::build(TestDir::new(&format!("status-{name}")))
+    }
+
+    /// One host whose whole tree stands under /tmp whatever TMPDIR names,
+    /// for a run whose answer folds paths by device: the disk samples hold
+    /// the home and /tmp as one file system, and a scratch tree on another
+    /// disk answers two (console/ops/src/disk.rs, same_dev).
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn new_tmp(name: &str) -> World {
+        World::build(TestDir::new_under(
+            Path::new("/tmp"),
+            &format!("status-{name}"),
+        ))
+    }
+
+    fn build(t: TestDir) -> World {
         let home = t.join("home/tehas");
         for d in ["bin", "calls", "deny", "tmp", "tree/bin", "tree/libexec"] {
             fs::create_dir_all(t.join(d)).unwrap();
@@ -336,10 +351,11 @@ impl World {
 
     /// The real store in the home, a fresh database and the account ids
     /// (t_store_home).
-    fn store_home(&self) {
+    pub fn store_home(&self) {
         for f in ["store-answers", "store-answers.n", "calls/store"] {
             let _ = fs::remove_file(self.t.join(f));
         }
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
         place(&self.t.join("store-bin"), &self.home.join("libexec/store"));
         self.store_db();
         let ids: String = LOGINS.iter().map(|l| format!("{l} {}\n", uid(l))).collect();
@@ -693,10 +709,11 @@ impl World {
         let now = tehas_core::time::now();
         let ago = updated.unwrap_or(if running { 5 } else { 180 });
         let n_s = n.to_string();
+        let lock = format!("{n}.lock");
         self.store_must(
             &["cycle-start", &n_s, "--by-hand"],
             Some(now - started.unwrap_or(600)),
-            Some(n),
+            Some(&lock),
         );
         let attempt = self.attempt(n).to_string();
         let state = if running { "--running" } else { "--ended" };
@@ -726,7 +743,7 @@ impl World {
                     step,
                 ],
                 Some(now - ago),
-                Some(n),
+                Some(&lock),
             );
         }
     }
@@ -847,14 +864,14 @@ impl World {
         }
     }
 
-    fn store_cmd(&self, args: &[&str], now: Option<i64>, lock: Option<u64>) -> Run {
+    fn store_cmd(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) -> Run {
         let mut c = match lock {
-            Some(n) => {
+            Some(name) => {
                 let cycles = self.at().cycles_dir();
                 fs::create_dir_all(&cycles).unwrap();
                 let mut c = Command::new("flock");
                 c.args(["-w", "5"])
-                    .arg(cycles.join(format!("{n}.lock")))
+                    .arg(cycles.join(name))
                     .arg(self.t.join("store-bin"));
                 c
             }
@@ -875,7 +892,7 @@ impl World {
         }
     }
 
-    fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<u64>) {
+    fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) {
         let r = self.store_cmd(args, now, lock);
         assert_eq!(r.rc, 0, "the store refused {args:?}: {}", r.out);
     }
@@ -893,7 +910,14 @@ impl World {
 
     /// A verb of the store under the lock of issue `n`, as a cycle runs it.
     pub fn store_locked(&self, n: u64, args: &[&str]) -> Run {
-        self.store_cmd(args, None, Some(n))
+        self.store_cmd(args, None, Some(&format!("{n}.lock")))
+    }
+
+    /// A verb of the store with its clock at `epoch`, under the cycles file
+    /// `lock`, as `t_started` and `t_history_end` run theirs under a flock.
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn store_at_locked(&self, epoch: i64, lock: &str, args: &[&str]) -> Run {
+        self.store_cmd(args, Some(epoch), Some(lock))
     }
 
     /// A verb of the real store; its answer, or a panic.
@@ -940,14 +964,17 @@ impl World {
     /// cycle records it (t_history_end). `fields` is a JSON object: `started`
     /// [e - 60], `by` and `how` [approved] for an approved start, else by
     /// hand, and the end's `status` [unknown], `rc`, `step`, `cap`,
-    /// `park_reason`, `failure_kind`, `failure_cause`, `provider`, `parked`
-    /// and `pr`, a pull request's address. Any other field is not recorded.
+    /// `park_reason`, `failure_kind`, `failure_cause`, `provider`, `parked`,
+    /// `signalled`, `lost` [an end with `--lost` and no status] and `pr`, a
+    /// pull request's address. Any other field is not recorded.
     pub fn history_end(&self, n: u64, e: i64, fields: &str) {
         let x: Value = serde_json::from_str(fields).unwrap();
         let text = |k: &str| x[k].as_str().map(str::to_string);
         let started = x["started"].as_i64().unwrap_or(e - 60);
+        let lost = x["lost"] == Value::Bool(true);
         let a = self.attempt(n);
         let n_s = n.to_string();
+        let lock = format!("{n}.lock");
         match text("by").filter(|b| !b.is_empty()) {
             Some(by) => {
                 let how = text("how").unwrap_or_else(|| "approved".into());
@@ -969,19 +996,26 @@ impl World {
                 }
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.store_must(&args, None, None);
-                self.store_must(&["cycle-start", &n_s], Some(started), Some(n));
+                self.store_must(&["cycle-start", &n_s], Some(started), Some(&lock));
             }
-            None => self.store_must(&["cycle-start", &n_s, "--by-hand"], Some(started), Some(n)),
+            None => {
+                self.store_must(
+                    &["cycle-start", &n_s, "--by-hand"],
+                    Some(started),
+                    Some(&lock),
+                );
+            }
         }
         let attempt = (a + 1).to_string();
-        let mut end = vec![
-            "cycle-end".to_string(),
-            n_s,
-            "--attempt".into(),
-            attempt,
-            "--status".into(),
-            text("status").unwrap_or_else(|| "unknown".into()),
-        ];
+        let mut end = vec!["cycle-end".to_string(), n_s, "--attempt".into(), attempt];
+        if lost {
+            end.push("--lost".into());
+        } else {
+            end.extend([
+                "--status".into(),
+                text("status").unwrap_or_else(|| "unknown".into()),
+            ]);
+        }
         if let Some(rc) = x["rc"].as_i64() {
             end.extend(["--rc".into(), rc.to_string()]);
         }
@@ -996,7 +1030,11 @@ impl World {
                 end.extend([flag.into(), v]);
             }
         }
-        for (k, flag) in [("provider", "--provider"), ("parked", "--parked")] {
+        for (k, flag) in [
+            ("provider", "--provider"),
+            ("parked", "--parked"),
+            ("signalled", "--signalled"),
+        ] {
             if x[k] == Value::Bool(true) {
                 end.push(flag.into());
             }
@@ -1005,7 +1043,14 @@ impl World {
             end.extend(["--pr".into(), pr.rsplit('/').next().unwrap().into()]);
         }
         let end: Vec<&str> = end.iter().map(String::as_str).collect();
-        self.store_must(&end, Some(e), Some(n));
+        // A lost end holds the free lock, not the cycle's, as the unit that
+        // writes it holds no cycle lock (t_history_end).
+        let end_lock = if lost {
+            format!("{n}.free")
+        } else {
+            format!("{n}.lock")
+        };
+        self.store_must(&end, Some(e), Some(&end_lock));
     }
 
     /// The end at epoch `e` of the first planning turn of issue `n` on the
@@ -1059,7 +1104,8 @@ impl World {
 }
 
 /// The sha256 of the body "Words.", which an approval records (T_WSUM).
-const WORDS_SUM: &str = "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f";
+#[allow(dead_code)] // each test file uses a part of this module
+pub const WORDS_SUM: &str = "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f";
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// The label of one of tehas's words (`Act::Plan`), as host/labels.tsv, the
@@ -1304,19 +1350,9 @@ pub fn jq(filter: &str, input: &str) -> String {
     jq_args(&["-c", filter], input)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
-/// jq -r `filter` of `input`, its output without the last newline.
-pub fn raw(filter: &str, input: &str) -> String {
-    jq_args(&["-r", filter], input)
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// jq with these arguments of `input`, its standard output without the
-/// last newline, with its standard error after it where it said anything.
-/// A jq that does not exit 0 is a panic with what it said: a refusal
-/// swallowed into an empty answer is how a sample writer goes quiet and
-/// writes an empty file.
-pub fn jq_args(args: &[&str], input: &str) -> String {
+/// jq run with these arguments over `input`: `input` on its standard input,
+/// both streams piped, and the program's answer as it came.
+fn jq_spawn(args: &[&str], input: &str) -> std::process::Output {
     use std::io::Write;
     let mut child = Command::new("jq")
         .args(args)
@@ -1331,16 +1367,40 @@ pub fn jq_args(args: &[&str], input: &str) -> String {
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    child.wait_with_output().unwrap()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq -r `filter` of `input`, its output without the last newline.
+pub fn raw(filter: &str, input: &str) -> String {
+    jq_args(&["-r", filter], input)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq with these arguments of `input`, its standard output without the
+/// last newline. A jq that does not exit 0 is a panic with what it said on
+/// its standard error: a refusal swallowed into an empty answer is how a
+/// sample writer goes quiet and writes an empty file.
+#[track_caller]
+pub fn jq_args(args: &[&str], input: &str) -> String {
+    jq_checked(args, input)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// jq with these arguments of `input`, its standard output without the last
+/// newline. A panic when jq's exit status says no: a filter that failed must
+/// not read on as the empty text it printed.
+#[track_caller]
+pub fn jq_checked(args: &[&str], input: &str) -> String {
+    let out = jq_spawn(args, input);
     assert!(
         out.status.success(),
-        "jq {} exited {}: {s}",
-        args.join(" "),
-        out.status.code().unwrap_or(-1),
+        "no jq {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    s.trim_end_matches('\n').to_string()
+    String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches('\n')
+        .to_string()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
