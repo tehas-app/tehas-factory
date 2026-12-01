@@ -131,23 +131,36 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Four calls, each cut after a second. Three tries of each, or the
-    // default bound of 20 seconds, would take far longer. The report ignores
-    // TERM, so a bound that only sent TERM would not cut a call.
-    assert!(took <= Duration::from_secs(15), "{took:?}");
-    // One try of each write after a stop: apply.rs,
-    // `after_a_stop_each_write_is_one_try`.
-    let gh = w.gh();
-    assert_eq!(count_having(&gh, PRS_ASKED), 1);
+    // Each call that hangs is cut after a second. The default bound of 20
+    // seconds, or a call not cut at all, would take far longer. The report
+    // ignores TERM, so a bound that only sent TERM would not cut a call. The
+    // clock proves no more: three tries at a second would end in time too.
+    assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that failed, or one GitHub may have
     // taken that no read could settle (the read hangs too): under load either.
+    let maybe = r.out.contains("WARN: a write on #7 may have been posted");
     assert!(
-        r.out.contains("WARN: label change on #7 failed")
-            || r.out.contains("WARN: a write on #7 may have been posted"),
+        maybe || r.out.contains("WARN: label change on #7 failed"),
         "{}",
         r.out
     );
+    // One try of each call after a stop, by count: apply.rs,
+    // `after_a_stop_each_write_is_one_try`. Its four calls are the list of
+    // pull requests, the repository's name, the label taken off (one that
+    // may have been posted was started), and the issue read: once before
+    // the runner, then by at most three reads after the stop.
+    // Under load a call whose second is up before gh starts is not made.
+    let gh = w.gh();
+    let n = |part: &str| count_having(&gh, part);
+    let name = n("name: $name) { databaseId nameWithOwner } }");
+    let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
+    let issue = "api repos/acme/widget/issues/7";
+    let read = gh.lines().filter(|l| *l == issue).count();
+    assert_eq!(n(PRS_ASKED), 1);
+    assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
+    assert!(name <= 1 && (1..=4).contains(&read), "{gh}");
+    assert_eq!(gh.lines().count(), 1 + name + unlabel + read, "{gh}");
 }
 
 #[test]
