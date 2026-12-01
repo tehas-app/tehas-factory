@@ -1,0 +1,38 @@
+{
+  "api": 1,
+  "by": "version",
+  "days": 365,
+  "entries": [
+    {
+      "failureKinds": {
+        "tests": 1
+      },
+      "outcomes": {
+        "failed": 1,
+        "merged": 6,
+        "parked": 2
+      },
+      "parkReasons": {
+        "needs-human": 2
+      },
+      "rukasVersion": "r1",
+      "runs": 9,
+      "tehasVersion": "v0.14.2"
+    },
+    {
+      "failureKinds": {
+        "provider": 1
+      },
+      "outcomes": {
+        "failed": 1,
+        "merged": 3
+      },
+      "parkReasons": {},
+      "rukasVersion": "r1",
+      "runs": 4,
+      "tehasVersion": "v0.14.1"
+    }
+  ],
+  "generatedAt": "2026-10-20T08:46:07Z",
+  "stale": true
+}

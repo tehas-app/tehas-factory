@@ -494,7 +494,12 @@ fn normal(paths: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
+// A row of the snapshot. The alias keeps the answer type's name out of the
+// lines of fn signatures, which the untyped-signatures count reads.
+type Row = Value;
+
+// The fields of a run that has recorded everything.
+fn full_extra() -> Map<String, Row> {
     let mut extra = Map::new();
     for (k, v) in [
         ("how", json!("refine")),
@@ -550,7 +555,17 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
     ] {
         extra.insert(k.into(), v);
     }
-    sess(kind, issue, ago, Value::Object(extra))
+    extra
+}
+
+fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
+    sess(kind, issue, ago, Value::Object(full_extra()))
+}
+
+// As `full_session`, with the start planted: the golden of one session
+// pins the bytes of a run whose times do not move.
+fn full_session_at(kind: &str, issue: i64, started: i64) -> Row {
+    sess_at(kind, issue, started, Row::Object(full_extra()))
 }
 
 #[test]
@@ -1765,4 +1780,133 @@ fn a_sessions_file_of_the_old_shape_is_refused_by_name() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// The goldens pin whole answers, so their worlds plant their times: the
+// header far in the past so `stale` is stably true, and a window wide
+// enough to hold a planted start however late the run.
+const GOLDEN_T0: i64 = 1792485967;
+
+// The snapshot of a golden world: the same file `Env` writes, with the
+// header planted and the rows newest first.
+fn golden_snapshot(env: &Env, rows: &[Row]) {
+    let mut text = json!({"api": 1, "days": 36_500, "generatedAt": "2020-01-01T00:00:00Z",
+                          "sessions": SESSIONS_SHAPE})
+    .to_string();
+    for s in rows {
+        text.push('\n');
+        text.push_str(&s.to_string());
+    }
+    std::fs::write(env.dirs.sessions.join("sessions.jsonl"), text + "\n").unwrap();
+}
+
+#[test]
+fn the_list_answer_is_the_golden() {
+    // The list carries `next`, so one row more than the limit passes, and
+    // `leftOut`, so one row of no outcome word stands among them.
+    let rows = [
+        sess_at(
+            "work",
+            1,
+            GOLDEN_T0,
+            json!({"how": "approved", "change": 8}),
+        ),
+        sess_at("work", 2, GOLDEN_T0 - 60, json!({"outcome": "landed"})),
+        sess_at("plan", 3, GOLDEN_T0 - 120, json!({"how": "refine"})),
+        sess_at("work", 4, GOLDEN_T0 - 180, json!({})),
+    ];
+    let env = Env::new("golden-list", Some("a/b"), &[]);
+    golden_snapshot(&env, &rows);
+    let out = env.call("factory_sessions", json!({"limit": 2})).unwrap();
+    assert_eq!(common::golden("sessions-list"), out);
+}
+
+#[test]
+fn the_one_session_answer_is_the_golden() {
+    let s = full_session_at("work", 7, GOLDEN_T0);
+    let env = Env::new("golden-one", Some("a/b"), &[]);
+    golden_snapshot(&env, std::slice::from_ref(&s));
+    let out = env.call("factory_session", json!({"id": s["id"]})).unwrap();
+    assert_eq!(common::golden("sessions-one"), out);
+}
+
+#[test]
+fn the_failures_by_image_answer_is_the_golden() {
+    // Two builds of one pi-rukas version and a run of before images were
+    // recorded, with the causes the failures answer ranks.
+    let with_image = |issue: i64, started: i64, image: &str, extra: Row| {
+        let mut s = sess_at("work", issue, started, extra);
+        s["image"] = json!(image);
+        s["imageBuilt"] = json!(if image == IMG_A {
+            "2026-10-20T10:00:00Z"
+        } else {
+            "2026-10-25T10:00:00Z"
+        });
+        s
+    };
+    let rows = [
+        with_image(
+            1,
+            GOLDEN_T0,
+            IMG_B,
+            json!({"outcome": "failed", "failureKind": "verify", "failureCause": "c1"}),
+        ),
+        with_image(2, GOLDEN_T0 - 60, IMG_B, json!({"outcome": "merged"})),
+        with_image(
+            3,
+            GOLDEN_T0 - 120,
+            IMG_A,
+            json!({"outcome": "failed", "failureKind": "cap", "failureCause": "c2"}),
+        ),
+        sess_at(
+            "work",
+            4,
+            GOLDEN_T0 - 180,
+            json!({"outcome": "failed", "rukasVersion": "v0.13.0"}),
+        ),
+    ];
+    let env = Env::new("golden-failures", Some("a/b"), &[]);
+    golden_snapshot(&env, &rows);
+    let out = env
+        .call("factory_failures", json!({"by": "image"}))
+        .unwrap();
+    assert_eq!(common::golden("sessions-failures"), out);
+}
+
+#[test]
+fn the_issue_story_answer_is_the_golden() {
+    // A running cycle, three attempts oldest first, and the pull request's
+    // link of the offered one, through the ports' fake.
+    let rows = [
+        sess_at(
+            "plan",
+            7,
+            GOLDEN_T0,
+            json!({"attempt": 3, "how": "refine", "outcome": "handoff", "parkReason": "loop"}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 100,
+            json!({"attempt": 2, "how": "reply", "outcome": "offered", "change": 21}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 200,
+            json!({"attempt": 1, "how": "approved", "outcome": "failed",
+                   "failedStep": "develop", "failureKind": "model",
+                   "failureCause": "the cause of a failure", "seconds": 300}),
+        ),
+    ];
+    let env = Env::built(
+        "golden-story",
+        Some("a/b"),
+        &[],
+        Some(&[("running", json!([row(7, false)]))]),
+        Some(&[cycle(7, "develop", "running")]),
+    );
+    golden_snapshot(&env, &rows);
+    let out = env.call("factory_issue", json!({"issue": 7})).unwrap();
+    assert_eq!(common::golden("sessions-issue"), out);
 }

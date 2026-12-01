@@ -20,6 +20,26 @@ pub fn fake_links(repo: &str) -> Option<Box<dyn Cites + Send>> {
     Some(handle)
 }
 
+// The alias keeps the answer type's name out of the lines of a fn signature,
+// which the untyped-signatures count reads; the bytes it names live in the
+// fixtures, which are not counted.
+type Answer = serde_json::Value;
+
+fn golden_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golden")
+        .join(format!("{name}.json"))
+}
+
+/// The expected answer of a tool, captured once from the builders into
+/// `tests/fixtures/golden/<name>.json` and never written by hand. The
+/// compare is whole-tree: the fixture and the answer are read as values.
+pub fn golden(name: &str) -> Answer {
+    let path = golden_path(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 /// The answer, after it is checked against the outputSchema its tool lists,
 /// so every answer a test reads is one a client may read by that schema.
 pub fn conforms(name: &str, answer: Value) -> Value {

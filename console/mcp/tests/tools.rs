@@ -1247,3 +1247,47 @@ fn every_issue_argument_has_one_bound() {
         assert_eq!(issue["maximum"], 999_999_999, "{name}");
     }
 }
+
+// The goldens: the whole answer of a tool over the fixture files, byte for
+// byte as the builders give it. The fixture times are planted in the past,
+// so the `stale` an answer names is stably true and nothing turns on the
+// clock of the run.
+
+#[test]
+fn the_status_answer_is_the_golden() {
+    let out = call(&live(), "factory_status", &json!({})).unwrap();
+    assert_eq!(common::golden("status"), out);
+}
+
+#[test]
+fn the_issues_answer_is_the_golden() {
+    let out = call(&live(), "factory_issues", &json!({})).unwrap();
+    assert_eq!(common::golden("issues"), out);
+}
+
+#[test]
+fn the_endings_answer_is_the_golden() {
+    let out = call(&live(), "factory_endings", &json!({})).unwrap();
+    assert_eq!(common::golden("endings"), out);
+}
+
+#[test]
+fn the_console_answer_is_the_golden() {
+    let out = call(&live(), "factory_console", &json!({"issue": 7})).unwrap();
+    assert_eq!(common::golden("console"), out);
+}
+
+#[test]
+fn the_disk_answer_is_the_golden() {
+    let c = copy("disk-golden");
+    std::fs::write(
+        c.join("disk.json"),
+        r#"{"api":1,"time":"2026-10-31T23:09:32Z","dockerRoot":"/var/lib/docker",
+            "filesystems":[{"paths":["/home/boss/tehas"],"mount":"overlay","freeBytes":223,"totalBytes":307}],
+            "full":{"places":[{"path":"/home/boss/tehas/logs","bytes":2048,"cut":"whole"}],
+                    "stoppedContainers":2,"hostname":"a name no answer gives"}}"#,
+    )
+    .unwrap();
+    let out = call(&c, "factory_disk", &json!({})).unwrap();
+    assert_eq!(common::golden("disk"), out);
+}

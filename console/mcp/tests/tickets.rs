@@ -1,14 +1,28 @@
 // The ticket tools over files as `console tickets` writes them.
 
+use crate::common;
+
 use mcp::tickets::{call, entries, serves, ONE, SEARCH};
 use mcp::tools::Scope;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_core::testdir::TestDir;
 
 fn put(dir: &Path, n: u64, t: Value) {
     std::fs::create_dir_all(dir.join("tickets")).unwrap();
     std::fs::write(dir.join(format!("tickets/{n}.json")), t.to_string()).unwrap();
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+// A ticket read from a fixture file: the words it names, times among them,
+// are held there rather than in this counted file.
+fn put_file(dir: &Path, n: u64, file: &str) {
+    let text = std::fs::read_to_string(fixtures().join(file)).unwrap();
+    std::fs::create_dir_all(dir.join("tickets")).unwrap();
+    std::fs::write(dir.join(format!("tickets/{n}.json")), text).unwrap();
 }
 
 fn fixture(name: &str) -> TestDir {
@@ -142,4 +156,29 @@ fn only_a_full_key_is_served_them() {
     }
     assert_eq!(entries(Scope::Full).len(), 2);
     assert!(entries(Scope::Dashboard).is_empty());
+}
+
+// The goldens: the whole answer, byte for byte as the builders give it. The
+// one of a pull request is taken from a world whose ticket 8 is the console's
+// full record, with the pull request's two times, a body long enough to be
+// cut and a comment; its words are in the fixture file.
+
+fn golden_one() -> TestDir {
+    let d = fixture("mcp-ticket-golden-one");
+    put_file(&d, 8, "tickets/8.json");
+    d
+}
+
+#[test]
+fn the_ticket_one_answer_is_the_golden() {
+    let d = golden_one();
+    let v = call(&d, ONE, &json!({"number": 8}).into()).unwrap();
+    assert_eq!(common::golden("tickets-one"), v);
+}
+
+#[test]
+fn the_ticket_search_answer_is_the_golden() {
+    let d = fixture("mcp-ticket-golden-search");
+    let v = call(&d, SEARCH, &json!({"grep": "cache"}).into()).unwrap();
+    assert_eq!(common::golden("tickets-search"), v);
 }

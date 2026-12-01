@@ -613,3 +613,57 @@ fn a_check_line_the_runner_cut_or_quoted_is_given_once() {
         ])
     );
 }
+
+// The goldens: the whole answer, byte for byte as the builders give it. The
+// world plants its times: the header far in the past so `stale` is stably
+// true, and a window wide enough to hold a planted start however late the
+// run. The park's own strings carry no times of the clock.
+
+const GOLDEN_T0: i64 = 1792485967;
+
+fn golden_env(name: &str) -> Env {
+    let root = TestDir::new(&format!("mcp-park-{name}"));
+    let (live, snap, logs) = (
+        Home::new(&*root).live_dir(),
+        root.join("mcp"),
+        root.join("logs"),
+    );
+    for d in [&live, &snap, &logs] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    // The fixture names no private address; the one the mask must take out
+    // is put in here, as `Env` does.
+    let text = std::fs::read_to_string(fixture().join(RESULT)).unwrap();
+    std::fs::write(logs.join(RESULT), text.replace("@ADDRESS@", &address())).unwrap();
+    let head = json!({"api": 1, "days": 36_500, "generatedAt": "2020-01-01T00:00:00Z",
+                      "sessions": SESSIONS_SHAPE});
+    std::fs::write(
+        snap.join("sessions.jsonl"),
+        format!("{}\n{}\n", head, parked(GOLDEN_T0)),
+    )
+    .unwrap();
+    Env {
+        _root: root,
+        dirs: Dirs {
+            live,
+            sessions: snap,
+            logs,
+            links: mcp::tools::no_links,
+        },
+    }
+}
+
+#[test]
+fn the_park_answer_is_the_golden() {
+    let env = golden_env("golden");
+    let out = env.call(json!({"issue": 7})).unwrap();
+    assert_eq!(common::golden("park"), out);
+}
+
+#[test]
+fn the_park_answer_without_its_result_is_the_golden() {
+    let env = golden_env("golden-gone");
+    std::fs::remove_file(env.dirs.logs.join(RESULT)).unwrap();
+    let out = env.call(json!({"issue": 7})).unwrap();
+    assert_eq!(common::golden("park-gone"), out);
+}

@@ -349,3 +349,12 @@ fn the_schema_describes_the_answer() {
     described(input, "input");
     described(out_schema, "output");
 }
+
+// The golden: the whole answer over the fixture log, byte for byte as the
+// builders give it. The log's lines carry planted times, so nothing turns on
+// the clock of the run.
+#[test]
+fn the_decisions_answer_is_the_golden() {
+    let out = call_in(&fixtures().join("logs"), &json!({})).unwrap();
+    assert_eq!(common::golden("decisions"), out);
+}
