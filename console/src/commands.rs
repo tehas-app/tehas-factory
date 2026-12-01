@@ -480,8 +480,10 @@ fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
 /// `bound`. `host/env.sh` puts the GitHub App shim first there on every
-/// host, so the handle asks as the factory's App; a person's shell that
-/// never sourced it asks with their own gh.
+/// host, so the handle asks as the factory's App: it fails with no App,
+/// and under `TEHAS_READ_ONLY=1` it does nothing yet reports success
+/// (known issue #3653). A person's shell that never sourced it asks with
+/// their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
     crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
 }
