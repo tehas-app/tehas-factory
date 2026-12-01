@@ -36,6 +36,9 @@ use tehas_ports::Site as _;
 
 /// Connections served at once; one more is 503.
 const MOST: usize = 64;
+/// Of those, the ones reading a body at once: a press or a sign-out past it
+/// is 503, and the rest stay for the other routes.
+const BODIES: usize = 16;
 
 struct Unwired;
 
@@ -206,7 +209,7 @@ fn main() {
         eprintln!("tehas-plugin-gate: {why}");
     }
     eprintln!("tehas-plugin-gate: listening on {addr}");
-    gate::serve(listener, gate, MOST);
+    gate::serve(listener, gate, MOST, BODIES);
 }
 
 #[cfg(test)]

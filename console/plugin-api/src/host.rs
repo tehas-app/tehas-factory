@@ -1,0 +1,294 @@
+//! The one implementation of the world's imports: each call is held to the
+//! run's grants and the path rules of `crate::grant`, then handed to a port.
+//! A call that fails the rules returns its error before the port is asked
+//! anything, and the port sees only parsed, granted arguments.
+
+use wasmtime::component::{Resource, ResourceTable};
+
+use crate::bindings::tehas::plugin::{fs, git, log, model, run, types, wasm};
+use crate::budget::Budget;
+use crate::grant::{refused, Access, EntryPath, Grants, RepoPath, Rev, Root, RunPath, Sha};
+use crate::port::{Fs, Git, Log, Model, Run, Wasm};
+use types::Error;
+
+/// A run's side of the world: its grants, its ports, and its budgets.
+pub struct Host<P> {
+    grants: Grants,
+    ports: P,
+    budget: Budget,
+    table: ResourceTable,
+}
+
+impl<P> Host<P> {
+    /// A run's top instance, with the whole of its budgets.
+    pub fn new(grants: Grants, ports: P) -> Host<P> {
+        let budget = Budget::new(&grants);
+        Host::with_budget(grants, ports, budget)
+    }
+
+    /// A `run.module` child, spending from the budget its port was handed.
+    pub fn with_budget(grants: Grants, ports: P, budget: Budget) -> Host<P> {
+        Host {
+            grants,
+            ports,
+            budget,
+            table: ResourceTable::new(),
+        }
+    }
+
+    pub fn ports(&self) -> &P {
+        &self.ports
+    }
+
+    pub fn ports_mut(&mut self) -> &mut P {
+        &mut self.ports
+    }
+
+    /// The tokens of `model:<tokens>` the run has not spent.
+    pub fn tokens_left(&self) -> u32 {
+        self.budget.tokens_left()
+    }
+}
+
+impl<P: Fs> Host<P> {
+    /// The path, once the grants cover it, it holds no link and, under
+    /// `/given`, the run has issues left.
+    fn path(&mut self, text: &str, access: Access) -> Result<RunPath, Error> {
+        let path = RunPath::parse(text)?;
+        self.grants.fs(&path, access)?;
+        if let Root::Given(Some((issue, _))) = path.root() {
+            let max = self.grants.given_issues().unwrap_or(0);
+            let spent = self.budget.spent();
+            if !spent.given.contains(issue) && spent.given.len() as u64 >= u64::from(max) {
+                return Err(Error::Budget(format!(
+                    "files:{max}: the run has read its issues"
+                )));
+            }
+        }
+        if let Some(link) = path
+            .below_root()
+            .into_iter()
+            .find(|p| self.ports.is_link(p))
+        {
+            return Err(refused(format!("{link} is a link")));
+        }
+        if let Root::Given(Some((issue, _))) = path.root() {
+            self.budget.spent().given.insert(*issue);
+        }
+        Ok(path)
+    }
+
+    /// Only the granted names of `/feed` and `/live`.
+    fn granted_entries(&self, path: &RunPath, entries: Vec<fs::Entry>) -> Vec<fs::Entry> {
+        match path.root() {
+            Root::Feed(None) | Root::Live(None) => entries
+                .into_iter()
+                .filter(
+                    |e| match RunPath::parse(&e.path).map(|p| p.root().clone()) {
+                        Ok(Root::Feed(Some(n))) => self.grants.has_feed(n.as_str()),
+                        Ok(Root::Live(Some(l))) => self.grants.has_live(l),
+                        _ => false,
+                    },
+                )
+                .collect(),
+            _ => entries,
+        }
+    }
+}
+
+type Answer<T> = wasmtime::Result<Result<T, Error>>;
+
+impl<P> types::Host for Host<P> {}
+
+impl<P: Fs> fs::Host for Host<P> {
+    fn read(&mut self, path: String) -> Answer<Vec<u8>> {
+        Ok(self
+            .path(&path, Access::Read)
+            .and_then(|p| self.ports.read(&p)))
+    }
+
+    fn list(&mut self, path: String, recursive: bool) -> Answer<Vec<fs::Entry>> {
+        Ok(self.path(&path, Access::Read).and_then(|p| {
+            let entries = self.ports.list(&p, recursive)?;
+            Ok(self.granted_entries(&p, entries))
+        }))
+    }
+
+    fn stat(&mut self, path: String) -> Answer<fs::FileStat> {
+        Ok(self
+            .path(&path, Access::Read)
+            .and_then(|p| self.ports.stat(&p)))
+    }
+
+    fn write(&mut self, path: String, data: Vec<u8>) -> Answer<()> {
+        Ok(self
+            .path(&path, Access::Write)
+            .and_then(|p| self.ports.write(&p, data)))
+    }
+
+    fn remove(&mut self, path: String) -> Answer<()> {
+        Ok(self
+            .path(&path, Access::Write)
+            .and_then(|p| self.ports.remove(&p)))
+    }
+}
+
+impl<P: Git> git::Host for Host<P> {
+    fn head(&mut self) -> Answer<String> {
+        Ok(self.grants.git().and_then(|()| self.ports.head()))
+    }
+
+    fn default_branch(&mut self) -> Answer<String> {
+        Ok(self.grants.git().and_then(|()| self.ports.default_branch()))
+    }
+
+    fn diff(&mut self, base: String, head: String) -> Answer<String> {
+        Ok(self.grants.git().and_then(|()| {
+            let (base, head) = (Rev::parse(&base)?, Rev::parse(&head)?);
+            self.ports.diff(&base, &head)
+        }))
+    }
+
+    fn show(&mut self, rev: String, path: String) -> Answer<Vec<u8>> {
+        Ok(self.grants.git().and_then(|()| {
+            let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
+            self.ports.show(&rev, &path)
+        }))
+    }
+
+    fn tree(&mut self, rev: String, path: String) -> Answer<Vec<git::TreeEntry>> {
+        Ok(self.grants.git().and_then(|()| {
+            let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
+            self.ports.tree(&rev, &path)
+        }))
+    }
+
+    fn blob(&mut self, sha: String) -> Answer<Vec<u8>> {
+        Ok(self
+            .grants
+            .git()
+            .and_then(|()| self.ports.blob(&Sha::parse(&sha)?)))
+    }
+
+    fn is_ancestor(&mut self, ancestor: String, rev: String) -> Answer<bool> {
+        Ok(self.grants.git().and_then(|()| {
+            let (ancestor, rev) = (Rev::parse(&ancestor)?, Rev::parse(&rev)?);
+            self.ports.is_ancestor(&ancestor, &rev)
+        }))
+    }
+
+    fn status(&mut self) -> Answer<Vec<git::Change>> {
+        Ok(self.grants.git().and_then(|()| self.ports.status()))
+    }
+
+    fn log(&mut self, rev: String, path: Option<String>, max: u32) -> Answer<Vec<git::Commit>> {
+        Ok(self.grants.git().and_then(|()| {
+            let rev = Rev::parse(&rev)?;
+            let path = path.as_deref().map(RepoPath::parse).transpose()?;
+            self.ports.log(&rev, path.as_ref(), max)
+        }))
+    }
+
+    fn files(&mut self, rev: String) -> Answer<Vec<String>> {
+        Ok(self
+            .grants
+            .git()
+            .and_then(|()| self.ports.files(&Rev::parse(&rev)?)))
+    }
+}
+
+impl<P: Model> model::Host for Host<P> {
+    fn chat(&mut self, mut req: model::ChatRequest) -> Answer<model::ChatAnswer> {
+        Ok(self.grants.model().and_then(|tokens| {
+            let left = self.budget.tokens_left();
+            if left == 0 {
+                return Err(Error::Budget(format!(
+                    "model:{tokens}: the run has spent its tokens"
+                )));
+            }
+            req.max_tokens = req.max_tokens.min(left);
+            let answer = self.ports.chat(req)?;
+            let mut spent = self.budget.spent();
+            spent.tokens_left = spent.tokens_left.saturating_sub(answer.tokens);
+            Ok(answer)
+        }))
+    }
+}
+
+impl<P: Run> run::Host for Host<P> {
+    fn module(
+        &mut self,
+        path: String,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Answer<run::Exit> {
+        Ok(EntryPath::parse(&path)
+            .and_then(|entry| self.ports.module(&entry, argv, env, &self.budget)))
+    }
+}
+
+impl<P: Wasm> wasm::Host for Host<P> {
+    fn load(&mut self, name: String) -> Answer<Resource<wasm::Module>> {
+        let instance = match self.grants.module(&name).and_then(|n| self.ports.load(&n)) {
+            Ok(instance) => instance,
+            Err(e) => return Ok(Err(e)),
+        };
+        let held = self.table.push(instance)?;
+        Ok(Ok(Resource::new_own(held.rep())))
+    }
+}
+
+impl<P: Wasm> Host<P> {
+    fn instance(
+        &mut self,
+        module: &Resource<wasm::Module>,
+    ) -> wasmtime::Result<(&mut P, &mut P::Instance)> {
+        let held = Resource::<P::Instance>::new_borrow(module.rep());
+        Ok((&mut self.ports, self.table.get_mut(&held)?))
+    }
+}
+
+impl<P: Wasm> wasm::HostModule for Host<P> {
+    fn call(
+        &mut self,
+        module: Resource<wasm::Module>,
+        name: String,
+        args: Vec<f64>,
+    ) -> Answer<Vec<f64>> {
+        let (ports, instance) = self.instance(&module)?;
+        Ok(ports.call(instance, &name, args))
+    }
+
+    fn copy_in(
+        &mut self,
+        module: Resource<wasm::Module>,
+        offset: u32,
+        data: Vec<u8>,
+    ) -> Answer<()> {
+        let (ports, instance) = self.instance(&module)?;
+        Ok(ports.copy_in(instance, offset, data))
+    }
+
+    fn copy_out(
+        &mut self,
+        module: Resource<wasm::Module>,
+        offset: u32,
+        len: u32,
+    ) -> Answer<Vec<u8>> {
+        let (ports, instance) = self.instance(&module)?;
+        Ok(ports.copy_out(instance, offset, len))
+    }
+
+    fn drop(&mut self, module: Resource<wasm::Module>) -> wasmtime::Result<()> {
+        self.table
+            .delete(Resource::<P::Instance>::new_own(module.rep()))?;
+        Ok(())
+    }
+}
+
+impl<P: Log> log::Host for Host<P> {
+    fn log(&mut self, line: String) -> wasmtime::Result<()> {
+        self.ports.log(line);
+        Ok(())
+    }
+}
