@@ -28,7 +28,7 @@ fn text_is(w: &World, text: &str) {
 /// Whether the cycle's check at its start takes `body` for the approved text.
 fn taken(w: &World, body: &str) -> bool {
     let record = serde_json::from_str(&w.approval(".", 7)).ok();
-    hold(record.as_ref(), &json!({"title": TITLE, "body": body})).is_ok()
+    hold(record.as_ref(), Some(body), Some(TITLE)).is_ok()
 }
 
 /// A poll that starts the issue, then the check at the start.

@@ -26,6 +26,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 mod edits;
 
 use super::blueprint_writes::{comment_revision, read_issue, revision};
+use super::code_host::relation;
 use super::named::Named;
 use super::unsupported;
 use crate::graphql::priced;
@@ -333,6 +334,7 @@ impl GitHub {
         blueprint.raw = issue.body_given.then_some(issue.body);
         blueprint.open = open;
         blueprint.author = author(f.user.as_ref(), self.bot.as_ref());
+        blueprint.author_relation = f.author_association.as_deref().map(relation);
         blueprint.markers = read.markers;
         blueprint.comments.more = count > 0;
         Ok((
@@ -637,6 +639,9 @@ struct IssueFields {
     updated_at: Option<String>,
     comments: Option<u64>,
     user: Option<User>,
+    /// How the author stands to the project, in GitHub's words; None where
+    /// the answer does not say.
+    author_association: Option<String>,
 }
 
 /// One comment of a page of an issue's comments. A body that is no text

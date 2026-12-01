@@ -155,36 +155,12 @@
       "case": "a decision that names an unread issue in an action ends with no actions",
       "snapshot": {
         "ready": [],
-        "endpoint": {
-          "end": "main"
-        },
-        "plans": [
-          {
-            "number": 7,
-            "labels": [
-              {
-                "name": "tehas:plan"
-              }
-            ]
-          }
+        "epic_titled": [
+          7
         ],
         "issues": {
           "7": {
-            "events": [
-              {
-                "event": "labeled",
-                "label": {
-                  "name": "tehas:plan"
-                },
-                "actor": {
-                  "login": "alice"
-                }
-              }
-            ],
-            "view": {
-              "title": "Faster search",
-              "body": "Make it fast."
-            }
+            "events": []
           }
         },
         "unread": {
@@ -1299,6 +1275,258 @@
         "picked": [],
         "log": [
           "ERROR: unreadable edit record of #7"
+        ]
+      }
+    },
+    {
+      "case": "an issue owed a retry after a provider outage whose edit history could not be read is held and the poll decides the rest",
+      "queue": [
+        "8"
+      ],
+      "park_q": [
+        " ",
+        " ",
+        " ",
+        ""
+      ],
+      "snapshot": {
+        "endpoint": {
+          "end": "main"
+        },
+        "asking": [
+          {
+            "number": 7,
+            "labels": [
+              {
+                "name": "needs-human-attention"
+              },
+              {
+                "name": "tehas:question"
+              }
+            ]
+          }
+        ],
+        "owed": [
+          {
+            "issue": 7,
+            "started_at": 1767232800,
+            "started_by": "alice"
+          }
+        ],
+        "issues": {
+          "7": {
+            "question": {
+              "plan": null,
+              "id": "4001",
+              "kind": "park"
+            },
+            "view": {
+              "state": "OPEN",
+              "labels": [
+                {
+                  "name": "needs-human-attention"
+                },
+                {
+                  "name": "tehas:question"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "parked": {
+        "7": {
+          "reason": "provider-outage",
+          "body": "Words."
+        }
+      },
+      "approved": {
+        "7": {
+          "by": "alice",
+          "at": "2026-01-01T01:00:00Z",
+          "body": "Words."
+        }
+      },
+      "after": {
+        "issues": {
+          "7": {
+            "edit": {
+              "lastEditedAt": "2026-01-01T03:00:00Z",
+              "editor": {
+                "login": "alice"
+              },
+              "body": "Words.",
+              "userContentEdits": {
+                "failed": true,
+                "line": "ERROR: the site could not be reached"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "exit": 1,
+        "picked": [],
+        "log": [
+          "ERROR: unreadable edit history of #7: the site could not be reached"
+        ]
+      }
+    },
+    {
+      "case": "an issue owed a refine whose edit history could not be read is held and the poll decides the rest",
+      "queue": [
+        "8"
+      ],
+      "snapshot": {
+        "endpoint": {
+          "end": "main"
+        },
+        "asking": [
+          {
+            "number": 7,
+            "labels": [
+              {
+                "name": "needs-human-attention"
+              },
+              {
+                "name": "tehas:question"
+              }
+            ]
+          }
+        ],
+        "refines_owed": [
+          {
+            "issue": 7,
+            "started_at": 1700000001,
+            "started_by": "alice",
+            "park_reason": "underspecified",
+            "question": "4001",
+            "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
+          }
+        ],
+        "issues": {
+          "7": {
+            "view": {
+              "title": "Faster search",
+              "body": "Make it good.",
+              "state": "OPEN",
+              "labels": [
+                {
+                  "name": "needs-human-attention"
+                },
+                {
+                  "name": "tehas:question"
+                }
+              ]
+            },
+            "question": {
+              "plan": null,
+              "id": "4001",
+              "kind": "park"
+            }
+          }
+        }
+      },
+      "asked": {
+        "7": [
+          "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
+          ""
+        ]
+      },
+      "approved": {
+        "7": {
+          "by": "alice",
+          "at": "2023-11-14T22:12:21Z",
+          "body": "Make it good."
+        }
+      },
+      "after": {
+        "issues": {
+          "7": {
+            "edit": {
+              "lastEditedAt": "2026-10-02T00:00:00Z",
+              "editor": {
+                "login": "alice"
+              },
+              "body": "Make it good.",
+              "title": "Faster search",
+              "userContentEdits": {
+                "failed": true,
+                "line": "ERROR: the site could not be reached"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "exit": 1,
+        "picked": [],
+        "log": [
+          "ERROR: unreadable edit history of #7: the site could not be reached"
+        ]
+      }
+    },
+    {
+      "case": "an issue labelled to plan whose edit history could not be read is held and the poll decides the rest",
+      "queue": [
+        "8"
+      ],
+      "snapshot": {
+        "endpoint": {
+          "end": "main"
+        },
+        "plans": [
+          {
+            "number": 7,
+            "labels": [
+              {
+                "name": "tehas:plan"
+              }
+            ]
+          }
+        ],
+        "issues": {
+          "7": {
+            "events": [
+              {
+                "event": "labeled",
+                "label": {
+                  "name": "tehas:plan"
+                },
+                "actor": {
+                  "login": "alice"
+                },
+                "created_at": "2026-10-01T00:00:00Z"
+              }
+            ],
+            "view": {
+              "title": "Faster search",
+              "body": "Make it fast."
+            }
+          }
+        }
+      },
+      "after": {
+        "issues": {
+          "7": {
+            "edit": {
+              "lastEditedAt": "2026-10-02T00:00:00Z",
+              "editor": {
+                "login": "alice"
+              },
+              "userContentEdits": {
+                "failed": true,
+                "line": "ERROR: the site could not be reached"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "exit": 1,
+        "picked": [],
+        "log": [
+          "ERROR: unreadable edit history of #7: the site could not be reached"
         ]
       }
     }

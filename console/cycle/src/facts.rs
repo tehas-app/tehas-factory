@@ -1,9 +1,11 @@
 //! What an ended cycle left, as tehas-cycle reads it for its report: the
 //! files of the protocol in state/cycles/<issue>.*, the newest run log, the
 //! start and image on the cycle's record, the approval it used, and the
-//! state of its workspace. One JSON object; `report` decides from it.
+//! state of its workspace. The cycle's end builds them typed, in process
+//! (`host::facts_with`); `report` decides from them.
 //!
-//! A file is a string (a regular file and what it holds), {"link": true} (a
+//! The wire of `tehas-cycle report <facts.json>` is one JSON object, which
+//! [`Facts::from_json`] reads. In it a file is a string (a regular file and what it holds), {"link": true} (a
 //! link, which is never read), {"unreadable": true} (a regular file that could
 //! not be read), or {"link": false, "unreadable": true} (an unreadable regular
 //! file too, the shape the reader that predates these types saw), or absent.
@@ -271,7 +273,7 @@ pub struct Facts {
     pub requeued: bool,
     /// TEHAS_DRIVER: the driver of a start no label chose.
     pub driver_default: Driver,
-    files: HashMap<String, File>,
+    pub(crate) files: HashMap<String, File>,
     pub run_log: Option<RunLog>,
     /// The store's answer to cycle-show, or the word of its failure.
     pub record: Result<Value, String>,
@@ -288,7 +290,7 @@ pub struct Facts {
 
 /// The store's answer, or the word of its failure: "unknown" when the facts
 /// hold none, "malformed" when what they hold is not a store's answer.
-fn answer(v: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn answer(v: Option<&Value>) -> Result<Value, String> {
     match v {
         Some(Value::Object(o)) => match o.get("error") {
             None => Ok(v.cloned().unwrap_or_default()),
@@ -396,6 +398,51 @@ impl Facts {
     pub fn file(&self, name: &str) -> &File {
         self.files.get(name).unwrap_or(&File::Absent)
     }
+
+    /// The facts, or what makes them unfit for a report, in the words the
+    /// wire's reader uses: a report of no issue or of no repo would decide a
+    /// wrong outcome or write nowhere.
+    pub fn checked(self) -> Result<Facts, String> {
+        if self.issue == 0 {
+            return Err("the facts name no issue".into());
+        }
+        if self.repo.is_empty() {
+            return Err("the facts name no repo".into());
+        }
+        Ok(self)
+    }
+
+    /// Whether the cycle's approval bound the lean driver: the store keeps the
+    /// driver with the approval's inputs, and writes it only for lean, so a
+    /// record with none anywhere is classic. The copy of the driver's record is
+    /// kept for a lean run alone.
+    ///
+    /// The facts hold the answer of `approval-current`, which names the two
+    /// rows of the issue's latest start: `approval`, an unused one, and
+    /// `current`, the one a run took. Either may be the row that bound the
+    /// driver, so both are read. The `view` shape is that of `approval-view`,
+    /// `{at, how, driver}`, which a reader of the published approval holds
+    /// instead. An answer that is none of these, or the word of the store's
+    /// failure, is classic: the cycle keeps no record rather than guessing at
+    /// one.
+    pub(crate) fn approved_lean(&self) -> bool {
+        let Ok(a) = &self.approval else {
+            return false;
+        };
+        [Some(a), a.get("approval"), a.get("current"), a.get("view")]
+            .into_iter()
+            .flatten()
+            .any(|a| driver_of(a) == Some("lean"))
+    }
+}
+
+/// The driver word of an approval row: the store writes a row with its inputs
+/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
+/// `approval_json`), and `approval-view` writes one with the word on its own.
+fn driver_of(a: &Value) -> Option<&str> {
+    a.get("driver")
+        .and_then(Value::as_str)
+        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
 }
 
 /// `read -r -n <n>` of a file's first line, as bash reads it into one
@@ -708,5 +755,80 @@ mod tests {
             ("", None, false)
         );
         assert!(serde_json::from_value::<RunLog>(serde_json::json!("text")).is_err());
+    }
+
+    #[test]
+    fn the_approval_of_the_start_says_whether_the_run_went_lean() {
+        // The facts of `least()` with the store's answer to `approval-current`
+        // as `approval`, or with none.
+        let lean = |approval: Option<Value>| {
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
+            if let Some(a) = approval {
+                v["approval"] = a;
+            }
+            facts_of(&v.to_string()).approved_lean()
+        };
+        // The answer of `approval-current`: the row of the latest start under
+        // `current`, its inputs under `input`, the driver only for lean.
+        let current = |driver: Option<&str>| {
+            let input = match driver {
+                Some(d) => serde_json::json!({"driver": d}),
+                None => serde_json::json!({}),
+            };
+            Some(serde_json::json!({
+                "api": 1, "verb": "approval-current", "ok": true,
+                "current": {"at": "900", "how": "approved", "input": input}
+            }))
+        };
+        assert!(lean(current(Some("lean"))));
+        assert!(!lean(current(Some("classic"))));
+        assert!(!lean(current(None)));
+        // An approval taken by a run: the same row under `approval`, which is
+        // what the facts hold when the start's row is still unused.
+        let unused = |driver: &str| {
+            Some(serde_json::json!({
+                "api": 1, "verb": "approval-current", "ok": true,
+                "approval": {"at": "900", "how": "approved", "input": {"driver": driver}}
+            }))
+        };
+        assert!(lean(unused("lean")));
+        assert!(!lean(unused("classic")));
+        // The approval-view's shape, which holds the word on its own.
+        assert!(lean(Some(
+            serde_json::json!({"view": {"at": "9", "how": "approved", "driver": "lean"}})
+        )));
+        assert!(!lean(Some(
+            serde_json::json!({"view": {"at": "9", "how": "approved"}})
+        )));
+        // No answer at all, or one of the store's errors, is classic: no record
+        // is kept on a guess.
+        assert!(!lean(None));
+        assert!(!lean(Some(Value::Null)));
+        assert!(!lean(Some(serde_json::json!({"error": "store"}))));
+        // A word of another type, or of another shape, is no driver.
+        assert!(!lean(Some(serde_json::json!({"input": {"driver": true}}))));
+    }
+
+    #[test]
+    fn checked_facts_refuse_as_the_wire_reader_does() {
+        let f = facts_of(&least());
+        assert!(f.clone().checked().is_ok());
+        for (k, want) in [
+            ("repo", "the facts name no repo"),
+            ("issue", "the facts name no issue"),
+        ] {
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
+            let mut typed = f.clone();
+            if k == "repo" {
+                v[k] = Value::from("");
+                typed.repo.clear();
+            } else {
+                v[k] = Value::from(0);
+                typed.issue = 0;
+            }
+            let wire = Facts::from_json(&v).unwrap_err();
+            assert_eq!(wire, want);
+            assert_eq!(typed.checked().unwrap_err(), wire, "{k}");
+        }
     }
 }

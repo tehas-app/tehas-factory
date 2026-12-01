@@ -663,6 +663,9 @@ impl Poll<'_> {
                 ));
                 continue;
             };
+            if self.unread(n) {
+                continue;
+            }
             let Some(started) = p.started_at.filter(|t| *t <= TIME_MAX) else {
                 self.log(format!(
                     "skip #{n}: its retry after a provider outage is not started: its park record has no time its cycle began (started_at={})",
@@ -682,9 +685,7 @@ impl Poll<'_> {
             }
             let view = match self.owed_view(n) {
                 None => {
-                    if !self.unread(n) {
-                        self.log(format!("skip #{n}: its retry after a provider outage waits: its issue could not be read this poll"));
-                    }
+                    self.log(format!("skip #{n}: its retry after a provider outage waits: its issue could not be read this poll"));
                     continue;
                 }
                 Some(View::Failed) => {
@@ -740,7 +741,10 @@ impl Poll<'_> {
                 ));
                 continue;
             }
-            let (root_at, approver) = match record.base().filter(|b| self.c.allowed(&b.by)) {
+            let (root_at, approver) = match record
+                .base(self.c.comment_approval)
+                .filter(|b| self.c.allowed(&b.by))
+            {
                 Some(b) => (b.at.clone(), b.approver().to_string()),
                 None => {
                     self.log(format!(
@@ -962,7 +966,10 @@ impl Poll<'_> {
             Some(Ok(None)) => return self.refresh_drop(n, none),
             Some(Ok(Some(r))) => r,
         };
-        let Some(rests) = record.base().filter(|b| b.stands(self.c)) else {
+        let Some(rests) = record
+            .base(self.c.comment_approval)
+            .filter(|b| b.stands(self.c))
+        else {
             return self.refresh_drop(n, none);
         };
         let count = record.refresh_count(&rests);

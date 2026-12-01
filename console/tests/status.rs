@@ -537,8 +537,8 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
     // watched labels, the two hundred most recently moved.
     has(&gh, "search(type: ISSUE, query: $q, first: 200)");
     has(&sr(&w, ".links.completed"), "label%3Atehas%3Ashipped");
-    // The closed tickets come from the tickets port, since a day back on a
-    // first run.
+    // The closed tickets come from the tickets port, in one read of the
+    // events' window that the shipped issues take their slice of.
     has(&gh, "filterBy: {states: [CLOSED], since: $since}");
     has(&gh, "-F owner=acme -F name=widget -f since=");
     // The count comes from the search for the label, whose answer says 0 here.
@@ -561,19 +561,19 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
     assert_eq!(sr(&w, ".completed | length"), "50");
     assert_eq!(sr(&w, ".completedCount"), "138");
     // The two searches that answer with `q` (the list of issues in work and
-    // the count), the tickets port's two reads of closed tickets (the
-    // events' candidates and the shipped ones), the read of the epics, the
+    // the count), the tickets port's one read of closed tickets (the events'
+    // candidates and the shipped ones its slice), the read of the epics, the
     // control issue's parent, and the repository's name asked once before
     // the shipped marks are put on.
     assert_eq!(gh_count(&w, "api graphql -f q="), 2);
-    assert_eq!(gh_count(&w, "filterBy: {states: [CLOSED], since: "), 2);
+    assert_eq!(gh_count(&w, "filterBy: {states: [CLOSED], since: "), 1);
     let named = w
         .gh()
         .lines()
         .filter(|l| l.ends_with("{ databaseId nameWithOwner } }"))
         .count();
     assert_eq!(named, 1);
-    assert_eq!(gh_count(&w, "api graphql"), 7);
+    assert_eq!(gh_count(&w, "api graphql"), 6);
 }
 
 // The figure is published as a whole number of issues, or no key at all: an
@@ -808,7 +808,10 @@ fn a_label_that_cannot_be_given_leaves_the_snapshot_written() {
 }
 
 #[test]
-fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale() {
+fn without_the_read_of_the_closed_issues_both_parts_are_kept_and_said_stale() {
+    // The run's one read of the closed issues serves the lists and the
+    // shipped part: when it fails, both are kept, and the shipped issues'
+    // own read fails too.
     let w = World::new("shipped-down");
     w.status();
     let lists_before = lists(&w);
@@ -818,8 +821,11 @@ fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale
     ok(&r);
     assert_eq!(lists(&w), lists_before);
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
+    has(&r.out, "WARN status: the issues closed since ");
     has(&r.out, "WARN status: the shipped issues closed since ");
+    // An answer with errors does not read: the lists are this run's, and
+    // the shipped issues' own read takes the same page.
     w.fx(
         "shipped.json",
         "{\"errors\": [{\"message\": \"rate limited\"}]}\n",

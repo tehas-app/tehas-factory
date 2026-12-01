@@ -194,6 +194,85 @@ compute on the issue.
   --clear` takes the approval back while no cycle has used it. See
   [tehas start](/api#tehas-start).
 
+### Approving with a comment
+
+Optional, off unless `TEHAS_COMMENT_APPROVAL=on`. On, a person on
+`TEHAS_ALLOWED_LABELERS` can approve the start of an issue with a comment,
+when no label event of an allowed account credits the start.
+
+The comment's whole text is the one line `Start #<number> on <sum>`, with the
+issue's number and the sum of its title and text filled in, and nothing else.
+A period at the end is allowed. The words `Start` and `on` may be in any case,
+and only spaces or tabs may stand between the words. Blank lines before or
+after the line and spaces at its end do not matter. The line must not be
+indented: only up to three plain spaces may stand before it. A line that starts
+with a tab, or with four or more spaces, shows as code on GitHub and approves
+nothing. Any other text in the comment, a quote, a second line or a second
+copy of the line, and the comment approves nothing, so a quote or a "do not
+start" never approves. Such a comment gets no reply, and the log says nothing
+of it. Of the comments that are exactly the line, the newest one by an
+account on the list stands. While there is one, a newer copy of the line by
+an account the list does not name is ignored. The start is recorded as that person's, the same as
+a label's.
+
+The issue must carry `tehas:ready` or `tehas:blocked`, the label the factory
+pinned, applied by any account. The poll reads the comments of an issue for
+approval only while it carries one of the two, and the comment then approves
+the start that label asks for. On an issue that carries neither, a comment
+starts nothing, and nothing on the issue says so.
+
+The sum is the SHA-256, in lowercase hex, of the title and the text as one
+compact JSON list, `["<title>","<text>"]`, each without its carriage returns
+and the white space at its ends. The text is the text as written, the hidden
+notes tehas keeps in it included, as GitHub gives it: the same text the start
+records and the cycle checks. A note added to the text after the comment
+changes the sum, and the comment then approves nothing. When tehas refuses an approval comment, one
+that was edited, used already or written by an account the list does not
+name, it replies once on the issue with the line to copy, the issue's number
+and the sum of the title and text as they stand then filled in. A person can
+also work it out with `gh` and `python3`:
+
+```sh
+gh issue view N --repo OWNER/REPO --json title,body | python3 -c '
+import hashlib, json, sys
+ws = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+i = json.load(sys.stdin)
+pair = [(i[k] or "").replace("\r", "").strip(ws) for k in ("title", "body")]
+text = json.dumps(pair, ensure_ascii=False, separators=(",", ":"))
+print(hashlib.sha256(text.encode()).hexdigest())'
+```
+
+For the title `Ship the gate` and the text `The gate runs on every pull.`,
+the sum is `9ca84ab8df3048b54f3f9225aef058e64dff14ed4c759d0bd9df0ce01897acf6`.
+
+- A comment edited after it was written approves nothing. The log says so at
+  each poll, and tehas replies once on the issue. So does a comment by an
+  account the list does not name, when no account on the list wrote the line.
+- A poll reads the comments of at most 20 issues for approval. Each further
+  issue is not approved by comment in that poll, the log says so, and it waits
+  for a later poll.
+- An issue whose comments, or the marks of its used comments, cannot be read
+  waits for a later poll with its label on, and the log says so.
+- A comment that started a cycle never starts one again. Before the cycle
+  starts, tehas posts a comment on the issue that names the comment's id, and
+  the state store keeps that id for as long as it keeps the issue: a copy of
+  the store put back cannot use the comment a second time. When that comment
+  cannot be posted, asked twice, the cycle does not start.
+- Every start of the issue, whatever started it, spends the comments written
+  before it: only a comment written after the issue's last start approves.
+- With the setting off, the poll reads no comments for approval and a comment
+  approves nothing: what starts a cycle is the label, `tehas start` and the
+  millwright's rules, as above.
+
+The record says which of these an approval rests on: a row of how `approved`
+holds the proof `event` when it rests on a label event, and `comment` when it
+rests on an approval comment; a row of how `host`, from `tehas start`, holds
+`host`. The retry row after a provider outage copies the proof of the row it
+rests on. A row of the millwright or of a refresh holds no proof of its own:
+the cycle reads the row it rests on, which must hold one. Only a row whose
+proof stands starts a cycle or is rested on, as above. See
+[the record](/tools-dispatch#tehas-dispatch).
+
 The factory works on open issues only. A closed issue is never taken, and the
 number of a pull request is never taken, open, merged or closed. A label does
 not change that. Before it marks an issue `tehas:running` the dispatcher asks
@@ -238,7 +317,7 @@ Blocked by #12 and #34.
 
 Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when GitHub does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off.
 
-An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue GitHub already answers for, so a GitHub without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a millwright, your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
+An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue GitHub already answers for, so a GitHub without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
 An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. The control issue is never labelled, and a paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still GitHub's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
 
@@ -1951,37 +2030,47 @@ answer `millwright` for a run recorded under the old word. The `plan.json` of
 `tehas export` lists an answer's mark as `millwright` alone. [`tehas
 api`](/api#tehas-api) names it `millwright`.
 
-- **It is the bot.** The millwright is the factory's GitHub App, the login in
-  `~/tehas/state/github/login`; it is not a setting. `tehasbot github-token
-  --check` prints it (`acting as <slug>[bot]`), and so does
-  `tehasbot github-token --login`. GitHub's REST API names an
-  App with `[bot]` and its GraphQL API without, so tehas takes the two as one
-  account, and no other. Because every agent posts as the bot, a `tehas:ready`
-  from the bot is never a person's approval. It is never one of `TEHAS_ALLOWED_LABELERS`: loading the settings
-  stops with 78. Before the app's login is known there is no millwright, and
-  the account's labels count as any outsider's. `TEHAS_MILLWRIGHT_LOGIN` is
-  not a setting: a line in `instance.env` stops every command with 78. The
-  approval record names
-  the millwright without `[bot]`.
+- **By default, it is the bot.** The millwright is the factory's GitHub App,
+  the login in `~/tehas/state/github/login`; it is not a setting. `tehasbot
+  github-token --check` prints it (`acting as <slug>[bot]`), and so does
+  `tehasbot github-token --login`. GitHub's REST API names an App with
+  `[bot]` and its GraphQL API without, so tehas takes the two as one account,
+  and no other. Because every agent posts as the bot, a `tehas:ready` from
+  the bot is never a person's approval. A `tehas:ready`, `tehas:plan` or
+  `tehas:refine` the bot applies is never the millwright's either, whatever
+  the settings say. So the bot as millwright answers questions and asks for
+  finishes, but its labels never start or plan an epic's part: that needs a
+  second app (below). The bot is never one of `TEHAS_ALLOWED_LABELERS`:
+  loading the settings stops with 78. Before the app's login is known there
+  is no millwright, and the account's labels count as any outsider's.
+  `TEHAS_MILLWRIGHT_LOGIN` is not a setting: a line in `instance.env` stops
+  every command with 78. The approval record names the millwright without
+  `[bot]`.
 - **Or a second app.** `TEHAS_MILLWRIGHT_APP=<slug>[bot]` in `instance.env`
   makes that app the millwright in place of the factory's own. The factory
   still acts as its own app, and its bot's `tehas:ready` then counts as any
-  outsider's: agents post as the bot, so they cannot act as the millwright. `tehas
-  update` records the second app's user id beside the labellers' (see
+  outsider's: agents post as the bot, so they cannot act as the millwright.
+  The epic grant (below) works only this way. `tehas update` records the
+  second app's user id beside the labellers' (see
   [Accounts by user id](/tools-update#accounts-by-user-id)).
 - **Its `tehas:ready` starts nothing.** The poll takes it off and says so, as
-  it does an outsider's, except on an epic's part (below). 2.0 took out the
-  grant that let it start a cycle again on an issue a person approved before,
-  and the feed that let it start an issue a person wrote. Their settings,
+  it does an outsider's. The one exception is a second app's label on an
+  epic's part (below). 2.0 took out the grant that let it start a cycle again
+  on an issue a person approved before, and the feed that let it start an
+  issue a person wrote. Their settings,
   `TEHAS_MILLWRIGHT_MAX_RETRIES`, `TEHAS_MILLWRIGHT_FEED` and
   `TEHAS_MILLWRIGHT_MAX_FEEDS`, are no longer read: a line of one loads, the
   load says so once, and the line can go. Its comments marked `action=retry`
   or `action=change` went into the record of such a start; they now do
   nothing. Its `action=answer` and `action=finish` comments work as below.
 - **With epics, it may start and plan an epic's parts.** Optional, off
-  unless `TEHAS_MILLWRIGHT_EPICS=on`. An allowed labeller's `tehas:ready` on an
-  epic (an issue with open sub-issues) approves its open sub-issues while the
-  epic stays open, keeps open sub-issues and carries no
+  unless `TEHAS_MILLWRIGHT_EPICS=on`, and only with a second app as the
+  millwright (`TEHAS_MILLWRIGHT_APP`). With the default settings the
+  millwright is the bot, and the bot's `tehas:ready`, `tehas:plan` or
+  `tehas:refine` is never the millwright's: on an epic's part it starts
+  nothing, and the poll takes it off and says so. An allowed labeller's
+  `tehas:ready` on an epic (an issue with open sub-issues) approves its open
+  sub-issues while the epic stays open, keeps open sub-issues and carries no
   `needs-human-attention`. The approval is read from the epic's own label
   events on every poll; nothing else keeps it. On a sub-issue of such an epic,
   the millwright's `tehas:ready` starts the first cycle, and its `tehas:plan`
@@ -2005,9 +2094,10 @@ api`](/api#tehas-api) names it `millwright`.
   not end the session. Its reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
-  start with that line is no reply at all, and nothing is said of it: the
-  millwright is the bot, so the host's own notes are its comments too. A
-  marked reply that breaks a rule above is ignored and the bot says why once.
+  start with that line is no reply at all, and nothing is said of it: by
+  default the millwright is the bot, so the host's own notes are its
+  comments too. A marked reply that breaks a rule above is ignored and the
+  bot says why once.
   To overrule it, reply before the next poll, or reply to the next question. The session on the state store
   (`plan-show`) keeps who started it and who answered each turn, and
   whether the millwright did.

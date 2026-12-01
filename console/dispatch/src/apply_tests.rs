@@ -1679,7 +1679,7 @@ fn a_reap_whose_lock_is_held_removes_no_container() {
     fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
     let note = tehas_core::cycle_notes::Note::Lock;
     let lock = fs::File::create(Home::new(&t.w.home).cycle_note(5, note)).unwrap();
-    lock.lock().unwrap();
+    let lock = tehas_core::lock::Held::take(lock).unwrap();
     let a = t.apply(json!([reap.clone()]));
     assert_eq!(
         a.log,
@@ -1952,6 +1952,7 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             },
             history,
             consumed: Consumed::Never,
+            approve: None,
         })
         .collect();
     let held: Got<Whole<MarkHeld>> = Ok(Whole::new(

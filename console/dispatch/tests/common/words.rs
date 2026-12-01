@@ -34,6 +34,21 @@ pub fn open(kind: &str) -> &'static str {
     .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
 }
 
+/// The close text of the block row of kind `kind` in `host/markers.tsv`.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn close(kind: &str) -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/markers.tsv"
+    ))
+    .lines()
+    .filter(|l| !l.starts_with('#') && !l.is_empty())
+    .find(|l| l.split('\t').next() == Some(kind))
+    .and_then(|l| l.split('\t').nth(2))
+    .filter(|c| !c.is_empty())
+    .unwrap_or_else(|| panic!("no block row {kind} in host/markers.tsv"))
+}
+
 /// The fields the row of `kind` marks optional: each clause of its fields
 /// column names its field first, a `?` after the name.
 fn optional(kind: &str) -> Vec<&'static str> {

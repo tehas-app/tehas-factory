@@ -89,23 +89,20 @@ impl Refusal {
     }
 }
 
-/// Hold the issue, as GitHub answers for it, to what the record approved. A
-/// record that names a title is held to that title as it is to the body; an
-/// answer that names no title is then a failed read. A record that names no
-/// title is checked on the body alone.
-pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
+/// Hold the issue's text and title, as the site holds them (our markers in
+/// the text, None for none), to what the record approved. A record that names
+/// a title is held to that title as it is to the body; an issue read with no
+/// title is then a failed read. A record that names no title is checked on
+/// the body alone.
+pub fn hold(
+    record: Option<&Value>,
+    body: Option<&str>,
+    title: Option<&str>,
+) -> Result<(), Refusal> {
     let Some(r) = record.filter(|r| record_ok(r)) else {
         return Err(Refusal::Record);
     };
-    if !matches!(
-        issue.get("body"),
-        None | Some(Value::Null | Value::String(_))
-    ) {
-        return Err(Refusal::Text(
-            "the issue's text could not be read for its hash",
-        ));
-    }
-    if r.get("body_sha256").and_then(Value::as_str) != Some(&body_sha256(issue)) {
+    if r.get("body_sha256").and_then(Value::as_str) != Some(&body_sum(body.unwrap_or(""))) {
         return Err(Refusal::Text(
             "the issue's text is not the text that was approved: it changed after the approval",
         ));
@@ -113,7 +110,7 @@ pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
     let Some(bound) = r.get("title_sha256").and_then(Value::as_str) else {
         return Ok(());
     };
-    let Some(title) = title_sha256(issue) else {
+    let Some(title) = title_sum(title) else {
         return Err(Refusal::Text(
             "the issue's text could not be read for its title",
         ));
@@ -127,17 +124,97 @@ pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
 }
 
 /// The words a row's proof may hold: `event` for a row its account was
-/// credited on a label event for, `host` for the host's own start. A
-/// later step adds `comment`, the proof of a row that came off a
-/// person's comment: that word is added here and nowhere else.
+/// credited on a label event for, `host` for the host's own start, and
+/// `comment` for a row that came off a person's approval comment. These
+/// words are named here and nowhere else.
 pub const PROOF_EVENT: &str = "event";
 pub const PROOF_HOST: &str = "host";
+pub const PROOF_COMMENT: &str = "comment";
 
 /// Whether a row holds a proof: a row of no proof, or of a word not
 /// named above, is no base, starts no cycle and is rested on by none.
 /// The one read of the set: every reader of a row's proof calls this.
 pub fn proven(proof: Option<&str>) -> bool {
-    matches!(proof, Some(PROOF_EVENT) | Some(PROOF_HOST))
+    matches!(
+        proof,
+        Some(PROOF_EVENT) | Some(PROOF_HOST) | Some(PROOF_COMMENT)
+    )
+}
+
+/// Whether a row's proof lets it stand as a base: the proven words, and a
+/// comment row only while comment approval is on. With the setting off a
+/// comment row is no base, as before there was comment approval. The one
+/// read of the base-ward set: every reader that lets a row stand as a base calls
+/// this; [`proven`] keeps the words.
+pub fn base_proven(proof: Option<&str>, comment_approval: bool) -> bool {
+    proven(proof) && (proof != Some(PROOF_COMMENT) || comment_approval)
+}
+
+/// Whether a comment names the approval of an issue: its whole text is
+/// the one line `Start #<number> on <sum>`, a period after it or none,
+/// the two words in any case and only spaces or tabs between the words.
+/// Only the line ends are trimmed (blank lines before and after it, and
+/// spaces or tabs at the end of a line; a lone carriage return ends a
+/// line, as it does on GitHub), and at most three spaces before it. A
+/// line led by a tab or by four or more spaces is code on GitHub, so it
+/// names nothing. Anything else in the comment,
+/// a quote, hidden text, code, a second line or a word more, and the
+/// comment names nothing, so a quote, a hidden copy or a negation never
+/// approves. The sum is the one sum of title and body together, the text
+/// as the poll reads it now, the same pair a host start binds. A copy
+/// onto another issue names another number, and an edited issue moves
+/// the sum: either way this says no. The caller gives the text as it was
+/// written, markers and all, so lines a marker hides from the reader but
+/// not from a person count as more lines.
+pub fn names_approval(body: &str, issue: u64, sum: &str) -> bool {
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = body
+        .split('\n')
+        .map(|l| l.trim_end_matches([' ', '\t', '\r']))
+        .filter(|l| !l.is_empty());
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let text = line.trim_start_matches(' ');
+    if line.len() - text.len() > 3 {
+        return false;
+    }
+    // A tab or any other space before the first word leads nothing.
+    if text.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let words: Vec<&str> = text.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+    let tag = format!("#{issue}");
+    matches!(
+        words.as_slice(),
+        [start, t, on, s] if start.eq_ignore_ascii_case("start")
+            && *t == tag
+            && on.eq_ignore_ascii_case("on")
+            && (*s == sum || s.strip_suffix('.') == Some(sum))
+    )
+}
+
+/// The comment the factory posts when a start has taken a person's approval
+/// comment: it names the comment id, so the comment reads as used even
+/// after a copy of the store is put back. [`used_mark_of`] reads it back.
+/// The two words of its first line are the rule: nothing else may post a
+/// comment that reads as a used mark.
+pub fn used_mark_text(id: &str) -> String {
+    format!("{USED_MARK}{id}, for a start of this issue.")
+}
+
+/// The words a used-mark comment opens with, before the comment id.
+const USED_MARK: &str = "Tehas used this approval comment, id ";
+
+/// The comment id a used-mark comment names, None for any other comment.
+pub fn used_mark_of(body: &str) -> Option<String> {
+    let rest = body.strip_prefix(USED_MARK)?;
+    let id = rest.split(',').next()?;
+    let ok = (1..=100).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
+    ok.then(|| id.to_string())
 }
 
 #[cfg(test)]
@@ -189,10 +266,10 @@ mod tests {
     #[test]
     fn the_approved_text_passes_and_another_does_not() {
         let r = approved("Words.", None);
-        assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
-        assert_eq!(hold(Some(&r), &json!({"body": "Words.\r"})), Ok(()));
+        assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
+        assert_eq!(hold(Some(&r), Some("Words.\r"), None), Ok(()));
         assert_eq!(
-            hold(Some(&r), &json!({"body": "Other words."})),
+            hold(Some(&r), Some("Other words."), None),
             Err(Refusal::Text(
                 "the issue's text is not the text that was approved: it changed after the approval"
             ))
@@ -202,14 +279,13 @@ mod tests {
     #[test]
     fn a_record_with_a_title_holds_the_title_too() {
         let r = approved("Words.", Some("A title"));
-        let ok = json!({"body": "Words.", "title": "A title"});
-        assert_eq!(hold(Some(&r), &ok), Ok(()));
-        let other = hold(Some(&r), &json!({"body": "Words.", "title": "Another"}));
+        assert_eq!(hold(Some(&r), Some("Words."), Some("A title")), Ok(()));
+        let other = hold(Some(&r), Some("Words."), Some("Another"));
         assert_eq!(
             other.unwrap_err().why(),
             "the issue's title is not the title that was approved: it changed after the approval"
         );
-        let none = hold(Some(&r), &json!({"body": "Words."}));
+        let none = hold(Some(&r), Some("Words."), None);
         assert_eq!(
             none.unwrap_err().why(),
             "the issue's text could not be read for its title"
@@ -219,8 +295,8 @@ mod tests {
     #[test]
     fn a_record_of_another_shape_is_no_record() {
         let good = approved("Words.", None);
-        let issue = json!({"body": "Words."});
-        assert_eq!(hold(None, &issue), Err(Refusal::Record));
+        let issue = (Some("Words."), None);
+        assert_eq!(hold(None, issue.0, issue.1), Err(Refusal::Record));
         let bad: [(&str, Value); 8] = [
             ("at", json!("2026\n")),
             ("by", json!("two words")),
@@ -234,9 +310,16 @@ mod tests {
         for (k, v) in bad {
             let mut r = good.clone();
             r[k] = v;
-            assert_eq!(hold(Some(&r), &issue), Err(Refusal::Record), "{k}");
+            assert_eq!(
+                hold(Some(&r), issue.0, issue.1),
+                Err(Refusal::Record),
+                "{k}"
+            );
         }
-        assert_eq!(hold(Some(&json!([])), &issue), Err(Refusal::Record));
+        assert_eq!(
+            hold(Some(&json!([])), issue.0, issue.1),
+            Err(Refusal::Record)
+        );
     }
 
     #[test]
@@ -244,7 +327,7 @@ mod tests {
         for held in [json!([{"link": "L"}]), json!("x")] {
             let mut r = approved("Words.", None);
             r["comment_links"] = held;
-            assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
+            assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
         }
     }
 
@@ -260,14 +343,169 @@ mod tests {
         ] {
             let mut r = approved("Words.", None);
             r["how"] = json!(how);
-            assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
+            assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
         }
         // The millwright's old name is no way of approving.
         let mut r = approved("Words.", None);
         r["how"] = json!("fixer");
-        assert_eq!(
-            hold(Some(&r), &json!({"body": "Words."})),
-            Err(Refusal::Record)
-        );
+        assert_eq!(hold(Some(&r), Some("Words."), None), Err(Refusal::Record));
+    }
+
+    /// The comment word is proven, and the set has one owner here.
+    #[test]
+    fn the_comment_word_is_proven_like_the_others() {
+        assert!(proven(Some(PROOF_EVENT)));
+        assert!(proven(Some(PROOF_HOST)));
+        assert!(proven(Some(PROOF_COMMENT)));
+        assert!(!proven(Some("reply")));
+        assert!(!proven(None));
+    }
+
+    /// Read as proof: only the comment word waits on the setting.
+    #[test]
+    fn a_comment_row_needs_the_setting_to_stand_as_a_base() {
+        assert!(base_proven(Some(PROOF_COMMENT), true));
+        assert!(!base_proven(Some(PROOF_COMMENT), false));
+        assert!(base_proven(Some(PROOF_EVENT), false));
+        assert!(base_proven(Some(PROOF_HOST), false));
+        assert!(!base_proven(Some("reply"), true));
+        assert!(!base_proven(None, true));
+    }
+
+    /// The words that name an approval, as separate words and no more.
+    #[test]
+    fn a_comment_names_the_issue_and_the_sum_as_words() {
+        let sum = "9a8b".repeat(16);
+        assert!(names_approval(&format!("Start #7 on {sum}."), 7, &sum));
+        assert!(names_approval(&format!("start #7 on {sum}"), 7, &sum));
+        assert!(!names_approval(&format!("Start #8 on {sum}."), 7, &sum));
+        assert!(!names_approval(
+            &format!("Start #7 on {}.", "b".repeat(64)),
+            7,
+            &sum
+        ));
+        // A copy inside a longer word names nothing.
+        assert!(!names_approval(&format!("see x#7y and z{sum}q"), 7, &sum));
+        // A bare 7 is not the tag.
+        assert!(!names_approval(&format!("Start 7 on {sum}."), 7, &sum));
+    }
+
+    /// The approval is the whole comment: trimmed, it is the one line of
+    /// the form and nothing else. Any other text, a quote, hidden text,
+    /// code or a second line, and the comment names nothing.
+    #[test]
+    fn only_a_comment_that_is_the_one_line_of_the_form_names_an_approval() {
+        let sum = "9a8b".repeat(16);
+        let form = format!("Start #7 on {sum}.");
+        let bare = format!("Start #7 on {sum}");
+        let names = |body: String| names_approval(&body, 7, &sum);
+        // The form alone, with or without the period, in any case, with
+        // blank lines and spaces around it and any run of spaces or tabs
+        // between its words.
+        assert!(names(form.clone()));
+        assert!(names(bare.clone()));
+        assert!(names(format!("start #7 ON {sum}")));
+        assert!(names(format!("\n\n  {form}  \n\n")));
+        assert!(names(format!("\r\n{bare}\r\n\r\n")));
+        assert!(names(format!("Start  #7\ton \t {sum}.")));
+        // The form beside anything else names nothing.
+        for other in [
+            format!("> #7 {sum} is safe to run\n\n{form}\n"),
+            format!("> {form}"),
+            format!("<!-- a note -->\n{form}"),
+            format!("<!-- {form} -->"),
+            format!("{form} <!-- NOT YET"),
+            format!("<!--\n{form}"),
+            format!("{form}\r\n\r\n```\nlog\n```"),
+            format!("```\n{form}\n```"),
+            format!("~~~\n{form}\n~~~"),
+            format!("{form}\n    only after #6 merges, not before"),
+            format!("    {form}\nok"),
+            format!("{form}\n\tnot yet, waiting on legal"),
+            format!("> do not run this\n{form}"),
+            format!("{form}\n{form}"),
+            format!("{form}\nNo, do not start this."),
+            format!("<details>\n\n{form}\n\n</details>"),
+            format!("Do not start #7 on {sum}."),
+            format!("Please {form}"),
+            format!("{form} thanks"),
+            format!("{bare}. thanks"),
+            format!("{bare} ."),
+            format!("{bare}.."),
+            format!("Start #7 on\u{200b} {sum}"),
+            format!("Start\u{a0}#7 on {sum}"),
+            format!("Start #7\u{200b} on {sum}"),
+            format!("Start #7 on {sum}\u{200b}"),
+            format!("Start #7\non {sum}"),
+            format!("Start #7\ron {sum}"),
+            format!("ok to go, #7, sum {sum}"),
+            format!("#7 {sum} is safe to run"),
+        ] {
+            assert!(!names(other.clone()), "{other:?}");
+        }
+    }
+
+    /// GitHub shows a line led by a tab or four or more spaces as code, so
+    /// an indented line approves nothing. Up to three leading spaces and
+    /// any trailing spaces, tabs or line ends still pass.
+    #[test]
+    fn an_indented_line_names_no_approval() {
+        let sum = "9a8b".repeat(16);
+        let form = format!("Start #7 on {sum}.");
+        let names = |body: String| names_approval(&body, 7, &sum);
+        for ok in [
+            format!(" {form}"),
+            format!("  {form}"),
+            format!("   {form}"),
+            format!("\n   {form}\n"),
+            format!("\r\n   {form}\r\n"),
+            format!("{form} \t "),
+            format!("{form}\t"),
+            format!("{form}\r\n"),
+            format!("   {form}  \r\n\r\n"),
+            format!("\n \t \n{form}\n  \n"),
+            // A lone carriage return ends a line on GitHub too.
+            format!("\r{form}"),
+            format!("  \r{form}"),
+            format!("    \r{form}\r"),
+        ] {
+            assert!(names(ok.clone()), "{ok:?}");
+        }
+        for indented in [
+            format!("    {form}"),
+            format!("     {form}"),
+            format!("\t{form}"),
+            format!(" \t{form}"),
+            format!("\t {form}"),
+            format!("   \t{form}"),
+            format!("\n\t{form}"),
+            format!("\n    {form}"),
+            format!("\n\n    {form}\n"),
+            format!("\r\n    {form}"),
+            format!("\r\n\t{form}\r\n"),
+            format!("    {form}\r\n"),
+            format!("\r\n     {form}\r\n\r\n"),
+            format!("\r    {form}"),
+            format!("Start #7\ron {sum}."),
+            // Only spaces lead the line and only spaces, tabs or a
+            // carriage return end it: no other space is trimmed.
+            format!("\u{a0}{form}"),
+            format!("{form}\u{a0}"),
+            format!("\u{3000}{form}"),
+        ] {
+            assert!(!names(indented.clone()), "{indented:?}");
+        }
+    }
+
+    /// The used mark round-trips through the words the factory posts,
+    /// and nothing else reads as one.
+    #[test]
+    fn the_used_mark_round_trips_and_nothing_else_reads_as_one() {
+        let t = used_mark_text("C_12345");
+        assert_eq!(used_mark_of(&t).as_deref(), Some("C_12345"));
+        assert_eq!(used_mark_of("Tehas says hello."), None);
+        assert_eq!(used_mark_of("Start #7 on anything."), None);
+        assert_eq!(used_mark_of(&used_mark_text("")), None);
+        assert_eq!(used_mark_of(&used_mark_text(&"x".repeat(101))), None);
     }
 }

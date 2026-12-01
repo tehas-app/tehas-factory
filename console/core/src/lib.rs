@@ -39,6 +39,7 @@ pub mod label_pins;
 pub mod ledger;
 pub mod limit;
 pub mod lock;
+mod loose;
 #[cfg(feature = "mask")]
 pub mod mask;
 pub mod models;

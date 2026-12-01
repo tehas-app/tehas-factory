@@ -1,5 +1,5 @@
 //! The approval verbs: approval-record, approval-current, approval-view,
-//! approval-hosts and approval-consumed. An
+//! approval-hosts, approval-consumed and approval-used. An
 //! issue has at most one unused approval; the current one is the used row with the highest
 //! `used_by`. Order never depends on `at`, which mixes GitHub's clock with the
 //! host's.
@@ -17,6 +17,7 @@ pub enum Call {
     View { issue: i64, want: Option<i64> },
     Hosts,
     Consumed,
+    Used,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,8 +38,13 @@ pub struct Record {
     pub easy: bool,
     /// The label event a person's label start rests on, and the label's id:
     /// given together, with `--how approved` alone, and the row's proof is
-    /// `event`.
+    /// `event`. For a comment start they hold the comment's id and the
+    /// label's id.
     pub event: Option<(String, String)>,
+    /// The word to write the row's proof as: `event`, `host` or `comment`.
+    /// The claim gives it; left out, the proof is derived from `how` and the
+    /// event pair, as before.
+    pub proof: Option<&'static str>,
     /// The newest time of a granting label's event the start used up. Only
     /// a start on a label event gives it.
     pub consumed_through: Option<i64>,
@@ -123,6 +129,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
         "approval-consumed" => {
             Args::parse("approval-consumed", rest, &[], false).map(|_| Call::Consumed)
         }
+        "approval-used" => Args::parse("approval-used", rest, &[], false).map(|_| Call::Used),
         "approval-view" => Args::parse("approval-view", rest, &[("--attempt", Kind::Value)], true)
             .and_then(|a| {
                 Ok(Call::View {
@@ -171,6 +178,7 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
             ("--input-file", Kind::Value),
             ("--event-id", Kind::Value),
             ("--label-id", Kind::Value),
+            ("--proof", Kind::Value),
             ("--consumed-through", Kind::Value),
             ("--rests-issue-at", Kind::Value),
             ("--easy", Kind::Switch),
@@ -221,6 +229,32 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         return Err(a.usage("--consumed-through", "is given only with --event-id"));
     }
     let body_form = a.word("--body-form", &[("raw", "raw")])?;
+    // The word the claim names for the row's proof. Left out, the proof is
+    // derived as before; given, it must fit the how and the event pair, so
+    // no caller writes a proof its row cannot mean.
+    let proof = a.strict("--proof", "event, host or comment", proof_word)?;
+    if let Some(w) = proof {
+        let use_event =
+            w == tehas_core::approval::PROOF_EVENT || w == tehas_core::approval::PROOF_COMMENT;
+        if use_event && event.is_none() {
+            return Err(a.usage(
+                "--proof",
+                &format!("{w} is given only with --event-id and --label-id"),
+            ));
+        }
+        if w == tehas_core::approval::PROOF_HOST && how != HOST {
+            return Err(a.usage("--proof", &format!("host is given only with --how {HOST}")));
+        }
+        if w == tehas_core::approval::PROOF_COMMENT && how != APPROVED {
+            return Err(a.usage(
+                "--proof",
+                &format!("comment is given only with --how {APPROVED}"),
+            ));
+        }
+        if w == tehas_core::approval::PROOF_COMMENT && consumed_through.is_some() {
+            return Err(a.usage("--consumed-through", "is given only with a label event"));
+        }
+    }
     // A retry row is no base of its own: it names the root row it rests on,
     // and the store copies the root's proof to it. Nothing else takes the flag.
     let rests_issue_at = a.strict("--rests-issue-at", "a Unix time", verbs::unix)?;
@@ -278,10 +312,22 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         input,
         easy,
         event,
+        proof,
         consumed_through,
         body_form,
         rests_issue_at,
     })))
+}
+
+/// A proof word: one of the three `tehas_core::approval` names.
+fn proof_word(s: &str) -> Option<&'static str> {
+    [
+        tehas_core::approval::PROOF_EVENT,
+        tehas_core::approval::PROOF_HOST,
+        tehas_core::approval::PROOF_COMMENT,
+    ]
+    .into_iter()
+    .find(|w| *w == s)
 }
 
 /// The inputs as stored: the file's JSON object, with only the known keys and
@@ -323,17 +369,19 @@ pub fn run(home: &Path, call: &Call) -> Result<String, Fail> {
         Call::View { issue, want } => view(home, *issue, *want),
         Call::Hosts => verbs::look(home, |c| hosts(home, c)),
         Call::Consumed => verbs::look(home, consumed),
+        Call::Used => verbs::look(home, used),
     }
 }
 
-/// What a row's proof is: the host's own start, a label event, or none.
-/// The words belong to `tehas_core::approval`.
+/// What a row's proof is: the word the claim gave it, or the host's own
+/// start, a label event, or none. The words belong to
+/// `tehas_core::approval`.
 fn proof(r: &Record) -> Option<&'static str> {
-    if r.how == HOST {
+    r.proof.or(if r.how == HOST {
         Some(tehas_core::approval::PROOF_HOST)
     } else {
         r.event.as_ref().map(|_| tehas_core::approval::PROOF_EVENT)
-    }
+    })
 }
 
 /// `approval-consumed`: for each issue a start used up applications of, the
@@ -359,6 +407,52 @@ fn consumed(c: &Connection) -> Result<String, Fail> {
     Ok(line(
         "approval-consumed",
         &[("consumed", format!("[{}]", rows.join(",")))],
+    ))
+}
+
+/// `approval-used`: the comment ids of the approval comments that started
+/// something, lowest issue first. The rows are the ones recorded with the
+/// proof of a comment; a used comment id approves nothing again, even after
+/// a copy of the store is put back.
+/// Beside them, each issue's newest start: a comment written at or before
+/// it approves nothing.
+fn used(c: &Connection) -> Result<String, Fail> {
+    let mut q = c
+        .prepare(
+            "SELECT issue, event_id FROM approvals
+             WHERE proof = ?1 AND event_id IS NOT NULL AND used_at IS NOT NULL
+             ORDER BY issue, at",
+        )
+        .q()?;
+    let rows = q
+        .query_map([tehas_core::approval::PROOF_COMMENT], |r| {
+            Ok(obj(&[
+                ("issue", j(r.get::<_, i64>(0)?)),
+                ("id", j(r.get::<_, String>(1)?)),
+            ]))
+        })
+        .q()?
+        .collect::<Result<Vec<_>, _>>()
+        .q()?;
+    let mut q = c
+        .prepare("SELECT issue, started_at FROM cycles ORDER BY issue")
+        .q()?;
+    let starts = q
+        .query_map([], |r| {
+            Ok(obj(&[
+                ("issue", j(r.get::<_, i64>(0)?)),
+                ("at", j(r.get::<_, i64>(1)?)),
+            ]))
+        })
+        .q()?
+        .collect::<Result<Vec<_>, _>>()
+        .q()?;
+    Ok(line(
+        "approval-used",
+        &[
+            ("used", format!("[{}]", rows.join(","))),
+            ("starts", format!("[{}]", starts.join(","))),
+        ],
     ))
 }
 
@@ -667,11 +761,17 @@ fn rests_on(c: &Connection, issue: i64, last: Option<i64>) -> Result<Option<Base
     // record whose newest row is one no cycle has taken yet answers its start off
     // that row. Read as no start at all it would answer no base, and the dispatcher
     // drops a refresh whose record names no base (#1751).
-    let Some(attempt) = last.or_else(|| current_used_by(c, issue).ok().flatten().map(|(a, _)| a))
-    else {
+    //
+    // A read that fails is said, not taken for no row: read as none it would answer
+    // no base, which is the answer a record with no start gives.
+    let attempt = match last {
+        Some(a) => Some(a),
+        None => current_used_by(c, issue)?.map(|(a, _)| a),
+    };
+    let Some(attempt) = attempt else {
         return Ok(None);
     };
-    let how = c
+    let own = c
         .query_row(
             "SELECT CASE WHEN used_by IS NOT NULL THEN how ELSE started_how END
              FROM approvals WHERE issue = ?1 AND (used_by = ?2 OR started_by = ?2)",
@@ -679,17 +779,20 @@ fn rests_on(c: &Connection, issue: i64, last: Option<i64>) -> Result<Option<Base
             |r| r.get::<_, String>(0),
         )
         .optional()
-        .q()?
-        .or_else(|| {
-            c.query_row(
+        .q()?;
+    let how = match own {
+        Some(how) => how,
+        None => c
+            .query_row(
                 "SELECT how FROM cycle_history WHERE issue = ?1 AND attempt = ?2",
                 params![issue, attempt],
                 |r| r.get::<_, Option<String>>(0),
             )
-            .ok()
+            .optional()
+            .q()?
             .flatten()
-        })
-        .unwrap_or_default();
+            .unwrap_or_default(),
+    };
     let below = if is_millwright(&how) || how == "refresh" {
         attempt - 1
     } else {
@@ -736,17 +839,20 @@ pub fn retain(c: &Connection, issue: i64) -> Result<(), Fail> {
 /// issue's newest consumed mark is not deleted: it is taken out of every
 /// start's reach instead, used and of no start, so no start, base or record
 /// reads it and the mark still says what a start used up. Older such rows
-/// go.
+/// go. A row of an approval comment is taken out of reach the same way and
+/// never goes: its comment id is what `approval-used` names.
 pub(crate) fn delete_used(c: &Connection, issue: i64, below: i64) -> Result<(), Fail> {
+    let comment = tehas_core::approval::PROOF_COMMENT;
     let doomed =
         format!("issue = ?1 AND used_by IS NOT NULL AND used_by < ?2 AND NOT ({EASY_KEPT})");
     c.execute(
         &format!(
             "UPDATE approvals SET used_by = NULL WHERE {doomed}
-               AND consumed_through = (SELECT max(consumed_through) FROM approvals
-                                        WHERE issue = ?1)"
+               AND (proof IS ?3
+                    OR consumed_through = (SELECT max(consumed_through) FROM approvals
+                                            WHERE issue = ?1))"
         ),
-        params![issue, below],
+        params![issue, below, comment],
     )
     .q()?;
     c.execute(
@@ -756,10 +862,11 @@ pub(crate) fn delete_used(c: &Connection, issue: i64, below: i64) -> Result<(), 
     .q()?;
     c.execute(
         "DELETE FROM approvals WHERE issue = ?1 AND used_by IS NULL AND used_at IS NOT NULL
+           AND proof IS NOT ?2
            AND (consumed_through IS NULL
                 OR consumed_through < (SELECT max(consumed_through) FROM approvals
                                         WHERE issue = ?1))",
-        [issue],
+        params![issue, comment],
     )
     .q()?;
     Ok(())

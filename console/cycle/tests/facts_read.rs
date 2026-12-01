@@ -201,3 +201,29 @@ fn the_end_comment_says_how_many_comments_the_runner_read() {
         ""
     );
 }
+
+#[test]
+fn the_report_cli_still_refuses_a_facts_file_that_names_no_repo() {
+    let d = tehas_core::testdir::TestDir::new("facts-cli-no-repo");
+    let mut wire = json!({"issue": 7, "rc": 0, "signalled": false, "started": 1000,
+                          "now": 1600, "start": {"attempt": 1}});
+    let run = |v: &Value| {
+        let p = d.join("facts.json");
+        fs::write(&p, v.to_string()).unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_tehas-cycle"))
+            .arg("report")
+            .arg(&p)
+            .output()
+            .unwrap()
+    };
+    let o = run(&wire);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr).trim_end(),
+        "tehas-cycle: the facts name no repo"
+    );
+    wire["repo"] = json!("acme/widget");
+    let o = run(&wire);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let _: Value = serde_json::from_slice(&o.stdout).expect("the report is JSON");
+}

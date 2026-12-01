@@ -349,6 +349,8 @@ const GH: &str = r#"case "$1 $2" in
   "@GQL@")
     case "$*" in
       *"labels(first: 100"*) cat "$T/fx/marks.json" ;;
+      *"issueOrPullRequest(number: 7)"*)
+        echo '{"data":{"repository":{"n7":{"__typename":"PullRequest","number":7}}}}' ;;
       *"number=7"*) [ ! -e "$T/fx/events-fail" ] || exit 1
         cat "$T/fx/timeline.json" ;;
     esac ;;
@@ -366,6 +368,9 @@ pub fn timeline_call() -> String {
 /// as GitHub answers it of the label events `labelled_by` gives, and one
 /// such event: the same fixtures the console's judged-read tests read,
 /// by their byte-for-byte goldens.
+/// Issue `@N@` as GitHub's REST read answers it, open and never touched.
+const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
+
 const MARKS_ANSWER: &str = include_str!("../../../tests/fixtures/marks-answer.json");
 const TIMELINE_ANSWER: &str = include_str!("../../../tests/fixtures/timeline-answer.json");
 const EVENT_TEMPLATE: &str = include_str!("../../../tests/fixtures/labelled-event.json");
@@ -1375,14 +1380,17 @@ impl World {
     // --- GitHub ------------------------------------------------------------
 
     /// The answer for issue 7 as REST gives it: open, with `body`, the
-    /// author's association (OWNER for "") and a title when one is given.
+    /// author's association (OWNER for "") and a title when one is given
+    /// (the fixture's own otherwise).
     pub fn issue_is(&self, body: &str, association: &str, title: &str) {
         let who = if association.is_empty() {
             "OWNER"
         } else {
             association
         };
-        let mut v = json!({"number": 7, "state": "open", "body": body, "author_association": who});
+        let mut v: Value = serde_json::from_str(&ISSUE.replace("@N@", "7")).unwrap();
+        v["body"] = json!(body);
+        v["author_association"] = json!(who);
         if !title.is_empty() {
             v["title"] = json!(title);
         }
