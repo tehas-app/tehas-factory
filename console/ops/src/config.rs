@@ -11,14 +11,22 @@
 //!    link the rename would replace, or 78;
 //! 3. each value holds its rule, or 78;
 //! 4. each line that sets a given name is a plain top-level `NAME=value`,
-//!    or 78: such a line is the whole of one assignment, so the new file
-//!    runs as the old one with the new values. The file with the new lines
-//!    then loads, checked in memory and never written first: what one
-//!    setting refuses with another, such as TEHAS_WORKSTREAMS above 1 with
-//!    TEHAS_MAX_CYCLES above 1, is 78;
-//! 5. the slice takes the new count: the reserve fits under the new
+//!    or 78: a cheap first refusal of a line the command would not rewrite
+//!    well, such as `export NAME=` or one with a `;`. It looks at the line
+//!    alone, so it does not see a block around it or a line before it that
+//!    runs on into it. Then the new file, every other line as it was, is
+//!    written to a temporary file in the instance directory, mode 0600, and
+//!    loaded from there as the factory loads instance.env: sourced by bash
+//!    and checked. The temporary file is removed whatever the outcome. A file
+//!    bash cannot source, such as an `if` left with no `fi`, is 78, and so is
+//!    what one setting refuses with another, such as TEHAS_WORKSTREAMS above
+//!    1 with TEHAS_MAX_CYCLES above 1;
+//! 5. the new file gives each name the value asked for, or 78: a later line
+//!    such as `B=2 ; TEHAS_MAX_CYCLES=3`, an open quote or a backslash that
+//!    swallows the line would leave another value in force;
+//! 6. the slice takes the new count: the reserve fits under the new
 //!    container ceiling, or 78;
-//! 6. a smaller container ceiling while a cycle runs is 75: such a cycle
+//! 7. a smaller container ceiling while a cycle runs is 75: such a cycle
 //!    reads the slice's memory again at its next container, but divides it
 //!    by the count it started under, so its containers would be bigger than
 //!    the new ones the slice is shared out for. A ceiling that stays or
@@ -27,7 +35,7 @@
 //!    its lock, a planning turn and a session are not counted. The safe
 //!    order for a raise of TEHAS_SLICE_CONTAINERS is `tehas drain`, then
 //!    this command, then `tehas limit clear`;
-//! 7. the file is read again just before the write: changed since the
+//! 8. the file is read again just before the write: changed since the
 //!    command read it, it is 75 and nothing is written. This is best effort
 //!    against a `tehas setup` that writes at the same moment, as no lock is
 //!    shared with it: do not run the two at once.
@@ -41,15 +49,17 @@
 //! is asked for.
 //!
 //! Exit: 0 written, or already so; 1 the file could not be read or written; 64 a bad
-//! argument; 75 nothing written, try again later (step 6 or 7); 78 a setting
+//! argument; 75 nothing written, try again later (step 7 or 8); 78 a setting
 //! refused, nothing written.
 
 use crate::{holds, settings};
-use std::fs::{self, File};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use tehas_core::env_file;
 use tehas_core::exit;
-use tehas_core::file::{write_atomic, Temp};
+use tehas_core::file::{fresh, write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::settings::load::{self, Host, Sourced, Vars};
 use tehas_core::settings::rules;
@@ -131,14 +141,55 @@ struct Done {
     warn: Option<String>,
 }
 
-/// A load of instance.env as it will be: the file's text is `text`, and the
-/// names of `set` hold their new values after the file is run as shell. Every
-/// other read and the run itself are `inner`'s, on the file as it is.
+/// A load of instance.env as it will be: the file's text is `text`, and it is
+/// sourced from a [`Scratch`] copy of that text. Every other read and the
+/// run itself are `inner`'s.
 struct Candidate<'a> {
     inner: &'a mut dyn Host,
     file: String,
     text: Vec<u8>,
+    /// What the source of the copy exported for the names of `set`.
+    yielded: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Why the copy could not be written.
+    failed: Option<String>,
     set: &'a [(String, String)],
+}
+
+/// A file of the instance directory holding the candidate text, mode 0600,
+/// removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(file: &str, text: &[u8]) -> io::Result<Scratch> {
+        let dir = Path::new(file).parent().unwrap_or(Path::new("."));
+        let mut made = None;
+        let at = fresh(
+            dir,
+            64,
+            |i| Ok(format!(".instance.env.{}.{i}.check", std::process::id())),
+            |p| {
+                made = Some(
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(p)?,
+                );
+                Ok(())
+            },
+        )?;
+        let scratch = Scratch(at);
+        let mut f = made.ok_or_else(|| io::Error::other("no file was made"))?;
+        f.write_all(text)?;
+        f.flush()?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 impl Host for Candidate<'_> {
@@ -150,15 +201,27 @@ impl Host for Candidate<'_> {
     }
 
     fn source(&mut self, file: &str, env: &Vars) -> Sourced {
-        let mut sourced = self.inner.source(file, env);
-        if file == self.file && !sourced.vars.is_empty() {
-            for (name, value) in self.set {
-                sourced.vars.retain(|(n, _)| n != name.as_bytes());
-                sourced
-                    .vars
-                    .push((name.clone().into_bytes(), value.clone().into_bytes()));
-            }
+        if file != self.file {
+            return self.inner.source(file, env);
         }
+        let scratch = match Scratch::new(file, &self.text) {
+            Ok(scratch) => scratch,
+            Err(e) => {
+                self.failed = Some(format!("could not write a copy of {file} to check: {e}"));
+                return Sourced {
+                    vars: Vec::new(),
+                    ok: false,
+                };
+            }
+        };
+        let sourced = self.inner.source(&scratch.0.to_string_lossy(), env);
+        drop(scratch);
+        self.yielded = sourced
+            .vars
+            .iter()
+            .filter(|(n, _)| self.set.iter().any(|(name, _)| name.as_bytes() == n))
+            .cloned()
+            .collect();
         sourced
     }
 
@@ -208,9 +271,29 @@ fn set(
         inner: host,
         file: file.clone(),
         text: after.clone().into_bytes(),
+        yielded: Vec::new(),
+        failed: None,
         set: pairs,
     };
-    load::load(&mut next, &mut candidate, uid).map_err(refused)?;
+    if let Err(why) = load::load(&mut next, &mut candidate, uid) {
+        return Err(match candidate.failed {
+            Some(line) => Refused(exit::FAILED, line),
+            None => refused(format!("with the new values: {why}")),
+        });
+    }
+    for (name, value) in pairs {
+        let got = candidate
+            .yielded
+            .iter()
+            .find(|(n, _)| n == name.as_bytes())
+            .map_or(&b""[..], |(_, v)| v);
+        if got != value.as_bytes() {
+            return Err(refused(format!(
+                "{file} with {name}={value} gives {name}={}: another line sets it; edit instance.env and run tehas setup",
+                String::from_utf8_lossy(got)
+            )));
+        }
+    }
     let containers = next.text("TEHAS_SLICE_CONTAINERS");
     let usable = slice::usable(probe, &next.text("TEHAS_CYCLE_RESERVE"), &containers)
         .map_err(|why| refused(format!("TEHAS_SLICE_CONTAINERS={containers}: {why}")))?;
@@ -549,6 +632,52 @@ mod tests {
             fs::read_to_string(&f.file).unwrap(),
             text.replace("TEHAS_MAX_CYCLES=2", "TEHAS_MAX_CYCLES=3")
         );
+    }
+
+    #[test]
+    fn a_new_file_bash_does_not_take_as_asked_is_78_and_writes_nothing() {
+        for text in [
+            // The plain line in the block goes, and the `if` is left empty.
+            format!("{ENV}if [ -e /x ]; then\nTEHAS_MAX_CYCLES=3\nfi\n"),
+            // An open quote takes the plain line into its value.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "NOTE='a\nTEHAS_MAX_CYCLES=2\nb'\n"),
+            // The new line leaves a quote of the line before it open.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "NOTE='a\nTEHAS_MAX_CYCLES=2'\n"),
+            // A trailing backslash joins the plain line to the one before.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "NOTE=x\\\nTEHAS_MAX_CYCLES=2\n"),
+            // A later command sets the name again.
+            format!("{ENV}B=2 ; TEHAS_MAX_CYCLES=3\n"),
+        ] {
+            let f = factory("sourced", &text);
+            let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(got.0, 78, "{text}: {}", got.1);
+            untouched(&f, &text);
+        }
+    }
+
+    #[test]
+    fn a_later_line_that_sets_a_name_again_is_named() {
+        let text = format!("{ENV}B=2 ; TEHAS_MAX_CYCLES=3\n");
+        let f = factory("later", &text);
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+        assert!(
+            got.1.ends_with("with TEHAS_MAX_CYCLES=4 gives TEHAS_MAX_CYCLES=3: another line sets it; edit instance.env and run tehas setup"),
+            "{}",
+            got.1
+        );
+    }
+
+    #[test]
+    fn a_plain_file_is_sourced_from_a_copy_that_is_removed() {
+        let text = format!("{ENV}if [ -e /x ]; then\n  TEHAS_DISK_WAIT=20\nfi\n");
+        let f = factory("copy", &text);
+        run(&f, &[("TEHAS_SLICE_CONTAINERS", "3")], &slice_of(48 * GIB)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&f.file).unwrap(),
+            text.replace("TEHAS_SLICE_CONTAINERS=2", "TEHAS_SLICE_CONTAINERS=3")
+        );
+        assert!(again(&f).exists());
+        assert_eq!(fs::read_dir(f.file.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

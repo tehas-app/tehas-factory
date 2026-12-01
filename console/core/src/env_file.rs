@@ -113,9 +113,10 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
 
 /// Whether every line of `text` that [`with_line`] takes for `name` is a
 /// plain top-level `NAME=value`: from the line's first byte, no `export `, and
-/// a value with no `;`, `&`, `|`, `$(`, backtick or unquoted blank. Such a
-/// line is the whole of one assignment, so replacing or dropping it changes
-/// nothing else the shell runs.
+/// a value with no `;`, `&`, `|`, `$(`, backtick or unquoted blank. It reads
+/// each line alone: a block around the line, or a line before it that runs on
+/// into it through an open quote or a trailing backslash, is not seen. A
+/// caller that must know what the shell makes of the new text sources it.
 pub fn plain(text: &str, name: &str) -> bool {
     let prefix = format!("{name}=");
     text.lines()

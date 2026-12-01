@@ -53,9 +53,14 @@ The command checks everything before it writes: each value by its rule, the
 file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
 `TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
 container ceiling. Each line that sets one of the two names must be a plain
-`NAME=value` from the start of the line, the whole of one assignment: one
-that is indented, as inside an `if`, starts with `export`, or shares its line
-with another command is 78, and you edit the file and run `tehas setup`. An
+`NAME=value` from the start of the line: one that is indented, starts with
+`export`, or shares its line with another command is 78, and you edit the
+file and run `tehas setup`. The file as it will be is then sourced by bash
+from a temporary copy beside it, mode 600, removed afterwards. A file bash
+cannot source, such as an `if` left without its `fi`, is 78, and so is one
+that does not end up with the values asked for, as when a later line sets
+the name again or an open quote or a trailing backslash on the line before
+takes the line in. An
 `instance.env` that is a symbolic link is 78 too: the write would replace the
 link with a file. A refusal is 78. It then rewrites those lines, keeps
 every other line as it was, puts the file in place whole at mode 600, and
