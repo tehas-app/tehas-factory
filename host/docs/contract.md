@@ -12,8 +12,7 @@ it does not name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
-adopter does. What is still to land before 2.0 is tagged is in
-Pending for 2.0, and moves to the first list as it lands.
+adopter does.
 
 ## Public and internal
 
@@ -1448,14 +1447,6 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
 
-## Pending for 2.0
-
-Planned or in review, not merged. Each moves to
-[Changed in 2.0](#changed-in-20) when it lands, with its readers and
-adopter action as the pull request states them.
-
-Nothing is pending: every 2.0 change has landed and is listed there.
-
 ## Features still being built
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
@@ -1559,8 +1550,8 @@ What 2.0 holds for 2.1's plugins:
   wins. 2.0 refuses the word as reserved, like the other words of 2.1, and
   reserves `how` `plugin` and the field `plugin` in `api/answer.schema.json`
   ([the rules for 2.x](#the-rules-for-2x)).
-- **The events a plugin can see.** The events of the
-  [list under Pending](#pending-for-20) and their gates, by the names and
+- **The events a plugin can see.** The events named in
+  `api/events.txt` and their gates, by the names and
   schemas in `api/` ([the rules for 2.x](#the-rules-for-2x)). A listener's
   answer to a gate is an answer by `api/gate-answer.schema.json`; where a
   listener writes it, and how a plugin is granted an event, are 2.1's
