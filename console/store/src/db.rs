@@ -496,6 +496,12 @@ pub(crate) fn busy_wait(tries: i32, limit: Duration) -> bool {
 #[cfg(debug_assertions)]
 pub const TEST_BUSY_REPORT: &str = "TEHAS_STORE_TEST_BUSY_REPORT";
 
+/// The front of the notice line, before the count of the try. Spelled once
+/// here: the writer below and every test that reads the line name it through
+/// this constant.
+#[cfg(debug_assertions)]
+pub const TEST_BUSY_PREFIX: &str = "store debug: busy retry ";
+
 // How many waits this thread's busy handler has met, and the try its last wait
 // reached. A process of the store waits on one connection at a time, so one
 // counter per thread is the whole of it. The try is what the notice is judged
@@ -566,7 +572,7 @@ fn counted(tries: i32) {
         // failure nor a line any caller acts on.
         use std::io::Write as _;
         let mut err = std::io::stderr();
-        let _ = writeln!(err, "store debug: busy retry {tries}");
+        let _ = writeln!(err, "{TEST_BUSY_PREFIX}{tries}");
         let _ = err.flush();
     }
 }
@@ -775,6 +781,10 @@ pub enum DbError {
     Busy,
 }
 
+/// The word a busy refusal is read as, spelled once here: the caller that
+/// parses the line back on standard error names it through this constant.
+pub const BUSY_WORD: &str = "busy";
+
 impl DbError {
     /// The one word the caller reads on standard error.
     pub fn word(&self) -> &'static str {
@@ -783,7 +793,7 @@ impl DbError {
             DbError::Corrupt(_) => "corrupt",
             DbError::Unreadable(_) => "unreadable",
             DbError::Future(_) => "future",
-            DbError::Busy => "busy",
+            DbError::Busy => BUSY_WORD,
         }
     }
 
