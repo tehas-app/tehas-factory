@@ -4,8 +4,9 @@
 //! every answer closes the connection. The gate's answers are made in
 //! [`super::Gate::answer`]; this file only reads and writes them.
 
+use crate::{read_by, read_head, send};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -136,37 +137,11 @@ impl Response {
     }
 }
 
-fn read_by(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> Option<usize> {
-    let left = deadline.checked_duration_since(Instant::now())?;
-    stream
-        .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-        .ok()?;
-    match stream.read(buf) {
-        Ok(0) | Err(_) => None,
-        Ok(n) => Some(n),
-    }
-}
-
 /// Reads one request's head, and drains a body of at most [`MAX_BODY`].
 /// Err is the status to answer.
 pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    let mut body = loop {
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let body = buf.split_off(end + 4);
-            buf.truncate(end);
-            break body;
-        }
-        if buf.len() > MAX_HEAD {
-            return Err(431);
-        }
-        match read_by(stream, deadline, &mut chunk) {
-            Some(n) => buf.extend_from_slice(&chunk[..n]),
-            None => return Err(408),
-        }
-    };
-    let req = parse_head(&buf).ok_or(400u16)?;
+    let (head, mut body) = read_head(stream, deadline, MAX_HEAD)?;
+    let req = parse_head(&head).ok_or(400u16)?;
     if req.has("Transfer-Encoding") {
         return Err(411);
     }
@@ -177,6 +152,7 @@ pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
     if len > MAX_BODY {
         return Err(413);
     }
+    let mut chunk = [0u8; 2048];
     while body.len() < len {
         match read_by(stream, deadline, &mut chunk) {
             Some(n) => body.extend_from_slice(&chunk[..n]),
@@ -231,27 +207,6 @@ pub fn reason(status: u16) -> &'static str {
         503 => "Service Unavailable",
         _ => "Unknown",
     }
-}
-
-fn send(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> bool {
-    while !bytes.is_empty() {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        else {
-            return false;
-        };
-        if stream.set_write_timeout(Some(left)).is_err() {
-            return false;
-        }
-        match stream.write(bytes) {
-            Ok(0) => return false,
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
-        }
-    }
-    true
 }
 
 /// Writes the answer, its body unless `head` (a HEAD request), within
