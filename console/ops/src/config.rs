@@ -214,7 +214,7 @@ fn set(
             return Err(Refused(
                 exit::config::LATER,
                 format!(
-                    "the container ceiling would fall from {was} to {ceiling} MiB while {}: grow the machine first so the ceiling holds, or wait until the running cycles end",
+                    "the container ceiling would fall from {was} to {ceiling} MiB while {}: wait until the running cycles end, or run `tehas drain --wait 3600` first",
                     match running.len() {
                         1 => "1 cycle runs".to_string(),
                         n => format!("{n} cycles run"),
@@ -461,7 +461,7 @@ mod tests {
             got.unwrap_err(),
             Refused(
                 75,
-                "the container ceiling would fall from 12288 MiB to 6144 MiB while 1 cycle runs: grow the machine first so the ceiling holds, or wait until the running cycles end".into()
+                "the container ceiling would fall from 12288 MiB to 6144 MiB while 1 cycle runs: wait until the running cycles end, or run `tehas drain --wait 3600` first".into()
             )
         );
         untouched(&f, ENV);
