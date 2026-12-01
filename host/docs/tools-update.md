@@ -323,7 +323,7 @@ bot should approve, it can only as the millwright (`TEHAS_MILLWRIGHT_APP`, in
 `host/docs/operating.md`); otherwise take it out of the list.
 
 Which logins are allowed is matched ignoring ASCII case, by the dispatcher
-as by `tehas resume`, `tehas plan`, `tehas dev` and a cycle started by hand.
+as by `tehas plan`, `tehas dev` and a cycle started by hand.
 
 - A login that does not resolve stops `install.sh` and `tehas update` with 78
   and names it. Take it out of the settings or correct it.

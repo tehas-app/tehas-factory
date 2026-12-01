@@ -1456,7 +1456,7 @@ One switch stops the factory: this host's flag.
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
 first flag. **`tehas resume`** removes it, and the name the flag is written
-through with it.
+through with it. It asks GitHub nothing.
 
 While the flag is set the poll starts nothing: no cycle, no planning turn,
 no answer to a planning question, no retry by an answer. A cycle already running
