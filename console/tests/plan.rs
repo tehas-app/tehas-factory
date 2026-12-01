@@ -59,7 +59,7 @@ const CYCLE_VARS: &[&str] = &[
 /// side effects. The script is a file beside the other fixtures, read at
 /// run time: its words are a shell's, and the file holds no command the
 /// test itself runs.
-const DOCKER: &str = include_str!("../fixtures/plan-docker.sh");
+const DOCKER: &str = include_str!("fixtures/plan-docker.sh");
 
 /// The answers of the gh of the image cases: the issue's text, and the label
 /// events that say who applied the planning label. Each reads a fixture the
@@ -1004,7 +1004,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     assert_eq!(read(p.t().join("keep/exit")).trim_end(), "11");
 
     // The mounts of a work cycle, no more.
-    let pi = p.t().join("home/.pi/agent");
+    let pi = p.t().join("home/.pi/agent").display().to_string();
     let want = sorted(vec![
         format!("{}:{}", p.tree.display(), p.work.join("widget").display()),
         format!(
@@ -1107,7 +1107,8 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
 
     // One turn container ran, after the capabilities were asked and after a
     // container left under the turn's name was removed.
-    let calls: Vec<&str> = p.w.calls(DOCKER_BIN).lines().collect();
+    let docker_calls = p.w.calls(DOCKER_BIN);
+    let calls: Vec<&str> = docker_calls.lines().collect();
     let caps_at = calls
         .iter()
         .position(|l| {
@@ -1230,7 +1231,7 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         .iter()
         .filter(|a| {
             *a == "PI_ENSEMBLE_HANDOFF_CHANNEL=host"
-                || a == "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS=480000"
+                || *a == "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS=480000"
                 || a.starts_with("PI_ENSEMBLE_CYCLE_DEADLINE=")
                 || a.starts_with("PI_ENSEMBLE_VERIFY_CONCURRENCY=")
         })
