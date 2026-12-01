@@ -78,7 +78,7 @@ fn unchanged_head(w: &World) {
 
 /// A new commit of main, after the cases before. Its commit.
 fn new_head(w: &World) -> String {
-    let old = cat(&fx_file(w, "docker/image-main"));
+    let old = image_id(w, "main");
     let m2 = commit(w, "main");
     preview(w, "");
     assert_eq!(container_of(w, "main"), m2);

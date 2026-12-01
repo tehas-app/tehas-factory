@@ -33,7 +33,7 @@ fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-31"), 0);
     assert_eq!(count(&pdir(&w), "31"), 0);
-    assert_eq!(cat(&fx_file(&w, "docker/container-32")), b);
+    assert_eq!(container_of(&w, "32"), b);
     has(&r.out, "#31: swept, the pull request is closed");
     assert_eq!(removed(&w), "1");
     assert_eq!(jq_r(".lastSweep.removed", &previews_json(&w)), "1");
@@ -174,7 +174,7 @@ cases!(a_fork_is_a_fork_whoever_opened_it {
 fn an_image_with_no_container_and_no_directory_is_removed() {
     let w = host("image-44");
     fs::create_dir_all(docker_fx(&w)).unwrap();
-    put(&w, "docker/image-44", "sha256:img44\n");
+    put_docker(&w, "image-44", "sha256:img44\n");
     preview(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "image-44"), 0);
 }
@@ -274,7 +274,7 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
         ),
         0
     );
-    assert_eq!(cat(&fx_file(&w, "docker/container-64")), a);
+    assert_eq!(container_of(&w, "64"), a);
     // What is left of #65 is said, and it is not counted as swept.
     has(
         &r.out,
@@ -344,5 +344,5 @@ fn nothing_to_remove_writes_a_zero_and_no_line_about_removing() {
     let r = preview(&w, "--sweep");
     assert_eq!(removed(&w), "0");
     lacks(&r.out, "swept");
-    assert_eq!(cat(&fx_file(&w, "docker/container-45")), a);
+    assert_eq!(container_of(&w, "45"), a);
 }

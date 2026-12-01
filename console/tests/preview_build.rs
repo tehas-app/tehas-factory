@@ -117,7 +117,7 @@ fn unchanged(w: &World) {
 
 /// A new commit, after the one before. Its commit.
 fn new_commit(w: &World) -> String {
-    let old = cat(&fx_file(w, "docker/image-12"));
+    let old = image_id(w, "12");
     let a2 = commit(w, "feature");
     pulls(w, &[&pull(w, 12, &a2)]);
     let r = preview(w, "");
