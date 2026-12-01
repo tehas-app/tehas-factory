@@ -13,6 +13,7 @@
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
+//!   xtask gen-text-fixtures --out <fixtures dir>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -27,7 +28,9 @@
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
-//! test commands of .pi/work.json: src/lean.rs.
+//! test commands of .pi/work.json: src/lean.rs. gen-text-fixtures renders
+//! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
+//! src/gen.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -37,6 +40,7 @@ use std::process::ExitCode;
 
 mod changelog;
 mod deploy;
+mod gen;
 mod kani;
 mod lean;
 mod notes;
@@ -66,6 +70,7 @@ fn main() -> ExitCode {
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
+        Some("gen-text-fixtures") => gen::run(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -79,6 +84,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
+            eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             ExitCode::from(64)
         }
     }

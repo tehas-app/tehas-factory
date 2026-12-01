@@ -82,17 +82,18 @@ fn stop_wait() -> u64 {
     }
 }
 
-/// GitHub asked with gh, with the report's tries.
-struct Tried {
+/// GitHub asked with gh, and the code host through its port, with the
+/// report's tries.
+struct Tried<'a> {
     repo: String,
     issue: u64,
     gh: Gh,
-    /// Whose pull requests the cycle's are: the app's login, as the
-    /// dispatcher names it.
-    author: String,
+    /// The handle the branch's changes are read through: None when the
+    /// wiring made none, and the list is then unread.
+    code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
 }
 
-impl Tried {
+impl Tried<'_> {
     fn call(&self, args: &[String], bound: Duration, grace: Duration) -> Option<Value> {
         let r = run_full("gh", args, None, bound, grace, &[]);
         r.ok().then(|| serde_json::from_str(&r.out).ok()).flatten()
@@ -157,42 +158,42 @@ fn carries_handoff(body: &str, issue: u64) -> bool {
         .is_some_and(|l| is_handoff_marker(l, issue))
 }
 
-/// The author a cycle's pull requests are listed by: the bot's login, or the
-/// token's own account while the login is not known.
-fn author_of(bot: &str) -> String {
-    if bot.trim().is_empty() {
-        "@me".to_string()
-    } else {
-        bot.trim().to_string()
-    }
-}
-
-fn pr_list(repo: &str, branch: &str, author: &str) -> Vec<String> {
-    [
-        "pr",
-        "list",
-        "--repo",
-        repo,
-        "--head",
-        branch,
-        "--author",
-        author,
-        "--state",
-        "all",
-        "--json",
-        "url,state,body,headRefName,isDraft,createdAt",
-        "--limit",
-        "20",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
-
-impl Ask for Tried {
+impl Ask for Tried<'_> {
+    /// The handle's own changes from `branch`, in every state, read whole:
+    /// a list the site cuts, or one no try answered, is no list. A failed
+    /// read is tried again as the report's calls are; a cut one is not.
     fn prs(&mut self, branch: &str) -> Option<Vec<Value>> {
-        let args = pr_list(&self.repo, branch, &self.author);
-        Some(self.tried(&args, Value::is_array)?.as_array()?.clone())
+        use tehas_ports::{Author, ChangeFilter, ChangeState, ChangeStates, Unread};
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            author: Some(Author::Me),
+            head: Some(tehas_ports::Branch::new(branch).ok()?),
+            bodies: true,
+            ..Default::default()
+        };
+        let h = self.code_host.as_deref_mut()?;
+        for t in 1..=self.gh.tries {
+            match h.changes(&filter, tehas_ports::ALL_MAX) {
+                Ok(w) => {
+                    let list = w.into_items().into_iter().map(|d| {
+                        let state = match d.state {
+                            ChangeState::Open => "OPEN",
+                            ChangeState::Merged { .. } => "MERGED",
+                            ChangeState::Closed { .. } => "CLOSED",
+                        };
+                        let created = tehas_core::time::iso(d.created.secs());
+                        let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
+                        serde_json::json!({"url": d.link.as_str(), "state": state, "body": body,
+                            "headRefName": head, "isDraft": d.draft, "createdAt": created})
+                    });
+                    return Some(list.collect());
+                }
+                Err(Outcome::Unread(Unread::Cut)) => return None,
+                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
     fn attention(&mut self) -> Option<bool> {
@@ -1135,11 +1136,18 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         }
     };
     let gh = Gh::of(s.signalled);
+    // The handles are made before the report reads: it reads the branch's
+    // changes through the code host's. With none, the list is unread, and
+    // nothing is written below.
+    let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
     let mut ask = Tried {
         repo: facts.repo.clone(),
         issue,
         gh,
-        author: author_of(&std::env::var("TEHAS_BOT_LOGIN").unwrap_or_default()),
+        code_host: ports
+            .as_mut()
+            .ok()
+            .map(|p| p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
     };
     let mut r = report(&facts, &mut ask);
     clear_notes(home, issue);
@@ -1157,7 +1165,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         grace: gh.grace,
         workdir: workdir.clone(),
     };
-    let ports = match handles(home, &facts.repo, gh.bound, gh.grace) {
+    let ports = match ports {
         Ok(p) => p,
         Err(e) => {
             log(&format!(
@@ -1196,7 +1204,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::{approved_lean, author_of, carries_handoff, pr_list, pull_number};
+    use super::{approved_lean, carries_handoff, pull_number};
     use serde_json::json;
 
     #[test]
@@ -1228,23 +1236,65 @@ mod tests {
         assert!(!carries_handoff("", 7));
     }
 
+    /// The branch's changes come whole through the code host, the bot's
+    /// own alone; a list the site cuts is no list, and the report parks the
+    /// cycle as one whose pull requests could not be read.
     #[test]
-    fn the_cycles_pull_requests_are_listed_by_the_bots_login() {
-        let args = pr_list(
-            "acme/widget",
-            "feature/issue-7-a",
-            &author_of("tehas-bot[bot]"),
-        );
-        let at = args.iter().position(|a| a == "--author").unwrap();
-        assert_eq!(args[at + 1], "tehas-bot[bot]");
-        assert_eq!(author_of(""), "@me");
-        // createdAt is what keeps an earlier attempt's pull request out of
-        // this cycle's report (#1747), so the call has to ask for it.
-        let json = args.iter().position(|a| a == "--json").unwrap();
+    fn a_branch_list_that_is_cut_parks_as_unread() {
+        use super::{report, Gh, Tried};
+        use crate::facts::Facts;
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = World::new()
+            .change(9, "feature/x", |c| c.body("Fixes #7"))
+            .change(10, "feature/y", |c| c.body("Fixes #7"))
+            .change(11, "feature/z", |c| c.author("alice"));
+        let gh = Gh {
+            tries: 3,
+            retry_wait: Duration::ZERO,
+            bound: Duration::from_secs(5),
+            grace: Duration::ZERO,
+        };
+        let by = Actor::Ours(Scope::Full);
+        let tried = |h| Tried {
+            repo: "acme/widget".into(),
+            issue: 7,
+            gh,
+            code_host: Some(h),
+        };
+        let mut h = FakeSite::new(&w)
+            .code_host(&by, Caller::new("test"))
+            .unwrap();
+        let prs = tried(h.as_mut()).prs("feature/x").expect("a whole list");
+        assert_eq!(prs.len(), 1, "{prs:?}");
+        assert_eq!(prs[0]["state"], "OPEN");
+        assert_eq!(prs[0]["body"], "Fixes #7");
+        let mut h = FakeSite::new(&w)
+            .code_host(&by, Caller::new("test"))
+            .unwrap();
         assert_eq!(
-            args[json + 1],
-            "url,state,body,headRefName,isDraft,createdAt"
+            tried(h.as_mut()).prs("feature/z"),
+            Some(vec![]),
+            "another's"
         );
+        let cut = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Changes), Fault::Cut);
+        let mut h = cut.code_host(&by, Caller::new("test")).unwrap();
+        let mut ask = tried(h.as_mut());
+        assert_eq!(ask.prs("feature/x"), None);
+        assert_eq!(cut.requests(), 1, "a cut list is not asked again");
+        let result = json!({"schemaVersion": crate::runner::RESULT_SCHEMA, "issues": [
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": "awaiting-human-merge"}]});
+        let facts = json!({
+            "issue": 7, "repo": "acme/widget", "signalled": false, "home": "/home/tehas",
+            "rc": 10, "started": 1000, "now": 2620, "start": { "attempt": 1 },
+            "files": {"result.json": result.to_string(), "runner_exit": "10\n"},
+            "record": { "cycle": { "attempt": 1 } },
+        });
+        let f = Facts::from_json(&facts).expect("the facts read");
+        let r = report(&f, &mut ask);
+        assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
     }
 
     #[test]
@@ -1471,6 +1521,7 @@ esac
                 tickets: site.tickets(&by, c).unwrap(),
                 blueprints: site.blueprints(&by, c).unwrap(),
                 code_host: site.code_host(&by, c).unwrap(),
+                board: site.board(&by, c).unwrap(),
             }
         }
 

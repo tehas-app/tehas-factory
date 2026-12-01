@@ -110,7 +110,8 @@ Every other value is checked against its rule. `TEHAS_HOME` and
 directory and no home is read. The check fails with 78, before the load,
 when the file has a line that is no assignment, a value a shell would
 expand, a name that is not a [host setting](/tools#host-settings) or
-`TEHAS_MANAGER_VERSION`, or a value its rule refuses. A missing file is 78
+`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME`, or a value its rule
+refuses. A missing file is 78
 before anything is read. The output names settings and lines by number,
 never a value.
 
@@ -392,8 +393,9 @@ naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.
 
 While `~/tehas/state/update-hold` exists it changes nothing and exits 1, naming
-the file; `--check` says the hold is there and reports as usual. The file is
-how a host is kept on an older release: see
+the file; `--check` says the hold is there and reports as usual. A file that
+cannot be read is taken as a hold too: only the file's absence lets a plain
+update through. The file is how a host is kept on an older release: see
 [Rolling back tehas](/host#rolling-back-tehas).
 
 One update runs at a time. A real run holds `$TEHAS_HOME/state/update.lock`,
@@ -569,7 +571,10 @@ When `install.sh --check` exits 1, `--check` says which kind it found.
 running the update
 leaves them as they are. A refused home prints `Dependencies:`, `Installed:`
 and `Tests:` as `not checked` under it, and nothing else: the script trusts
-nothing under a home it cannot prove is tehas's.
+nothing under a home it cannot prove is tehas's. When `TEHAS_MANAGER_NAME` is
+set to something other than 1 to 40 bytes of letters, digits, dot, dash and
+underscore, `--check` adds a `Manager: NOT SHOWN` line naming the setting and
+the shape it wants; the line is said, not counted, and changes no exit status.
 
 | Exit | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |

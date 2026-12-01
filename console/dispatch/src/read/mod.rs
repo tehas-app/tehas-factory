@@ -6,9 +6,12 @@
 pub mod board;
 pub mod build;
 pub mod checks;
+pub mod comments;
+pub mod credit;
 pub mod github;
 pub mod host;
 pub mod models;
+pub mod own;
 pub mod retry;
 pub mod run;
 pub mod store;

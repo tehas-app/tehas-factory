@@ -2,6 +2,7 @@
 //! client meant: the client's words are held to the store's grammar here, so
 //! the two cannot drift.
 
+use crate::verbs_tests::label_of;
 use crate::{answer, approval, cycle, db, order, park, plugin, poll, upkeep, verbs};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -10,10 +11,20 @@ use tehas_core::plugin::run::{Kind, Trigger};
 use tehas_core::question::Choice;
 use tehas_core::verb::{End, EndByReport, Plans, Verb};
 
+/// The label of a sample label start.
+const LABEL: &str = "tehas:blocked";
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TITLE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEAD: &str = "76543210fedcba9876543210fedcba9876543210";
+
+/// The label `plan-begin --auto` must carry. Its one owner is the table at
+/// `host/labels.tsv`, whose row of the millwright's refine mark names the
+/// word: the sample asks the table for it, so the store's test writes no
+/// label of its own (R1, T2).
+fn refine_label() -> String {
+    label_of("Act::Refine")
+}
 
 /// Samples of the variants; together they cover every arm of `arm`.
 fn samples() -> Vec<Verb> {
@@ -155,10 +166,21 @@ fn samples() -> Vec<Verb> {
             how: s("host"),
             body_sha: s(SHA),
             title_sha: Some(s(TITLE_SHA)),
+            raw_form: false,
+        },
+        Verb::ApprovalRecord {
+            issue: 5,
+            at: s("1700000000"),
+            by: s("alice"),
+            how: s("host"),
+            body_sha: s(SHA),
+            title_sha: Some(s(TITLE_SHA)),
+            raw_form: true,
         },
         Verb::ApprovalUndo {
             issue: 5,
             at: s("1700000000"),
+            keep_mark: false,
         },
         Verb::ApprovalCurrent { issue: 5 },
         Verb::ApprovalView {
@@ -170,6 +192,7 @@ fn samples() -> Vec<Verb> {
             attempt: s("1"),
         },
         Verb::ApprovalHosts,
+        Verb::ApprovalConsumed,
         Verb::Records { issue: 5 },
         Verb::PlanShow(Plans::Open),
         Verb::PlanShow(Plans::Issue(5)),
@@ -219,13 +242,168 @@ fn samples() -> Vec<Verb> {
             plugin: s("floorplan"),
             no_calls: true,
         },
+        Verb::ParksOwed { refine: false },
+        Verb::ParksOwed { refine: true },
+        Verb::QuestionKnown {
+            issue: 5,
+            id: s("1234"),
+        },
+        Verb::QuestionReasked {
+            issue: 5,
+            id: s("1234"),
+            kind: s("park"),
+            offers: Some(s("retry")),
+        },
+        Verb::QuestionAnswered {
+            issue: 5,
+            id: s("1234"),
+            by: s("alice"),
+        },
+        Verb::AnswerDrop {
+            issue: 5,
+            id: s("1234"),
+        },
+        Verb::QuestionAdopt {
+            issue: 5,
+            id: s("1234"),
+            posted_sha: s(SHA),
+            body_sha: Some(s(TITLE_SHA)),
+        },
+        Verb::ParkTold { issue: 5 },
+        Verb::PlanNote {
+            issue: 5,
+            kind: s("held"),
+            id: s("1234"),
+        },
+        Verb::JournalOpen,
+        Verb::JournalSettle {
+            action: s("1"),
+            result: Some(s("ok")),
+            evidence: Some(s("{\"comment\":null}")),
+            abandoned: false,
+        },
+        Verb::JournalSettle {
+            action: s("1"),
+            result: None,
+            evidence: None,
+            abandoned: true,
+        },
+        Verb::CycleNote {
+            issue: 5,
+            said_for: s("1700000000"),
+        },
+        Verb::CycleStopAsked {
+            issue: 5,
+            said_only: true,
+        },
+        Verb::PlanBegin {
+            issue: 5,
+            by: s("alice"),
+            label: refine_label(),
+            brief_file: s("/tmp/plan-5.brief"),
+            auto: true,
+        },
+        Verb::PlanBeginUndo { issue: 5 },
+        Verb::PlanAnswer {
+            issue: 5,
+            turn: s("2"),
+            by: s("alice"),
+            text_file: s("/tmp/answer.md"),
+            millwright: true,
+        },
+        Verb::PlanAnswerUndo {
+            issue: 5,
+            turn: s("2"),
+        },
+        Verb::PlanEnd {
+            issue: 5,
+            turn: s("2"),
+            outcome: s("finished"),
+            rc: Some(s("0")),
+            session: Some(s("s-1")),
+            options: vec![s("Yes"), s("No")],
+            filed: vec![s("https://github.com/acme/widget/issues/9")],
+            out: Some(s("/tmp/5.out")),
+        },
+        Verb::PlanEndPosted { issue: 5 },
+        Verb::PlanEndClosed { issue: 5 },
+        Verb::ApprovalClaim {
+            issue: 5,
+            at: s("1700000000"),
+            by: s("alice"),
+            how: s("host"),
+            body_sha: s(SHA),
+            input_file: s("/tmp/5.input.json"),
+            label: None,
+            title_sha: Some(s(TITLE_SHA)),
+            comment_id: Some(s("1234")),
+            refresh_pr: None,
+            refresh_head: None,
+            event: None,
+            consumed_through: None,
+            raw_form: false,
+            rests_issue_at: None,
+        },
+        Verb::ApprovalClaim {
+            issue: 5,
+            at: s("1700000000"),
+            by: s("alice"),
+            how: s("approved"),
+            body_sha: s(SHA),
+            input_file: s("/tmp/5.input.json"),
+            label: Some(s(LABEL)),
+            title_sha: None,
+            comment_id: None,
+            refresh_pr: None,
+            refresh_head: None,
+            event: Some((s("LE_one"), s("LA_blocked"))),
+            consumed_through: Some(s("1700000000")),
+            raw_form: false,
+            rests_issue_at: None,
+        },
+        Verb::ApprovalClaim {
+            issue: 5,
+            at: s("1700000000"),
+            by: s("alice"),
+            how: s("host"),
+            body_sha: s(SHA),
+            input_file: s("/tmp/5.input.json"),
+            label: None,
+            title_sha: Some(s(TITLE_SHA)),
+            comment_id: Some(s("1234")),
+            refresh_pr: None,
+            refresh_head: None,
+            event: None,
+            consumed_through: None,
+            raw_form: true,
+            rests_issue_at: None,
+        },
+        Verb::PollRecord {
+            started: s("1700000000.5"),
+            cpu_ms: s("12"),
+            gh: s("3"),
+            writes_log: s("/tmp/github-writes.jsonl"),
+            starts: s("1"),
+        },
+        Verb::SweepLocks { dry_run: true },
+        Verb::PublishDispatch {
+            dispatch: s("/home/tehas/tmp/dispatch.json"),
+        },
+        Verb::HistoryCycles {
+            issue: Some(5),
+            how: None,
+        },
+        Verb::HistoryCycles {
+            issue: None,
+            how: Some(s("refresh")),
+        },
     ]
 }
 
 /// The arms of `Verb`, numbered 0 to `ARMS - 1`. The match has no wildcard,
 /// so a new variant does not build until it has an arm; numbered `ARMS`, with
 /// `ARMS` raised, the test below fails until a sample covers it.
-const ARMS: usize = 41;
+const ARMS: usize = 66;
 
 fn arm(v: &Verb) -> usize {
     match v {
@@ -270,6 +448,31 @@ fn arm(v: &Verb) -> usize {
         Verb::PluginRunBegin { .. } => 29,
         Verb::PluginRunEnd { .. } => 30,
         Verb::PluginRuns { .. } => 31,
+        Verb::ParksOwed { .. } => 41,
+        Verb::QuestionKnown { .. } => 42,
+        Verb::QuestionReasked { .. } => 43,
+        Verb::QuestionAnswered { .. } => 44,
+        Verb::AnswerDrop { .. } => 45,
+        Verb::QuestionAdopt { .. } => 46,
+        Verb::ParkTold { .. } => 47,
+        Verb::PlanNote { .. } => 48,
+        Verb::JournalOpen => 49,
+        Verb::JournalSettle { .. } => 50,
+        Verb::CycleNote { .. } => 51,
+        Verb::CycleStopAsked { .. } => 52,
+        Verb::PlanBegin { .. } => 53,
+        Verb::PlanBeginUndo { .. } => 54,
+        Verb::PlanAnswer { .. } => 55,
+        Verb::PlanAnswerUndo { .. } => 56,
+        Verb::PlanEnd { .. } => 57,
+        Verb::PlanEndPosted { .. } => 58,
+        Verb::PlanEndClosed { .. } => 59,
+        Verb::ApprovalClaim { .. } => 60,
+        Verb::PollRecord { .. } => 61,
+        Verb::SweepLocks { .. } => 62,
+        Verb::PublishDispatch { .. } => 63,
+        Verb::HistoryCycles { .. } => 64,
+        Verb::ApprovalConsumed => 65,
     }
 }
 
@@ -393,6 +596,7 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                 how: s("host"),
                 body_sha: s(SHA),
                 title_sha: Some(s(TITLE_SHA)),
+                raw_form: false,
             },
             record(verbs::Call::Approval(approval::Call::Record(Box::new(
                 approval::Record {
@@ -407,6 +611,116 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     refresh: None,
                     input: None,
                     easy: false,
+                    event: None,
+                    consumed_through: None,
+                    body_form: None,
+                    rests_issue_at: None,
+                },
+            )))),
+        ),
+        (
+            Verb::ApprovalClaim {
+                issue: 5,
+                at: s("1700000000"),
+                by: s("alice"),
+                how: s("approved"),
+                body_sha: s(SHA),
+                input_file: s("/tmp/5.input.json"),
+                label: Some(s(LABEL)),
+                title_sha: None,
+                comment_id: None,
+                refresh_pr: None,
+                refresh_head: None,
+                event: Some((s("LE_one"), s("LA_two"))),
+                consumed_through: Some(s("1700000009")),
+                raw_form: false,
+                rests_issue_at: None,
+            },
+            record(verbs::Call::Approval(approval::Call::Record(Box::new(
+                approval::Record {
+                    issue: 5,
+                    at: 1_700_000_000,
+                    by: s("alice"),
+                    how: "approved",
+                    label: s(LABEL),
+                    body_sha: s(SHA),
+                    title_sha: None,
+                    comment_id: None,
+                    refresh: None,
+                    input: Some(std::path::PathBuf::from("/tmp/5.input.json")),
+                    easy: false,
+                    event: Some((s("LE_one"), s("LA_two"))),
+                    consumed_through: Some(1_700_000_009),
+                    body_form: None,
+                    rests_issue_at: None,
+                },
+            )))),
+        ),
+        (
+            Verb::ApprovalClaim {
+                issue: 5,
+                at: s("1700000010"),
+                by: s("alice"),
+                how: s("outage-retry"),
+                body_sha: s(SHA),
+                input_file: s("/tmp/5.input.json"),
+                label: None,
+                title_sha: None,
+                comment_id: None,
+                refresh_pr: None,
+                refresh_head: None,
+                event: None,
+                consumed_through: None,
+                raw_form: false,
+                rests_issue_at: Some(s("1699999000")),
+            },
+            record(verbs::Call::Approval(approval::Call::Record(Box::new(
+                approval::Record {
+                    issue: 5,
+                    at: 1_700_000_010,
+                    by: s("alice"),
+                    how: "outage-retry",
+                    label: s("outage-retry"),
+                    body_sha: s(SHA),
+                    title_sha: None,
+                    comment_id: None,
+                    refresh: None,
+                    input: Some(std::path::PathBuf::from("/tmp/5.input.json")),
+                    easy: false,
+                    event: None,
+                    consumed_through: None,
+                    body_form: None,
+                    rests_issue_at: Some(1_699_999_000),
+                },
+            )))),
+        ),
+        (
+            Verb::ApprovalRecord {
+                issue: 5,
+                at: s("1700000000"),
+                by: s("alice"),
+                how: s("host"),
+                body_sha: s(SHA),
+                title_sha: Some(s(TITLE_SHA)),
+                raw_form: true,
+            },
+            record(verbs::Call::Approval(approval::Call::Record(Box::new(
+                approval::Record {
+                    issue: 5,
+                    at: 1_700_000_000,
+                    by: s("alice"),
+                    how: "host",
+                    label: s("host"),
+                    body_sha: s(SHA),
+                    title_sha: Some(s(TITLE_SHA)),
+                    comment_id: None,
+                    refresh: None,
+                    input: None,
+                    easy: false,
+                    event: None,
+                    consumed_through: None,
+                    body_form: Some("raw"),
+                    rests_issue_at: None,
                 },
             )))),
         ),
@@ -414,10 +728,24 @@ fn the_store_reads_each_value_where_the_client_put_it() {
             Verb::ApprovalUndo {
                 issue: 5,
                 at: s("1700000000"),
+                keep_mark: false,
             },
             record(verbs::Call::Approval(approval::Call::Undo {
                 issue: 5,
                 at: 1_700_000_000,
+                keep: false,
+            })),
+        ),
+        (
+            Verb::ApprovalUndo {
+                issue: 5,
+                at: s("1700000000"),
+                keep_mark: true,
+            },
+            record(verbs::Call::Approval(approval::Call::Undo {
+                issue: 5,
+                at: 1_700_000_000,
+                keep: true,
             })),
         ),
         (

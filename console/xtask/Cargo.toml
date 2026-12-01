@@ -6,8 +6,7 @@
 name = "tehas-xtask"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that builds the workspace's members.
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [[bin]]

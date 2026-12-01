@@ -5,6 +5,7 @@
 
 #![allow(dead_code)] // each test file uses a part of this module
 
+use crate::common::github_words::API;
 use crate::common::{root, s, Host};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -50,9 +51,6 @@ case "$1 $2" in
     done
     cp "$T/releases/$tag/$name" "$out" ;;
 esac"#;
-
-/// GitHub's API, as the anonymous code host asks it through curl.
-const API: &str = "https://api.github.com/";
 
 /// curl answering from `$T/releases` as GitHub's API does the anonymous
 /// code host's reads: the list, one release by its tag with its files, each

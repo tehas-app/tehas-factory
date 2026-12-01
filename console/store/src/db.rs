@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 35;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -357,6 +357,27 @@ ALTER TABLE questions ADD COLUMN body_form TEXT CHECK (body_form IN ('rendered',
 UPDATE questions SET body_form = 'rendered' WHERE body_sha256 IS NOT NULL;
 ";
 
+/// The step from 33 to 34: `approvals.body_form` says what an approval's
+/// `body_sha256` sums. No row is backfilled: a row of before stays NULL, and
+/// a start's record says `raw`: its sum is of the text as the site holds it.
+pub const STEP_34: &str = "
+ALTER TABLE approvals ADD COLUMN body_form TEXT CHECK (body_form IN ('raw'));
+";
+
+/// The step from 34 to 35: an approval keeps its proof, the label event and
+/// label it rests on, and how far the start used up the issue's applications.
+/// Columns only, none named with a default: every row of before reads NULL,
+/// as does every row that is not a label's. The check exists now: an
+/// approved row with no proof starts nothing, and the derived uses and the
+/// retry refuse rows of no proof.
+pub const STEP_35: &str = "
+ALTER TABLE approvals ADD COLUMN event_id TEXT;
+ALTER TABLE approvals ADD COLUMN label_id TEXT;
+ALTER TABLE approvals ADD COLUMN proof TEXT CHECK (proof IN ('event','host','comment'));
+ALTER TABLE approvals ADD COLUMN rests_issue_at INTEGER;
+ALTER TABLE approvals ADD COLUMN consumed_through INTEGER;
+";
+
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
 /// words 2.0 uses for one fact everywhere:
 ///
@@ -496,6 +517,12 @@ pub(crate) fn busy_wait(tries: i32, limit: Duration) -> bool {
 #[cfg(debug_assertions)]
 pub const TEST_BUSY_REPORT: &str = "TEHAS_STORE_TEST_BUSY_REPORT";
 
+/// The front of the notice line, before the count of the try. Spelled once
+/// here: the writer below and every test that reads the line name it through
+/// this constant.
+#[cfg(debug_assertions)]
+pub const TEST_BUSY_PREFIX: &str = "store debug: busy retry ";
+
 // How many waits this thread's busy handler has met, and the try its last wait
 // reached. A process of the store waits on one connection at a time, so one
 // counter per thread is the whole of it. The try is what the notice is judged
@@ -566,7 +593,7 @@ fn counted(tries: i32) {
         // failure nor a line any caller acts on.
         use std::io::Write as _;
         let mut err = std::io::stderr();
-        let _ = writeln!(err, "store debug: busy retry {tries}");
+        let _ = writeln!(err, "{TEST_BUSY_PREFIX}{tries}");
         let _ = err.flush();
     }
 }
@@ -775,6 +802,10 @@ pub enum DbError {
     Busy,
 }
 
+/// The word a busy refusal is read as, spelled once here: the caller that
+/// parses the line back on standard error names it through this constant.
+pub const BUSY_WORD: &str = "busy";
+
 impl DbError {
     /// The one word the caller reads on standard error.
     pub fn word(&self) -> &'static str {
@@ -783,7 +814,7 @@ impl DbError {
             DbError::Corrupt(_) => "corrupt",
             DbError::Unreadable(_) => "unreadable",
             DbError::Future(_) => "future",
-            DbError::Busy => "busy",
+            DbError::Busy => BUSY_WORD,
         }
     }
 
@@ -1494,6 +1525,12 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 32 is one this binary wrote before a question's sum said
     // what it sums (T4.7).
     (33, |c| step(c, 33, STEP_33)),
+    // A store at 33 is one this binary wrote before an approval's sum said
+    // what it sums.
+    (34, |c| step(c, 34, STEP_34)),
+    // A store at 34 is one this binary wrote before an approval kept its
+    // proof.
+    (35, |c| step(c, 35, STEP_35)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and

@@ -459,7 +459,7 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: gh api repos/acme/widget/issues/9 failed"
+     "ERROR: the issue #9 could not be read"
     ],
     "no_actions": [
      {
@@ -476,7 +476,10 @@
       "number": 9,
       "state": "CLOSED"
      }
-    ]
+    ],
+    "known": {
+     "9": "closed"
+    }
    },
    "expect": {
     "exit": 0,
@@ -690,7 +693,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: gh issue list failed"
+     "ERROR: the issues marked as running could not be read"
     ]
    }
   },

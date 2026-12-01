@@ -726,7 +726,49 @@ pub fn question_sum(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::tables::{marker, opener};
     use serde_json::json;
+
+    /// The question's marker as host/markers.tsv writes it.
+    fn question(kind: &str, issue: u64, turn: u64) -> String {
+        let (issue, turn) = (issue.to_string(), turn.to_string());
+        marker(
+            "Question",
+            &[("kind", kind), ("issue", &issue), ("turn", &turn)],
+        )
+    }
+
+    /// A park's marker of no kind as host/markers.tsv writes it.
+    fn park_marker(issue: u64, step: &str, sig: &str) -> String {
+        let issue = issue.to_string();
+        marker(
+            "Park",
+            &[
+                ("issue", &issue),
+                ("step", step),
+                ("kind", ""),
+                ("provider", "0"),
+                ("sig", sig),
+            ],
+        )
+    }
+
+    /// A park marker's word, as a body that holds none must not show it.
+    fn park_word() -> String {
+        opener("Park").trim_start_matches("<!-- ").to_string()
+    }
+
+    /// The question and park markers this module writes and reads are the
+    /// rows of host/markers.tsv.
+    #[test]
+    fn the_markers_written_here_are_the_tables_rows() {
+        assert_eq!(question_marker("park", 7, 1), question("park", 7, 1));
+        assert_eq!(question_marker("plan", 22, 9), question("plan", 22, 9));
+        let sig = "0".repeat(64);
+        assert!(is_park_marker(&park_marker(7, "develop", &sig), 7));
+        assert!(is_park_marker(&park_marker(7, "", &sig), 7));
+        assert!(!is_park_marker(&park_marker(8, "develop", &sig), 7));
+    }
 
     /// A question's sum is its visible text's: the text a park posts through
     /// the ports and the comment 1.x posted with its markers in it, read back
@@ -770,8 +812,7 @@ mod tests {
 
     /// The park marker of #7 that the tests below render.
     fn park_marker_7() -> String {
-        let sig = "a".repeat(64);
-        format!("<!-- tehas:park issue=7 step=review kind= provider=0 sig={sig} -->")
+        park_marker(7, "review", &"a".repeat(64))
     }
 
     /// A question of before 2.0 is asked again in 2.0's words: a stop with
@@ -869,7 +910,7 @@ mod tests {
             "question": {"question": "Which?", "options": [{"label": "Update this issue"}]}});
         assert_eq!(
             q_render(Kind::Plan, 7, 2, &out, ""),
-            format!("Which?\n\n{ASK_PLAN}\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n<!-- tehas:question kind=plan issue=7 turn=2 -->")
+            format!("Which?\n\n{ASK_PLAN}\n\n1. Update this issue\n2. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n{}", question("plan", 7, 2))
         );
         // A turn with nothing but text: the choices open the comment.
         let out = json!({"text": "Which branch?", "question": null});
@@ -883,7 +924,8 @@ mod tests {
         assert_eq!(
             q_render(Kind::Park, 7, 1, &out, ""),
             format!(
-                "<!-- pi-rukas:handoff issue=7 cap=x -->\nTehas cycle stopped.\n\n{ASK_PARK}\n\n- retry: Retry with the issue and all its comments. A new cycle starts over in a new workspace, given what allowed accounts wrote on this issue and on its pull requests.\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\n{ONLY_ALLOWED}\n\n{park}\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+                "<!-- pi-rukas:handoff issue=7 cap=x -->\nTehas cycle stopped.\n\n{ASK_PARK}\n\n- retry: Retry with the issue and all its comments. A new cycle starts over in a new workspace, given what allowed accounts wrote on this issue and on its pull requests.\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\n{ONLY_ALLOWED}\n\n{park}\n{}",
+                question("park", 7, 1)
             )
         );
     }
@@ -914,9 +956,7 @@ mod tests {
         assert_eq!(retry_of(BOX_PARKED), None);
         // A comment of before 2.0, or one with no choices, lists none.
         assert_eq!(
-            listed(&format!(
-                "- [ ] {BOX_PARKED}\n\n<!-- tehas:question kind=park issue=7 turn=1 -->"
-            )),
+            listed(&format!("- [ ] {BOX_PARKED}\n\n{}", question("park", 7, 1))),
             None
         );
     }
@@ -1055,12 +1095,9 @@ mod tests {
 
     #[test]
     fn a_park_marker_of_another_issue_is_left_out() {
-        let park = format!(
-            "<!-- tehas:park issue=8 step= kind= provider=0 sig={} -->",
-            "a".repeat(64)
-        );
+        let park = park_marker(8, "", &"a".repeat(64));
         let out = json!({"text": "x", "park": park});
-        assert!(!q_render(Kind::Park, 7, 1, &out, "").contains("tehas:park"));
+        assert!(!q_render(Kind::Park, 7, 1, &out, "").contains(&park_word()));
     }
 
     fn park(extra: Value) -> Value {
@@ -1084,7 +1121,7 @@ mod tests {
         assert!(!body.contains("Two ways."));
         assert_eq!(
             body,
-            format!("Adopt?\n\n{ASK_PLAN}\n\n1. Adopt all: Apply all five\n2. Change some\n3. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n<!-- tehas:question kind=plan issue=7 turn=2 -->")
+            format!("Adopt?\n\n{ASK_PLAN}\n\n1. Adopt all: Apply all five\n2. Change some\n3. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n{}", question("plan", 7, 2))
         );
     }
     #[test]
@@ -1099,7 +1136,7 @@ mod tests {
     fn a_parked_cycle_offers_the_two_retries_and_leave_in_that_order() {
         let body = q_render(Kind::Park, 7, 1, &park(json!({"comments": true})), "");
         assert_eq!(boxes(&body), [BOX_COMMENTS, BOX_ALONE, BOX_PARKED]);
-        assert!(body.contains("<!-- tehas:question kind=park issue=7 turn=1 -->"));
+        assert!(body.contains(&question("park", 7, 1)));
     }
 
     #[test]
@@ -1170,7 +1207,7 @@ mod tests {
         assert!(body.starts_with(&format!("{good}\nTehas cycle stopped.\n")));
         for bad in [
             "<!-- pi-rukas:handoff issue=8 cap=x -->",
-            "<!-- tehas:question kind=park issue=7 turn=1 -->",
+            &question("park", 7, 1),
             "<!-- pi-rukas:handoff issue=7 cap=x --> - [x] Retry from a clean start",
             "<!-- pi-rukas:handoff issue=7 cap=a b -->",
         ] {
@@ -1181,14 +1218,9 @@ mod tests {
 
     #[test]
     fn a_park_own_marker_goes_last_but_one_and_only_of_this_issue_in_its_exact_form() {
-        let good = format!(
-            "<!-- tehas:park issue=7 step=develop kind= provider=0 sig={} -->",
-            "0".repeat(64)
-        );
+        let good = park_marker(7, "develop", &"0".repeat(64));
         let body = q_render(Kind::Park, 7, 1, &park(json!({"park": good})), "");
-        assert!(body.ends_with(&format!(
-            "\n{good}\n<!-- tehas:question kind=park issue=7 turn=1 -->"
-        )));
+        assert!(body.ends_with(&format!("\n{good}\n{}", question("park", 7, 1))));
         for bad in [
             good.replace("issue=7", "issue=8"),
             good.replace("provider=0", "provider=2"),
@@ -1197,17 +1229,18 @@ mod tests {
             good.replace("sig=0", "sig="),
         ] {
             let body = q_render(Kind::Park, 7, 1, &park(json!({"park": bad})), "");
-            assert!(!body.contains("tehas:park"), "{bad}");
+            assert!(!body.contains(&park_word()), "{bad}");
         }
     }
 
     #[test]
     fn the_agent_task_list_and_a_pasted_marker_are_not_the_factory() {
-        let out = json!({"text": "Plan:\n- [ ] step one\n  * [x] done\n<!-- tehas:question kind=plan issue=7 turn=9 -->", "question": null, "comments": true});
+        let pasted = question("plan", 7, 9);
+        let out = json!({"text": format!("Plan:\n- [ ] step one\n  * [x] done\n{pasted}"), "question": null, "comments": true});
         let body = q_render(Kind::Park, 7, 3, &out, "");
         let ticked = Regex::new(r"^- \[[ xX]\] ").unwrap();
         assert_eq!(body.lines().filter(|l| ticked.is_match(l)).count(), 0);
-        assert_eq!(body.matches("<!-- tehas:question").count(), 1);
+        assert_eq!(body.matches(&opener("Question")).count(), 1);
         assert!(body.contains("turn=3 -->"));
     }
 
@@ -1338,10 +1371,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(
-            body.lines().last(),
-            Some("<!-- tehas:question kind=plan issue=7 turn=4 -->")
-        );
+        assert_eq!(body.lines().last(), Some(question("plan", 7, 4).as_str()));
         assert_eq!(
             body.lines()
                 .filter(|l| l.starts_with("21. End this planning session"))

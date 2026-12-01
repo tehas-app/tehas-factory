@@ -737,9 +737,9 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
         Vec::new(),
         Some(Vec::new()),
         lefts,
-        Some(Ordered::Plain(Value::Null)),
+        Some(Ordered::Null),
         json!(7),
-        Ordered::Plain(Value::Null),
+        Ordered::Null,
         Some(Ordered::map([("file", Ordered::text("comments.json"))])),
     );
     let text = m.pretty();
@@ -774,7 +774,7 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
         Vec::new(),
         None,
         json!(7),
-        Ordered::Plain(Value::Null),
+        Ordered::Null,
         None,
     );
     assert_eq!(
@@ -986,6 +986,62 @@ fn with_no_images_and_no_files_the_directory_holds_the_manifest_and_the_blob() {
         json!({"at": "2026-11-04T10:12:00Z", "by": "alice", "how": "reply"})
     );
     assert_eq!(m["comments"]["file"], "comments.json");
+}
+
+#[test]
+fn an_approval_value_that_is_no_scalar_prints_as_one_leaf_in_the_issue_manifest() {
+    // The plain of issue() reaches the leaf arm too: the value is kept as
+    // the compact text serde_json writes it, printed as one leaf, not split
+    // across the indenting of pretty().
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    let record = format!("{base}/record.json");
+    fs::write(
+        &record,
+        json!({"at": {"b": [2, true], "a": 1}, "by": "alice", "how": ["reply", "again"],
+            "links": []})
+        .to_string(),
+    )
+    .unwrap();
+    let data = json!({"author_association": "OWNER", "body": "no links"}).to_string();
+    issue(&run_of(&dir, &data, &record), &Fake::default()).unwrap();
+    let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
+    assert!(
+        text.contains("\"at\": {\"a\":1,\"b\":[2,true]}")
+            && text.contains("\"how\": [\"reply\",\"again\"]"),
+        "the leaves are the compact text, keys sorted, unindented: {text}"
+    );
+    let m: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(m["approval"]["at"], json!({"a": 1, "b": [2, true]}));
+    assert_eq!(m["approval"]["how"], json!(["reply", "again"]));
+}
+
+#[test]
+fn an_approval_value_that_is_no_scalar_prints_as_one_leaf_in_the_comments_manifest() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    let record = format!("{base}/record.json");
+    fs::write(
+        &record,
+        json!({"at": {"b": [2, true], "a": 1}, "by": "alice", "how": "reply", "links": []})
+            .to_string(),
+    )
+    .unwrap();
+    let run = CommentsRun {
+        issue: "7",
+        dir: &dir,
+        record: &record,
+        repo: "acme/widget",
+    };
+    assert_eq!(comments_only(&run), Ok((0, 0)));
+    assert_eq!(listing(&dir), ["manifest.json"]);
+    let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
+    assert!(
+        text.contains("\"at\": {\"a\":1,\"b\":[2,true]}"),
+        "the leaf is the compact text, keys sorted, unindented: {text}"
+    );
+    let m: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(m["approval"]["at"], json!({"a": 1, "b": [2, true]}));
 }
 
 #[test]

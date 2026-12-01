@@ -3,8 +3,14 @@
 //! One snapshot of the queue as GitHub sees it (which issues are in line, being
 //! worked on, waiting for a human, stopped, completed), whether the last poll
 //! found no resources (live/dispatch.json).
-//! Deterministic, no model, five GitHub calls. The dispatcher runs it at every
+//! Deterministic, no model. The dispatcher runs it at every
 //! poll, and a cycle when it ends.
+//!
+//! Every read of the run goes on the tickets port: the adapter answers
+//! GitHub, the port speaks tehas, and the list of issues and the count are
+//! the site's search. Each call runs bounded, and a read that failed on a
+//! bad minute is tried again in the runner (tehas_core::retry through
+//! `Retried`), from one budget, as the poll's reads are.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
 //! (ops/src/rukas.rs), live/epics.json
@@ -42,15 +48,19 @@
 //! waiting for a human or waiting to be merged.
 //!
 //! A read that failed on a bad minute is tried once more, as the poll's reads
-//! are (tehas_core::retry). One that still failed says so with gh's reason in
+//! are (tehas_core::retry, in the runner the handle reads through). One that
+//! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
-//! the list of issues failed, the lists of work (`queueAt`, `running`, `queued`,
-//! `awaiting`, `stopped`, `planned`, `planning`) are the file's before, and
+//! the list of issues or the read of the issues closed in the events' window
+//! failed, the lists of work (`queueAt`, `running`, `queued`, `awaiting`,
+//! `stopped`, `planned`, `planning`) are the file's before, and
 //! when the read of what closed them failed, `completedAt`, `completed` and
 //! `completedCount` are; when neither the control issue's labels nor its
 //! events could be read, `pause.label` and `pause.lifted` are. `stale` names
-//! each part kept so: `queue`, `completed` or `pause`.
+//! each part kept so: `queue`, `completed` or `pause`. A closed read that
+//! was cut or does not read keeps nothing, as it fails the same way on
+//! every run: it is a WARN line alone, and the run names no closed events.
 //!
 //! Prints nothing but analytics warnings and WARN lines, on standard error. Exit 0 even when GitHub is down. Exit 78, before
 //! GitHub is asked or anything is written, when a setting it needs is not set,
@@ -64,28 +74,27 @@ use crate::publish::{log, Analytics};
 use crate::rukas;
 use crate::shipped;
 use crate::status::oneline;
-use serde_json::Value;
 use std::env;
 use std::fs;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tehas_core::call;
-use tehas_core::events::{pause_holds, Event, Events};
+use tehas_core::events::pause_holds_marks;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::github_fails;
-use tehas_core::home::{Home, State};
+use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{AWAITING, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED};
-use tehas_core::retry::{retry_with, Budget};
 use tehas_core::time;
-use tehas_ports::{Mark, TicketKey, TicketWrites};
+use tehas_ports::{
+    Act, At, Bound, ClosedTicket, Filter, Got, HappenedKind, Mark, Outcome, State, TicketDigest,
+    TicketEvent, TicketKey, TicketState, TicketWrites, Tickets, Window, ALL_MAX,
+};
 
 /// A read that has a bound: it hangs this long, then it failed.
 const SEARCH_WAIT: Duration = Duration::from_secs(60);
-const SEARCH_GRACE: Duration = Duration::from_secs(1);
 /// A poll's dispatch.json is believed this long, in seconds.
 const POLL_KEEP: i64 = 600;
 /// A snapshot older than this is no snapshot to compare with: a change it
@@ -93,65 +102,64 @@ const POLL_KEEP: i64 = 600;
 const BEFORE_KEEP: i64 = 3600;
 /// The window of issue events, in seconds: an older close or merge is not one.
 const EVENT_WINDOW: i64 = 864_000;
-const LABELS: &str = "label:\"tehas:ready\",\"tehas:running\",\"tehas:awaiting-merge\",\"needs-human-attention\",\"tehas:plan\",\"tehas:planning\" sort:updated-desc";
-const COUNT_QUERY: &str =
-    "\n  query($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }";
+/// The most issues the read of the queue names: the ceiling the lists of
+/// work hold. Past it the read failed and the lists are kept, as the poll
+/// bounds the whole run as well. `CLOSED_MOST` is the same ceiling for the
+/// closed issues the events read.
+const QUEUE_MOST: u32 = 200;
+const CLOSED_MOST: u32 = 1_000;
+const MOST: NonZeroU32 = match NonZeroU32::new(QUEUE_MOST) {
+    Some(n) => n,
+    None => panic!("QUEUE_MOST is above 0"),
+};
+const CLOSED_BOUND: NonZeroU32 = match NonZeroU32::new(CLOSED_MOST) {
+    Some(n) => n,
+    None => panic!("CLOSED_MOST is above 0"),
+};
 
-fn words(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| a.to_string()).collect()
-}
+/// The marks whose tickets the snapshot lists and counts: the states and
+/// acts a person acts on. Their labels are the adapter's to name (its
+/// table owns the words); the snapshot decides on marks alone.
+const WATCHED: [Mark; 6] = [
+    Mark::Act(Act::Approve),
+    Mark::State(State::Running),
+    Mark::State(State::AwaitingMerge),
+    Mark::State(State::NeedsPerson),
+    Mark::Act(Act::Plan),
+    Mark::State(State::Planning),
+];
+
+/// The other switch, on the control issue.
+const PAUSE: Mark = Mark::Act(Act::Pause);
 
 /// How long one read may take before it is stopped: the bound of a search,
 /// the slowest of them. The poll bounds the whole run as well.
 const READ_WAIT: Duration = SEARCH_WAIT;
 
-/// The GitHub reads of one run: each tried again on a bad minute under the
-/// rule the poll's reads follow (tehas_core::retry), from one budget, and
-/// each failure said with gh's own words and kept on the host's record of
-/// failed calls (tehas_core::github_fails).
-struct Reads {
-    home: PathBuf,
-    budget: Budget,
-}
-
-fn clock() -> Option<u64> {
-    u64::try_from(time::now()).ok()
-}
-
-fn sleep_secs(secs: u64) {
-    std::thread::sleep(Duration::from_secs(secs));
-}
-
-impl Reads {
-    fn new(home: &Path) -> Reads {
-        Reads {
-            home: home.to_path_buf(),
-            budget: Budget::new(),
+/// One read of the run on the tickets port: its answer, or None when it
+/// failed. A failure says itself with the outcome's own words and goes on
+/// the host's record of failed GitHub calls, as the read of what closed
+/// the issues does; `part` names the part of the snapshot the file before
+/// keeps for it, which the line then says.
+fn attempt<T>(
+    home: &Path,
+    what: &str,
+    part: Option<&str>,
+    tickets: &mut dyn Tickets,
+    read: impl FnOnce(&mut dyn Tickets) -> Got<T>,
+) -> Option<T> {
+    match read(tickets) {
+        Ok(got) => Some(got),
+        Err(outcome) => {
+            let mut line = format!("WARN status: {what} was not read: {}", outcome.line());
+            if part.is_some() {
+                line.push_str(", its part of the snapshot is stale");
+            }
+            let line = tehas_core::text::trim(&line);
+            log(&line);
+            github_fails::note_outcome(home, time::now(), &outcome);
+            None
         }
-    }
-
-    /// What gh printed, or None when the read failed and said so.
-    fn read(&mut self, args: &[&str]) -> Option<String> {
-        let given = words(args);
-        let outcome = retry_with(
-            &mut || call::run_full("gh", &given, None, READ_WAIT, SEARCH_GRACE, &[]),
-            &mut self.budget,
-            clock,
-            &mut sleep_secs,
-        );
-        if outcome.ran.ok() {
-            return Some(outcome.ran.out);
-        }
-        let err = outcome.first_err.as_deref().unwrap_or(&outcome.ran.err);
-        let verb = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-        let mut line = format!("WARN status: gh {verb} failed{}", call::gh_why(err));
-        if outcome.attempts > 1 {
-            line.push_str(&format!(" (tried {} times)", outcome.attempts));
-        }
-        let line = tehas_core::text::trim(&line);
-        log(&line);
-        github_fails::note(&self.home, time::now(), &line);
-        None
     }
 }
 
@@ -281,41 +289,6 @@ fn allowed(login: &str) -> bool {
     tehas_core::events::allowed_in(&list, login)
 }
 
-/// `.[]`: the items of a list or the values of an object, None for anything
-/// else, which jq calls an error.
-fn each(v: &J) -> Option<Vec<&J>> {
-    match v {
-        J::Arr(a) => Some(a.iter().collect()),
-        J::Obj(o) => Some(o.iter().map(|(_, v)| v).collect()),
-        _ => None,
-    }
-}
-
-/// The events of one issue as `gh api --paginate` prints them, one list a
-/// page. None when they are not that, which is never the same as no event.
-fn events_of(text: &str) -> Option<Vec<Event>> {
-    let pages = serde_json::Deserializer::from_str(text)
-        .into_iter::<Value>()
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let mut all = Vec::new();
-    for page in pages {
-        let Value::Array(items) = page else {
-            return None;
-        };
-        all.extend(items);
-    }
-    if all.iter().any(Value::is_array) {
-        return None;
-    }
-    let mut all = Value::Array(all);
-    tehas_core::accounts::vouch(&mut all);
-    match Events::parse(&all) {
-        Events::Read(events) => Some(events),
-        _ => None,
-    }
-}
-
 /// The two switches of the control issue.
 #[derive(Debug, PartialEq)]
 struct Control {
@@ -338,42 +311,39 @@ fn kept(mut c: Control, previous: &J) -> (Control, bool) {
     (c, true)
 }
 
-/// `labels` is what the read of its labels printed, joined by spaces, None
-/// when it failed. `read_events` asks for its events, the empty text for a
-/// call that failed, and it is asked at most once.
+/// `labels` is the marks the control issue carries, None when that read
+/// failed. `read_history` asks for its label events on the tickets port,
+/// None for a read that failed, and it is asked at most once.
 ///
 /// The label of a pause works one way, so its absence is not always a resume:
 /// this reports the verdict the poll acts on (rule 5), so that a factory held by
 /// a pause a stranger lifted is not published as taking work. An answer that
 /// cannot be read reports nothing extra: the poll, which acts on it, ends when
-/// it cannot read the events. When the labels could not be read, the events
+/// it cannot read the events. When the marks could not be read, the events
 /// say whether the label is on: it is when its last event applied it. When
 /// neither answered, `read` is false.
 fn control(
-    labels: Option<&str>,
-    read_events: &mut dyn FnMut() -> String,
+    labels: Option<&[Mark]>,
+    read_history: &mut dyn FnMut() -> Option<Vec<TicketEvent>>,
     allowed: &dyn Fn(&str) -> bool,
 ) -> Control {
-    let joined = format!(" {} ", labels.unwrap_or_default().trim_end_matches('\n'));
-    let mut label = joined.contains(" tehas:pause ");
-    let mut read: Option<String> = None;
+    let mut label = labels.is_some_and(|held| held.contains(&PAUSE));
     let mut lifted = false;
-    let mut known = true;
+    let mut read = true;
     if !label {
-        let text = read.get_or_insert_with(&mut *read_events);
-        let holds = events_of(text)
-            .filter(|_| !text.is_empty())
-            .map(|e| pause_holds(&e, allowed));
-        match holds {
-            Some(Some((event, _))) if labels.is_none() && event == "labeled" => label = true,
-            Some(holds) => lifted = holds.is_some(),
-            None => known = labels.is_some(),
+        match read_history() {
+            Some(items) => match pause_holds_marks(&items, allowed) {
+                Some((false, _)) if labels.is_none() => label = true,
+                Some(_) => lifted = true,
+                None => {}
+            },
+            None => read = labels.is_some(),
         }
     }
     Control {
         label,
         lifted,
-        read: known,
+        read,
     }
 }
 
@@ -447,13 +417,11 @@ fn before(file: &Path, now: i64) -> J {
 }
 
 /// The figure of the Shipped stage, published only as a whole number of
-/// issues: nothing negative, fractional or beyond what a JavaScript number
-/// holds exactly, 2^53 - 1 the largest. A reader, the business plugin's page,
-/// shows what this publishes and rejects the rest, so the bound is stated once.
-fn count(answer: &str) -> Option<J> {
-    let doc = J::parse(answer)?;
-    let n = doc.at(&["data", "search", "issueCount"]).as_f64()?;
-    (n >= 0.0 && n == n.floor() && n < 9_007_199_254_740_992.0).then(|| J::num(n))
+/// issues: nothing beyond what a JavaScript number holds exactly, 2^53 - 1
+/// the largest. A reader, the business plugin's page, shows what this
+/// publishes and rejects the rest, so the bound is stated once.
+fn whole_count(n: u64) -> Option<J> {
+    (n < 9_007_199_254_740_992).then(|| J::num(n as f64))
 }
 
 /// `@uri`
@@ -489,22 +457,28 @@ fn slim(issue: &J) -> J {
     listed(LISTED.map(|k| issue.get(k).clone()))
 }
 
+/// `{number, title, url, createdAt, updatedAt, closedAt}` of an open
+/// ticket: no close time, which `completed` items alone carry. None for
+/// a ticket no number names.
+fn listed_ticket(d: &TicketDigest) -> Option<J> {
+    let TicketKey::Number(n) = &d.key else {
+        return None;
+    };
+    let at = |a: At| J::str(time::iso(a.secs()));
+    Some(listed([
+        J::num(n.get() as f64),
+        J::str(d.title.as_str()),
+        J::str(d.link.as_str()),
+        at(d.created),
+        at(d.updated),
+        J::Null,
+    ]))
+}
+
 /// `sort_by(.key)`, which keeps the order of equal keys.
 fn sorted(mut list: Vec<J>, key: &str) -> Vec<J> {
     list.sort_by(|a, b| a.get(key).cmp(b.get(key)));
     list
-}
-
-/// An open issue's label names. None when `.labels` is no list of them.
-fn names(issue: &J) -> Option<Vec<&str>> {
-    each(issue.get("labels"))?
-        .into_iter()
-        .map(|l| match l {
-            J::Obj(_) => Some(l.get("name").as_str().unwrap_or_default()),
-            J::Null => Some(""),
-            _ => None,
-        })
-        .collect()
 }
 
 /// What the snapshot is made of.
@@ -512,7 +486,7 @@ struct Facts<'a> {
     repo: &'a str,
     control: &'a str,
     now: String,
-    issues: &'a J,
+    issues: &'a [TicketDigest],
     shipped: Vec<J>,
     count: Option<J>,
     query: String,
@@ -523,25 +497,24 @@ struct Facts<'a> {
 }
 
 /// The file. The control issue holds the pause label and no outcome: it is never
-/// counted, whatever label someone gives it, and the dispatcher starts nothing on
-/// the same number. Err when the list of issues is not one.
-fn snapshot(f: &Facts) -> Result<J, String> {
-    let no_list = || "the list of issues is no list of issues".to_string();
-    let mut open: Vec<(&J, Vec<&str>)> = Vec::new();
-    for issue in each(f.issues).ok_or_else(no_list)? {
-        if !matches!(issue, J::Obj(_) | J::Null) {
-            return Err(no_list());
-        }
-        if issue.get("state").as_str() == Some("OPEN") && issue.get("number").text() != f.control {
-            open.push((issue, names(issue).ok_or_else(no_list)?));
-        }
-    }
-    let with = |keep: &dyn Fn(&[&str]) -> bool| -> Vec<J> {
+/// counted, whatever mark someone gives it, and the dispatcher starts nothing on
+/// the same number.
+fn snapshot(f: &Facts) -> J {
+    let open: Vec<&TicketDigest> = f
+        .issues
+        .iter()
+        .filter(|d| {
+            d.state == TicketState::Open
+                && !matches!(&d.key, TicketKey::Number(n) if n.get().to_string() == f.control)
+        })
+        .collect();
+    let with = |keep: &dyn Fn(&[Mark]) -> bool| -> Vec<J> {
         open.iter()
-            .filter(|(_, held)| keep(held))
-            .map(|(issue, _)| slim(issue))
+            .filter(|d| keep(&d.marks))
+            .filter_map(|d| listed_ticket(d))
             .collect()
     };
+    let running = Mark::State(State::Running);
     let list = |query: &str| {
         J::str(format!(
             "https://github.com/{}/issues?q={}",
@@ -550,7 +523,7 @@ fn snapshot(f: &Facts) -> Result<J, String> {
         ))
     };
     let planned = sorted(
-        with(&|h| h.contains(&"tehas:plan") || h.contains(&"tehas:planning")),
+        with(&|h| h.contains(&Mark::Act(Act::Plan)) || h.contains(&Mark::State(State::Planning))),
         "number",
     );
     let mut completed = sorted(f.shipped.iter().map(slim).collect(), "closedAt");
@@ -574,22 +547,22 @@ fn snapshot(f: &Facts) -> Result<J, String> {
             ]),
         ),
         ("noResources", J::Bool(f.no_resources)),
-        (RUNNING, J::Arr(with(&|h| h.contains(&"tehas:running")))),
+        (RUNNING, J::Arr(with(&|h| h.contains(&running)))),
         (
             QUEUED,
             J::Arr(sorted(
-                with(&|h| h.contains(&"tehas:ready") && !h.contains(&"tehas:running")),
+                with(&|h| h.contains(&Mark::Act(Act::Approve)) && !h.contains(&running)),
                 "number",
             )),
         ),
         (
             AWAITING,
-            J::Arr(with(&|h| h.contains(&"tehas:awaiting-merge"))),
+            J::Arr(with(&|h| h.contains(&Mark::State(State::AwaitingMerge)))),
         ),
         (
             STOPPED,
             J::Arr(with(&|h| {
-                h.contains(&"needs-human-attention") && !h.contains(&"tehas:running")
+                h.contains(&Mark::State(State::NeedsPerson)) && !h.contains(&running)
             })),
         ),
         (PLANNED, J::Arr(planned)),
@@ -618,7 +591,7 @@ fn snapshot(f: &Facts) -> Result<J, String> {
             ),
         ]),
     ));
-    Ok(obj(fields))
+    obj(fields)
 }
 
 /// One event of the factory's analytics.
@@ -653,14 +626,13 @@ fn holds(list: &[&J], n: &J) -> bool {
 /// search for completed work lags, and its merged comes when it catches up. A run
 /// with no snapshot before it records only the merged and closed, which carry
 /// their own time. Nothing older than EVENT_WINDOW.
-fn events(now_snapshot: &J, was: &J, issues: &J, issue_control: &str, now: i64) -> Vec<Change> {
-    let recent = |issue: &J| {
-        issue
-            .get("closedAt")
-            .as_str()
-            .and_then(time::from_iso_jq)
-            .filter(|t| *t >= now - EVENT_WINDOW)
-    };
+fn events(
+    now_snapshot: &J,
+    was: &J,
+    closed: &[ClosedTicket],
+    issue_control: &str,
+    now: i64,
+) -> Vec<Change> {
     let mut out = Vec::new();
     if !was.is_null() {
         for (key, event) in [(AWAITING, "awaiting"), (STOPPED, "stopped")] {
@@ -676,10 +648,16 @@ fn events(now_snapshot: &J, was: &J, issues: &J, issue_control: &str, now: i64) 
             }
         }
     }
+    let recent = |t: i64| (t >= now - EVENT_WINDOW).then_some(t);
     let old_done = numbers(was, COMPLETED);
     for issue in now_snapshot.get(COMPLETED).items() {
         let new = was.is_null() || !holds(&old_done, issue.get("number"));
-        if let (true, Some(at)) = (new, recent(issue)) {
+        let at = issue
+            .get("closedAt")
+            .as_str()
+            .and_then(time::from_iso_jq)
+            .and_then(recent);
+        if let (true, Some(at)) = (new, at) {
             out.push(Change {
                 issue: issue.get("number").text(),
                 event: "merged",
@@ -693,20 +671,23 @@ fn events(now_snapshot: &J, was: &J, issues: &J, issue_control: &str, now: i64) 
     in_work.extend(numbers(was, RUNNING));
     in_work.extend(numbers(was, STOPPED));
     in_work.retain(|n| !holds(&awaiting, n));
-    for issue in each(issues).unwrap_or_default() {
-        let n = issue.get("number");
-        if issue.get("state").as_str() == Some("CLOSED")
-            && n.text() != issue_control
-            && !holds(&done, n)
-            && (was.is_null() || holds(&in_work, n))
+    for t in closed {
+        let TicketKey::Number(no) = &t.digest.key else {
+            continue;
+        };
+        let n = J::num(no.get() as f64);
+        if no.get().to_string() == issue_control
+            || holds(&done, &n)
+            || !(was.is_null() || holds(&in_work, &n))
         {
-            if let Some(at) = recent(issue) {
-                out.push(Change {
-                    issue: n.text(),
-                    event: "closed",
-                    at: Some(at),
-                });
-            }
+            continue;
+        }
+        if let Some(at) = recent(t.closed.secs()) {
+            out.push(Change {
+                issue: n.text(),
+                event: "closed",
+                at: Some(at),
+            });
         }
     }
     out
@@ -726,14 +707,51 @@ fn record(analytics: &Analytics, changes: &[Change]) {
     }
 }
 
+/// What one read-only start left: the record as `read_only::results`
+/// answered it, the fields of the start's file with the workspace and
+/// change that `results` adds. Its fields are the cycle's, so the snapshot
+/// passes them on unchanged and nothing here reads them.
+struct StartRecord {
+    text: String,
+}
+
+impl<'de> serde::de::Deserialize<'de> for StartRecord {
+    /// A record is made only by reading a read answer back: raw text is no
+    /// way in, so no hand can extend the list of starts. The text is the
+    /// answer's object as it prints, as the plain string the record was
+    /// before carried it.
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<StartRecord, D::Error> {
+        match <serde_json::Value as serde::de::Deserialize>::deserialize(d)? {
+            serde_json::Value::Object(map) => Ok(StartRecord {
+                text: serde_json::Value::Object(map).to_string(),
+            }),
+            _ => Err(serde::de::Error::custom("a read-only start is an object")),
+        }
+    }
+}
+
+/// The starts of a read-only instance, whole or none: every answer is read
+/// back as a record, and an answer that is no record leaves no list at all,
+/// as the read that predates this type left it when a record said nothing
+/// it could read. The list reads back through the record type, so raw text
+/// is no way in.
+fn start_records<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<Vec<StartRecord>, D::Error> {
+    <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
+}
+
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
 /// with what each of its starts left: `readOnly: {on, starts}`. An instance
 /// that is not read-only has no such key, as before.
-fn with_read_only(s: J, starts: Option<Vec<serde_json::Value>>) -> J {
+fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
     let (Some(starts), J::Obj(mut fields)) = (starts, s.clone()) else {
         return s;
     };
-    let starts = J::parse(&serde_json::Value::Array(starts).to_string()).unwrap_or(J::Arr(vec![]));
+    let joined = starts
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let starts = J::parse(&format!("[{joined}]")).unwrap_or(J::Arr(vec![]));
     fields.push((
         "readOnly".to_string(),
         obj(vec![("on", J::Bool(true)), ("starts", starts)]),
@@ -822,33 +840,73 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     platform::write(home, live);
     rukas::write(home, live);
 
-    let mut reads = Reads::new(home);
+    // The writes of the run and the read of what closed the issues stay on
+    // one plain handle: a write is never tried twice. The four reads of the
+    // snapshot go on a handle whose runner asks a failed call once more on
+    // a bad minute, from the one budget, as the poll's reads are.
+    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
+    let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
-    let issues = reads
-        .read(&[
-            "issue",
-            "list",
-            "--repo",
-            repo,
-            "--state",
-            "all",
-            "--limit",
-            "200",
-            "--search",
-            LABELS,
-            "--json",
-            "number,title,url,state,labels,createdAt,updatedAt,closedAt",
-        ])
-        .and_then(|text| {
-            let list = J::parse(&text).filter(|v| matches!(v, J::Arr(_)));
-            if list.is_none() {
-                log(
-                    "WARN status: the list of issues is no list, its part of the snapshot is stale",
-                );
-            }
-            list
-        });
-    if issues.is_none() {
+    let watched = WATCHED.to_vec();
+    let open = attempt(
+        home,
+        "the list of issues",
+        Some("queue"),
+        &mut *reads,
+        |t| {
+            t.recent(
+                &Filter {
+                    open: Some(true),
+                    carrying_any: watched.clone(),
+                    ..Default::default()
+                },
+                MOST,
+            )
+        },
+    );
+    if stopped() {
+        return;
+    }
+    // The closed tickets of the events' window, the candidates of the
+    // closed-but-not-completed events. As the search did, only tickets
+    // carrying one of the watched marks count, and the newest moved first.
+    let since = time::now() - EVENT_WINDOW;
+    let closed = match reads.closed_since(At::new(since), Bound::from(CLOSED_BOUND)) {
+        Ok(whole) => {
+            let mut kept: Vec<ClosedTicket> = whole
+                .into_items()
+                .into_iter()
+                .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
+                .collect();
+            kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
+            Some(kept)
+        }
+        // A cut or unreadable answer comes back the same on every run, so it
+        // keeps nothing: the lists are this run's and it names no closed
+        // events.
+        Err(outcome @ Outcome::Unread(_)) => {
+            log(&format!(
+                "WARN status: the issues closed since {} were not read: {}, no closed events this run",
+                time::iso(since),
+                outcome.line()
+            ));
+            Some(Vec::new())
+        }
+        // Any other failure passes: the lists are kept and the run records
+        // no events, so the next run still sees the issue leave them.
+        Err(outcome) => {
+            let line = format!(
+                "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
+                time::iso(since),
+                outcome.line()
+            );
+            let line = tehas_core::text::trim(&line);
+            log(&line);
+            github_fails::note_outcome(home, time::now(), &outcome);
+            None
+        }
+    };
+    if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
     if stopped() {
@@ -866,7 +924,6 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
-    let mut handle = crate::wiring::tickets(repo, "gh", READ_WAIT);
     let since = shipped_since(&previous, time::now());
     let read = shipped::since(&mut *handle, since, &controls);
     let nodes: Option<Vec<J>> = match &read {
@@ -879,7 +936,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                github_fails::note(home, time::now(), &line);
+                github_fails::note_outcome(home, time::now(), outcome);
             }
             None
         }
@@ -891,40 +948,63 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         return;
     }
     let shipped_query = format!("is:issue is:closed label:{}", shipped::SHIPPED);
-    let count_q = format!("q=repo:{repo} {shipped_query}");
-    let count_query = format!("query={COUNT_QUERY}");
-    let completed = reads
-        .read(&["api", "graphql", "-f", &count_q, "-f", &count_query])
-        .and_then(|answer| count(&answer));
+    let completed = attempt(
+        home,
+        "the count of the shipped issues",
+        None,
+        &mut *reads,
+        |t| {
+            t.count(&Filter {
+                open: Some(false),
+                carrying: vec![shipped::MARK],
+                ..Default::default()
+            })
+        },
+    )
+    .and_then(whole_count);
 
     if stopped() {
         return;
     }
-    let labels = reads.read(&[
-        "issue",
-        "view",
-        issue,
-        "--repo",
-        repo,
-        "--json",
-        "labels",
-        "--jq",
-        "[.labels[].name] | join(\" \")",
-    ]);
-    let events_path = format!("repos/{repo}/issues/{issue}/events?per_page=100");
+    let marks = (!controls.is_empty())
+        .then(|| {
+            attempt(
+                home,
+                "the labels of the control issue",
+                None,
+                &mut *reads,
+                |t| {
+                    t.several(&controls)
+                        .into_iter()
+                        .next()
+                        .map(|(_, got)| got.map(|digest| digest.marks))
+                        .unwrap_or(Err(Outcome::NotFound))
+                },
+            )
+        })
+        .flatten();
+    let kinds = [HappenedKind::Marked, HappenedKind::Unmarked];
+    let control_key = controls.first().cloned();
     let switches = control(
-        labels.as_deref(),
+        marks.as_deref(),
         &mut || {
-            reads
-                .read(&["api", &events_path, "--paginate"])
-                .unwrap_or_default()
+            control_key.as_ref().and_then(|key| {
+                attempt(
+                    home,
+                    "the label events of the control issue",
+                    None,
+                    &mut *reads,
+                    |t| t.history(key, Window::Whole(ALL_MAX), Some(&kinds)),
+                )
+                .map(|took| took.items)
+            })
         },
         &allowed,
     );
     if stopped() {
         return;
     }
-    let (flag, flag_paused) = host_pause_flag(&Home::new(home).state(State::Pause));
+    let (flag, flag_paused) = host_pause_flag(&Home::new(home).state(HomeState::Pause));
     let now = time::now();
     let on = env::var("TEHAS_ANALYTICS").as_deref() == Ok("on");
     let was = if on && stale.is_empty() {
@@ -937,13 +1017,15 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if pause_stale {
         said.push("pause");
     }
-    let no_list = J::Arr(Vec::new());
     let at = time::iso(now);
     let snapshot = snapshot(&Facts {
         repo,
         control: issue,
         now: at.clone(),
-        issues: issues.as_ref().unwrap_or(&no_list),
+        issues: open
+            .as_ref()
+            .map(|t| t.items.as_slice())
+            .unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,
         query: shipped_query,
@@ -951,16 +1033,17 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         flag,
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
-    })
-    .map(|s| carried(s, &previous, &said))
-    .map(|s| {
-        let starts = tehas_core::read_only::on().then(|| {
-            let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-            tehas_core::read_only::results(home, &work)
-        });
-        with_read_only(s, starts)
     });
-    let written = snapshot.and_then(|s| put(live, &s).map(|()| s));
+    let snapshot = carried(snapshot, &previous, &said);
+    let starts = tehas_core::read_only::on().then(|| {
+        let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
+        start_records(serde_json::Value::Array(tehas_core::read_only::results(
+            home, &work,
+        )))
+        .unwrap_or_default()
+    });
+    let snapshot = with_read_only(snapshot, starts);
+    let written = put(live, &snapshot).map(|()| snapshot);
     if let Err(why) = &written {
         log(&format!("WARN status.json not written: {why}"));
     }
@@ -986,8 +1069,17 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
-    if let (Ok(s), true, Some(issues), true) = (&written, on, &issues, stale.is_empty()) {
-        record(analytics, &events(s, &was, issues, issue, time::now()));
+    if let (Ok(s), true, true) = (&written, on, stale.is_empty()) {
+        record(
+            analytics,
+            &events(
+                s,
+                &was,
+                closed.as_deref().unwrap_or_default(),
+                issue,
+                time::now(),
+            ),
+        );
     }
 }
 
@@ -1035,12 +1127,85 @@ mod tests {
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
 
+    /// The snapshot's reads reach the host's gh with the question the
+    /// port gave, and the run keeps the name-based environment a call of gh is
+    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it. The
+    /// name is what `tehas_core::forge::is_gh` decides the retry by, so the
+    /// word of `tehas_github::host_gh` and that check are coupled by it.
+    #[test]
+    fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
+        let d = tehas_core::testdir::TestDir::new("queue-read-gh");
+        let gh = d.join(crate::wiring::host_gh());
+        tehas_core::testing::write_exe(
+            &gh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$4 ${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
+                d.join("args").display()
+            ),
+        )
+        .unwrap();
+        let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
+        let _ = reads.count(&Filter::default());
+        assert_eq!(
+            std::fs::read_to_string(d.join("args")).unwrap(),
+            "q=repo:o/r is:issue 0\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_snapshot_read_records_the_kind_the_answer_names() {
+        use tehas_ports::Pool;
+        let d = temp("fails-kind");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let faults = [
+            (
+                Fault::Spent {
+                    pool: Pool::Calls,
+                    until: At::new(NOW),
+                },
+                "GitHub's rate limit was reached",
+            ),
+            (
+                Fault::Server { applied: false },
+                "GitHub failed with a server error",
+            ),
+            (Fault::Timeout, "GitHub did not answer in time"),
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Malformed, "GitHub's answer could not be read"),
+        ];
+        for (fault, _) in &faults {
+            let site = Faulty::new(FakeSite::new(&World::new()))
+                .on(Op::Tickets(TicketsOp::Count), *fault)
+                .times(1);
+            let mut tickets = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
+                t.count(&Filter::default())
+            });
+            assert_eq!(got, None, "{fault:?} was read");
+        }
+        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1)
+            .collect();
+        assert_eq!(
+            kept,
+            faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
         let s = obj(vec![("paused", J::Bool(false))]);
         assert_eq!(with_read_only(s.clone(), None), s);
-        let start = serde_json::json!({"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
-            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}});
+        let start = serde_json::from_value::<StartRecord>(serde_json::json!(
+            {"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
+             "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}
+        ))
+        .unwrap();
         let r = with_read_only(s, Some(vec![start]));
         assert_eq!(r.at(&["readOnly", "on"]), &J::Bool(true));
         assert_eq!(
@@ -1050,6 +1215,52 @@ mod tests {
             Some("feature/issue-7")
         );
         assert_eq!(r.get("paused"), &J::Bool(false));
+    }
+
+    #[test]
+    fn a_read_only_start_keeps_the_fields_the_queue_does_not_name() {
+        let s = obj(vec![]);
+        let r = with_read_only(
+            s,
+            Some(vec![serde_json::from_value::<StartRecord>(
+                serde_json::json!(
+                    {"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}
+                ),
+            )
+            .unwrap()]),
+        );
+        let w = &r.get("readOnly").get("starts").items()[0];
+        assert_eq!(w.at(&["weird", "a"]).items().len(), 2);
+        assert_eq!(w.at(&["é"]).as_str(), Some("down"));
+    }
+
+    #[test]
+    fn a_start_record_is_only_an_answer_read_back() {
+        // Raw text is no way in: what is no object is no record.
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!("[]")).is_err());
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn a_malformed_answer_leaves_no_list_of_starts() {
+        // As the read that predates this type left it: an answer no record
+        // can be made from leaves no list of starts, not one record less.
+        let good = serde_json::json!({"issue": 7});
+        assert_eq!(
+            start_records(serde_json::json!([good.clone()]))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            start_records(serde_json::json!([good.clone(), good.clone()]))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(start_records(serde_json::json!([good.clone(), serde_json::json!("[]")])).is_err());
+        assert!(start_records(serde_json::json!([[1, 2]])).is_err());
+        assert!(start_records(serde_json::json!([])).unwrap().is_empty());
     }
 
     const NOW: i64 = 1_790_000_000;
@@ -1062,7 +1273,52 @@ mod tests {
         tehas_core::testdir::TestDir::new(&format!("queue-{name}"))
     }
 
-    fn facts(issues: &J, shipped: Vec<J>) -> Facts<'_> {
+    /// A ticket as the port's read holds it: this state, these marks, and
+    /// otherwise a standing title, times and link.
+    fn digest(n: u64, state: TicketState, marks: &[Mark]) -> TicketDigest {
+        let mut d = TicketDigest::new(
+            key(n),
+            state,
+            At::new(NOW - 86_400),
+            At::new(NOW - 3_600),
+            tehas_ports::Revision::new("r".to_string()),
+            tehas_ports::WebLink::new(format!("https://github.com/acme/widget/issues/{n}"))
+                .unwrap(),
+        );
+        d.title = "t".to_string();
+        d.marks = marks.to_vec();
+        d
+    }
+
+    /// A closed ticket, closed at `at`.
+    fn closed_at(n: u64, at: i64) -> ClosedTicket {
+        ClosedTicket::new(
+            digest(n, TicketState::Closed(CloseReason::Done), &[]),
+            At::new(at),
+        )
+    }
+
+    /// One label event of the pause mark, one standing time: `off` took it
+    /// off, `who` did it, nobody when empty.
+    fn pause_event(off: bool, who: &str) -> TicketEvent {
+        let by = (!who.is_empty()).then(|| {
+            tehas_ports::Account::new(
+                tehas_ports::Realm::CodeHost,
+                tehas_ports::Login::new(who),
+                tehas_ports::AccountKind::Person,
+            )
+        });
+        let mut e = TicketEvent::new(if off {
+            tehas_ports::Happened::Unmarked(PAUSE)
+        } else {
+            tehas_ports::Happened::Marked(PAUSE)
+        });
+        e.by = by;
+        e.at = Some(At::new(100));
+        e
+    }
+
+    fn facts(issues: &[TicketDigest], shipped: Vec<J>) -> Facts<'_> {
         Facts {
             repo: "acme/widget",
             control: "1",
@@ -1157,25 +1413,13 @@ mod tests {
 
     #[test]
     fn the_count_is_a_whole_number_a_page_can_hold() {
-        let of = |n: &str| count(&format!(r#"{{"data":{{"search":{{"issueCount":{n}}}}}}}"#));
-        for good in ["0", "1", "138", "9007199254740991"] {
-            assert_eq!(of(good).unwrap().dump(), good);
+        // The port answers a whole figure; what the snapshot publishes is
+        // bounded by what a JavaScript reader holds exactly.
+        for good in [0u64, 1, 138, 9_007_199_254_740_991] {
+            assert_eq!(whole_count(good).unwrap().dump(), good.to_string());
         }
-        for bad in [
-            "-138",
-            "-0.5",
-            "1.5",
-            "1e400",
-            "1E+999",
-            "9007199254740992",
-            "null",
-            "\"138\"",
-        ] {
-            assert_eq!(of(bad), None, "{bad}");
-        }
-        for bad in ["", "not json", r#"{"errors":[]}"#, r#"{"data":{}}"#] {
-            assert_eq!(count(bad), None, "{bad}");
-        }
+        assert_eq!(whole_count(9_007_199_254_740_992), None);
+        assert_eq!(whole_count(u64::MAX), None);
     }
 
     #[test]
@@ -1188,8 +1432,7 @@ mod tests {
 
     #[test]
     fn a_part_whose_read_failed_is_the_file_before_and_said_stale() {
-        let issues = j("[]");
-        let fresh = snapshot(&facts(&issues, Vec::new())).unwrap();
+        let fresh = snapshot(&facts(&[], Vec::new()));
         let before = j(
             r#"{"generatedAt":"2026-10-31T23:50:00Z","running":[{"number":7}],
             "queued":[{"number":8}],"awaiting":[],"stopped":[],"planned":[],"planning":0,
@@ -1223,8 +1466,7 @@ mod tests {
 
     #[test]
     fn the_keys_of_the_snapshot_stay_in_their_order() {
-        let issues = j("[]");
-        let s = snapshot(&facts(&issues, Vec::new())).unwrap();
+        let s = snapshot(&facts(&[], Vec::new()));
         let keys: Vec<&str> = match &s {
             J::Obj(o) => o.iter().map(|(k, _)| k.as_str()).collect(),
             _ => panic!(),
@@ -1249,9 +1491,9 @@ mod tests {
                 "links"
             ]
         );
-        let mut f = facts(&issues, Vec::new());
+        let mut f = facts(&[], Vec::new());
         f.count = Some(J::num(3.0));
-        let s = snapshot(&f).unwrap();
+        let s = snapshot(&f);
         let J::Obj(o) = &s else { panic!() };
         assert_eq!(o[14].0, "completedCount");
         assert_eq!(o[15].0, "links");
@@ -1263,8 +1505,7 @@ mod tests {
 
     #[test]
     fn every_list_its_readers_name_is_in_the_snapshot() {
-        let issues = j("[]");
-        let s = snapshot(&facts(&issues, Vec::new())).unwrap();
+        let s = snapshot(&facts(&[], Vec::new()));
         for name in tehas_core::queue_lists::LISTS {
             assert!(matches!(s.get(name), J::Arr(_)), "{name}");
         }
@@ -1272,27 +1513,29 @@ mod tests {
 
     #[test]
     fn the_lists_of_a_snapshot() {
-        let issue = |n: u32, state: &str, label: &str| {
-            format!(
-                r#"{{"number":{n},"title":"t","url":"u","state":"{state}","labels":[{{"name":"{label}"}}]}}"#
-            )
-        };
-        let issues = j(&format!(
-            "[{},{},{},{},{},{},{}]",
-            issue(4, "OPEN", "tehas:ready"),
-            issue(3, "OPEN", "tehas:ready"),
-            issue(1, "OPEN", "tehas:ready"),
-            issue(5, "CLOSED", "tehas:ready"),
-            issue(6, "OPEN", "tehas:plan"),
-            r#"{"number":7,"state":"OPEN","labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}]}"#,
-            issue(8, "OPEN", "needs-human-attention"),
-        ));
+        let ready = Mark::Act(Act::Approve);
+        let running = Mark::State(State::Running);
+        let plan = Mark::Act(Act::Plan);
+        let needs = Mark::State(State::NeedsPerson);
+        let issues = [
+            digest(4, TicketState::Open, std::slice::from_ref(&ready)),
+            digest(3, TicketState::Open, std::slice::from_ref(&ready)),
+            digest(1, TicketState::Open, std::slice::from_ref(&ready)),
+            digest(
+                5,
+                TicketState::Closed(CloseReason::Done),
+                std::slice::from_ref(&ready),
+            ),
+            digest(6, TicketState::Open, &[plan]),
+            digest(7, TicketState::Open, &[running, needs.clone()]),
+            digest(8, TicketState::Open, &[needs]),
+        ];
         let shipped = vec![
             j(r#"{"number":20,"closedAt":"2026-01-01T00:00:00Z","labels":[]}"#),
             j(r#"{"number":21,"closedAt":"2026-01-02T00:00:00Z"}"#),
             j(r#"{"number":22,"closedAt":"2026-01-02T00:00:00Z"}"#),
         ];
-        let s = snapshot(&facts(&issues, shipped)).unwrap();
+        let s = snapshot(&facts(&issues, shipped));
         let nums = |k: &str| numbers(&s, k).iter().map(|n| n.dump()).collect::<Vec<_>>();
         assert_eq!(nums("queued"), ["3", "4"]);
         assert_eq!(nums("running"), ["7"]);
@@ -1304,38 +1547,13 @@ mod tests {
         assert_eq!(s.get("completed").items()[2].len(), 6);
     }
 
-    #[test]
-    fn a_list_that_is_not_one_is_no_snapshot() {
-        for bad in [
-            "7",
-            "null",
-            "\"x\"",
-            "[7]",
-            r#"[{"state":"OPEN"}]"#,
-            r#"[{"state":"OPEN","labels":[7]}]"#,
-        ] {
-            let issues = j(bad);
-            assert!(snapshot(&facts(&issues, Vec::new())).is_err(), "{bad}");
-        }
-        for fine in ["[]", "{}", "[null]", r#"[{"state":"CLOSED"}]"#] {
-            let issues = j(fine);
-            assert!(snapshot(&facts(&issues, Vec::new())).is_ok(), "{fine}");
-        }
-    }
-
-    fn pause(event: &str, who: &str) -> String {
-        format!(
-            r#"[{{"event":"{event}","label":{{"name":"tehas:pause"}},"actor":{{"login":"{who}"}},"created_at":"2026-01-02T00:00:00Z"}}]"#
-        )
-    }
-
-    fn switches(labels: Option<&str>, events: &str) -> (Control, u32) {
+    fn switches(labels: Option<&[Mark]>, events: Option<Vec<TicketEvent>>) -> (Control, u32) {
         let asked = Cell::new(0);
         let c = control(
             labels,
             &mut || {
                 asked.set(asked.get() + 1);
-                events.to_string()
+                events.clone()
             },
             &|l| l == "alice",
         );
@@ -1344,48 +1562,44 @@ mod tests {
 
     #[test]
     fn a_pause_only_an_allowed_account_took_off_is_no_pause() {
-        let lifted = |events: &str| switches(Some(""), events).0.lifted;
-        assert!(!lifted(&pause("unlabeled", "alice")));
-        assert!(lifted(&pause("unlabeled", "mallory")));
-        assert!(lifted(&pause("unlabeled", "")));
-        assert!(lifted(&pause("labeled", "mallory")));
-        assert!(!lifted("[]"));
+        let lifted = |events: Option<Vec<TicketEvent>>| switches(Some(&[]), events).0.lifted;
+        let one = |off: bool, who: &str| Some(vec![pause_event(off, who)]);
+        assert!(!lifted(one(true, "alice")));
+        assert!(lifted(one(true, "mallory")));
+        assert!(lifted(one(true, "")));
+        assert!(lifted(one(false, "mallory")));
+        assert!(!lifted(Some(Vec::new())));
         // Events that cannot be read report nothing extra.
-        assert!(!lifted(""));
-        assert!(!lifted("not json"));
-        assert!(!lifted("{}"));
-        assert!(!lifted(r#"{"message":"no"}"#));
+        assert!(!lifted(None));
         // A label on the issue needs no events.
-        let (c, asked) = switches(Some("tehas:pause"), "");
+        let (c, asked) = switches(Some(&[PAUSE]), None);
         assert!(c.label && !c.lifted);
         assert_eq!(asked, 0);
         // Two pages are one list, and of two events in one second the
         // application is read last.
-        let pages = format!(
-            "{}\n{}",
-            pause("labeled", "alice"),
-            pause("unlabeled", "alice")
-        );
-        assert!(lifted(&pages));
+        let both = Some(vec![
+            pause_event(false, "alice"),
+            pause_event(true, "alice"),
+        ]);
+        assert!(lifted(both));
     }
 
     #[test]
     fn labels_that_could_not_be_read_take_the_pause_from_its_events() {
-        let unread = |events: &str| switches(None, events).0;
+        let unread = |events: Option<Vec<TicketEvent>>| switches(None, events).0;
+        let one = |off: bool, who: &str| Some(vec![pause_event(off, who)]);
         // The last event put the label on: it is on, and nobody lifted it.
-        let c = unread(&pause("labeled", "mallory"));
+        let c = unread(one(false, "mallory"));
         assert!(c.label && !c.lifted && c.read);
-        let c = unread(&pause("unlabeled", "mallory"));
+        let c = unread(one(true, "mallory"));
         assert!(!c.label && c.lifted && c.read);
-        let c = unread(&pause("unlabeled", "alice"));
+        let c = unread(one(true, "alice"));
         assert!(!c.label && !c.lifted && c.read);
-        let c = unread("[]");
+        let c = unread(Some(Vec::new()));
         assert!(!c.label && !c.lifted && c.read);
         // Neither read answered: the switches are unknown.
-        for bad in ["", "not json", "{}"] {
-            assert!(!unread(bad).read, "{bad}");
-        }
-        assert!(switches(Some(""), "").0.read);
+        assert!(!unread(None).read);
+        assert!(switches(Some(&[]), None).0.read);
     }
 
     #[test]
@@ -1412,8 +1626,7 @@ mod tests {
         assert!(!c.label && !c.lifted && stale);
 
         // Said stale beside the others, and nothing else is taken.
-        let issues = j("[]");
-        let fresh = snapshot(&facts(&issues, Vec::new())).unwrap();
+        let fresh = snapshot(&facts(&[], Vec::new()));
         let s = carried(fresh.clone(), &before, &["pause"]);
         assert_eq!(s.get("stale").dump(), r#"["pause"]"#);
         assert_eq!(s.get("completed").dump(), "[]");
@@ -1515,17 +1728,13 @@ mod tests {
             a = at(60),
             old = at(EVENT_WINDOW + 1)
         ));
-        let issues = j(&format!(
-            r#"[{{"number":3,"state":"CLOSED","closedAt":"{a}"}},
-              {{"number":6,"state":"OPEN"}},
-              {{"number":7,"state":"CLOSED","closedAt":"{a}"}},
-              {{"number":1,"state":"CLOSED","closedAt":"{a}"}},
-              {{"number":21,"state":"CLOSED","closedAt":"{a}"}},
-              {{"number":30,"state":"CLOSED","closedAt":"{a}"}}]"#,
-            a = at(60)
-        ));
+        // 6 is open: the read of the closed ones names the others.
+        let closed: Vec<ClosedTicket> = [3u64, 7, 1, 21, 30]
+            .iter()
+            .map(|n| closed_at(*n, NOW - 60))
+            .collect();
         assert_eq!(
-            events(&now_snapshot, &was, &issues, "1", NOW),
+            events(&now_snapshot, &was, &closed, "1", NOW),
             [
                 change("8", "awaiting", None),
                 change("9", "stopped", None),
@@ -1541,28 +1750,17 @@ mod tests {
             r#"{{"awaiting":[{{"number":5}}],"stopped":[{{"number":9}}],"completed":[{{"number":21,"closedAt":"{a}"}}]}}"#,
             a = at(60)
         ));
-        let issues = j(&format!(
-            r#"[{{"number":30,"state":"CLOSED","closedAt":"{a}"}},{{"number":31,"state":"CLOSED","closedAt":"{old}"}},{{"number":32,"state":"CLOSED","closedAt":"soon"}}]"#,
-            a = at(60),
-            old = at(EVENT_WINDOW + 1)
-        ));
+        let closed = vec![
+            closed_at(30, NOW - 60),
+            closed_at(31, NOW - (EVENT_WINDOW + 1)),
+        ];
         assert_eq!(
-            events(&now_snapshot, &J::Null, &issues, "1", NOW),
+            events(&now_snapshot, &J::Null, &closed, "1", NOW),
             [
                 change("21", "merged", Some(NOW - 60)),
                 change("30", "closed", Some(NOW - 60)),
             ]
         );
-    }
-
-    #[test]
-    fn the_events_of_a_page_are_read_one_list_after_another() {
-        let e = events_of("[{\"event\":\"labeled\"}]\n[{\"event\":\"unlabeled\"},null]").unwrap();
-        assert_eq!(e.len(), 2);
-        assert_eq!(events_of("").unwrap().len(), 0);
-        assert!(events_of("[[]]").is_none());
-        assert!(events_of("[7]").is_none());
-        assert!(events_of("{}").is_none());
     }
 
     fn writes(site: &impl Site) -> Box<dyn TicketWrites + Send> {

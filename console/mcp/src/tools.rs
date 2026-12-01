@@ -13,6 +13,7 @@ use crate::outcomes;
 use crate::outcomes_schema;
 use crate::park;
 use crate::sessions;
+use crate::spec::Spec;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -319,6 +320,7 @@ fn status_schema() -> Value {
             obj(
                 vec![
                     ("version", given("The version of the program that manages this factory, such as v0.9.0.")),
+                    ("name", given("What that program calls itself, as it wrote it, such as industry. Left out when it wrote no name.")),
                 ],
                 "The program that manages this factory. Left out for a factory that runs on its own.",
             ),
@@ -1075,7 +1077,7 @@ pub(crate) fn read(live: &Path, file: &str) -> Result<Value, ToolError> {
 /// rather than picked and so are absent here: `api`, which `call_held` adds,
 /// `stale`, which `status` computes, and `console`, whose text comes from the
 /// console file of the cycle.
-pub fn spec_of(name: &str) -> Option<Value> {
+pub fn spec_of(name: &str) -> Option<Spec> {
     // The answer of factory_disk is copied with the allowlist beside its own
     // reading, in the module that makes the answer: the file is the host's own
     // and the door it comes through is that one spec. It is read before the
@@ -1083,61 +1085,101 @@ pub fn spec_of(name: &str) -> Option<Value> {
     if name == "factory_disk" {
         return Some(disk::spec());
     }
-    let issues = json!([{
-        "number": true, "title": true, "url": true, "updatedAt": true, "closedAt": true
-    }]);
-    let cycles = json!([{
-        "issue": true, "running": true, "status": true, "step": true,
-        "startedAt": true, "time": true
-    }]);
-    let ended = |time: &str| {
-        json!([{
-            "issue": true, "status": true, "step": true, "startedAt": true, time: true
-        }])
-    };
+    let issue = Spec::keys(&["number", "title", "url", "updatedAt", "closedAt"]);
+    let cycles = Spec::each(Spec::keys(&[
+        "issue",
+        "running",
+        "status",
+        "step",
+        "startedAt",
+        "time",
+    ]));
+    let ended =
+        |time: &str| Spec::each(Spec::keys(&["issue", "status", "step", "startedAt", time]));
     Some(match name {
-        "factory_status" => json!({
-            "status": true, "output": true, "time": true, "generatedAt": true,
-            "repo": true, "paused": true, "planning": true, "stale": true,
-            "limit": {"state": true},
-            "queue": {"inLine": true, "building": true, "review": true,
-                      "stopped": true, "time": true},
-            "cycles": cycles,
-            "demand": {"waiting": true, "oldest": true, "time": true},
-            "platform": {"commit": true, "release": true, "newest": true, "behind": true,
-                         "upstream": true, "fetchedAt": true},
-            "rukas": {"follow": true, "target": true, "targetVersion": true, "image": true,
-                      "imageVersion": true, "clone": true, "behind": true,
-                      "layer": true, "instanceLayer": true, "layerMoved": true},
-            "hostMessages": {"list": [{"id": true, "level": true, "text": true, "link": true,
-                                       "at": true}],
-                             "unreadable": true},
-            "manager": {"version": true},
-            // The two keys of `hold`, copied from the poll's own report by
-            // `held`, which names the file's fields through `tehas_core::hold`.
-            // A report whose word is not one of the thirteen is no hold, so
-            // the empty word of a free poll is never served and needs no arm
-            // of its own in the answer.
-            "hold": {"why": true, "text": true},
-            "held": [{"issue": true, "why": true, "text": true, "clear": true}],
-        }),
+        "factory_status" => Spec::keys(&[
+            "status",
+            "output",
+            "time",
+            "generatedAt",
+            "repo",
+            "paused",
+            "planning",
+            "stale",
+        ])
+        .with("limit", Spec::keys(&["state"]))
+        .with(
+            "queue",
+            Spec::keys(&["inLine", "building", "review", "stopped", "time"]),
+        )
+        .with("cycles", cycles)
+        .with("demand", Spec::keys(&["waiting", "oldest", "time"]))
+        .with(
+            "platform",
+            Spec::keys(&[
+                "commit",
+                "release",
+                "newest",
+                "behind",
+                "upstream",
+                "fetchedAt",
+            ]),
+        )
+        .with(
+            "rukas",
+            Spec::keys(&[
+                "follow",
+                "target",
+                "targetVersion",
+                "image",
+                "imageVersion",
+                "clone",
+                "behind",
+                "layer",
+                "instanceLayer",
+                "layerMoved",
+            ]),
+        )
+        .with(
+            "hostMessages",
+            Spec::keys(&["unreadable"]).with(
+                "list",
+                Spec::each(Spec::keys(&["id", "level", "text", "link", "at"])),
+            ),
+        )
+        .with("manager", Spec::keys(&["version", "name"]))
+        // The two keys of `hold`, copied from the poll's own report by
+        // `held`, which names the file's fields through `tehas_core::hold`.
+        // A report whose word is not one of the thirteen is no hold, so
+        // the empty word of a free poll is never served and needs no arm
+        // of its own in the answer.
+        .with("hold", Spec::keys(&["why", "text"]))
+        .with(
+            "held",
+            Spec::each(Spec::keys(&["issue", "why", "text", "clear"])),
+        ),
         "factory_issues" => {
-            let mut s = Map::new();
-            s.insert("generatedAt".into(), json!(true));
+            let mut s = Spec::keys(&["generatedAt"]);
             for stage in sessions::ISSUE_STAGES {
-                s.insert(stage.into(), issues.clone());
+                s = s.with(stage, Spec::each(issue.clone()));
             }
-            s.insert("planning".into(), json!({"count": true, "issues": [true]}));
-            Value::Object(s)
+            s.with(
+                "planning",
+                Spec::keys(&["count"]).with("issues", Spec::each(Spec::Keep)),
+            )
         }
-        "factory_endings" => json!({
-            "endings": ended("updatedAt"),
-            "failed": ended("time"),
-        }),
-        "factory_console" => json!({
-            "issue": true, "step": true, "status": true, "statusText": true,
-            "startedAt": true, "updatedAt": true, "console": true,
-        }),
+        "factory_endings" => Spec::keys(&[])
+            .with("endings", ended("updatedAt"))
+            .with("failed", ended("time")),
+        "factory_console" => Spec::keys(&[
+            "issue",
+            "step",
+            "status",
+            "statusText",
+            "startedAt",
+            "updatedAt",
+            "console",
+        ]),
         // The answer is joined from three live files and the snapshot, so its
         // allowlist lives beside the join. The schema test still compares this
         // spec with the outputSchema, which is the point of naming it here.
@@ -1152,51 +1194,6 @@ pub fn spec_of(name: &str) -> Option<Value> {
         "factory_outcomes" => outcomes_schema::spec("version"),
         _ => return None,
     })
-}
-
-fn spec_of_keys(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
-}
-
-/// The parts of `src` that `spec` names: `true` a scalar, an object its named
-/// keys, `[spec]` each element of an array. None for null or a missing value.
-pub(crate) fn pick(src: &Value, spec: &Value) -> Option<Value> {
-    match (spec, src) {
-        (_, Value::Null) => None,
-        (Value::Bool(true), Value::Object(_) | Value::Array(_)) => None,
-        (Value::Bool(true), v) if v.is_object() || v.is_array() || v.is_null() => None,
-        (Value::Bool(true), v) => Some(v.clone()),
-        // A map of counts holds the file's own words, so its spec names no keys
-        // of its own: it keeps the whole map only when every value in it is a
-        // non-negative whole number, which is what a count is, and leaves the
-        // key out rather than serve a value its schema does not promise. A
-        // malformed file is therefore answered as a group that recorded
-        // nothing of the kind, never as one that holds a word or a fraction.
-        (Value::Object(s), Value::Object(m)) if s.is_empty() => m
-            .iter()
-            .map(|(k, v)| {
-                let whole = v.as_u64().is_some();
-                whole.then(|| (k.clone(), v.clone()))
-            })
-            .collect::<Option<Map<String, Value>>>()
-            .map(Value::Object),
-        (Value::Object(s), Value::Object(m)) => {
-            let mut out = Map::new();
-            for (k, sub) in s {
-                if let Some(v) = m.get(k).and_then(|v| pick(v, sub)) {
-                    out.insert(k.clone(), v);
-                }
-            }
-            Some(Value::Object(out))
-        }
-        (Value::Array(s), Value::Array(a)) => {
-            let sub = s.first()?;
-            Some(Value::Array(
-                a.iter().filter_map(|v| pick(v, sub)).collect(),
-            ))
-        }
-        _ => None,
-    }
 }
 
 fn put(out: &mut Map<String, Value>, key: &str, v: Option<Value>) {
@@ -1233,17 +1230,15 @@ fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
     let st = read(live, "status.json")?;
     let checks = &health["checks"];
     let spec = spec_of("factory_status").expect("a known tool");
+    let pick = |key: &str| spec.get(key).and_then(|s| s.pick(&checks[key]));
     let mut out = Map::new();
     merge(
         &mut out,
-        pick(&health, &spec_of_keys(&["status", "output", "time"])),
+        Spec::keys(&["status", "output", "time"]).pick(&health),
     );
     merge(
         &mut out,
-        pick(
-            &st,
-            &spec_of_keys(&["generatedAt", "repo", "paused", "planning"]),
-        ),
+        Spec::keys(&["generatedAt", "repo", "paused", "planning"]).pick(&st),
     );
     // The three times are of three writes: the health file, the queue
     // snapshot it counted `queue` from, and the snapshot served beside it. A
@@ -1261,33 +1256,21 @@ fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
     if let Some(t) = oldest {
         out.insert("stale".into(), json!(now() - t > STALE_SECS));
     }
-    put(&mut out, "limit", pick(&checks["limit"], &spec["limit"]));
-    put(&mut out, "queue", pick(&checks["queue"], &spec["queue"]));
+    put(&mut out, "limit", pick("limit"));
+    put(&mut out, "queue", pick("queue"));
     put(
         &mut out,
         "cycles",
-        pick(&checks["cycles"], &spec["cycles"]).map(|mut c| {
+        pick("cycles").map(|mut c| {
             cycle_status(&mut c);
             c
         }),
     );
-    put(&mut out, "demand", pick(&checks["demand"], &spec["demand"]));
-    put(
-        &mut out,
-        "platform",
-        pick(&checks["platform"], &spec["platform"]),
-    );
-    put(&mut out, "rukas", pick(&checks["rukas"], &spec["rukas"]));
-    put(
-        &mut out,
-        "hostMessages",
-        pick(&checks["hostMessages"], &spec["hostMessages"]),
-    );
-    put(
-        &mut out,
-        "manager",
-        pick(&checks["manager"], &spec["manager"]),
-    );
+    put(&mut out, "demand", pick("demand"));
+    put(&mut out, "platform", pick("platform"));
+    put(&mut out, "rukas", pick("rukas"));
+    put(&mut out, "hostMessages", pick("hostMessages"));
+    put(&mut out, "manager", pick("manager"));
     // "why is nothing starting" is the most useful thing to say to someone
     // waiting, and dispatch.json is published already: the hold is copied from
     // it, and left out when the poll said nothing held.
@@ -1414,20 +1397,9 @@ fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolErr
     let st = read(live, "status.json")?;
     let spec = spec_of("factory_issues").expect("a known tool");
     let mut out = Map::new();
-    put(
-        &mut out,
-        "generatedAt",
-        pick(&st["generatedAt"], &json!(true)),
-    );
-    let stages = spec
-        .as_object()
-        .expect("an object spec")
-        .iter()
-        .filter(|(k, _)| STAGES.contains(&k.as_str()))
-        .map(|(k, v)| (k.as_str(), v.clone()))
-        .collect::<Vec<_>>();
-    for (stage, item) in &stages {
-        let stage = *stage;
+    put(&mut out, "generatedAt", Spec::Keep.pick(&st["generatedAt"]));
+    let stages = spec.entries().filter(|(k, _)| STAGES.contains(k));
+    for (stage, item) in stages {
         if want.is_some_and(|w| w != stage) {
             continue;
         }
@@ -1437,14 +1409,14 @@ fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolErr
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|p| pick(&p["issue"], &json!(true)))
+                .filter_map(|p| Spec::Keep.pick(&p["issue"]))
                 .collect();
             let mut p = Map::new();
-            put(&mut p, "count", pick(&st["planning"], &json!(true)));
+            put(&mut p, "count", Spec::Keep.pick(&st["planning"]));
             p.insert("issues".into(), Value::Array(numbers));
             out.insert("planning".into(), Value::Object(p));
         } else {
-            put(&mut out, stage, titled(pick(&st[stage], item)));
+            put(&mut out, stage, titled(item.pick(&st[stage])));
         }
     }
     Ok(out)
@@ -1455,11 +1427,12 @@ fn endings(live: &Path) -> Result<Map<String, Value>, ToolError> {
     let health = read(live, "health.json")?;
     let spec = spec_of("factory_endings").expect("a known tool");
     let mut out = Map::new();
-    put(&mut out, "endings", pick(&ends, &spec["endings"]));
+    let pick = |key: &str, src: &Value| spec.get(key).and_then(|s| s.pick(src));
+    put(&mut out, "endings", pick("endings", &ends));
     put(
         &mut out,
         "failed",
-        pick(&health["checks"]["failed"], &spec["failed"]),
+        pick("failed", &health["checks"]["failed"]),
     );
     for list in out.values_mut() {
         cycle_status(list);
@@ -1502,17 +1475,15 @@ fn console(live: &Path, asked: &ConsoleArgs) -> Result<Map<String, Value>, ToolE
     merge(
         &mut out,
         // "console" is not in the spec: it comes from the file below.
-        pick(
-            cycle,
-            &spec_of_keys(&[
-                "issue",
-                "step",
-                "status",
-                "statusText",
-                "startedAt",
-                "updatedAt",
-            ]),
-        ),
+        Spec::keys(&[
+            "issue",
+            "step",
+            "status",
+            "statusText",
+            "startedAt",
+            "updatedAt",
+        ])
+        .pick(cycle),
     );
     cycle_status_in(&mut out);
     // The only file name this opens, and only when running.json gives it.

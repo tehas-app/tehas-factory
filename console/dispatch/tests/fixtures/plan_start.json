@@ -363,6 +363,28 @@
         "log": ["skip #7: a planning session is open on it; end it first"],
         "no_actions": [{"start": 7}, {"plan_start_drop": 7}]
       }
+    },
+    {
+      "case": "a record that names no event starts nothing: it takes the label and the record off",
+      "planned": {"7": {"by": "alice"}},
+      "after": {"issues": {"7": {"plan_start": {"event": null}}}},
+      "expect": {
+        "picked": [],
+        "log": ["skip #7: tehas:ready from the bot starts nothing: its record of the start names no application that stands"],
+        "actions": [{"issue": 7, "remove": ["tehas:ready"]}, {"plan_start_drop": 7}],
+        "no_actions": [{"start": 7}]
+      }
+    },
+    {
+      "case": "a record of another event than the one that stands starts nothing",
+      "planned": {"7": {"by": "alice"}},
+      "after": {"issues": {"7": {"plan_start": {"event": "LE_other"}}}},
+      "expect": {
+        "picked": [],
+        "log": ["skip #7: tehas:ready from the bot starts nothing: its record of the start names no application that stands"],
+        "actions": [{"issue": 7, "remove": ["tehas:ready"]}, {"plan_start_drop": 7}],
+        "no_actions": [{"start": 7}]
+      }
     }
   ]
 }

@@ -18,15 +18,13 @@
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{iso, shape};
-use crate::read::build::rest_events;
 use crate::read::host::plan_start_file;
-use crate::settings::account;
 use crate::text::{link_list, plan_sum};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use tehas_core::events::{plan_credit, Events};
+use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::mask::mask;
@@ -35,6 +33,7 @@ use tehas_core::plan::{
     refused_by_draft, says_refusal, text_of, Refused, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
+use tehas_core::verb::{Plans, Verb};
 
 /// plan_filed_re: an address of an issue a turn filed.
 fn filed_re() -> &'static Regex {
@@ -47,6 +46,15 @@ fn filed_re() -> &'static Regex {
 /// plan_sid_ok: a session id the store keeps.
 fn sid_ok(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The depth of a read of an issue whose own text is what a decision reads:
+/// the text whole, as a cut one would give a write the wrong base (the
+/// cycle reads its park note the same way, `cycle/apply.rs`).
+fn whole_read() -> tehas_ports::Depth {
+    tehas_ports::Depth::Last {
+        notes: std::num::NonZeroU32::new(1).expect("1 is no zero"),
+    }
 }
 
 /// A text of the outcome, a string or nothing, as `.k // ""` reads it.
@@ -230,7 +238,7 @@ impl Writer {
     /// document the turn left with it, so a later read of the file cannot pick
     /// up what a refusal rewrote.
     fn plan_show(&mut self, n: u64, log: &mut Vec<String>) -> Option<(Value, Value)> {
-        match self.calls.store(&["plan-show", &n.to_string()]) {
+        match self.calls.store(&Verb::PlanShow(Plans::Issue(n))) {
             Ok(v) => {
                 let out = self.outcome(n);
                 Some((v, out))
@@ -409,11 +417,8 @@ impl Writer {
 
     /// plan_ended: the turn's end on record, then its exit status off. The
     /// store's answer, or None with the status kept for the next poll.
-    fn plan_ended(&mut self, n: u64, args: &[String], log: &mut Vec<String>) -> Option<Value> {
-        let mut all = vec!["plan-end".to_string(), n.to_string()];
-        all.extend(args.iter().cloned());
-        let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-        match self.calls.store(&refs) {
+    fn plan_ended(&mut self, n: u64, end: &Verb, log: &mut Vec<String>) -> Option<Value> {
+        match self.calls.store(end) {
             Ok(v) => {
                 let _ = std::fs::remove_file(self.st(n, ".rc"));
                 Some(v)
@@ -524,22 +529,12 @@ impl Writer {
         };
         let label = s(&show, "/planning/label").to_string();
         self.analytics_plan(n, &show, rc, log);
-        let how: Vec<String> = match rc {
-            "0" => vec![
-                "--outcome".into(),
-                "finished".into(),
-                "--rc".into(),
-                "0".into(),
-            ],
-            "interrupted" => vec!["--outcome".into(), "interrupted".into()],
-            "not started" => vec!["--outcome".into(), "not-started".into()],
-            "not readable" => vec!["--outcome".into(), "not-readable".into()],
-            _ => vec![
-                "--outcome".into(),
-                "failed".into(),
-                "--rc".into(),
-                rc.into(),
-            ],
+        let (outcome, end_rc): (&str, Option<String>) = match rc {
+            "0" => ("finished", Some("0".into())),
+            "interrupted" => ("interrupted", None),
+            "not started" => ("not-started", None),
+            "not readable" => ("not-readable", None),
+            _ => ("failed", Some(rc.into())),
         };
         let why = match rc {
             "interrupted" => "was cut off, for example by a restart of the host".to_string(),
@@ -550,14 +545,18 @@ impl Writer {
         let numeric = !rc.is_empty() && rc.bytes().all(|b| b.is_ascii_digit());
         let out = self.outcome(n);
         let out_path = self.st(n, ".out").to_string_lossy().into_owned();
-        let turn = vec!["--turn".to_string(), turns.to_string()];
         if rc != "0" && out.get("lost") == Some(&json!(true)) {
-            let mut args = turn.clone();
-            args.extend(["--outcome".into(), "lost".into()]);
-            if numeric {
-                args.extend(["--rc".into(), rc.into()]);
-            }
-            let Some(ended) = self.plan_ended(n, &args, log) else {
+            let ended_call = Verb::PlanEnd {
+                issue: n,
+                turn: turns.to_string(),
+                outcome: "lost".into(),
+                rc: numeric.then(|| rc.to_string()),
+                session: None,
+                options: Vec::new(),
+                filed: Vec::new(),
+                out: None,
+            };
+            let Some(ended) = self.plan_ended(n, &ended_call, log) else {
                 return false;
             };
             log.push(format!("planning #{n}: Pi no longer has session {sid}"));
@@ -573,9 +572,7 @@ impl Writer {
             ""
         };
         if !session.is_empty() {
-            let mut args = turn.clone();
-            args.extend(how.iter().cloned());
-            args.extend(["--session".into(), session.into()]);
+            let mut labels: Vec<String> = Vec::new();
             let options = out
                 .pointer("/question/options")
                 .and_then(Value::as_array)
@@ -587,23 +584,36 @@ impl Writer {
                     Some(Value::String(x)) => x.clone(),
                     Some(v) => v.to_string(),
                 };
-                args.extend([
-                    "--option".into(),
-                    label.replace(['\r', '\n'], " ").replace('\0', ""),
-                ]);
+                labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
             }
-            for f in out
+            let urls: Vec<String> = out
                 .get("filed")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
+                .filter_map(|f| {
+                    f.as_str()
+                        .filter(|u| filed_re().is_match(u))
+                        .map(str::to_string)
+                })
+                .collect();
+            if self
+                .plan_ended(
+                    n,
+                    &Verb::PlanEnd {
+                        issue: n,
+                        turn: turns.to_string(),
+                        outcome: outcome.into(),
+                        rc: end_rc,
+                        session: Some(session.to_string()),
+                        options: labels,
+                        filed: urls,
+                        out: Some(out_path),
+                    },
+                    log,
+                )
+                .is_none()
             {
-                if let Some(u) = f.as_str().filter(|u| filed_re().is_match(u)) {
-                    args.extend(["--filed".into(), u.into()]);
-                }
-            }
-            args.extend(["--out".into(), out_path]);
-            if self.plan_ended(n, &args, log).is_none() {
                 return false;
             }
             self.plan_brief_rm(n);
@@ -624,13 +634,23 @@ impl Writer {
         };
         let host = self.host.name.clone();
         if !sid.is_empty() {
-            let mut args = turn.clone();
-            args.extend(how.iter().cloned());
-            if rc != "0" {
-                args.extend(["--session".into(), sid.clone()]);
-            }
-            args.extend(["--out".into(), out_path]);
-            if self.plan_ended(n, &args, log).is_none() {
+            if self
+                .plan_ended(
+                    n,
+                    &Verb::PlanEnd {
+                        issue: n,
+                        turn: turns.to_string(),
+                        outcome: outcome.into(),
+                        rc: end_rc,
+                        session: (rc != "0").then(|| sid.clone()),
+                        options: Vec::new(),
+                        filed: Vec::new(),
+                        out: Some(out_path),
+                    },
+                    log,
+                )
+                .is_none()
+            {
                 return false;
             }
             self.plan_brief_rm(n);
@@ -667,9 +687,23 @@ impl Writer {
             log.push(format!("WARN: could not hand #{n} to a person after a planning turn that left no session; the next poll tries again"));
             return false;
         }
-        let mut args = turn;
-        args.extend(how);
-        if self.plan_ended(n, &args, log).is_none() {
+        if self
+            .plan_ended(
+                n,
+                &Verb::PlanEnd {
+                    issue: n,
+                    turn: turns.to_string(),
+                    outcome: outcome.into(),
+                    rc: end_rc,
+                    session: None,
+                    options: Vec::new(),
+                    filed: Vec::new(),
+                    out: None,
+                },
+                log,
+            )
+            .is_none()
+        {
             return false;
         }
         self.say(n, &format!("The planning session could not start (the runner {why}). The log is `~/tehas/logs/dispatch-plan-{n}.log` on `{host}`. Apply `tehas:plan` again to retry."), log);
@@ -776,7 +810,8 @@ impl Writer {
         // A read that answers nothing holds the post rather than closing a
         // session on an answer GitHub did not give.
         match self.issue_state(n) {
-            Some(state) if state != "OPEN" => {
+            Some(tehas_ports::TicketState::Open) => {}
+            Some(_) => {
                 if !self.plan_close(n, log) {
                     return false;
                 }
@@ -785,7 +820,6 @@ impl Writer {
                 ));
                 return true;
             }
-            Some(_) => {}
             None => {
                 log.push(format!(
                     "WARN: the state of #{n} could not be read before its planning turn was posted; the next poll tries again"
@@ -907,7 +941,35 @@ impl Writer {
         filed.sort_unstable();
         filed.dedup();
         let what = filed.join(", ");
-        if let (Some(title), Some(body)) = (
+        // A start kept for a write is credited again before `plan_update`
+        // keeps the record or edits the issue: what stood when the plan was
+        // written down for the poll must stand at the write too. A start
+        // that credits nothing goes with the record beside it; the issue
+        // keeps the text an earlier poll wrote and the session asks.
+        let mut refused = false;
+        if let Some(x) = out.get("start") {
+            if let Err(reason) = self.plan_start_credit(n, text(x, "by")) {
+                self.plan_start_drop(n);
+                log.push(format!("planning #{n} asks: {reason}"));
+                refused = true;
+            }
+        }
+        if refused {
+            out = kept.clone();
+            // The write goes with the start it was kept on: what the issue
+            // keeps is the text an earlier poll wrote, and the next poll
+            // finds a document that asks, not one that waits to write.
+            if let Some(o) = out.as_object_mut() {
+                o.remove("start");
+                o.remove("update");
+            }
+            if !self.outcome_said(n, &out) {
+                log.push(format!(
+                    "WARN: the outcome of #{n} could not be kept after its plan start was refused; the next poll tries again"
+                ));
+                return false;
+            }
+        } else if let (Some(title), Some(body)) = (
             out.pointer("/update/title").and_then(Value::as_str),
             out.pointer("/update/body").and_then(Value::as_str),
         ) {
@@ -930,14 +992,12 @@ impl Writer {
             };
             match self.store_try(
                 3,
-                &[
-                    "question-asked",
-                    &n.to_string(),
-                    "--id",
-                    &id,
-                    "--kind",
-                    "plan",
-                ],
+                &Verb::QuestionReasked {
+                    issue: n,
+                    id: id.clone(),
+                    kind: "plan".into(),
+                    offers: None,
+                },
             ) {
                 Ok(v) => self.raise_asked(n, &v.to_string(), log),
                 Err(f) => {
@@ -960,7 +1020,7 @@ impl Writer {
             log.push(format!("WARN: the labels of #{n} could not be changed after its question was posted; the next poll tries again"));
             return false;
         }
-        if let Err(f) = self.calls.store(&["plan-end", &n.to_string(), "--posted"]) {
+        if let Err(f) = self.calls.store(&Verb::PlanEndPosted { issue: n }) {
             log.push(format!(
                 "WARN: the record of #{n} could not be updated ({})",
                 word(&f)
@@ -1042,35 +1102,30 @@ impl Writer {
         if self.host.refused_labels.iter().any(|l| l == "tehas:plan") {
             return Err("the label tehas:plan is not the one pinned in state/labels".into());
         }
-        let repo = self.repo.clone();
-        let Events::Read(events) = Events::parse(&rest_events(&mut self.calls, &repo, n)) else {
-            return Err("the issue's label events could not be read".into());
-        };
         let by = text(p, "by").to_string();
-        let (allowed, mill) = (self.host.allowed.clone(), self.host.millwright.clone());
-        plan_credit(&events, &by, &|l| allowed.iter().any(|a| a == l), &|l| {
-            !mill.is_empty() && account(l) == mill
-        })
-        .ok_or_else(|| format!("no allowed person's `tehas:plan` names '{by}'"))?;
-        let was = self
-            .calls
-            .gh(&[
-                "issue",
-                "view",
-                &n.to_string(),
-                "--repo",
-                &repo,
-                "--json",
-                "title,body,state,labels",
-            ])
-            .map_err(|_| "the issue could not be read".to_string())?;
-        if s(&was, "/state") != "OPEN" {
+        // The poll's own judged read of the label events: a REST read of
+        // them, which names no ids, grants nothing.
+        let credited = self.plan_start_credit(n, &by)?;
+        // The issue on the tickets port, its whole text among them: a cut
+        // text would give `made` and the sum below the wrong base.
+        let t = match (super::ticket(n), self.ports.as_mut()) {
+            (Some(key), Some(h)) => h
+                .tickets
+                .ticket(&key, whole_read(), None)
+                .map_err(|_| "the issue could not be read".to_string()),
+            _ => Err("the issue could not be read".to_string()),
+        }?;
+        if t.digest.state != tehas_ports::TicketState::Open {
             return Err("the issue is not open".into());
         }
-        let on = was.get("labels").and_then(Value::as_array);
-        if on.is_none_or(|l| l.iter().any(|x| s(x, "/name") == "tehas:ready")) {
+        // The decision is on the marks, never the site's label names
+        // (Decided 130). A word the wiring does not know reads as the mark
+        // it stands for being on, as a read that answered no labels did.
+        let ready = (self.mark_of)("tehas:ready");
+        if ready.is_none_or(|m| t.digest.marks.contains(&m)) {
             return Err("it carries `tehas:ready`, which approves the text it replaces".into());
         }
+        let was = json!({"title": t.digest.title, "body": t.text});
         let draft = std::fs::read_to_string(self.keep(n).join("draft.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1106,16 +1161,42 @@ impl Writer {
         let sum = plan_sum(&json!({"title": title, "body": masked}));
         let update = json!({"title": plan.title, "body": body});
         let next = json!({"session": out.get("session"), "text": plan.text, "question": null,
-            "update": update, "start": {"by": by, "sum": sum}});
+            "update": update,
+            "start": {"by": by, "sum": sum, "event": credited.event_id()}});
         if !self.outcome_said(n, &next) {
             return Err("the plan could not be kept for the next poll".into());
         }
         Ok(next)
     }
 
+    /// The person's plan application a plan's start rests on, as the
+    /// poll's judged read of the label events stands now: credited, of the
+    /// account the session records, and whole. `plan_clear` asks it before
+    /// it keeps an outcome; a retry asks it again before it keeps the
+    /// record or writes.
+    fn plan_start_credit(&self, n: u64, by: &str) -> Result<Credited, String> {
+        let credited = self
+            .credits
+            .as_ref()
+            .and_then(|c| match c.last_application(n, GrantLabel::Plan) {
+                Credit::Credited(c) => Some(c),
+                Credit::Not(_) => None,
+            })
+            .filter(|c| !by.is_empty() && c.by() == by)
+            .ok_or_else(|| format!("no allowed person's `tehas:plan` names '{by}'"))?;
+        // Whole: the veto of the ready label in `plan_clear` asks the same
+        // judged read, and a label list that was not read whole could be
+        // missing that label. A start rests on a list the poll saw all of.
+        if !self.credits.as_ref().is_some_and(|c| c.labels_whole(n)) {
+            return Err("the issue's labels could not be read whole".into());
+        }
+        Ok(credited)
+    }
+
     /// The record that lets the bot's tehas:ready start this one issue: the
-    /// account it is credited to and the sum of the text it binds. Only the
-    /// tehas user's, as a turn's other files are.
+    /// account it is credited to, the sum of the text it binds and the id
+    /// of the label event it rests on. Only the tehas user's, as a turn's
+    /// other files are.
     fn plan_start_keep(&self, n: u64, start: &Value) -> bool {
         let file = plan_start_file(&self.home, n);
         let kept = file
@@ -1135,6 +1216,15 @@ impl Writer {
     /// The record is spent: its start began, or it was refused.
     pub(super) fn plan_start_drop(&self, n: u64) {
         let _ = std::fs::remove_file(plan_start_file(&self.home, n));
+    }
+
+    /// Whether the record of a planned start still names the one application
+    /// its start was kept on: the event the decision read is what the file
+    /// holds. A record that names none, or another, starts nothing.
+    pub(super) fn planned_start_stands(&self, n: u64, event: &str) -> bool {
+        crate::read::host::plan_start(&self.home, n)
+            .and_then(|f| f.get("event").and_then(Value::as_str).map(str::to_string))
+            .is_some_and(|e| e == event)
     }
 
     /// plan_update: a drafted plan the operator chose, or one that needed no
@@ -1281,29 +1371,28 @@ impl Writer {
     /// original is the step a poll that failed halfway does not repeat.
     fn plan_replace(&mut self, n: u64, what: &str, out: &Value, log: &mut Vec<String>) -> bool {
         let repo = self.repo.clone();
-        let have: Vec<String> = match self.calls.gh(&[
-            "issue",
-            "view",
-            &n.to_string(),
-            "--repo",
-            &repo,
-            "--json",
-            "labels",
-        ]) {
-            Ok(v) => v
-                .get("labels")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string))
-                .collect(),
-            Err(_) => {
+        // The marks the issue carries now, read on the tickets port: what
+        // stands as the mark of a refine decides the mark of the replace
+        // (Decided 130).
+        let have: Vec<tehas_ports::Mark> = match (super::ticket(n), self.ports.as_mut()) {
+            (Some(key), Some(h)) => match h.tickets.several(std::slice::from_ref(&key)).pop() {
+                Some((_, Ok(d))) => d.marks,
+                _ => {
+                    log.push(format!(
+                        "WARN: the labels of #{n} could not be read; the next poll replaces it"
+                    ));
+                    return false;
+                }
+            },
+            _ => {
                 log.push(format!(
                     "WARN: the labels of #{n} could not be read; the next poll replaces it"
                 ));
                 return false;
             }
         };
+        let mark_of = self.mark_of;
+        let has = |l: &str| mark_of(l).is_some_and(|m| have.contains(&m));
         let (mut later, mut new) = (false, false);
         let mut mine = Vec::new();
         let mut said = Vec::new();
@@ -1318,16 +1407,21 @@ impl Writer {
             }
             mine.push(m.clone());
             said.push(format!("#{m}"));
-            let body = match self
-                .calls
-                .gh(&["issue", "view", &m, "--repo", &repo, "--json", "body"])
-            {
-                Ok(v) if v.get("body").is_some_and(|b| b.is_string() || b.is_null()) => v
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim_end_matches('\n')
-                    .to_string(),
+            // The issue read on the tickets port, its text whole. The port
+            // answers no text as no body did: an unreadable issue is the
+            // same answer either way.
+            let mn: u64 = m.parse().unwrap_or(0);
+            let body = match (super::ticket(mn), self.ports.as_mut()) {
+                (Some(key), Some(h)) => match h.tickets.ticket(&key, whole_read(), None) {
+                    Ok(t) => t.text.trim_end_matches('\n').to_string(),
+                    Err(_) => {
+                        later = true;
+                        log.push(format!(
+                            "WARN: could not read #{m}, which refining #{n} filed"
+                        ));
+                        continue;
+                    }
+                },
                 _ => {
                     later = true;
                     log.push(format!(
@@ -1344,7 +1438,6 @@ impl Writer {
                 continue;
             }
             new = true;
-            let mn: u64 = m.parse().unwrap_or(0);
             let args = vec![
                 "issue".into(),
                 "edit".into(),
@@ -1378,7 +1471,6 @@ impl Writer {
         if mine.is_empty() {
             later = true;
         }
-        let has = |l: &str| have.iter().any(|x| x == l);
         let mut mark = "";
         if has("tehas:refined") {
             mark = "tehas:refined";
@@ -1535,27 +1627,40 @@ impl Writer {
         true
     }
 
-    /// The issue's state as `gh issue view` answers it, None when it did not
-    /// answer, or answered no state.
-    fn issue_state(&mut self, n: u64) -> Option<String> {
-        let repo = self.repo.clone();
-        self.calls
-            .gh(&[
-                "issue",
-                "view",
-                &n.to_string(),
-                "--repo",
-                &repo,
-                "--json",
-                "state",
-            ])
+    /// The issue's state as the tickets port answers it, None when it did
+    /// not answer.
+    pub(super) fn issue_state(&mut self, n: u64) -> Option<tehas_ports::TicketState> {
+        let key = super::ticket(n)?;
+        let h = self.ports.as_mut()?;
+        h.tickets
+            .several(std::slice::from_ref(&key))
+            .pop()?
+            .1
             .ok()
-            .and_then(|v| v.get("state").and_then(Value::as_str).map(str::to_string))
+            .map(|d| d.state)
+    }
+
+    /// Whether issue `n`, read closed by the poll, still reads closed now.
+    /// Open now, or no answer, it says so with `kept`, what is kept.
+    pub(super) fn closed_still(&mut self, n: u64, kept: &str, log: &mut Vec<String>) -> bool {
+        match self.issue_state(n) {
+            Some(tehas_ports::TicketState::Closed(_)) => true,
+            Some(tehas_ports::TicketState::Open) => {
+                log.push(format!("skip #{n}: its issue reads open now, so {kept}"));
+                false
+            }
+            None => {
+                log.push(format!(
+                    "WARN: the state of #{n} could not be read, so {kept}; the next poll tries again"
+                ));
+                false
+            }
+        }
     }
 
     /// plan_close: the session ended on record, and its files gone.
     pub(super) fn plan_close(&mut self, n: u64, log: &mut Vec<String>) -> bool {
-        if let Err(f) = self.calls.store(&["plan-end", &n.to_string(), "--close"]) {
+        if let Err(f) = self.calls.store(&Verb::PlanEndClosed { issue: n }) {
             log.push(format!(
                 "WARN: the session of #{n} could not be ended on the state store ({}); the next poll tries again",
                 word(&f)

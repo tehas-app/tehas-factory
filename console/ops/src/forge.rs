@@ -2,10 +2,12 @@
 //! run calls, and the bound of one call.
 //!
 //! The repository is `TEHAS_REPO`, `owner/name`, as `lib/config.sh` exports it.
-//! The program is the instance's `$TEHAS_HOME/shim/gh` when it is there, so a
-//! write is the shim's write, with the bot's token and the line in
-//! `state/github-writes.log`; with no shim it is gh found on `PATH`, where
-//! `host/env.sh` puts that shim first anyway.
+//! With `TEHAS_HOME` set the program is the instance's `$TEHAS_HOME/shim/gh`
+//! and nothing else, so a write is the shim's write, with the bot's token and
+//! the line in `state/github-writes.log`: a home whose shim cannot be run is a
+//! stop that names the shim, never the unlogged gh of `PATH` (#3694). With no
+//! home set it is gh found on `PATH`, where `host/env.sh` puts that shim first
+//! anyway.
 
 use std::env;
 use std::path::Path;
@@ -55,19 +57,58 @@ fn which(program: &str, path: &str) -> Option<String> {
     })
 }
 
-/// The program of a run: the instance's shim when it is installed, and gh of
-/// `PATH` otherwise. The shim is named rather than inherited from an ambient
-/// `PATH`, because it is the program that takes the bot's token and keeps the
-/// write log the poll's cost record reads (#649): a run that reached GitHub
-/// past it would be unmeasured and still exit 0.
-pub fn gh_program(home: Option<&str>, path: &str) -> Option<String> {
-    if let Some(home) = home.filter(|h| !h.is_empty()) {
-        let shim = Path::new(home).join("shim").join("gh");
-        if runnable(&shim) {
-            return Some(shim.display().to_string());
-        }
+/// `TEHAS_HOME` is set, but the instance's shim of the asked program cannot
+/// be run: it is no file, or a file no one may run. A run asks GitHub only
+/// through the shim, so this stops the run naming the path; it is never the
+/// gh of `PATH`, which would reach GitHub past the bot's token and the write
+/// log the poll's cost record reads, unmeasured and exit 0 (#3694, hard rule
+/// 2).
+#[derive(Debug, PartialEq, Eq)]
+pub struct MissingShim(String);
+
+impl MissingShim {
+    /// The path of the shim that cannot be run.
+    pub fn shim(&self) -> &str {
+        &self.0
     }
-    which("gh", path)
+}
+
+impl std::fmt::Display for MissingShim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} cannot be run: with TEHAS_HOME set a run asks GitHub only through the instance's shim",
+            self.0
+        )
+    }
+}
+
+/// The program of a run. With `home` set it is the instance's shim of
+/// `program` and nothing else: a home whose shim cannot be run is
+/// [MissingShim], not the `program` of `PATH`. With no home set it is
+/// `program` of `PATH`. The caller names the program: the host's word for it
+/// belongs to the GitHub adapter. The shim is named rather than inherited
+/// from an ambient `PATH`, because it is the program that takes the bot's
+/// token and keeps the write log the poll's cost record reads (#649).
+pub fn gh_program(
+    home: Option<&str>,
+    path: &str,
+    program: &str,
+) -> Result<Option<String>, MissingShim> {
+    // The word is a name, not a path: Path::join drops the shim's directory
+    // for a program holding a path separator, which would run past the shim.
+    debug_assert!(
+        !program.is_empty() && !program.contains('/'),
+        "the program of a run is a word, not a path: {program}"
+    );
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        let shim = Path::new(home).join("shim").join(program);
+        if !runnable(&shim) {
+            return Err(MissingShim(shim.display().to_string()));
+        }
+        return Ok(Some(shim.display().to_string()));
+    }
+    Ok(which(program, path))
 }
 
 #[cfg(test)]
@@ -77,13 +118,16 @@ mod tests {
 
     #[test]
     fn a_program_must_be_a_file_of_path_that_may_be_run() {
-        // The name a host runs is its instance's shim or plain gh: a directory that
-        // holds no gh, a name that is a directory, and a file no one may run are
-        // all "no gh".
+        // The name a host runs is its instance's shim or the plain program of
+        // PATH: a directory that holds no prog, a name that is a directory, and
+        // a file no one may run are all "no prog". The case names its program
+        // itself: the word is the caller's, and this checks that the locator
+        // honours it.
+        let word = "prog";
         let dir = scratch("path");
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let gh = bin.join("gh");
+        let gh = bin.join(word);
         let empty = dir.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         // PATH is a list of directories, so the case builds one that holds the
@@ -96,39 +140,39 @@ mod tests {
             )
         };
         let here = gh.display().to_string();
-        // No gh of this case is run: it asks only what the mode makes of it.
+        // No prog of this case is run: it asks only what the mode makes of it.
         tehas_core::testing::write_exe(&gh, "#!/bin/sh\nexit 0\n").unwrap();
         assert_eq!(
-            which("gh", &both("bin", "empty")).as_deref(),
+            which(word, &both("bin", "empty")).as_deref(),
             Some(here.as_str())
         );
         assert_eq!(
-            which("gh", &both("empty", "bin")).as_deref(),
+            which(word, &both("empty", "bin")).as_deref(),
             Some(here.as_str()),
-            "a gh of a later directory"
+            "a prog of a later directory"
         );
         std::fs::remove_file(&gh).unwrap();
         std::fs::create_dir_all(&gh).unwrap();
         assert_eq!(
-            which("gh", &both("bin", "empty")),
+            which(word, &both("bin", "empty")),
             None,
-            "a directory is no gh"
+            "a directory is no prog"
         );
         std::fs::remove_dir_all(&gh).unwrap();
         std::fs::write(&gh, "not a program\n").unwrap();
         assert_eq!(
-            which("gh", &both("bin", "empty")),
+            which(word, &both("bin", "empty")),
             None,
-            "a file no one may run is no gh"
+            "a file no one may run is no prog"
         );
         std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o700)).unwrap();
         assert!(
-            which("gh", &both("bin", "empty")).is_some(),
-            "a gh of its owner alone is gh"
+            which(word, &both("bin", "empty")).is_some(),
+            "a prog of its owner alone is prog"
         );
-        assert_eq!(which("gh", ""), None, "an empty PATH holds no gh");
+        assert_eq!(which(word, ""), None, "an empty PATH holds no prog");
         assert_eq!(
-            which("gh", &dir.join("nowhere").display().to_string()),
+            which(word, &dir.join("nowhere").display().to_string()),
             None
         );
     }
@@ -137,39 +181,98 @@ mod tests {
     fn the_instance_shim_is_the_program_when_it_is_installed() {
         // The shim of the instance takes the bot's token and keeps the write log
         // the poll's cost record reads, so a run that reached gh by name alone
-        // would write unmeasured and exit 0. Where there is no shim, gh of PATH
-        // answers, and where there is neither, the run is the 78 of no program.
+        // would write unmeasured and exit 0. With a home set the shim is the
+        // only program, and with no home set the prog of PATH answers.
+        let word = "prog";
         let dir = scratch("shim");
         let shim = dir.join("shim");
         std::fs::create_dir_all(&shim).unwrap();
-        let gh = shim.join("gh");
-        // No gh of this case is run: it asks only what the mode makes of it.
+        let gh = shim.join(word);
+        // No prog of this case is run: it asks only what the mode makes of it.
         tehas_core::testing::write_exe(&gh, "#!/bin/sh\nexit 0\n").unwrap();
         let home = dir.display().to_string();
         let named = gh.display().to_string();
         // A stripped PATH: only the shim can be the program.
-        assert_eq!(gh_program(Some(&home), "").as_deref(), Some(named.as_str()));
-        // A shim that is not runnable is no shim, and neither is a directory.
-        std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o644)).unwrap();
-        assert_eq!(gh_program(Some(&home), ""), None, "a shim no one may run");
-        std::fs::remove_file(&gh).unwrap();
-        std::fs::create_dir_all(&gh).unwrap();
-        assert_eq!(gh_program(Some(&home), ""), None, "a directory is no shim");
-        std::fs::remove_dir_all(&shim).unwrap();
-        // No shim: the program is the gh of PATH, and none when PATH holds no gh.
-        assert_eq!(gh_program(Some(&home), ""), None);
+        assert_eq!(gh_program(Some(&home), "", word), Ok(Some(named.clone())));
+        // A PATH that holds its own prog changes nothing: the shim still wins.
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        tehas_core::testing::write_exe(bin.join("gh"), "#!/bin/sh\nexit 0\n").unwrap();
+        tehas_core::testing::write_exe(bin.join(word), "#!/bin/sh\nexit 0\n").unwrap();
+        let path = bin.display().to_string();
+        assert_eq!(gh_program(Some(&home), &path, word), Ok(Some(named)));
+    }
+
+    #[test]
+    fn a_home_whose_shim_cannot_be_run_stops_naming_the_shim() {
+        // The bug this case pins: with TEHAS_HOME set and the instance's shim
+        // unrunnable, the run took the gh of PATH and reached GitHub past the
+        // bot's token and the write log, unmeasured and exit 0. It is now a
+        // stop that names the shim, and no working gh of PATH is consulted
+        // (#3694, hard rule 2).
+        let word = "prog";
+        let dir = scratch("stop");
+        let home_dir = dir.join("home");
+        std::fs::create_dir_all(home_dir.join("shim")).unwrap();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        tehas_core::testing::write_exe(bin.join(word), "#!/bin/sh\nexit 0\n").unwrap();
+        let home = home_dir.display().to_string();
+        let path = bin.display().to_string();
+        let named = home_dir.join("shim").join(word).display().to_string();
+        let file = home_dir.join("shim").join(word);
+        // The shim is no file at all.
+        assert_eq!(
+            gh_program(Some(&home), &path, word),
+            Err(MissingShim(named.clone())),
+            "no shim file"
+        );
+        // The shim is there but no one may run it.
+        std::fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(
+            gh_program(Some(&home), &path, word),
+            Err(MissingShim(named.clone())),
+            "a shim no one may run"
+        );
+        // The shim is a directory.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!(
+            gh_program(Some(&home), &path, word),
+            Err(MissingShim(named.clone())),
+            "a directory is no shim"
+        );
+        // The word of the stop names the shim it refused to fall back from.
+        let why = gh_program(Some(&home), &path, word)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains(&named), "the stop names the shim: {why}");
+    }
+
+    #[test]
+    fn with_no_home_set_the_gh_of_path_still_answers() {
+        // The stop does not touch this path: with no home, or with
+        // TEHAS_HOME set empty, the search is the gh of PATH, as before.
+        let word = "prog";
+        let dir = scratch("nohome");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        tehas_core::testing::write_exe(bin.join(word), "#!/bin/sh\nexit 0\n").unwrap();
+        let here = bin.join(word).display().to_string();
         let path = bin.display().to_string();
         assert_eq!(
-            gh_program(Some(&home), &path).as_deref(),
-            Some(bin.join("gh").display().to_string().as_str())
+            gh_program(None, &path, word),
+            Ok(Some(here.clone())),
+            "no home: PATH decides"
         );
-        // No home at all is no shim either: PATH decides.
         assert_eq!(
-            gh_program(None, &path).as_deref(),
-            Some(bin.join("gh").display().to_string().as_str())
+            gh_program(Some(""), &path, word),
+            Ok(Some(here)),
+            "an empty home is no home"
+        );
+        assert_eq!(
+            gh_program(None, "", word),
+            Ok(None),
+            "an empty PATH holds no gh"
         );
     }
 

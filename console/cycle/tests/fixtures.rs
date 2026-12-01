@@ -18,6 +18,8 @@ use tehas_ports::{Mark, State};
 
 use tehas_cycle::apply::BOXES;
 
+mod templates;
+
 /// The writes of a report under what the bash met: its label changes, each
 /// counted once however often it was tried, its park on record or not, and
 /// its question posted or not.
@@ -762,7 +764,10 @@ fn stop_with(prs: Value) -> String {
 /// 1793526000 the stop fixtures give their cycle, which is the earliest one
 /// the report takes as this cycle's own.
 fn open_pr(draft: Option<bool>) -> Value {
-    let mut p = serde_json::json!({"url": "https://github.com/acme/widget/pull/67", "state": "OPEN", "body": "Fixes #7", "headRefName": "feature/x", "createdAt": "2026-11-01T09:41:00Z"});
+    let mut p =
+        serde_json::from_str::<Value>(include_str!("fixtures/templates/open-pr.json").trim_end())
+            .unwrap();
+    p["createdAt"] = "2026-11-01T09:41:00Z".into();
     if let Some(d) = draft {
         p["isDraft"] = d.into();
     }
@@ -859,13 +864,11 @@ fn no_comment_says_without_a_pull_request_and_names_one() {
 
 /// A `prs` entry of the bot on the branch of the cases below, opened at `at`.
 fn earlier_pr(state: &str, at: &str) -> Value {
-    serde_json::json!([{
-        "url": "https://github.com/acme/widget/pull/4",
-        "state": state,
-        "body": "Fixes #7",
-        "headRefName": "feature/issue-7-x",
-        "createdAt": at
-    }])
+    serde_json::from_str(&templates::render(
+        include_str!("fixtures/templates/earlier-pr.json"),
+        &[("@STATE@", state), ("@AT@", at)],
+    ))
+    .unwrap()
 }
 
 /// What the report says on the issue: its comments, and the text of its parks.

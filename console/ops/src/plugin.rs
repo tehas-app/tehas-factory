@@ -439,11 +439,13 @@ pub struct HandleAsk<'a> {
 /// token, or None for a repository it cannot ask.
 type AccessOf = dyn Fn(&str, &Path) -> Option<Box<dyn tehas_core::access::GitHub>>;
 
-/// `tehas plugin`.
+/// `tehas plugin`. `word` is the program a hook asks GitHub with: the
+/// console's main gives the adapter's own word for it.
 pub fn main(
     given: &[String],
     board: &dyn Fn(&HandleAsk) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>,
     access: &AccessOf,
+    word: &str,
 ) -> u8 {
     let asked = match words(given) {
         Ok(w) => w,
@@ -511,10 +513,20 @@ pub fn main(
         }
         Words::Run { name } => ask::run(&mut exec::Host, &home, &get, &name),
         Words::Hook { name, pr } => {
-            let program = crate::forge::gh_program(Some(&home.display().to_string()), &get("PATH"));
-            let Some(program) = program else {
-                eprintln!("tehas plugin hook: no gh to ask GitHub with");
-                return exit::FAILED;
+            let program = match crate::forge::gh_program(
+                Some(&home.display().to_string()),
+                &get("PATH"),
+                word,
+            ) {
+                Ok(Some(program)) => program,
+                Ok(None) => {
+                    eprintln!("tehas plugin hook: no gh to ask GitHub with");
+                    return exit::FAILED;
+                }
+                Err(why) => {
+                    eprintln!("tehas plugin hook: {why}");
+                    return exit::SETTINGS;
+                }
             };
             let make = |repo: &str, bot: &str, bot_id: u64| {
                 board(&HandleAsk {

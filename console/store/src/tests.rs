@@ -18,6 +18,10 @@ fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("store-test-{name}"))
 }
 
+/// The front of the busy notice, spelled once in `db`; the tests that wait
+/// read the line through it.
+pub(crate) use db::TEST_BUSY_PREFIX;
+
 fn settings() -> Settings {
     Settings {
         version: "v0.10.2".to_string(),
@@ -940,7 +944,7 @@ fn the_busy_report_is_one_line_per_wait_and_says_nothing_by_default() {
         "a wait printed a line that was not asked for: {quiet:?}"
     );
     for line in said.lines() {
-        let seen = "store debug: busy retry ";
+        let seen = TEST_BUSY_PREFIX;
         assert!(
             line.strip_prefix(seen)
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
@@ -2578,6 +2582,12 @@ fn asked(home: &Path, issue: i64, id: i64) {
             "tehas:ready",
             "--body-sha",
             &bound,
+            // The claim's credited approval carries the label event: a row of
+            // no proof is no longer a base a start can run on.
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
         ],
     );
     let attempt = ok(home, &["cycle-start", &n])["attempt"].as_i64().unwrap();

@@ -63,8 +63,14 @@ fn found(dir: &Path, start: &str) -> usize {
 }
 
 fn reply(id: u64, login: &str, body: &str) -> Value {
-    json!([{"databaseId": id, "author": {"login": login}, "body": body,
-        "createdAt": "2026-01-01T02:00:00Z"}])
+    serde_json::from_str(
+        &include_str!("fixtures/templates/reply.json")
+            .trim_end()
+            .replace("@ID@", &id.to_string())
+            .replace("@LOGIN@", &json!(login).to_string())
+            .replace("@BODY@", &json!(body).to_string()),
+    )
+    .unwrap()
 }
 
 const I41: &str = "https://github.com/acme/widget/issues/41";
@@ -538,6 +544,7 @@ fn the_record_of_a_session_whose_issue_no_longer_asks_is_removed() {
     let w = World::new("plan-answer");
     w.planning();
     w.fx("asking.json", "[]");
+    w.question_taken_off(7);
     w.poll();
     assert_eq!(w.rec_open(), "none");
     assert_eq!(w.notes_any(), 0);

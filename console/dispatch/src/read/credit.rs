@@ -1,0 +1,509 @@
+//! The poll's read of who credits each approval: the board's history of
+//! each open issue, the issue's own history read whole where the board's
+//! was cut, and the repository's marks read again after those reads, all
+//! judged once by `tehas_core::credit`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+use std::path::Path;
+
+use tehas_core::accounts;
+use tehas_core::credit::{
+    self, Account, Approvers, Consumed, CreditRead, Credits, IssueRead, PinState,
+};
+use tehas_ports::{
+    Got, HappenedKind, Mark, MarkHeld, OpenWork, Outcome, TicketEvent, TicketKey, Tickets, Took,
+    Unread, Whole, Window, ALL_MAX,
+};
+
+use crate::settings::Settings;
+
+/// The issues a poll reads the whole history of, past which the rest wait
+/// for a later poll.
+pub const OWN_READS_MAX: usize = 20;
+
+/// The reads the credit takes beyond the board's answer.
+pub trait Reads {
+    /// An issue's history of marks and retitles, whole.
+    fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>>;
+    /// The repository's marks.
+    fn marks(&mut self) -> Got<Whole<MarkHeld>>;
+}
+
+impl Reads for dyn Tickets + '_ {
+    fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+        // Retitled beside the marks: the read takes the timeline, whose
+        // events carry their ids.
+        let kinds = [
+            HappenedKind::Marked,
+            HappenedKind::Unmarked,
+            HappenedKind::Retitled,
+        ];
+        Tickets::history(
+            self,
+            &TicketKey::Number(n),
+            Window::Whole(ALL_MAX),
+            Some(&kinds),
+        )
+    }
+
+    fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+        Tickets::marks(self, ALL_MAX)
+    }
+}
+
+/// An issue's history as the board or its own read gave it.
+type History = Got<Took<TicketEvent>>;
+
+/// What the snapshot read that the credit takes: the board's open work,
+/// the issues whose board history the poll does not trust whole, and the
+/// repository's marks as read before the histories.
+pub struct Inputs {
+    pub work: OpenWork,
+    pub cut: BTreeSet<u64>,
+    pub marks_before: Got<Whole<MarkHeld>>,
+}
+
+/// What the read gives the poll: the credits, and a line for each issue
+/// that waits.
+pub struct Judged {
+    pub credits: Credits,
+    pub lines: Vec<String>,
+}
+
+/// Who may approve, as the settings and `state/account-ids` say: the ids
+/// recorded for the allowed logins, the bot and the millwright. The
+/// millwright is always an app, the factory's own or the one
+/// TEHAS_MILLWRIGHT_APP names, so its id is looked up as the bot's is. A
+/// file that cannot be read allows no one.
+pub fn approvers(home: &Path, c: &Settings) -> Approvers {
+    let listed = accounts::listed(&c.allowed.join(" "), "");
+    let (ids, accts) = match accounts::settled(home) {
+        Ok(p) => (p.ids.clone(), accounts::Accounts::new(listed, p.ids)),
+        Err(u) => (
+            Default::default(),
+            accounts::Accounts::unreadable(listed, &u),
+        ),
+    };
+    let account = |login: &str, key: String| Account {
+        login: login.to_string(),
+        id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+    };
+    Approvers {
+        allowed: accts.listed_ids(),
+        bot: account(&c.bot_login, accounts::bot_key(&c.bot_login)),
+        millwright: (!c.millwright.is_empty())
+            .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
+    }
+}
+
+/// The credits of a poll that read nothing to judge: none.
+pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
+    let unread: Got<Whole<MarkHeld>> = Err(Outcome::Unread(Unread::Cut));
+    credit::judge(CreditRead {
+        pins,
+        marks_before: &unread,
+        marks_after: &unread,
+        approvers,
+        mark_name: &|_| String::new(),
+        issues: &[],
+    })
+}
+
+/// Judge the open work. `cut` names the issues whose board history the
+/// poll does not trust whole beside those the board says it cut: each is
+/// read again on its own, up to [`OWN_READS_MAX`]. The marks are read again
+/// after those reads. `consumed` is the store's mark of how far a start
+/// used up each issue's applications, None when it could not be read.
+#[allow(clippy::too_many_arguments)]
+pub fn judge<R: Reads + ?Sized>(
+    reads: &mut R,
+    work: &OpenWork,
+    cut: &BTreeSet<u64>,
+    marks_before: &Got<Whole<MarkHeld>>,
+    pins: &PinState,
+    approvers: &Approvers,
+    mark_name: &dyn Fn(&Mark) -> String,
+    consumed: Option<&BTreeMap<u64, i64>>,
+) -> Judged {
+    let mut lines = Vec::new();
+    let mut own = 0;
+    let mut items: Vec<(u64, &[Mark], History)> = Vec::new();
+    for (key, item) in work.items.items() {
+        let (TicketKey::Number(n), Ok(item)) = (key, item) else {
+            continue;
+        };
+        let t = &item.ticket;
+        let history = if !t.history.more && !cut.contains(&n.get()) {
+            Ok(t.history.clone())
+        } else if own == OWN_READS_MAX {
+            lines.push(format!(
+                "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
+            ));
+            Err(Outcome::Unread(Unread::Cut))
+        } else {
+            own += 1;
+            let got = reads.history(*n);
+            if let Err(o) = &got {
+                lines.push(format!(
+                    "tehas: #{n} waits: its label history could not be read: {}",
+                    o.line()
+                ));
+            }
+            got
+        };
+        items.push((n.get(), t.digest.marks.as_slice(), history));
+    }
+    let marks_after = reads.marks();
+    let issues: Vec<IssueRead> = items
+        .iter()
+        .map(|(n, carried, history)| IssueRead {
+            number: *n,
+            carried: Some(carried),
+            history,
+            consumed: match consumed {
+                None => Consumed::Unread,
+                Some(m) => m.get(n).map_or(Consumed::Never, |t| Consumed::Through(*t)),
+            },
+        })
+        .collect();
+    let credits = credit::judge(CreditRead {
+        pins,
+        marks_before,
+        marks_after: &marks_after,
+        approvers,
+        mark_name,
+        issues: &issues,
+    });
+    Judged { credits, lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::board::fake::{label, work};
+    use std::collections::BTreeMap;
+    use tehas_core::credit::{Credit, GrantLabel, Why};
+    use tehas_core::label_pins::Record;
+    use tehas_ports::fake::World;
+    use tehas_ports::{
+        Account as PortAccount, AccountId, AccountKind, Act, At, EventId, Happened, Login, MarkId,
+        Realm,
+    };
+
+    const READY_ID: &str = "LA_ready";
+
+    /// Answers the histories from the world and the marks from `marks`
+    /// in turn, and writes down each call.
+    struct Stub {
+        world: World,
+        marks: Vec<Got<Whole<MarkHeld>>>,
+        calls: Vec<String>,
+    }
+
+    impl Reads for Stub {
+        fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+            use tehas_ports::{Actor, Caller, Scope, Site};
+            self.calls.push(format!("history {n}"));
+            let site = tehas_ports::fake::FakeSite::new(&self.world);
+            let mut t = site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let t: &mut dyn Tickets = &mut *t;
+            Reads::history(t, n)
+        }
+
+        fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+            self.calls.push("marks".to_string());
+            self.marks.remove(0)
+        }
+    }
+
+    fn held(id: &str) -> Got<Whole<MarkHeld>> {
+        Ok(Whole::new(vec![MarkHeld::new(
+            Mark::Act(Act::Approve),
+            MarkId::new(id),
+        )]))
+    }
+
+    /// Ann's ready, with every id a proof needs.
+    fn ready_by_ann() -> TicketEvent {
+        let mut a = PortAccount::new(Realm::CodeHost, Login::new("ann"), AccountKind::Person);
+        a.id = Some(AccountId::new("101"));
+        let mut e = TicketEvent::new(Happened::Marked(Mark::Act(Act::Approve)));
+        e.by = Some(a);
+        e.at = Some(At::new(1_000));
+        e.event_id = Some(EventId::new("LE_one"));
+        e.mark_id = Some(MarkId::new(READY_ID));
+        e
+    }
+
+    /// Open issues 1 to `n`, each carrying ready with ann's event.
+    fn world(n: u64) -> World {
+        (1..=n).fold(World::new(), |w, i| {
+            w.ticket(i, |t| {
+                t.title("t")
+                    .mark(Mark::Act(Act::Approve))
+                    .seeded(ready_by_ann())
+            })
+        })
+    }
+
+    fn approvers() -> Approvers {
+        Approvers {
+            allowed: ["101".to_string()].into(),
+            bot: Account {
+                login: "tehas-bot".to_string(),
+                id: Some("9".to_string()),
+            },
+            millwright: None,
+        }
+    }
+
+    fn pins() -> PinState {
+        let pins: BTreeMap<String, String> =
+            [(label(&Mark::Act(Act::Approve)), READY_ID.to_string())]
+                .into_iter()
+                .collect();
+        PinState::of(&Ok(Record::Kept(pins)))
+    }
+
+    fn judged(n: u64, cut: &[u64], after: Got<Whole<MarkHeld>>) -> (Judged, Vec<String>) {
+        judged_used(n, cut, after, Some(&BTreeMap::new()))
+    }
+
+    fn judged_used(
+        n: u64,
+        cut: &[u64],
+        after: Got<Whole<MarkHeld>>,
+        consumed: Option<&BTreeMap<u64, i64>>,
+    ) -> (Judged, Vec<String>) {
+        let w = world(n);
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![after],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &cut.iter().copied().collect(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            consumed,
+        );
+        (j, stub.calls)
+    }
+
+    fn why(c: Credit) -> Option<Why> {
+        match c {
+            Credit::Credited(_) => None,
+            Credit::Not(w) => Some(w),
+        }
+    }
+
+    /// The store's mark of a start spends what it used up, issue by issue,
+    /// and a mark that could not be read credits nothing.
+    #[test]
+    fn the_stores_consumed_mark_spends_the_application_it_used() {
+        let used: BTreeMap<u64, i64> = [(1, 1_000), (2, 999)].into_iter().collect();
+        let (j, _) = judged_used(3, &[], held(READY_ID), Some(&used));
+        assert_eq!(why(j.credits.start_credit(1)), Some(Why::Spent));
+        assert_eq!(why(j.credits.start_credit(2)), None);
+        assert_eq!(why(j.credits.start_credit(3)), None);
+        assert_eq!(j.credits.used_through(3), Some(1_000));
+        let (j, _) = judged_used(1, &[], held(READY_ID), None);
+        assert_eq!(why(j.credits.start_credit(1)), Some(Why::ConsumedUnread));
+    }
+
+    #[test]
+    fn the_board_history_credits_a_whole_read() {
+        let (j, calls) = judged(1, &[], held(READY_ID));
+        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), None);
+        assert_eq!(calls, ["marks"]);
+        assert!(j.lines.is_empty());
+    }
+
+    #[test]
+    fn marks_that_differ_between_the_two_reads_grant_nothing() {
+        let (j, _) = judged(1, &[], held("LA_made_again"));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::PinChangedBetweenReads)
+        );
+        let (j, _) = judged(1, &[], Err(Outcome::Unread(Unread::Cut)));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::MarksUnread)
+        );
+    }
+
+    #[test]
+    fn the_second_marks_read_comes_after_the_history_reads() {
+        let (j, calls) = judged(3, &[1, 3], held(READY_ID));
+        assert_eq!(calls, ["history 1", "history 3", "marks"]);
+        for n in 1..=3 {
+            assert_eq!(why(j.credits.standing(n, GrantLabel::Ready)), None, "#{n}");
+        }
+    }
+
+    /// An issue whose board history was cut is read again on its own with
+    /// its retitles beside the marks, so the read takes the timeline and the
+    /// ids of its label events stand.
+    #[test]
+    fn two_retitles_do_not_lose_the_ids() {
+        let retitled = |from: &str, to: &str, at: i64| {
+            let mut e = TicketEvent::new(Happened::Retitled {
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+            e.by = ready_by_ann().by;
+            e.at = Some(At::new(at));
+            e
+        };
+        let w = World::new().ticket(1, |t| {
+            t.title("t")
+                .mark(Mark::Act(Act::Approve))
+                .seeded(retitled("a", "b", 900))
+                .seeded(retitled("b", "c", 950))
+                .seeded(ready_by_ann())
+        });
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &[1].into_iter().collect(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+        );
+        assert_eq!(stub.calls, ["history 1", "marks"]);
+        match j.credits.standing(1, GrantLabel::Ready) {
+            Credit::Credited(c) => assert_eq!(c.event_id(), "LE_one"),
+            Credit::Not(w) => panic!("{w:?}"),
+        }
+    }
+
+    #[test]
+    fn past_the_cap_an_issue_waits_with_one_line() {
+        let n = OWN_READS_MAX as u64 + 1;
+        let cut: Vec<u64> = (1..=n).collect();
+        let (j, calls) = judged(n, &cut, held(READY_ID));
+        assert_eq!(calls.len(), OWN_READS_MAX + 1);
+        assert_eq!(calls.last().map(String::as_str), Some("marks"));
+        assert_eq!(
+            j.lines,
+            [format!(
+                "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
+            )]
+        );
+        assert_eq!(
+            why(j.credits.standing(n, GrantLabel::Ready)),
+            Some(Why::HistoryUnread)
+        );
+        assert_eq!(why(j.credits.standing(n - 1, GrantLabel::Ready)), None);
+    }
+
+    /// The approvers `approvers` reads from `settings` and the text of
+    /// `state/account-ids`.
+    fn approvers_of(name: &str, settings: &Settings, ids: &str) -> Approvers {
+        let d = tehas_core::testdir::TestDir::new(name);
+        let file = d.path().join(tehas_core::accounts::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, ids).unwrap();
+        super::approvers(d.path(), settings)
+    }
+
+    fn millwright(a: &Approvers) -> Option<(&str, Option<&str>)> {
+        a.millwright
+            .as_ref()
+            .map(|m| (m.login.as_str(), m.id.as_deref()))
+    }
+
+    #[test]
+    fn approvers_are_the_recorded_ids_of_the_allowed_logins() {
+        let settings = Settings::parse(&serde_json::json!({
+            "TEHAS_REPO": "acme/widget",
+            "TEHAS_CONTROL_ISSUE": 1,
+            "TEHAS_BOT_LOGIN": "tehas-bot[bot]",
+            "TEHAS_ALLOWED_LABELERS": "alice bob",
+            "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+        }));
+        let a = approvers_of(
+            "credit-approvers",
+            &settings,
+            "code-host alice 101\ncode-host mill[bot] 303\ncode-host tehas-bot[bot] 9\n",
+        );
+        // bob has no recorded id: not allowed.
+        assert_eq!(a.allowed, ["101".to_string()].into());
+        assert_eq!(a.bot.id.as_deref(), Some("9"));
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+        let a = approvers_of("credit-approvers-bad", &settings, "not a line\n");
+        assert!(a.allowed.is_empty());
+    }
+
+    /// On a default host the load gives the app's login to the bot and the
+    /// millwright alike, and `tehas ids record` keys it `<slug>[bot]`.
+    #[test]
+    fn the_millwright_that_is_the_bot_has_the_bots_id() {
+        let a = approvers_of(
+            "credit-approvers-default",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_CONTROL_ISSUE": 1,
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice",
+            })),
+            "code-host alice 101\ncode-host factory-bot[bot] 9\n",
+        );
+        assert_eq!(a.bot.id.as_deref(), Some("9"));
+        assert_eq!(millwright(&a), Some(("factory-bot", Some("9"))));
+    }
+
+    /// TEHAS_MILLWRIGHT_APP names a second app: the load gives it to
+    /// TEHAS_MILLWRIGHT_LOGIN, and its id is recorded under that login.
+    #[test]
+    fn a_second_app_millwright_has_its_recorded_id() {
+        let a = approvers_of(
+            "credit-approvers-app",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_CONTROL_ISSUE": 1,
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_APP": "mill[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice",
+            })),
+            "code-host alice 101\ncode-host factory-bot[bot] 9\ncode-host mill[bot] 303\n",
+        );
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+    }
+
+    /// A person whose login is the app's slug is recorded bare beside the
+    /// app: the millwright keeps the app's id, not the person's.
+    #[test]
+    fn a_person_named_as_the_millwright_app_lends_it_no_id() {
+        let a = approvers_of(
+            "credit-approvers-person",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_CONTROL_ISSUE": 1,
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_APP": "mill[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice mill",
+            })),
+            "code-host alice 101\ncode-host mill 4040\ncode-host mill[bot] 303\ncode-host factory-bot[bot] 9\n",
+        );
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+        assert_eq!(a.allowed, ["101".to_string(), "4040".to_string()].into());
+    }
+}

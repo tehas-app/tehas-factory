@@ -13,7 +13,7 @@ it does not name public is internal and may change in any release.
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
 adopter does. What is still to land before 2.0 is tagged is in
-[Pending for 2.0](#pending-for-20), and moves to the first list as it lands.
+Pending for 2.0, and moves to the first list as it lands.
 
 ## Public and internal
 
@@ -88,20 +88,20 @@ other issue the poll takes it off, as it does an outsider's.
 
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
-| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `test/settings_rules_test.sh` |
+| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `console/tests/settings_rules.rs` |
 | Switch grammar | Every switch takes `on`, `off`, `1` and `0`. The manual writes `on` and `off` | The Rust tests of the settings rules |
 | Commands | The `tehas` commands, their subcommands and the flags of each, but the flags marked `internal` | `api/commands.txt`, held to the commands tehas knows and to the synopsis lines of each command's text by the tests of `console/src/front.rs` |
 | Exit statuses | One meaning per status, and [one table per command](#exit-statuses) | `console/core/src/exit.rs`, the tests of each command, and `console/tests/surface.rs`, which fails when a public command of `api/commands.txt` has no table below |
 | Labels | The rows of `host/labels.tsv`: the name, what the dispatcher does with it, and the word of the ports it is (the fourth column, such as `State::Running`) | The dispatcher's and the tidy's tests, and the table's own test in `console/github/tests/table.rs` |
-| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 33 | The store's migration tests |
+| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 35 | The store's migration tests |
 | analytics.db | `user_version` 8, tables and columns only added | `console/analytics/src/schema.pinned` |
-| Factory API | `tehas api --json`: `api`, `features` (words only added), `flags`, `millwright`, `poll` | `api/api.schema.json` and its samples, and `api/features.txt`, the words of `features` in order, held by `test/api_test.sh` |
-| `--json` objects | Each object with a schema and samples in `api/`. Fields are only added | `test/json_contract_test.sh`, which lists every schema in `api/` and the test that holds each one's samples to what its command prints, and the tests of `console/src/front.rs`, which fail when a public `--json` row of `api/commands.txt` has no schema |
+| Factory API | `tehas api --json`: `api`, `features` (words only added), `flags`, `millwright`, `poll` | `api/api.schema.json` and its samples, and `api/features.txt`, the words of `features` in order, held by `console/tests/api.rs` |
+| `--json` objects | Each object with a schema and samples in `api/`. Fields are only added | `console/tests/json_contract.rs`, which lists every schema in `api/`, holds the samples of its table to the schema and to what their commands print, and names the test that holds each other schema's samples to what its command prints, and the tests of `console/src/front.rs`, which fail when a public `--json` row of `api/commands.txt` has no schema |
 | MCP | The tools, their input and output schemas | The MCP server's tests: every answer they read is checked against its tool's output schema, and the cycle status enum against the core's vocabulary; `console/tests/surface.rs` holds each tool, its argument names and the answer fields of its output schema to `api/surface-2.0.txt` |
 | `tehas update` | From 1.4.x to 2.0 ([Upgrading to 2.0](#upgrading-to-20)). The release repository and the signing key are built into tehas: the `TEHAS_RELEASE_REPO` line of `host/versions.env` and `host/release/minisign.pub` when the release was built. An instance may name another repository with `TEHAS_RELEASE_REPO` in `instance.env`; the key stays the built-in one | The update's tests, and the tests of `console/core/src/release.rs` |
 | Cycle inputs | [The rule below](#cycle-inputs), with the names as pi-rukas has them while it is 0.x; a renamed name is taken under both names through 2.x | `console/cycle/tests/work_container.rs` |
 | Events | The envelope's `api` 1, the names in `api/events.txt`, and the fields of the envelope and of each payload in `api/event*.schema.json`: names and fields only added in 2.x | `console/tests/events_contract.rs`, which writes the samples from the code and holds them to the schemas, and `test/kit_events_test.mjs`, which holds the kit's names to `api/events.txt` |
-| Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `test/json_contract_test.sh`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
+| Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `console/tests/json_contract.rs`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
 | Plugin pages namespace | `/pages` and every path under `/pages/` on the factory's origin are reserved for plugins from 2.1. tehas 2.0 serves nothing there and answers 404, and tehas adds no manual page, route or file there in 2.x, and a host that fronts the factory's domain claims none of it | `console/tests/host_bridge.rs` (the 404 under `/host/`, extended to `/pages` and `/pages/`) |
 | Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/core/src/plugin/manifest.rs` (the name a manifest may give) |
 | Item and preview names | Under the factory's domain, through 2.x: a host name that starts with `item-`, a number of one to nine digits with no leading zero, and then a `.`, is that item's page and its files, as the item store wrote them under `~/tehas/items/<number>`; one that starts `uat-` and such a number and a `.` is the preview of that pull request, the container `tehas-preview-<number>`; and one that starts `uat-main.` is the preview of the default branch, the container `tehas-preview-main`. Any other host name starting `item-` or `uat-` answers 404. tehas gives these names no other meaning in 2.x, and a host that fronts the factory's domain claims none of these names | `test/edge_test.sh` (the router's file names no domain and takes numbers only; the router keeps its protections) |
@@ -232,7 +232,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
 2. **Run `tehas update`.** It stops and removes the units and files of the
    features 2.0 took out of core, and migrates the state store and analytics.
 3. **The state store** (`state/tehas.db`) goes from schema 23, 1.4.x's, to
-   33 in one run, step by step: 24 adds the answers of `tehas answer`, 25
+   35 in one run, step by step: 24 adds the answers of `tehas answer`, 25
    keeps a stop's question with its choices, 26 lets a cycle's `how` say
    `reply`, 27 rewrites every `retry-tick` to `reply` and marks a question
    open at the upgrade to be asked again, 28 rewrites `fixer` to
@@ -245,13 +245,21 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    is `STEP_30` in `console/store/src/db.rs`), 31 adds
    `cycle_history.reported`, 1 on every row there, as a report wrote each,
    32 adds the table `links`, empty: the links of a ticket to its
-   blueprints, which only a split setup writes, and 33 adds
+   blueprints, which only a split setup writes, 33 adds
    `questions.body_form`, what a question's sum sums: `rendered` on every
    sum of before, the comment as it was posted with its markers in, which
    the first poll adopts in place as the sum of the question's visible text
    when the comment reads as it was posted, and as no sum when it was
    ticked or edited since, asking nothing again and writing nothing to the
-   code host.
+   code host, and 34 adds `approvals.body_form`, what an approval's sum
+   sums: NULL on every row of before, and `raw` on each approval a start or
+   `tehas start` records after it, a sum of the text as GitHub holds it,
+   and 35 adds an approval's proof: the label event and the label it rests
+   on, and how far its start used up the issue's label applications. Every
+   row of before has no proof, and the check exists now: an approved row
+   with no proof starts nothing, and the derived uses and the retry refuse
+   rows of no proof. An approval given before the update holds no proof and
+   must be given again.
    The analytics' own step at the same update says `offered` where its
    `runs.outcome` said `pr`.
    `tehas state check --json` prints the schema.
@@ -772,10 +780,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: `tehas update` removes the last `live/panels.json`.
   Leave `~/tehas/state/panels.json` in place: 2.0 no longer reads it, and
   the 2.1 `panels` plugin migrates its pages into its grant.
-- **The state store is at schema 33.**
+- **The state store is at schema 35.**
   #2794, #2830, #2843, #2867, #2889, #2886, #2911, #2926, #3164.
-  The steps 24 to 33 are listed under [Upgrading to 2.0](#upgrading-to-20).
-  `tehas state check --json` prints `schema` 33, and `rows` counts the new
+  The steps 24 to 35 are listed under [Upgrading to 2.0](#upgrading-to-20).
+  `tehas state check --json` prints `schema` 35, and `rows` counts the new
   tables `answers` and `links` and no longer the tables of outsource. Later 2.x releases
   migrate the store forward by numbered steps in the same way, so a new
   table in 2.1 is an ordinary step.
@@ -1050,6 +1058,18 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched gh's words or `HTTP <status>` in
   those lines matches the fixed lines.
+- **The poll's unreadable edit history is named in tehas's words.** #3376.
+  `ERROR: unreadable edit history of #N` ends with one fixed line of the
+  ports' outcomes, such as `the site could not be reached`, not gh's words.
+  A body history whose versions do not agree, or that GitHub's answer
+  leaves out or names an error at that issue for, holds that issue as
+  changed by `unknown`, as a history longer than the poll reads does;
+  before, an answer with an error ended the poll. A call that fails, an
+  answer that cannot be read, or an error GitHub names no one issue for
+  (the repository not found or not visible among them) still ends it.
+  Readers: adopters, the end-to-end suite.
+  Adopter action: a script that matched gh's words in that line matches the
+  fixed lines.
 - **`tehas setup`, `tehasbot github-token` and `console pins` name a failed
   call in tehas's words.** #3140. An error line of each names what failed
   in its own words, then the kind of failure as one fixed line of the

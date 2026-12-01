@@ -1,5 +1,5 @@
-# The docker of the preview tests, the body test/preview_lib.sh gives
-# `t_stub docker`. It keeps what it was told in $T/fx/docker: container-<n>
+# The docker of the preview tests, the body console/tests/preview/mod.rs
+# gives host(). It keeps what it was told in $T/fx/docker: container-<n>
 # holds the commit of a running preview, image-<n> the id of its image. The id
 # of the container of <n> is ab and <n> with zeros between to Docker's 64 hex,
 # and abcafe with zeros after it for main. fx/extra-containers has more lines

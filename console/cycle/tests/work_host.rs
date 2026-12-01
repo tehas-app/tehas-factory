@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use tehas_core::home::Home;
+use tehas_core::testing::GIT_BIN;
 use work::{git_out, has, lacks, root, slice_id, Run, World, RUNNER};
 
 fn kept(w: &World) -> PathBuf {
@@ -150,7 +151,7 @@ fn what_an_earlier_cycle_left_in_the_workspace_is_gone_and_the_host_runs_none_of
     }
     // The gate of the product is in the clone, as in the commit it was made at.
     assert_eq!(read(w.ws.join(".pi/verify-cmd")), "scripts/verify.sh");
-    let fsmonitor = Command::new("git")
+    let fsmonitor = Command::new(GIT_BIN)
         .arg("-C")
         .arg(&w.ws)
         .args(["config", "--get", "core.fsmonitor"])

@@ -1147,7 +1147,7 @@ impl Remote {
         self.exe(
             "up/scripts/pins.sh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/pins\"\nroot=$(dirname \"$0\")/..\ncase \"$(cat \"{d}/pins_mode\")\" in\n  move) echo JQ_VERSION=1.8.2 >\"$root/host/versions.env\"; echo \"moved jq: 1.8.1 to 1.8.2\" ;;\n  fail) echo \"pins: jq: cannot get\" >&2; exit 1 ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/pins\"\nroot=$(dirname \"$0\")/..\ncase \"$(cat \"{d}/pins_mode\")\" in\n  move) echo JQ_VERSION=1.8.2 >\"$root/host/versions.env\"; echo \"moved jq: 1.8.1 to 1.8.2\" ;;\n  fail) readlink /proc/self/fd/2 >\"{d}/pins_err_fd\"; echo \"pins: jq: cannot get\" >&2; exit 1 ;;\nesac\n"
             ),
         );
         self.commit("carry pins");
@@ -1235,7 +1235,16 @@ fn a_pinned_tool_that_cannot_be_moved_stops_the_release() {
     r.write("pins_mode", "fail");
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 1, "{heard}");
-    // pins.sh's own "pins: jq: cannot get" goes to the task's stderr as it is.
+    // pins.sh's own "pins: jq: cannot get" goes to the task's stderr as it
+    // is: pins.sh holds the task's own standard error, so what it writes
+    // there reaches the operator as it wrote it (a task that swallowed it,
+    // or took it into a pipe it did not echo, would fail this either way).
+    let inherited = fs::read_to_string(r.at("pins_err_fd")).unwrap().trim()
+        == fs::read_link("/proc/self/fd/2").unwrap().to_string_lossy();
+    assert!(
+        inherited || heard.contains("pins: jq: cannot get"),
+        "{heard}"
+    );
     says(
         &heard,
         "a pinned tool could not be moved; nothing was tagged",

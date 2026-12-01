@@ -27,6 +27,9 @@
        "state": "closed"
       }
      }
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -419,6 +422,9 @@
     },
     "bot_prs": {
      "failed": true
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -463,6 +469,9 @@
     },
     "bot_prs": {
      "failed": true
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -501,7 +510,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: gh api repos/acme/widget/issues/9 failed"
+     "ERROR: whether the issue #9 is closed could not be read"
     ],
     "log_lacks": [
      "stop #9"
@@ -577,6 +586,9 @@
        "state": "closed"
       }
      }
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -609,6 +621,9 @@
        "state": "closed"
       }
      }
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -649,6 +664,9 @@
        "state": "closed"
       }
      }
+    },
+    "known": {
+     "9": "closed"
     }
    },
    "expect": {
@@ -874,6 +892,13 @@
      }
     ],
     "no_actions": []
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {
@@ -1042,6 +1067,13 @@
      "would run a cycle for #7 (retry after a provider outage, started by alice)"
     ],
     "nothing": true
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {
@@ -1084,7 +1116,7 @@
    "expect": {
     "picked": [],
     "log": [
-     "skip #7: its retry after a provider outage is not started; it waits for a person"
+     "skip #7: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
     ],
     "actions": [
      {
@@ -1096,6 +1128,13 @@
       "issue": 7
      }
     ]
+   },
+   "approved": {
+    "7": {
+     "by": "mallory",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {
@@ -1156,6 +1195,13 @@
       "issue": 7
      }
     ]
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {
@@ -1207,6 +1253,13 @@
       "issue": 7
      }
     ]
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {
@@ -1254,6 +1307,13 @@
       "issue": 7
      }
     ]
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
    }
   },
   {

@@ -19,11 +19,11 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{iso, Action, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault, push_fault_aged_out};
 use crate::read::run::{read_gh_token, Calls, RetryPolicy};
-use crate::{decide, Settings, Snapshot};
+use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::verb::Verb;
 
 /// How long a held dispatcher lock may last before it is said to hang.
 const HANG: u64 = 1800;
@@ -442,6 +443,8 @@ fn writer(
         // The wiring's, set with the handles: run_poll.
         mark_of: |_| None,
         assignee: None,
+        credits: None,
+        ready_off: Vec::new(),
     }
 }
 
@@ -532,20 +535,13 @@ impl End<'_> {
             .state(State::GithubWrites)
             .to_string_lossy()
             .into_owned();
-        let n = self.starts.to_string();
-        if let Err(f) = w.calls.store(&[
-            "poll-record",
-            "--started",
-            &started,
-            "--cpu-ms",
-            &cpu,
-            "--gh",
-            &gh,
-            "--writes-log",
-            &writes,
-            "--starts",
-            &n,
-        ]) {
+        if let Err(f) = w.calls.store(&Verb::PollRecord {
+            started,
+            cpu_ms: cpu,
+            gh,
+            writes_log: writes,
+            starts: self.starts.to_string(),
+        }) {
             say(&format!(
                 "WARN: the cost of the poll was not recorded ({})",
                 f.get("word").and_then(Value::as_str).unwrap_or("")
@@ -780,6 +776,9 @@ pub fn run_poll(
         &mut end,
         &retry,
         wiring.handles,
+        wiring.board,
+        wiring.mark_name,
+        wiring.marker_text,
     );
     // The lines the poll's reads left, of both its `Calls`, said once here and
     // nowhere else: `taken` empties the shared queue, so the drain of `body` and
@@ -795,6 +794,23 @@ pub fn run_poll(
     rc
 }
 
+/// The board the poll reads its blockers through. One the wiring could not
+/// make leaves every blocker unreadable, so its issue stays held, and the
+/// poll says why.
+fn board_or_said(
+    made: tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>,
+    said: &mut Vec<String>,
+) -> Option<Box<dyn tehas_ports::Board>> {
+    made.map(|b| b as Box<dyn tehas_ports::Board>)
+        .map_err(|o| {
+        said.push(format!(
+            "the board could not be made ({}), so no blocker's state is read and every blocked issue stays held",
+            o.line()
+        ))
+    })
+    .ok()
+}
+
 // The poll's own parts, each made once by `run_poll`.
 #[allow(clippy::too_many_arguments)]
 fn body(
@@ -806,6 +822,9 @@ fn body(
     end: &mut End,
     retry: &RetryPolicy,
     handles: crate::apply::HandlesOf,
+    board: crate::apply::BoardOf,
+    mark_name: crate::apply::MarkName,
+    marker_text: crate::apply::MarkerText,
 ) -> i32 {
     // The journal first, before GitHub is read for the queue: what a poll
     // that died between two writes left is settled from fresh reads. One that
@@ -844,26 +863,46 @@ fn body(
         models: crate::read::models::Models::read(),
         endpoint: (String::new(), String::new()),
         code_host: None,
+        blueprints: None,
+        board: None,
+        tickets: None,
+        mark_name,
+        marker_text,
         said: Vec::new(),
+        credit: None,
+        faults: Vec::new(),
     };
     // The same token for the poll's reads as for its writes: what the shim of
     // every gh call would ask for anyway, asked once by the poll.
     src.calls.gh_token = w.calls.gh_token.clone().or_else(|| token.get(home));
-    // The code host's reads go through the port, its handle from the same
-    // wiring as the writes', with the same token, its calls counted with
-    // theirs in the poll's cost. Only the branch's check
-    // reads through it yet, so none is made for an instance that names none.
-    if !settings.branch_check.is_empty() {
+    // The queue read goes through the ports: the board's open work, the
+    // tickets' marks, types and closed running issues, and the code host's
+    // open pull requests, which the branch's check also reads. The bodies'
+    // edit histories read through the blueprints port. The handles come from
+    // the same wiring as the writes', with the same token, and their calls
+    // are counted with theirs in the poll's cost. Wiring that cannot make
+    // them leaves the board unread, and the poll fails closed on the queue
+    // read rather than decide from an empty one.
+    {
         let gh_token = src.calls.gh_token.as_deref();
         let calls = w.port_calls.clone();
-        src.code_host = handles(home, &w.repo, &w.gh, gh_token, w.bound, calls)
-            .ok()
-            .map(|h| h.code_host);
+        if let Ok(h) = handles(home, &w.repo, &w.gh, gh_token, w.bound, calls) {
+            src.code_host = Some(h.code_host);
+            src.board = Some(h.board);
+            src.tickets = Some(h.tickets);
+            src.blueprints = Some(h.blueprints);
+        }
     }
+    // The blockers' states are read through the board, made by the same
+    // wiring, with the same token and counted with the writes' calls.
+    let gh_token = src.calls.gh_token.as_deref();
+    let calls = w.port_calls.clone();
+    let made = board(home, &w.repo, &w.gh, gh_token, w.bound, calls);
+    src.board = board_or_said(made, &mut src.said);
     let snap = snapshot(&mut src, settings);
     // What the reads met that their outcome alone does not say, once each:
-    // a code host that refused the branch's checks, and where the setup page
-    // says what its account needs.
+    // a board that could not be made, a code host that refused the branch's
+    // checks, and where the setup page says what its account needs.
     for line in std::mem::take(&mut src.said) {
         say(&format!("WARN: {line}"));
     }
@@ -884,6 +923,14 @@ fn body(
         Err(f) => {
             if taken.contains(&f.line) {
                 say(&f.line);
+            } else if let Some(kind) = src.faults.last() {
+                // The queue's own read failed: the ports know the kind of
+                // the failure, so the record holds it rather than a class
+                // read out of the line's words.
+                say(&f.line);
+                if !dry {
+                    tehas_core::github_fails::note_label(home, tehas_core::time::now(), kind);
+                }
             } else {
                 failed_read(home, dry, &f.line);
             }
@@ -910,14 +957,21 @@ fn body(
         }
         snap["push_fault"] = if holds { push_fault(home) } else { Value::Null };
     }
-    let (said, refused) = crate::pins::settle(home, &mut snap, dry);
+    let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {
         say(l);
     }
     w.host.refused_labels = refused;
-    let mut d = decide(&Snapshot::parse(&snap), settings, dry);
+    // Who credits each approval is judged on the pins as the poll settled
+    // them, and the poll says which issues wait on their label history.
+    let credits = credits(home, settings, &mut src, &pins);
+    w.credits = Some(credits.clone());
+    // An issue a read of which fails during the decision is held, and the
+    // rest decided again (`decide_held`).
+    let mut held = Vec::new();
+    let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     while fill(&src, &mut snap, &d.needs) {
-        d = decide(&Snapshot::parse(&snap), settings, dry);
+        d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
     end.gh = src.calls.gh_count;
     end.tidy = d.tidy;
@@ -946,7 +1000,8 @@ fn body(
                 report(home, w, &d, &snap);
                 continue;
             }
-            PlanStep::Act(a) => a,
+            PlanStep::Act(a) if d.may_apply(a) => a,
+            PlanStep::Act(_) => continue,
         };
         // A run of starts is applied as one call; the lines between them are
         // logged after its output.
@@ -983,10 +1038,54 @@ fn body(
         write_starts(home, &d);
     }
     if d.exit == 0 && d.tidy && !d.paused && !dry {
-        finish_step(home, settings, &mut src, w, &snap, &d);
-        auto_finish_step(home, settings, &mut src, w, &snap, &d);
+        finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+        auto_finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+    }
+    // A poll that held an issue for a read it could not make still says so
+    // in its status, having decided the rest.
+    if d.exit == 0 && !held.is_empty() {
+        return 1;
     }
     d.exit
+}
+
+/// Who credits each approval: the snapshot's reads judged on `pins`, with
+/// the lines of the issues that wait said. A poll that read nothing to
+/// judge credits nothing.
+fn credits(
+    home: &Path,
+    settings: &Settings,
+    src: &mut Sources,
+    pins: &tehas_core::credit::PinState,
+) -> tehas_core::credit::Credits {
+    use crate::read::credit;
+    let approvers = credit::approvers(home, settings);
+    let (Some(inputs), Some(_)) = (src.credit.take(), src.tickets.as_ref()) else {
+        return credit::nothing(pins, &approvers);
+    };
+    // What a start used up stays used up: with no mark read, no label
+    // starts anything this poll.
+    let consumed = crate::read::store::consumed(&mut src.calls);
+    if consumed.is_none() {
+        say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
+    }
+    let Some(tickets) = src.tickets.as_mut() else {
+        return credit::nothing(pins, &approvers);
+    };
+    let j = credit::judge(
+        &mut **tickets,
+        &inputs.work,
+        &inputs.cut,
+        &inputs.marks_before,
+        pins,
+        &approvers,
+        &src.mark_name,
+        consumed.as_ref(),
+    );
+    for line in &j.lines {
+        say(line);
+    }
+    j.credits
 }
 
 /// How long one `tehas-cycle finish` may take: a fetch, a rebase, a push and
@@ -1139,6 +1238,7 @@ impl FinishHands<'_> {
 fn finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1146,7 +1246,7 @@ fn finish_step(
 ) {
     use crate::finish::{counted, step, Ask, PER_POLL};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(settings, snap, settings.control);
+    let (numbers, ignored) = counted(credits, snap, settings.control);
     for line in ignored {
         say(&line);
     }
@@ -1160,7 +1260,11 @@ fn finish_step(
         .filter_map(|r| r["issue"].as_u64())
         .collect();
     let mut asks = Vec::new();
-    for n in numbers.into_iter().take(PER_POLL) {
+    for n in numbers
+        .into_iter()
+        .filter(|n| !d.unread.contains(n))
+        .take(PER_POLL)
+    {
         let issue = &snap["issues"][n.to_string()];
         let labels = issue["work"]["labels"]
             .as_array()
@@ -1170,9 +1274,16 @@ fn finish_step(
             .iter()
             .any(|l| l["name"] == crate::read::github::RUNNING);
         // The finish asks judge no comment's edits, so no history is read.
-        let comments = crate::read::github::comments_unjudged(&mut src.calls, &settings.repo, n);
-        let nn = n.to_string();
-        let approval = match src.calls.store(&["approval-current", &nn]) {
+        let words = crate::read::comments::Words {
+            marker: &src.marker_text,
+        };
+        let comments = crate::read::comments::unjudged(
+            src.tickets.as_deref_mut(),
+            src.blueprints.as_deref_mut(),
+            &words,
+            n,
+        );
+        let approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
             Ok(v) => match crate::read::store::approval_shape(&v) {
                 Some(Value::Null) => Ok(None),
                 Some(a) => Ok(Some(a)),
@@ -1183,14 +1294,14 @@ fn finish_step(
         asks.push(Ask {
             n,
             events: Events::parse(&issue["events"]),
-            comments,
+            comments: (*comments).clone(),
             edit: issue["edit"].clone(),
             approval,
             running: marked || running.contains(&n) || d.picked.contains(&n),
         });
     }
     let mut hands = finish_hands(home, settings, w);
-    step(settings, &asks, &mut hands);
+    step(settings, credits, &asks, &mut hands);
 }
 
 fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> FinishHands<'a> {
@@ -1219,6 +1330,7 @@ fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> Fini
 fn auto_finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1229,7 +1341,7 @@ fn auto_finish_step(
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(settings, snap, settings.control);
+    let (asked, _) = crate::finish::counted(credits, snap, settings.control);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
@@ -1245,21 +1357,34 @@ fn auto_finish_step(
     let mut cases = Vec::new();
     for rec in records {
         let n = rec.issue;
-        let held = unseen || asked.contains(&n) || running.contains(&n) || d.picked.contains(&n);
+        let held = unseen
+            || asked.contains(&n)
+            || running.contains(&n)
+            || d.picked.contains(&n)
+            || d.unread.contains(&n);
         let mut c = Case {
             rec,
             held,
             issue: None,
+            approval: Ok(None),
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
             let path = format!("repos/{}/issues/{n}", settings.repo);
             c.issue = src.calls.gh(&["api", &path]).ok();
+            c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
+                Ok(v) => match crate::read::store::approval_shape(&v) {
+                    Some(Value::Null) => Ok(None),
+                    Some(a) => Ok(Some(crate::snapshot::Approval::of(&a))),
+                    None => Err(()),
+                },
+                Err(_) => Err(()),
+            };
         }
         cases.push(c);
     }
     let mut hands = finish_hands(home, settings, w);
-    step(cases, now, &mut hands);
+    step(cases, now, &mut hands, settings);
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
@@ -1360,7 +1485,7 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
         None => say(&format!("WARN: could not write {}", file.display())),
         Some(tmp) => {
             let t = tmp.to_string_lossy().into_owned();
-            if let Err(f) = w.store_try(3, &["publish", "--dispatch", &t]) {
+            if let Err(f) = w.store_try(3, &Verb::PublishDispatch { dispatch: t }) {
                 say(&format!(
                     "WARN: could not write {} ({}: {})",
                     file.display(),
@@ -1379,13 +1504,8 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
 
 /// The lock files of issues nothing has used for 30 days go, three a poll.
 fn sweep_locks(w: &mut Writer, dry: bool) {
-    let args: &[&str] = if dry {
-        &["sweep-locks", "--dry-run"]
-    } else {
-        &["sweep-locks"]
-    };
     let did = if dry { "would remove" } else { "removed" };
-    match w.calls.store(args) {
+    match w.calls.store(&Verb::SweepLocks { dry_run: dry }) {
         Ok(v) => {
             for n in v
                 .get("removed")
@@ -1650,7 +1770,10 @@ mod tests {
     fn no_wiring() -> crate::apply::Wiring {
         crate::apply::Wiring {
             handles: no_handles,
+            board: no_board,
             mark_of: |_| None,
+            mark_name: |_| String::new(),
+            marker_text: |_| String::new(),
             assignee: None,
         }
     }
@@ -1667,6 +1790,38 @@ mod tests {
         Err(tehas_ports::Outcome::Refused(
             tehas_ports::Refusal::Unsupported,
         ))
+    }
+
+    /// A wiring with no board: these polls read no blocker's state.
+    fn no_board(
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+        _: Duration,
+        _: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        Err(tehas_ports::Outcome::Refused(
+            tehas_ports::Refusal::Unsupported,
+        ))
+    }
+
+    #[test]
+    fn a_board_not_made_is_said_and_reads_nothing() {
+        let mut said = Vec::new();
+        let made = no_board(
+            Path::new("/"),
+            "",
+            "",
+            None,
+            Duration::ZERO,
+            Default::default(),
+        );
+        assert!(super::board_or_said(made, &mut said).is_none());
+        assert_eq!(
+            said,
+            ["the board could not be made (refused: not supported here), so no blocker's state is read and every blocked issue stays held"]
+        );
     }
 
     #[test]

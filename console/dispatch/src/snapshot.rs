@@ -2,13 +2,14 @@
 //! JSON in the shapes `gh`, the store and the files answer in. A field that a
 //! poll reads only when it needs it is None until it is read.
 
+use crate::decide::known::{read_entry as read_known, Known};
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
-use tehas_core::events::{EditRecord, Events};
+use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 
 /// A list GitHub gave, or a call that failed.
@@ -108,10 +109,12 @@ pub struct RefreshTarget {
 /// not a JSON object: it still makes the bot's label a plan's, and so refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanStart {
-    /// by is empty when it is not text; sum is None when it is not text.
+    /// by is empty when it is not text; sum is None when it is not text;
+    /// event is None when it is not text or the file names none.
     Record {
         by: String,
         sum: Option<String>,
+        event: Option<String>,
     },
     Unreadable,
 }
@@ -131,6 +134,7 @@ pub struct ViewRead {
     pub labels: Vec<String>,
     pub title: Option<String>,
     pub body: Option<String>,
+    pub raw: Raw,
 }
 
 /// The REST answer for one issue. Unreadable is an answer that is no
@@ -149,18 +153,22 @@ pub struct WorkIssue {
     pub is_pull: bool,
     pub title: Option<String>,
     pub body: Text,
+    pub raw: Raw,
     pub labels: Labels,
     pub sub_issues: Option<SubIssues>,
     /// parent as a u64.
     pub parent: Option<u64>,
+    /// Its parts of this repository by number, whole; Unread when the
+    /// answer has no list of them, or one with an entry that is no number.
+    pub parts: Parts,
     /// issue_dependencies_summary.blocked_by; 0 when missing or no u64.
     pub blocked_by: u64,
-    /// Every text of the answer, in the order its keys sort, for
-    /// text::promise_of.
+    /// Every text of the answer but `body`, in the order its keys sort, for
+    /// text::promise_of: the text as the site holds it in its place.
     pub strings: Vec<String>,
 }
 
-pub use tehas_core::events::Text;
+pub use tehas_core::events::{Raw, Text};
 
 /// The labels of an answer. Names skips an entry with no text name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +187,13 @@ impl Labels {
             _ => &[],
         }
     }
+}
+
+/// An issue's parts of this repository.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parts {
+    Unread,
+    Listed(Vec<u64>),
 }
 
 /// sub_issues_summary's counts.
@@ -209,6 +224,9 @@ pub struct Park {
     pub question: Option<String>,
     /// Its told_at is there and not null.
     pub told: bool,
+    /// The parked attempt's approval summed the text as the site holds it
+    /// (`body_form` 'raw'); false for a sum whose form is not on record.
+    pub raw_form: bool,
 }
 
 /// The question on record of an issue. kind and id are empty when the store
@@ -725,8 +743,6 @@ pub struct Leftover {
     /// One of its names, or the lock, was used within TEHAS_WORKSPACE_KEEP_DAYS
     /// days, or cannot be dated.
     pub young: bool,
-    /// The issue is not among the open ones the queue listed.
-    pub closed: bool,
     /// The lock is a lock file, or there is none.
     pub lock_ok: bool,
 }
@@ -767,6 +783,9 @@ impl StoreErr {
 pub struct OwedPark {
     pub issue: Option<u64>,
     pub issue_said: String,
+    /// The parked cycle's attempt: the record a retry or a refine rests on
+    /// is the one that started it.
+    pub attempt: Option<u64>,
     pub started_at: Option<u64>,
     pub started_said: String,
     pub started_by: ParkField,
@@ -911,6 +930,12 @@ pub struct Approval {
     pub at: String,
     pub by: String,
     pub body_sha256: Option<String>,
+    /// How the row was credited: `event`, `host`, `comment`, or None for a
+    /// row written before the store kept proofs. Such a row is no base.
+    pub proof: Option<String>,
+    /// The attempt the row started, as the store answered it; a retry's
+    /// checks bind it to the cycle it belongs to.
+    pub used_by: Option<u64>,
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
     pub rests_on: RestsOn,
@@ -935,6 +960,7 @@ pub struct Rests {
     pub by: Option<String>,
     pub how: Option<String>,
     pub body_sha256: Option<String>,
+    pub proof: Option<String>,
 }
 
 /// The record's refreshes.
@@ -963,6 +989,8 @@ impl Approval {
             at: s(v, "at").unwrap_or_default(),
             by: s(v, "by").unwrap_or_default(),
             body_sha256: s(v, "body_sha256"),
+            proof: s(v, "proof"),
+            used_by: v.get("used_by").and_then(Value::as_u64),
             driver: Driver::of_record(v),
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,
@@ -972,6 +1000,7 @@ impl Approval {
                     by: s(r, "by"),
                     how: s(r, "how"),
                     body_sha256: s(r, "body_sha256"),
+                    proof: s(r, "proof"),
                 }),
                 Some(_) => RestsOn::Other,
             },
@@ -983,16 +1012,23 @@ impl Approval {
         }
     }
 
-    /// A millwright's or a refresh's record rests on another approval.
+    /// A millwright's, a refresh's or a retry's record rests on another
+    /// approval: none of them is a base of its own.
     fn rests(&self) -> bool {
-        matches!(self.how.as_str(), MILLWRIGHT | "refresh")
+        matches!(self.how.as_str(), MILLWRIGHT | "refresh" | "outage-retry")
     }
 
-    /// The base it rests on: rests_on for a millwright's or a refresh's, the
-    /// record itself for any other.
+    /// The base it rests on: rests_on for a millwright's, a refresh's or a
+    /// retry's, the record itself for any other.
     pub fn base(&self) -> Option<Base> {
         if !self.rests() {
-            return Base::checked(&self.at, &self.by, &self.how, self.body_sha256.as_deref()?);
+            return Base::checked(
+                &self.at,
+                &self.by,
+                &self.how,
+                self.body_sha256.as_deref()?,
+                self.proof.as_deref()?,
+            );
         }
         let RestsOn::Record(r) = &self.rests_on else {
             return None;
@@ -1002,6 +1038,7 @@ impl Approval {
             r.by.as_deref()?,
             r.how.as_deref()?,
             r.body_sha256.as_deref()?,
+            r.proof.as_deref()?,
         )
     }
 
@@ -1033,14 +1070,18 @@ impl Approval {
 }
 
 impl Base {
-    fn checked(at: &str, by: &str, how: &str, sum: &str) -> Option<Base> {
+    /// A row with no proof is no base, and a derived row is no base of its
+    /// own: its `how` is not one of these. The proof words have one owner,
+    /// `tehas_core::approval::proven`.
+    fn checked(at: &str, by: &str, how: &str, sum: &str, proof: &str) -> Option<Base> {
         let ok = !at.is_empty()
             && at
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'Z' | b'-'))
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && matches!(how, "approved" | "outage-retry" | HOST | "answer" | "reply")
+            && matches!(how, "approved" | HOST | "answer" | "reply")
+            && tehas_core::approval::proven(Some(proof))
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         ok.then(|| Base {
@@ -1282,7 +1323,8 @@ pub(crate) fn own_branch(pr: &Value, n: u64) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// nameWithOwner, None when `gh repo view` failed.
+    /// The repository's name as GitHub's REST answer gives it (full_name),
+    /// None when that read failed or gave no name.
     pub repo: Option<String>,
     /// tehas pause's flag: None when there is none.
     pub pause_flag: Option<PauseFlag>,
@@ -1377,8 +1419,9 @@ pub struct Snapshot {
     /// The open records no process holds the lock of, `(issue, attempt)`:
     /// cycles that died without a word, which the poll ends as lost.
     pub lost: Vec<(u64, u64)>,
-    /// gh pr list --author <bot>: asked when a cycle runs. Some(None) when
-    /// it gave no list; an entry that is no object is left out.
+    /// The bot's changes since the earliest running cycle began, read whole
+    /// through the code host when a cycle runs. Some(None) when no whole
+    /// list was read; an entry that is no object is left out.
     pub bot_prs: Option<Option<Vec<BotPr>>>,
     /// gh issue list --label tehas:running, as it answered.
     pub marked: Option<Marked>,
@@ -1398,6 +1441,10 @@ pub struct Snapshot {
     /// numbers would hold an issue back on nothing.
     pub pulls_name: BTreeMap<u64, Vec<u64>>,
     pub leftovers: Option<Vec<Leftover>>,
+    /// What this poll read of the issues it would end something of, by
+    /// number: open or closed, or unread with the line of why. A number
+    /// not here is missing.
+    pub(crate) known: BTreeMap<u64, Known>,
 }
 
 fn failed(v: &Value) -> bool {
@@ -1489,6 +1536,12 @@ pub(crate) fn reading(v: &Value) -> Probed {
 }
 
 fn issue(v: &Value) -> Issue {
+    // As the edit record reads it, which a test holds this to.
+    let raw = |r: &Value| match r.get(RAW_BODY) {
+        None | Some(Value::Null) => Raw::Missing,
+        Some(Value::String(t)) => Raw::Text(t.clone()),
+        Some(_) => Raw::Unreadable,
+    };
     Issue {
         events: v.get("events").map(Events::parse).unwrap_or(Events::Failed),
         edit: v
@@ -1504,7 +1557,11 @@ fn issue(v: &Value) -> Issue {
                 u: s.get(k).and_then(Value::as_u64),
             };
             let mut strings = Vec::new();
-            crate::text::strings(w, &mut strings);
+            for (key, v) in o {
+                if key != "body" {
+                    crate::text::strings(v, &mut strings);
+                }
+            }
             Work::Issue(Box::new(WorkIssue {
                 state: o.get("state").and_then(Value::as_str).map(str::to_string),
                 is_pull: !o.get("pull_request").unwrap_or(&Value::Null).is_null(),
@@ -1514,6 +1571,7 @@ fn issue(v: &Value) -> Issue {
                     Some(Value::String(b)) => Text::Some(b.clone()),
                     Some(_) => Text::Unreadable,
                 },
+                raw: raw(w),
                 labels: match o.get("labels") {
                     None => Labels::Absent,
                     Some(Value::Null) => Labels::Null,
@@ -1525,6 +1583,11 @@ fn issue(v: &Value) -> Issue {
                     completed: count(s, "completed"),
                 }),
                 parent: o.get("parent").and_then(Value::as_u64),
+                parts: o
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>())
+                    .map_or(Parts::Unread, Parts::Listed),
                 blocked_by: w
                     .pointer("/issue_dependencies_summary/blocked_by")
                     .and_then(Value::as_u64)
@@ -1582,6 +1645,7 @@ fn issue(v: &Value) -> Issue {
                     _ => None,
                 },
                 told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
+                raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
             })),
             _ => Ok(None),
         }),
@@ -1658,6 +1722,7 @@ fn issue(v: &Value) -> Issue {
                 labels: names(w.get("labels")),
                 title: text("title"),
                 body: text("body"),
+                raw: raw(w),
             })
         }),
         // The question read's, or the park's for a park whose hold may lift.
@@ -1720,6 +1785,7 @@ fn issue(v: &Value) -> Issue {
                     .unwrap_or("")
                     .to_string(),
                 sum: o.get("sum").and_then(Value::as_str).map(str::to_string),
+                event: o.get("event").and_then(Value::as_str).map(str::to_string),
             },
             _ => PlanStart::Unreadable,
         }),
@@ -1769,6 +1835,7 @@ impl Snapshot {
                         .map(|p| OwedPark {
                             issue: p.get("issue").and_then(Value::as_u64),
                             issue_said: said(p, "issue"),
+                            attempt: p.get("attempt").and_then(Value::as_u64),
                             started_at: p.get("started_at").and_then(Value::as_u64),
                             started_said: said(p, "started_at"),
                             started_by: field(p, "started_by"),
@@ -2122,7 +2189,6 @@ impl Snapshot {
                         Some(Leftover {
                             issue: l.get("issue").and_then(number)?,
                             young: l.get("young").and_then(Value::as_bool) == Some(true),
-                            closed: l.get("closed").and_then(Value::as_bool) == Some(true),
                             lock_ok: l.get("lock_ok").and_then(Value::as_bool) != Some(false),
                         })
                     })
@@ -2137,6 +2203,167 @@ impl Snapshot {
                         .collect()
                 })
                 .unwrap_or_default(),
+            known: {
+                let mut known: BTreeMap<u64, Known> = BTreeMap::new();
+                for (k, w) in v
+                    .get("known")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                {
+                    // A word, or an open issue's word with when the
+                    // question mark came off it.
+                    let (word, off) = match w.as_str() {
+                        Some(word) => (Some(word), None),
+                        None => (
+                            w.get("state").and_then(Value::as_str),
+                            w.get("question_off").and_then(Value::as_str),
+                        ),
+                    };
+                    if let Some((n, r)) = k
+                        .parse()
+                        .ok()
+                        .and_then(|n| Some((n, read_known(n, word?, off)?)))
+                    {
+                        known.insert(n, r);
+                    }
+                }
+                // An issue whose read failed is unread, whatever else says.
+                for (k, why) in v
+                    .get("unread")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(n) = k.parse() {
+                        let why = why.as_str().unwrap_or("its read gave no line").to_string();
+                        known.insert(n, Known::Unread(why));
+                    }
+                }
+                known
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_are_read_only_from_a_list_of_numbers() {
+        let parts = |work: Value| {
+            let s = Snapshot::parse(&json!({"issues": {"5": {"work": work}}}));
+            match s.issues.get(&5).and_then(|i| i.work.clone()) {
+                Some(Work::Issue(w)) => w.parts,
+                other => panic!("no work: {other:?}"),
+            }
+        };
+        let with = |p: Value| json!({"number": 5, "state": "open", "parts": p});
+        assert_eq!(parts(with(json!([13, 14]))), Parts::Listed(vec![13, 14]));
+        assert_eq!(parts(with(json!([]))), Parts::Listed(vec![]));
+        for v in [json!(null), json!([13, "14"]), json!({"13": true})] {
+            assert_eq!(parts(with(v.clone())), Parts::Unread, "{v}");
+        }
+        assert_eq!(parts(json!({"number": 5, "state": "open"})), Parts::Unread);
+    }
+
+    /// The work and view records read their raw body as the edit record does.
+    #[test]
+    fn each_record_reads_its_raw_body_alike() {
+        let raws = [
+            None,
+            Some(json!(null)),
+            Some(json!("")),
+            Some(json!("A.")),
+            Some(json!(42)),
+        ];
+        for raw in raws {
+            let mut record = json!({"number": 5, "state": "open", "body": "B."});
+            if let Some(r) = &raw {
+                record[RAW_BODY] = r.clone();
+            }
+            let page = json!({"issues": {"5": {"work": record, "view": record, "edit": record}}});
+            let i = &Snapshot::parse(&page).issues[&5];
+            let want = EditRecord::parse(&record).raw;
+            let Some(Work::Issue(w)) = &i.work else {
+                panic!("no work: {raw:?}");
+            };
+            let Some(View::Read(v)) = &i.view else {
+                panic!("no view: {raw:?}");
+            };
+            assert_eq!([&w.raw, &v.raw], [&want, &want], "{raw:?}");
+            assert_eq!(i.edit.as_ref().map(|e| &e.raw), Some(&want), "{raw:?}");
+        }
+    }
+
+    /// A row is a base only with the proof of an event or the host, and a
+    /// derived row is no base of its own: it reads the root it rests on.
+    #[test]
+    fn a_derived_record_is_no_base_of_its_own() {
+        let sum = "a".repeat(64);
+        let iso = "2026-11-01T10:00:00Z";
+        let base = |row: Value| Approval::of(&row).base().map(|b| (b.at, b.by, b.how));
+        // A person's row with the proof of its event is a base. A row of no
+        // proof, the shape of an older store or of a row written without the
+        // claim's event, is none.
+        assert_eq!(
+            base(json!({"at": iso, "by": "alice", "how": "approved",
+                        "body_sha256": sum, "proof": "event"})),
+            Some((iso.into(), "alice".into(), "approved".into()))
+        );
+        assert_eq!(
+            base(json!({"at": iso, "by": "alice", "how": "approved",
+                        "body_sha256": sum})),
+            None
+        );
+        // The proof of a person's comment arrives with 7b: not yet a base.
+        assert_eq!(
+            base(json!({"at": iso, "by": "alice", "how": "approved",
+                        "body_sha256": sum, "proof": "comment"})),
+            None
+        );
+        // A retry row is no base of its own: no root, nothing to rest on,
+        // whatever proof its own row carries.
+        assert_eq!(
+            base(json!({"at": "2026-11-02T10:00:00Z", "by": "alice",
+                        "how": "outage-retry", "body_sha256": sum,
+                        "proof": "event"})),
+            None
+        );
+        // With the root it rests on, the root is the base.
+        assert_eq!(
+            base(json!({"at": "2026-11-02T10:00:00Z", "by": "alice",
+                        "how": "outage-retry", "body_sha256": sum,
+                        "proof": "event",
+                        "rests_on": {"at": iso, "by": "alice", "how": "approved",
+                                      "body_sha256": sum, "proof": "event"}})),
+            Some((iso.into(), "alice".into(), "approved".into()))
+        );
+        // A root of no proof is nothing, and so is a retry row that rests
+        // on a derived row.
+        assert_eq!(
+            base(json!({"at": "2026-11-02T10:00:00Z", "by": "alice",
+                        "how": "outage-retry", "body_sha256": sum,
+                        "proof": "event",
+                        "rests_on": {"at": iso, "by": "alice", "how": "approved",
+                                      "body_sha256": sum}})),
+            None
+        );
+        assert_eq!(
+            base(json!({"at": "2026-11-02T10:00:00Z", "by": "alice",
+                        "how": "outage-retry", "body_sha256": sum,
+                        "proof": "event",
+                        "rests_on": {"at": "2026-11-01T09:00:00Z", "by": "alice",
+                                      "how": "outage-retry", "body_sha256": sum,
+                                      "proof": "event"}})),
+            None
+        );
+        // The host's own row names no account to allow and needs no list.
+        assert_eq!(
+            base(json!({"at": iso, "by": "host", "how": "host",
+                        "body_sha256": sum, "proof": "host"})),
+            Some((iso.into(), "host".into(), "host".into()))
+        );
     }
 }
