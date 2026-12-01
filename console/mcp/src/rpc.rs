@@ -522,6 +522,7 @@ pub fn answer_in(
                 if tickets::serves(key.scope(), n) {
                     let result = match tickets::Call::read(n, &params.arguments())
                         .and_then(|call| tickets::run(&dirs.sessions, &call))
+                        .and_then(|a| serde_json::to_value(a).map_err(|e| e.to_string()))
                     {
                         Ok(v) => complete(v),
                         Err(why) => Outcome::Failed(tool_error(&why)),
