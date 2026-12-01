@@ -1346,7 +1346,9 @@ mod tests {
     #[test]
     fn the_counts_are_those_of_the_last_poll_and_null_without_them() {
         let poll = |slice: &str| h(&format!(r#"{{"checks":{{"slice":{slice}}}}}"#));
-        let full = poll(r#"{"why":"","maxCycles":4,"sliceContainers":4,"ceilingMb":6144}"#);
+        let full = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":4,"{KEY_SLICE_CONTAINERS}":4,"{KEY_CEILING_MB}":6144}}"#
+        ));
         assert_eq!(
             capacity(full.at(&["checks", "slice"])).dump(),
             r#"{"maxCycles":4,"sliceContainers":4,"ceilingMb":6144}"#
@@ -1355,7 +1357,9 @@ mod tests {
             counts_line(&full).as_deref(),
             Some("counts    at most 4 cycles, 4 containers of 6144 MiB each")
         );
-        let unusable = poll(r#"{"why":"","maxCycles":1,"sliceContainers":4}"#);
+        let unusable = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":1,"{KEY_SLICE_CONTAINERS}":4}}"#
+        ));
         assert_eq!(
             capacity(unusable.at(&["checks", "slice"])).dump(),
             r#"{"maxCycles":1,"sliceContainers":4,"ceilingMb":null}"#
@@ -1366,8 +1370,10 @@ mod tests {
         );
         for old in [
             poll(r#"{"why":""}"#),
-            poll(r#"{"why":"","maxCycles":4}"#),
-            poll(r#"{"why":"","maxCycles":"4","sliceContainers":4}"#),
+            poll(&format!(r#"{{"why":"","{KEY_MAX_CYCLES}":4}}"#)),
+            poll(&format!(
+                r#"{{"why":"","{KEY_MAX_CYCLES}":"4","{KEY_SLICE_CONTAINERS}":4}}"#
+            )),
             h("{}"),
         ] {
             assert!(capacity(old.at(&["checks", "slice"])).is_null());
