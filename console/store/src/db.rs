@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 35;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -355,6 +355,27 @@ CREATE INDEX links_ticket ON links (ticket);
 pub const STEP_33: &str = "
 ALTER TABLE questions ADD COLUMN body_form TEXT CHECK (body_form IN ('rendered','visible'));
 UPDATE questions SET body_form = 'rendered' WHERE body_sha256 IS NOT NULL;
+";
+
+/// The step from 33 to 34: `approvals.body_form` says what an approval's
+/// `body_sha256` sums. No row is backfilled: a row of before stays NULL, and
+/// a start's record says `raw`: its sum is of the text as the site holds it.
+pub const STEP_34: &str = "
+ALTER TABLE approvals ADD COLUMN body_form TEXT CHECK (body_form IN ('raw'));
+";
+
+/// The step from 34 to 35: an approval keeps its proof, the label event and
+/// label it rests on, and how far the start used up the issue's applications.
+/// Columns only, none named with a default: every row of before reads NULL,
+/// as does every row that is not a label's. The check exists now: an
+/// approved row with no proof starts nothing, and the derived uses and the
+/// retry refuse rows of no proof.
+pub const STEP_35: &str = "
+ALTER TABLE approvals ADD COLUMN event_id TEXT;
+ALTER TABLE approvals ADD COLUMN label_id TEXT;
+ALTER TABLE approvals ADD COLUMN proof TEXT CHECK (proof IN ('event','host','comment'));
+ALTER TABLE approvals ADD COLUMN rests_issue_at INTEGER;
+ALTER TABLE approvals ADD COLUMN consumed_through INTEGER;
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1504,6 +1525,12 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 32 is one this binary wrote before a question's sum said
     // what it sums (T4.7).
     (33, |c| step(c, 33, STEP_33)),
+    // A store at 33 is one this binary wrote before an approval's sum said
+    // what it sums.
+    (34, |c| step(c, 34, STEP_34)),
+    // A store at 34 is one this binary wrote before an approval kept its
+    // proof.
+    (35, |c| step(c, 35, STEP_35)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and

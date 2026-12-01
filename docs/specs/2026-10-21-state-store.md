@@ -539,6 +539,12 @@ CREATE TABLE approvals (
   used_at      INTEGER,                   -- when it authorised a start (A2, A3)
   used_by      INTEGER,                   -- the cycle that consumed it
   input_json   TEXT,                      -- v2: links, comment_links, retry_context, refresh_of
+  body_form    TEXT,                      -- schema 34: what body_sha256 sums, NULL or 'raw' (`--body-form raw`)
+  event_id     TEXT,                      -- v35: the label event the approval is, of proof `event`
+  label_id     TEXT,                      -- v35: the label that event applied
+  proof        TEXT,                      -- v35: `event`, `host`, `comment` (kept for a later release), or NULL
+  rests_issue_at INTEGER,                 -- v35: the root a derived row rests on
+  consumed_through INTEGER,               -- v35: newest granting-label event the start used up
   PRIMARY KEY (issue, at)
 );
 CREATE INDEX approvals_open ON approvals (issue, used_at);
@@ -1038,8 +1044,9 @@ only; every response also carries `{"api":1,"verb":"...","ok":true}`.
 | `park-told` | `<issue>` | `parks.told_at` of the current park, once | `{"said":true,"park":...}` | 0, 64, 78, 1 |
 | `question-asked` | `<issue> --id <id> --kind <k> [--attempt N]` | `questions` | the row | 0, 64, 78 |
 | `question-known` | `<issue> --id <id>` | | `{"known":true,"kind":"park"}` | 0, 64, 78, 1 |
-| `approval-record` | `<issue> --by <acct> --how <h> --label <l> --body-sha <sum> [--comment-id <id>] [--refresh-pr N --refresh-head <sha>] [--input-file <f>]` | `approvals`, the inputs in `input_json` | the row | 0, 64, 78 |
+| `approval-record` | `<issue> --by <acct> --how <h> --label <l> --body-sha <sum> [--comment-id <id>] [--refresh-pr N --refresh-head <sha>] [--input-file <f>] [--event-id <id> --label-id <id> [--consumed-through <unix>]] [--rests-issue-at <unix>] [--body-form raw]` | `approvals`, the inputs in `input_json`, the proof columns | the row | 0, 64, 78 |
 | `approval-current` | `<issue>` | | the open approval, or `{"approval":null}` | 0, 78 |
+| `approval-consumed` | | | `{"consumed":[{"issue":1,"through":...}]}` | 0, 78 |
 | `plan-begin` | `<issue> --by <acct> --label <l> --brief-file <f> [--auto] [--session <id>] [--turn N]` | **group 6**: `planning`, `plan_history` | the row | 0, 64, 78 |
 | `plan-end` | `<issue> --outcome <o> [--session <id>] [--turn N] [--rc N] [--filed 1,2,3]` | `planning`, `plan_history` | the row | 0, 64, 78 |
 | `plan-answer` | `<issue> --turn N --by <acct> [--fixer] [--text-file <f>]` | `planning_answers`, the reply in `text` | `{"turn":2}` | 0, 64, 78 |

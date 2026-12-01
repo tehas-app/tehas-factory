@@ -253,6 +253,10 @@ fn history(home: &Path, issue: i64, cycle: Option<Cycle>, plan: Plan) {
                         "tehas:ready",
                         "--body-sha",
                         SHA,
+                        "--event-id",
+                        "LE_1",
+                        "--label-id",
+                        "LA_1",
                     ],
                 );
                 ok_at(home, start, &["cycle-start", &n_s]);

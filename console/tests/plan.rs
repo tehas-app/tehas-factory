@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+use tehas_core::home::State;
 use tehas_core::testing::PIRUKAS_JSON;
 
 /// The runner the turn starts in its container.
@@ -62,16 +63,27 @@ const CYCLE_VARS: &[&str] = &[
 /// test itself runs.
 const DOCKER: &str = include_str!("fixtures/plan-docker.sh");
 
-/// The answers of the gh of the image cases: the issue's text, and the label
-/// events that say who applied the planning label. Each reads a fixture the
-/// case writes, and a comment is kept beside the record for the cases that
-/// read what the turn said on the issue.
-const ATTACH_GH: &str = r#"printf "%s\n" "$*" >>"$T/calls/gh.args"
+/// The answers of the gh of the image cases: the issue's text, and the two
+/// judged reads that say who applied the planning label, whose answers the
+/// case writes. A comment is kept beside the record for the cases that read
+/// what the turn said on the issue.
+fn attach_gh() -> String {
+    String::from(
+        r##"printf "%s\n" "$*" >>"$T/calls/gh.args"
 case "$1 $2" in
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "api repos/acme/widget/issues/7/events?per_page=100") cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
   "issue comment") printf "%s\n" "$*" >>"$T/calls/gh.comments" ;;
-esac"#;
+  ""##,
+    ) + GH_API_GRAPHQL
+        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
+esac"##
+}
+
+fn write(p: impl AsRef<Path>, text: &str) {
+    let p = p.as_ref();
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
 
 /// The curl of the image cases: a fetch of an address the case placed in
 /// `$T/fx/net` copies it to the `-o` file and names its type; any other
@@ -737,11 +749,11 @@ exit $?"#,
         }
     }
 
-    /// The host an issue's images are read on: the stub gh answers the two
-    /// reads of issue 7, the stub curl serves `$T/fx/net`, and the real
-    /// attachment checker stands in the home.
+    /// The host an issue's images are read on: the stub gh answers the issue
+    /// and the two judged reads, the stub curl serves `$T/fx/net`, and the
+    /// real attachment checker stands in the home.
     fn attach_on(&self) {
-        self.w.gh_stub(ATTACH_GH);
+        self.w.gh_stub(&attach_gh());
         self.w.stub("curl", CURL_NET);
     }
 
@@ -762,30 +774,68 @@ exit $?"#,
         self.w.fx("fx/issue.json", &format!("{v}\n"));
     }
 
-    /// The label `word` on issue 7 was applied by `who`.
+    /// The label `word` on issue 7 was applied by `who`: one judged label
+    /// event carrying the site's ids, the actor's databaseId the login's
+    /// test id, beside the marks that hold the label and its pinned id.
     fn labelled_by(&self, word: &str, who: &str) {
-        let v = json!([{
-            "event": "labeled",
-            "label": {"name": label_of(word)},
-            "actor": {"login": who},
-            "created_at": "2026-10-11T00:00:00Z",
-        }]);
-        self.w.fx("fx/events.json", &format!("{v}\n"));
+        let (label_id, label) = match word {
+            "Act::Plan" => ("LA_plan", label_of("Act::Plan")),
+            "Act::Refine" => ("LA_refine", label_of("Act::Refine")),
+            _ => panic!("no judged label event for {word}"),
+        };
+        self.w.fx(
+            "fx/timeline.json",
+            &format!(
+                "{}\n",
+                timeline_answer(&[labelled_event(
+                    who,
+                    json!(uid(who)),
+                    label_id,
+                    &label,
+                    "2026-10-11T00:00:00Z",
+                )])
+            ),
+        );
+        self.w.fx("fx/marks.json", &marks_answer(label_id, &label));
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
-    /// image that reads them, and the instance that asks for images and names
-    /// a directory of its own.
+    /// image that reads them, the pins that pin the two labels the cases
+    /// apply, and the instance that asks for images and names a directory of
+    /// its own. The judged reads answer empty until `labelled_by` fills the
+    /// timeline of the case.
     fn images_on(&self) {
         self.attach_on();
         self.plan_reset();
         let _ = fs::remove_dir_all(self.t().join("fx/net"));
-        let _ = fs::remove_file(self.t().join("fx/events.json"));
+        write(
+            self.w.at().state(State::LabelPins),
+            &format!(
+                "{}\tLA_plan\n{}\tLA_refine\n",
+                label_of("Act::Plan"),
+                label_of("Act::Refine")
+            ),
+        );
+        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
+        self.w.fx(
+            "fx/marks.json",
+            &marks_answer("LA_plan", &label_of("Act::Plan")),
+        );
+        self.ids(&[]);
         self.reads_image("1");
         self.w.minimal(&[
             "TEHAS_WORK_IMAGES=1",
             "PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere",
         ]);
+    }
+
+    /// What `state/account-ids` records, as `tehas update` leaves it: one
+    /// `<login> <id>` line per login. An outsider whose login is not there
+    /// has no recorded id, as in the judged vouch of the dev tests.
+    fn ids(&self, extra: &[&str]) {
+        let mut v: Vec<String> = LOGINS.iter().map(|l| format!("{l} {}\n", uid(l))).collect();
+        v.extend(extra.iter().map(|l| format!("{l} {}\n", uid(l))));
+        write(self.w.at().state(State::AccountIds), &v.concat());
     }
 
     /// The manifest of the turn's images, on the host where the turn kept it.

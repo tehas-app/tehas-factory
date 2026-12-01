@@ -476,7 +476,10 @@
       "number": 9,
       "state": "CLOSED"
      }
-    ]
+    ],
+    "known": {
+     "9": "closed"
+    }
    },
    "expect": {
     "exit": 0,

@@ -141,12 +141,14 @@ impl Writer {
         Then::Go
     }
 
-    /// A cycle whose work is done: told why in <issue>.done, stopped, and
-    /// waited for until it lets its lock go.
+    /// A cycle whose work is done: told why in <issue>.done, the word of the
+    /// reason this poll read, stopped, and waited for until it lets its lock
+    /// go.
     pub(super) fn stop_done(&mut self, n: u64, a: &Value, log: &mut Vec<String>) {
         self.changed = true;
         let done = Home::new(&self.home).cycle_note(n, Note::Done);
-        if std::fs::write(&done, format!("{}\n", text(a, "why"))).is_err() {
+        let why = a.pointer("/reason/kind").and_then(Value::as_str);
+        if std::fs::write(&done, format!("{}\n", why.unwrap_or_default())).is_err() {
             log.push(format!("WARN: could not write the reason for #{n}"));
         }
         let unit = units::cycle(n);
@@ -196,8 +198,27 @@ impl Writer {
     }
 
     /// sweep_workspaces for one issue the decision found unused: its names
-    /// removed under its lock, the first that cannot be ending it.
-    pub(super) fn sweep(&mut self, n: u64, a: &Value, log: &mut Vec<String>) {
+    /// removed under its lock, the first that cannot be ending it. A sweep
+    /// for a closed issue reads the issue again first: open now, or not
+    /// read, nothing is removed.
+    pub(super) fn sweep(&mut self, n: u64, a: &Value, closed: bool, log: &mut Vec<String>) {
+        if closed {
+            match self.issue_state(n) {
+                Some(tehas_ports::TicketState::Closed(_)) => {}
+                Some(tehas_ports::TicketState::Open) => {
+                    log.push(format!(
+                        "skip #{n}: its issue reads open now, so nothing of it was removed"
+                    ));
+                    return;
+                }
+                None => {
+                    log.push(format!(
+                        "WARN: the state of #{n} could not be read before its sweep, so nothing of it was removed; the next poll tries again"
+                    ));
+                    return;
+                }
+            }
+        }
         let lock = Home::new(&self.home).cycle_note(n, Note::Lock);
         let taken = std::fs::OpenOptions::new()
             .create(true)

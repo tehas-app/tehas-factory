@@ -9,9 +9,10 @@ use crate::ticket::INCONSISTENT;
 use crate::{gh, table, ForgeError, GitHub};
 use serde_json::Value;
 use tehas_ports::{
-    Account, AccountId, AccountKind, At, CloseReason, Got, Happened, HappenedKind, Kind, Login,
-    Mark, MarkId, MarkName, Outcome, Passing, Pool, Realm, Refusal, Revision, Sent, TargetId,
-    TargetName, TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Window,
+    Account, AccountId, AccountKind, At, CloseReason, EventId, Got, Happened, HappenedKind, Kind,
+    Login, Mark, MarkId, MarkName, Outcome, Passing, Pool, Realm, Refusal, Revision, Sent,
+    TargetId, TargetName, TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink,
+    Window,
 };
 
 impl GitHub {
@@ -112,15 +113,20 @@ impl GitHub {
         let out = self.event_pages(issue).map_err(|e| self.outcome(&e))?;
         let mut read =
             gh::parse_with_facts(&out).map_err(|_| Outcome::Unread(Unread::Malformed))?;
-        read.retain(|(e, _)| e.event == "labeled" || e.event == "unlabeled");
-        read.sort_by(|a, b| gh::event_order(&&a.0, &&b.0));
-        let labels: Vec<String> = read.iter().map(|(e, _)| e.label.clone()).collect();
+        read.retain(|r| r.event.event == "labeled" || r.event.event == "unlabeled");
+        read.sort_by(|a, b| gh::event_order(&&a.event, &&b.event));
+        let labels: Vec<String> = read.iter().map(|r| r.event.label.clone()).collect();
         let marks = self.read_marks(&labels);
         let mut items = Vec::new();
-        for ((e, facts), mark) in read.into_iter().zip(marks) {
+        for (r, mark) in read.into_iter().zip(marks) {
             let Some(mark) = mark else {
                 continue;
             };
+            let gh::Read {
+                event: e,
+                facts,
+                node_id,
+            } = r;
             let what = if e.event == "labeled" {
                 Happened::Marked(mark)
             } else {
@@ -139,6 +145,7 @@ impl GitHub {
             event.by = account(&e.actor, &facts, self.bot.as_ref());
             event.at = at;
             event.mark_id = e.label_id.map(MarkId::new);
+            event.event_id = node_id.filter(|i| !i.is_empty()).map(EventId::new);
             items.push(event);
         }
         Ok(items)

@@ -77,9 +77,12 @@ pub enum Action {
     RefreshDrop(u64),
     RefreshHeld(String),
     BranchNote(String),
+    /// The container of a cycle of `lock`'s issue removed: apply removes
+    /// it only while no cycle holds that issue's lock.
     Reap {
         name: String,
         why: String,
+        lock: u64,
     },
     Quiet {
         issue: u64,
@@ -87,22 +90,30 @@ pub enum Action {
         now: u64,
         due: QuietDue,
     },
+    /// A finished cycle stopped, for the reason this poll read.
     StopDone {
         issue: u64,
-        why: String,
+        why: super::known::Reason,
     },
     /// An open record no process holds the lock of, ended as lost.
     Lost {
         issue: u64,
         attempt: u64,
     },
+    /// What a cycle left for an issue removed, for the reason this poll
+    /// read.
     Sweep {
         issue: u64,
         log: String,
+        why: super::known::Reason,
     },
     PlanCollect(u64),
     PlanPost(u64),
-    PlanClose(u64),
+    /// A planning session closed, for the reason this poll read.
+    PlanClose {
+        issue: u64,
+        why: super::known::Reason,
+    },
     PlanStartDrop(u64),
     Units {
         first: u64,
@@ -137,6 +148,52 @@ impl Action {
 
     pub fn is_start(&self) -> bool {
         matches!(self, Action::Start(_))
+    }
+
+    /// The issue the action acts on, where it names one.
+    pub fn issue(&self) -> Option<u64> {
+        match self {
+            Action::Label(l) => Some(l.issue),
+            Action::SayOnce { issue, .. }
+            | Action::ParkTold { issue, .. }
+            | Action::Say { issue, .. }
+            | Action::AnswerDrop { issue, .. }
+            | Action::Reask { issue, .. }
+            | Action::Adopt { issue, .. }
+            | Action::PlanNote { issue, .. }
+            | Action::Quiet { issue, .. }
+            | Action::StopDone { issue, .. }
+            | Action::Lost { issue, .. }
+            | Action::Sweep { issue, .. }
+            | Action::PlanTurn { issue, .. }
+            | Action::ParkRetry { issue, .. }
+            | Action::PlanEnd { issue, .. }
+            | Action::PlanClose { issue, .. }
+            | Action::Reap { lock: issue, .. } => Some(*issue),
+            Action::RefreshDrop(n)
+            | Action::PlanCollect(n)
+            | Action::PlanPost(n)
+            | Action::PlanStartDrop(n) => Some(*n),
+            Action::Start(st) => Some(st.issue),
+            Action::Unmark { .. }
+            | Action::RefreshHeld(_)
+            | Action::BranchNote(_)
+            | Action::Units { .. }
+            | Action::IndexGate { .. } => None,
+        }
+    }
+
+    /// An ending action that carries the reason this poll read for it: a
+    /// stop, a sweep, a planning session closed, a container whose lock
+    /// apply finds free.
+    pub fn ends_with_reason(&self) -> bool {
+        matches!(
+            self,
+            Action::StopDone { .. }
+                | Action::Sweep { .. }
+                | Action::PlanClose { .. }
+                | Action::Reap { .. }
+        )
     }
 }
 
@@ -290,6 +347,47 @@ pub struct StartExtra {
     pub approved_label: Option<String>,
     pub retry: Option<RetryTick>,
     pub refresh: Option<RefreshOf>,
+    /// The credit a person's label start rests on, for the claim to find
+    /// again in the poll's credits.
+    pub credit: Option<CreditRef>,
+    /// The start's decision saw the attention label on a label list read
+    /// whole, and a person's credited approval answers it: the cycle may
+    /// take it off.
+    pub attention: bool,
+    /// The attempt of the parked cycle an outage-retry start rests on. The
+    /// writer binds the row it records to that cycle's own approval before
+    /// it claims it, so a stale decision starts nothing.
+    pub rests_attempt: Option<u64>,
+}
+
+/// Which credit a start rests on: the query and its issue, and the label
+/// event the decision read there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreditRef {
+    pub kind: CreditKind,
+    pub issue: u64,
+    pub event_id: String,
+}
+
+/// The query a start's credit is read by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreditKind {
+    /// The issue's ready, or its blocked with no ready on it.
+    Start,
+    /// The person's plan label a plan with no open points rests on.
+    Plan,
+    /// The epic's ready, past the bot.
+    Epic,
+}
+
+impl CreditKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            CreditKind::Start => "start",
+            CreditKind::Plan => "plan",
+            CreditKind::Epic => "parent",
+        }
+    }
 }
 
 /// The tick a retry starts on.
@@ -442,9 +540,10 @@ impl From<&Action> for Value {
                 put("lost_cycle", json!(issue));
                 put("attempt", json!(attempt));
             }
-            Action::Reap { name, why } => {
+            Action::Reap { name, why, lock } => {
                 put("reap", json!(name));
                 put("why", json!(why));
+                put("lock", json!(lock));
             }
             Action::Quiet {
                 issue,
@@ -470,15 +569,29 @@ impl From<&Action> for Value {
             }
             Action::StopDone { issue, why } => {
                 put("stop_done", json!(issue));
-                put("why", json!(why));
+                put("why", json!(why.word()));
+                put(
+                    "reason",
+                    json!({"kind": why.word(), "issue": why.issue(), "url": why.url()}),
+                );
             }
-            Action::Sweep { issue, log } => {
+            Action::Sweep { issue, log, why } => {
                 put("sweep", json!(issue));
                 put("log", json!(log));
+                put(
+                    "reason",
+                    json!({"kind": why.word(), "issue": why.issue(), "days": why.days()}),
+                );
             }
             Action::PlanCollect(n) => put("plan_collect", json!(n)),
             Action::PlanPost(n) => put("plan_post", json!(n)),
-            Action::PlanClose(n) => put("plan_close", json!(n)),
+            Action::PlanClose { issue, why } => {
+                put("plan_close", json!(issue));
+                put(
+                    "reason",
+                    json!({"kind": why.word(), "issue": why.issue(), "at": why.at()}),
+                );
+            }
             Action::PlanStartDrop(n) => put("plan_start_drop", json!(n)),
             Action::Units { first } => put("units", json!(first)),
             Action::IndexGate { running } => put("index_gate", json!(running)),
@@ -574,6 +687,18 @@ impl From<&CycleStart> for Value {
                 put("issue_alone", json!(true));
             }
         }
+        if let Some(c) = &x.credit {
+            put(
+                "credit",
+                json!({"kind": c.kind.word(), "issue": c.issue, "event_id": c.event_id}),
+            );
+        }
+        if x.attention {
+            put("attention", json!(true));
+        }
+        if let Some(t) = x.rests_attempt {
+            put("rests_attempt", json!(t));
+        }
         if let Some(r) = &x.refresh {
             put("refresh_pr", json!(r.pr));
             put("refresh_url", json!(r.url));
@@ -620,6 +745,9 @@ mod tests {
                     base_sha: "b".into(),
                     branch: "main".into(),
                 }),
+                credit: None,
+                attention: false,
+                rests_attempt: None,
             },
         }
     }
@@ -640,9 +768,14 @@ mod tests {
             Action::Label(l.log("label #4")).issue_log(),
             Some((4, "label #4"))
         );
+        let Some(crate::decide::known::Known::Open(read)) = crate::decide::known::read(4, "open")
+        else {
+            unreachable!("open is a read");
+        };
         let sweep = Action::Sweep {
             issue: 4,
             log: "removed".into(),
+            why: crate::decide::known::Reason::Aged { read, days: 7 },
         };
         assert_eq!(sweep.issue_log(), None);
     }

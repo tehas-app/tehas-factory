@@ -7,9 +7,10 @@ use std::sync::{Mutex, MutexGuard};
 use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
-    Edit, GrantId, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker, Mergeable, PersonKey,
-    Priority, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope, SignInCode, Standing,
-    Status, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token, WebLink,
+    Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
+    Mergeable, PersonKey, Priority, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
+    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
+    WebLink,
 };
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
@@ -32,6 +33,11 @@ pub(crate) struct ItemRec {
     pub blueprint: Option<BlueprintNo>,
     pub title: String,
     pub text: String,
+    /// The raw text a spec's `raw` set, until the text or the markers
+    /// change. None gives the text with its markers.
+    pub raw: Option<String>,
+    /// A blueprint read gives no raw text: a spec's `no_raw`.
+    pub no_body: bool,
     pub markers: Vec<Marker>,
     pub open: bool,
     pub reason: Option<CloseReason>,
@@ -265,6 +271,19 @@ impl State {
         Some(id)
     }
 
+    /// The id of the event `what` about to join the history of the item
+    /// at `at`, for a mark event alone. An item's history only grows, so
+    /// its place and length name the event.
+    pub(crate) fn event_id(&self, at: usize, what: &Happened) -> Option<EventId> {
+        matches!(what, Happened::Marked(_) | Happened::Unmarked(_)).then(|| {
+            EventId::new(format!(
+                "event-{}-{}",
+                at + 1,
+                self.items[at].history.len() + 1
+            ))
+        })
+    }
+
     /// Renames the mark `from` to `to` where the site holds it: its id
     /// stays, and every item, change and event that names it names `to`,
     /// as a site's label events give a label's current name.
@@ -429,6 +448,7 @@ impl State {
             item.text.push('\n');
         }
         item.text.push_str(link.as_str());
+        item.text_changed();
         let mut a = Attachment::new(id, link);
         a.name = name;
         a.size = Some(bytes.len() as u64);
@@ -679,6 +699,8 @@ impl State {
             blueprint,
             title: String::new(),
             text: String::new(),
+            raw: None,
+            no_body: false,
             markers: Vec::new(),
             open: true,
             reason: None,

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, through, twin, write_methods, World};
+use common::{count_lines, has, lacks, through, twin, write_methods, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -191,10 +191,7 @@ fn a_cycle_that_ends_with_a_pull_request_waits_for_a_human_and_is_reported_on_it
     let gh = w.gh();
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
     has(&said, "change 9 comment: ");
-    has(
-        &gh,
-        "pr list --repo acme/widget --head feature/x --author tehas-bot[bot]",
-    );
+    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
     has(&said, "No token usage was recorded for this cycle.");
 }
 

@@ -215,6 +215,408 @@ fn tickets_carrying_any_takes_any_of_the_marks() {
     }
 }
 
+/// One call of a spec's builder. `NoRaw` is the blueprint spec's alone.
+#[derive(Debug, Clone, Copy)]
+enum Give {
+    Title,
+    Text(&'static str),
+    Marker,
+    Raw(&'static str),
+    NoRaw,
+    Link,
+}
+
+/// One change of an item: a spec, a write through its port, or another
+/// account's edit.
+#[derive(Debug, Clone, Copy)]
+enum Next {
+    Spec(&'static [Give]),
+    WriteTitle,
+    WriteText(&'static str),
+    WriteMarker,
+    Elsewhere(&'static str),
+}
+
+/// The port an item is made, changed and read through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Through {
+    Ticket,
+    Blueprint,
+}
+
+/// What a read's raw text is.
+#[derive(Debug, Clone, Copy)]
+enum Want {
+    /// The item's whole text now: its text, and after it its markers.
+    Whole,
+    /// The text a spec's `raw` set.
+    Set(&'static str),
+    /// None through the blueprints port, `Whole` through the tickets port.
+    NoBody,
+}
+
+/// `w` after `step`, on its ticket 1 or its blueprint `n`.
+fn stepped(w: World, n: u64, through: Through, step: Next) -> World {
+    let (title, text, markers) = match step {
+        Next::Spec(given) if through == Through::Ticket => {
+            return w.ticket(1, |spec| {
+                given.iter().fold(spec, |t, g| match g {
+                    Give::Title => t.title("a title"),
+                    Give::Text(text) => t.text(text),
+                    Give::Marker => t.marker(Marker::HoldCleared),
+                    Give::Raw(raw) => t.raw(raw),
+                    Give::NoRaw => unreachable!("a ticket's spec has no no_raw"),
+                    Give::Link => t.attachment("a.txt", b"a"),
+                })
+            })
+        }
+        Next::Spec(given) => {
+            return w.blueprint(n, |spec| {
+                given.iter().fold(spec, |b, g| match g {
+                    Give::Title => b.title("a title"),
+                    Give::Text(text) => b.body(text),
+                    Give::Marker => b.marker(Marker::HoldCleared),
+                    Give::Raw(raw) => b.raw(raw),
+                    Give::NoRaw => b.no_raw(),
+                    Give::Link => b.attachment("a.txt", b"a"),
+                })
+            })
+        }
+        Next::Elsewhere(text) => {
+            w.edit_elsewhere(&w.key(1), text, "alice");
+            return w;
+        }
+        Next::WriteTitle => (Some("new"), None, MarkerEdit::default()),
+        Next::WriteText(text) => (None, Some(text), MarkerEdit::default()),
+        Next::WriteMarker => (
+            None,
+            None,
+            MarkerEdit {
+                set: vec![Marker::HoldCleared],
+                drop: Vec::new(),
+            },
+        ),
+    };
+    let site = FakeSite::new(&w);
+    match through {
+        Through::Ticket => {
+            let mut h = site.ticket_writes(&full(), C).unwrap();
+            let since = h.ticket(&w.key(1), Depth::All, None).unwrap().digest;
+            h.edit(&w.key(1), title, text, &markers, &since.revision)
+                .unwrap();
+        }
+        Through::Blueprint => {
+            let mut h = site.blueprint_writes(&full(), C).unwrap();
+            let since = h.blueprint(bp(n), Depth::All).unwrap().revision;
+            h.edit(bp(n), title, text, &markers, &since).unwrap();
+        }
+    }
+    w
+}
+
+/// The raw text, the text and the markers of `w`'s ticket 1 or blueprint
+/// `n`, read at `depth`.
+fn read_at(
+    w: &World,
+    n: u64,
+    through: Through,
+    depth: Depth,
+) -> (Option<String>, String, Vec<Marker>) {
+    let site = FakeSite::new(w);
+    match through {
+        Through::Ticket => {
+            let mut h = site.tickets(&full(), C).unwrap();
+            let t = h.ticket(&w.key(1), depth, None).unwrap();
+            (t.raw, t.text, t.markers)
+        }
+        Through::Blueprint => {
+            let mut h = site.blueprints(&full(), C).unwrap();
+            let b = h.blueprint(bp(n), depth).unwrap();
+            (b.raw, b.body, b.markers)
+        }
+    }
+}
+
+/// The raw text of `w`'s ticket 1 or blueprint `n`, at `depth`.
+fn raw_at(w: &World, n: u64, through: Through, depth: Depth) -> Option<String> {
+    read_at(w, n, through, depth).0
+}
+
+/// Whether `raw`, read through `port`, is what `want` says of an item
+/// with `text` and `markers`. The fake writes the markers in its own words
+/// after the text, so a whole raw text with markers is the text and more.
+fn holds(want: Want, port: Through, raw: Option<&str>, text: &str, markers: &[Marker]) -> bool {
+    let whole = match raw {
+        Some(r) if markers.is_empty() => r == text,
+        Some(r) => r.len() > text.len() && r.starts_with(text),
+        None => false,
+    };
+    match want {
+        Want::Set(set) => raw == Some(set),
+        Want::NoBody if port == Through::Blueprint => raw.is_none(),
+        Want::NoBody | Want::Whole => whole,
+    }
+}
+
+/// The raw text after each case's steps, for a ticket and for a blueprint,
+/// where they are one item and where they are two. It is the item's whole
+/// text now, markers in it, after every write and attachment's link, and
+/// the same at `Depth::Cut` as at `Depth::All`. A spec's `raw` lasts until
+/// the text or the markers change. A blueprint spec's `no_raw` gives no
+/// raw text through the blueprints port alone, until a spec sets one. The
+/// answer names each case that differs.
+#[test]
+fn the_raw_text_of_the_fake_after_each_change() {
+    use Give::{Link, Marker, NoRaw, Raw, Text, Title};
+    use Next::{Elsewhere, Spec, WriteMarker, WriteText, WriteTitle};
+    use Want::{NoBody, Set, Whole};
+    type Case = (&'static [Next], Want);
+    let cases: &[Case] = &[
+        // Given, or set, in one spec.
+        (&[Spec(&[Text("t")])], Whole),
+        (&[Spec(&[Text("a\r\nb\r\n")])], Whole),
+        (&[Spec(&[Title])], Whole),
+        (&[Spec(&[Text("t"), Raw("r")])], Set("r")),
+        (&[Spec(&[Raw("r"), Text("t")])], Set("r")),
+        (&[Spec(&[Text("t"), Raw("")])], Set("")),
+        (&[Spec(&[Raw("r"), Marker, Text("t")])], Set("r")),
+        (&[Spec(&[Text("t"), Marker, Raw("r")])], Set("r")),
+        // Markers apart from the text.
+        (&[Spec(&[Marker])], Whole),
+        (&[Spec(&[Text("t"), Marker])], Whole),
+        (&[Spec(&[Marker, Text("t")])], Whole),
+        (&[Spec(&[Marker]), Spec(&[Text("t")])], Whole),
+        (&[Spec(&[Text("t")]), Spec(&[Marker])], Whole),
+        // An attachment in the spec, and after it.
+        (&[Spec(&[Text("t"), Link])], Whole),
+        (&[Spec(&[Text("t"), Marker, Link])], Whole),
+        (&[Spec(&[Text("t"), Raw("r"), Link])], Set("r")),
+        (&[Spec(&[Link, Raw("r"), Text("t")])], Set("r")),
+        (&[Spec(&[Text("t")]), Spec(&[Link])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Link])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Link, Raw("s")])], Set("s")),
+        (&[Spec(&[Text("t"), Link]), Spec(&[Text("u")])], Whole),
+        // A change of a given text.
+        (&[Spec(&[Text("t")]), WriteTitle], Whole),
+        (&[Spec(&[Text("t")]), WriteText("u")], Whole),
+        (&[Spec(&[Text("t")]), WriteMarker], Whole),
+        (&[Spec(&[Text("t"), Marker]), WriteText("u")], Whole),
+        (&[Spec(&[Text("t")]), Elsewhere("u")], Whole),
+        (&[Spec(&[Text("t"), Marker]), Elsewhere("u")], Whole),
+        (&[Spec(&[Text("t")]), Spec(&[Text("u")])], Whole),
+        // A change after a set one.
+        (&[Spec(&[Raw("r")]), WriteTitle], Set("r")),
+        (&[Spec(&[Raw("r")]), Spec(&[Title])], Set("r")),
+        (&[Spec(&[Raw("r")]), WriteText("u")], Whole),
+        (&[Spec(&[Raw("r")]), WriteMarker], Whole),
+        (&[Spec(&[Raw("r")]), Elsewhere("u")], Whole),
+        (&[Spec(&[Raw("r"), Marker]), Elsewhere("u")], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u")])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u"), Marker])], Whole),
+        (&[Spec(&[Raw("r"), Marker]), Spec(&[Text("u")])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Marker])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u"), Raw("s")])], Set("s")),
+        (&[Spec(&[Raw("r")]), Spec(&[Marker, Raw("s")])], Set("s")),
+        // After a write.
+        (
+            &[Spec(&[Raw("r")]), WriteText("u"), Spec(&[Raw("s")])],
+            Set("s"),
+        ),
+        (
+            &[Spec(&[Text("t")]), WriteText("u"), Spec(&[Text("v")])],
+            Whole,
+        ),
+        (&[Spec(&[Text("t")]), WriteText("u"), Elsewhere("v")], Whole),
+        // A blueprint read with no body, set so through every change.
+        (&[Spec(&[NoRaw])], NoBody),
+        (&[Spec(&[Text("t"), NoRaw])], NoBody),
+        (&[Spec(&[NoRaw, Text("t")])], NoBody),
+        (&[Spec(&[NoRaw, Marker])], NoBody),
+        (&[Spec(&[NoRaw, Raw("r")])], Set("r")),
+        (&[Spec(&[Raw("r"), NoRaw])], NoBody),
+        (&[Spec(&[Text("t"), NoRaw, Link])], NoBody),
+        (&[Spec(&[Link, NoRaw, Text("t")]), Elsewhere("u")], NoBody),
+        (&[Spec(&[NoRaw]), WriteTitle], NoBody),
+        (&[Spec(&[NoRaw]), WriteText("u")], NoBody),
+        (&[Spec(&[NoRaw]), WriteMarker], NoBody),
+        (&[Spec(&[NoRaw]), Elsewhere("u")], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Title])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Text("u")])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Marker])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Link])], NoBody),
+        (&[Spec(&[NoRaw]), WriteText("u"), Elsewhere("v")], NoBody),
+        (&[Spec(&[NoRaw]), WriteMarker, Spec(&[Text("v")])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Raw("s")])], Set("s")),
+        (&[Spec(&[NoRaw]), Spec(&[Raw("s")]), Elsewhere("v")], Whole),
+    ];
+    let mut wrong = Vec::new();
+    for make in [World::same_item, World::split] {
+        for through in [Through::Ticket, Through::Blueprint] {
+            let n = first_blueprint(&make());
+            // Where they are one item, each port reads it.
+            let ports = match n {
+                1 => vec![Through::Ticket, Through::Blueprint],
+                _ => vec![through],
+            };
+            for (at, (steps, want)) in cases.iter().enumerate() {
+                // Another account's edit is made by the ticket.
+                let elsewhere = steps.iter().any(|s| matches!(s, Elsewhere(_)));
+                if elsewhere && through == Through::Blueprint && n != 1 {
+                    continue;
+                }
+                let no_raw = steps
+                    .iter()
+                    .any(|s| matches!(s, Spec(g) if g.iter().any(|g| matches!(g, NoRaw))));
+                if no_raw && through == Through::Ticket {
+                    continue;
+                }
+                let w = (steps.iter()).fold(make(), |w, s| stepped(w, n, through, *s));
+                for port in &ports {
+                    let (raw, text, markers) = read_at(&w, n, *port, Depth::All);
+                    let cut = raw_at(&w, n, *port, Depth::Cut { notes: 0 });
+                    if !holds(*want, *port, raw.as_deref(), &text, &markers) || cut != raw {
+                        wrong.push(format!(
+                            "{at} {n} {through:?} {port:?} {steps:?}: {raw:?}, cut {cut:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// At `Depth::Cut` a ticket's raw text is whole, one past the cut too, as
+/// a blueprint's is at every depth. So is each ticket's of open work at
+/// that depth.
+#[test]
+fn the_raw_text_of_the_fake_where_a_read_cuts() {
+    let (at, past) = ("x".repeat(200), "x".repeat(201));
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for make in [World::same_item, World::split] {
+        let n = first_blueprint(&make());
+        let given = |t: &str| make().ticket(1, |s| s.text(t)).blueprint(n, |s| s.body(t));
+        let set = (given(&at).ticket(1, |s| s.raw(&past))).blueprint(n, |s| s.raw(&past));
+        for (w, whole) in [(given(&at), &at), (given(&past), &past), (set, &past)] {
+            let read = |through, depth| raw_at(&w, n, through, depth);
+            let cut = Depth::Cut { notes: 0 };
+            let site = FakeSite::new(&w);
+            let mut board = site.board(&full(), C).unwrap();
+            let work = board.open_work(&board_ask(), b(5)).unwrap();
+            let (_, item) = (work.items.items().iter())
+                .find(|(k, _)| *k == w.key(1))
+                .unwrap();
+            got.push([
+                read(Through::Ticket, cut),
+                read(Through::Ticket, Depth::All),
+                read(Through::Blueprint, cut),
+                item.as_ref().unwrap().ticket.raw.clone(),
+            ]);
+            want.push([(); 4].map(|_| Some(whole.clone())));
+        }
+    }
+    assert_eq!(got, want);
+}
+
+/// Where a ticket and a blueprint are one item, either's spec sets its raw
+/// text, and the last one counts. Where they are two, linked too, each has
+/// its own. A blueprint's `no_raw` leaves the ticket's.
+#[test]
+fn the_raw_text_of_the_fake_is_the_item_s() {
+    let both = |w: &World, n| {
+        [Through::Ticket, Through::Blueprint].map(|through| raw_at(w, n, through, Depth::All))
+    };
+    let same = || World::same_item().ticket(1, |t| t.text("t"));
+    let two = || {
+        World::split()
+            .ticket(1, |t| t.text("t"))
+            .blueprint(101, |b| b.body("b"))
+            .link(1, 101)
+    };
+    let got = [
+        both(&same().ticket(1, |t| t.raw("r")), 1),
+        both(&same().blueprint(1, |b| b.raw("r")), 1),
+        both(
+            &same()
+                .ticket(1, |t| t.raw("r"))
+                .blueprint(1, |b| b.raw("s")),
+            1,
+        ),
+        both(
+            &same()
+                .blueprint(1, |b| b.no_raw())
+                .ticket(1, |t| t.raw("r")),
+            1,
+        ),
+        both(
+            &same()
+                .ticket(1, |t| t.raw("r"))
+                .blueprint(1, |b| b.body("u")),
+            1,
+        ),
+        both(&same().blueprint(1, |b| b.no_raw()), 1),
+        both(&two().ticket(1, |t| t.raw("r")), 101),
+        both(&two().blueprint(101, |b| b.no_raw()), 101),
+    ];
+    let want = [
+        [Some("r"), Some("r")],
+        [Some("r"), Some("r")],
+        [Some("s"), Some("s")],
+        [Some("r"), Some("r")],
+        [Some("u"), Some("u")],
+        [Some("t"), None],
+        [Some("r"), Some("b")],
+        [Some("t"), None],
+    ]
+    .map(|of| of.map(|raw| raw.map(str::to_string)));
+    assert_eq!(got, want);
+}
+
+/// A ticket or a blueprint a write makes has its whole text as its raw
+/// text, the markers written in it.
+#[test]
+fn what_a_write_makes_on_the_fake_has_its_text_as_raw() {
+    let site = FakeSite::new(&World::same_item());
+    let mut h = site.blueprint_writes(&full(), C).unwrap();
+    let mut got = Vec::new();
+    for markers in [vec![], vec![Marker::HoldCleared]] {
+        let opened = h
+            .open(&NewBlueprint {
+                title: "a plan".into(),
+                body: Body::Text("written".into()),
+                markers: markers.clone(),
+            })
+            .unwrap();
+        let b = h.blueprint(opened.id, Depth::All).unwrap();
+        got.push(holds(
+            Want::Whole,
+            Through::Blueprint,
+            b.raw.as_deref(),
+            "written",
+            &markers,
+        ));
+        got.push(b.markers == markers);
+    }
+    let mut h = site.ticket_writes(&full(), C).unwrap();
+    for markers in [vec![], vec![Marker::HoldCleared]] {
+        let mut new = new_ticket();
+        new.text = Body::Text("filed".into());
+        new.markers = markers.clone();
+        let filed = h.file(&new).unwrap();
+        let t = h.ticket(&filed.id, Depth::All, None).unwrap();
+        got.push(holds(
+            Want::Whole,
+            Through::Ticket,
+            t.raw.as_deref(),
+            "filed",
+            &markers,
+        ));
+        got.push(t.markers == markers);
+    }
+    assert_eq!(got, [true; 8]);
+}
+
 #[test]
 fn tickets_a_mark_event_names_the_marks_id() {
     for w in both() {
