@@ -109,7 +109,7 @@ fn without_the_program_nothing_starts_78_and_nothing_is_asked_of_github() {
 #[test]
 fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
     let w = host("own-copy");
-    let copy = w.home.join("run/cycle-7-1");
+    let copy = w.at().code_copies().join("cycle-7-1");
     fs::create_dir_all(copy.join("libexec")).unwrap();
     symlink(root().join("lib"), copy.join("lib")).unwrap();
     symlink(w.home.join("libexec/cycle"), copy.join("libexec/cycle")).unwrap();
@@ -124,7 +124,7 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
     fs::remove_file(w.home.join("libexec/tehas-cycle")).unwrap();
     let r = w.sh(&format!("{} 7", copy.join("libexec/cycle").display()));
     rc(&r, 0);
-    fs::remove_dir_all(w.home.join("run")).unwrap();
+    fs::remove_dir_all(w.at().code_copies()).unwrap();
     // One word before the number: the front named the verb.
     assert_eq!(
         fs::read_to_string(w.t().join("calls/copy")).unwrap(),
