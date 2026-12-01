@@ -10,20 +10,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// A gh with nothing to say: no issues, no labels, no releases.
-const GH_QUIET: &str = r#"[ ! -e "$T/github-down" ] || exit 1
-case "$*" in
-  "api repos/"*"/events"*) echo "[]" ;;
-  "api repos/acme/widget/issues/"[0-9]*)
-    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
-  "api repos/"*) echo "[]" ;;
-  "api graphql"*"filterBy: {states: [CLOSED], since: "*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"issues\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}" ;;
-  "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*"number parent { number repository"*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}" ;;
-  "api graphql"*"first: 0) { issueCount }"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
-  "api graphql"*) echo "{\"data\":{\"search\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}}}" ;;
-esac"#;
-
 const SESSIONS: &str = "{\"api\":1,\"days\":30,\"generatedAt\":\"2026-10-21T00:00:00Z\",\"sessions\":1}\n{\"id\":\"a\"}\n";
 
 /// The counts file as the analytics program writes it: a header, then one
@@ -35,14 +21,19 @@ const OUTCOMES: &str = "{\"api\":1,\"outcomes\":1,\"file\":\"outcomes.jsonl\",\"
 const ANALYTICS: &str = r#"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/sessions.jsonl" >"$3/sessions.jsonl"; }
     [ "$1" != outcomes ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/outcomes.jsonl" >"$3/outcomes.jsonl"; }"#;
 
-/// A host as this file's reset() had it: the quiet gh, the stub program and
-/// no store.
+/// A host as the harness made it, the queue empty and the releases answer
+/// empty as the quiet gh had them, the stub program and no store.
 fn world(name: &str) -> World {
     let w = World::new(&format!("analytics-{name}"));
     let libexec = w.home.join("libexec");
     fs::remove_dir_all(&libexec).unwrap();
     fs::create_dir(libexec).unwrap();
-    w.gh_stub(GH_QUIET);
+    // The built-in cats the page reset() planted, the four issues; the quiet
+    // gh answered the queue empty, so the override keeps the old bytes.
+    w.fx("issues-page.json", &search_page(&[]));
+    // The quiet gh echoed "[]" for the releases; the built-in cats the file
+    // only when present, so it goes in with those bytes.
+    w.fx("rel.json", "[]\n");
     w.stub_analytics(ANALYTICS);
     w.fx("sessions.jsonl", SESSIONS);
     w.fx("outcomes.jsonl", OUTCOMES);
@@ -114,23 +105,12 @@ fn a_run_asks_for_the_snapshot_and_the_counts_and_writes_nothing_under_live() {
 fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
     let w = world("events");
     w.status();
+    // The built-in's sort case cats this page and sets the events-next
+    // marker, so the events read of the run is the one that takes
+    // closed.json: empty, as the page the deleted stub echoed.
     w.fx(
         "issues-page.json",
         &search_page(&[common::issue(5, "tehas:awaiting-merge", "OPEN")]),
-    );
-    w.gh_stub(
-        r#"case "$*" in
-  "api repos/"*"/events"*) echo "[]" ;;
-  "api repos/acme/widget/issues/"[0-9]*)
-    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
-  "api repos/"*) echo "[]" ;;
-  "api graphql"*"filterBy: {states: [CLOSED], since: "*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"issues\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}" ;;
-  "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*"number parent { number repository"*) echo "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}" ;;
-  "api graphql"*"first: 0) { issueCount }"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
-  "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
-  "api graphql"*) echo "{\"data\":{\"search\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}}}" ;;
-esac"#,
     );
     let _ = fs::remove_file(w.t().join("calls/analytics"));
     w.status();
@@ -143,7 +123,7 @@ esac"#,
 #[test]
 fn a_run_that_ends_early_because_github_does_not_answer_still_writes_the_snapshot() {
     let w = world("down");
-    w.touch("github-down");
+    w.touch("gh-down");
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(&snap(&w)), SESSIONS);
