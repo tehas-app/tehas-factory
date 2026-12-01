@@ -810,13 +810,39 @@ mod tests {
     /// names it, before any turn of filing runs (#3694, hard rule 2). The
     /// words of the stop are the Display of MissingShim, tested beside its
     /// source in ops/src/forge.rs; the command paths print it in the tests
-    /// of labels, tidy, plugin hook and tehas-plugin.
+    /// of labels, tidy, plugin hook and tehas-plugin. The home goes into the
+    /// environment of a child of this test binary: a process-wide set_var in
+    /// the parallel run would race any other test that reads TEHAS_HOME.
     #[test]
     fn a_home_whose_shim_cannot_be_run_stops_the_filing_exit_78() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "plan::start::tests::the_child_filing_stops_78_with_no_shim",
+            ])
+            .env("TEHAS_PLAN_SHIM_CHILD", "1")
+            .env_remove("TEHAS_HOME")
+            .output()
+            .unwrap();
+        // stdout pins that the filter matched a test at all: 0 passed is a
+        // green run of nothing.
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && out.contains("1 passed"),
+            "the child did not pass: {out}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[test]
+    fn the_child_filing_stops_78_with_no_shim() {
+        // Only the parent above runs it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_PLAN_SHIM_CHILD").is_err() {
+            return;
+        }
         let dir = tehas_core::testdir::TestDir::new("plan-start-shim");
         env::set_var("TEHAS_HOME", dir.path());
         let rc = file_plan(&Words::default());
-        env::remove_var("TEHAS_HOME");
         assert_eq!(rc, 78);
     }
 }
