@@ -367,11 +367,10 @@ fn and_a_reply_runs_the_turn_again_in_that_session() {
     w.fx("plans.json", "[]");
     w.fx_json(
         "comments-7.json",
-        &serde_json::from_str::<Value>(
-            &include_str!("fixtures/templates/plan-turn-comments.json")
-                .trim_end()
-                .replace("@UID@", &uid("tehas-bot").to_string()),
-        )
+        &serde_json::from_str::<Value>(&words::render(
+            include_str!("fixtures/templates/plan-turn-comments.json"),
+            &[("@UID@", &uid("tehas-bot").to_string())],
+        ))
         .unwrap(),
     );
     w.poll();

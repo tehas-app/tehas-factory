@@ -29,12 +29,13 @@ pub fn refresh_dir(w: &World) -> PathBuf {
 
 /// Pull request 50 as GitHub answers for it now, after `change`.
 pub fn pull(w: &World, change: impl FnOnce(&mut Value)) {
-    let mut p = serde_json::from_str::<Value>(
-        &include_str!("../fixtures/templates/pull-50.json")
-            .trim_end()
-            .replace("@HEAD@", &json!(RHEAD).to_string())
-            .replace("@BASE@", &json!(RBASE).to_string()),
-    )
+    let mut p = serde_json::from_str::<Value>(&words::render(
+        include_str!("../fixtures/templates/pull-50.json"),
+        &[
+            ("@HEAD@", &json!(RHEAD).to_string()),
+            ("@BASE@", &json!(RBASE).to_string()),
+        ],
+    ))
     .unwrap();
     change(&mut p);
     w.fx_json(

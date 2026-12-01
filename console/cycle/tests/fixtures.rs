@@ -18,6 +18,8 @@ use tehas_ports::{Mark, State};
 
 use tehas_cycle::apply::BOXES;
 
+mod templates;
+
 /// The writes of a report under what the bash met: its label changes, each
 /// counted once however often it was tried, its park on record or not, and
 /// its question posted or not.
@@ -762,37 +764,32 @@ fn stop_with(prs: Value) -> String {
 /// 1793526000 the stop fixtures give their cycle, which is the earliest one
 /// the report takes as this cycle's own.
 fn open_pr(draft: Option<bool>) -> Value {
-    let body = match draft {
-        None => include_str!("fixtures/templates/open-pr.json"),
-        Some(false) => include_str!("fixtures/templates/open-pr-not-draft.json"),
-        Some(true) => include_str!("fixtures/templates/open-pr-draft.json"),
-    };
-    let p = serde_json::from_str::<Value>(body.trim_end()).unwrap();
+    let mut p =
+        serde_json::from_str::<Value>(include_str!("fixtures/templates/open-pr.json").trim_end())
+            .unwrap();
+    p["createdAt"] = "2026-11-01T09:41:00Z".into();
+    if let Some(d) = draft {
+        p["isDraft"] = d.into();
+    }
     serde_json::json!([p])
 }
-
-/// The same pull request a minute earlier, as the answer of a case whose
-/// own cycle started after it: the template behind `open_pr`'s `@` tokens.
-const EARLIER_OPEN_PR: &str = include_str!("fixtures/templates/open-pr-earlier.json");
 
 /// #1747: the merged or closed pull request of an attempt before this one is
 /// not its own, so the stop of the cycle says it has none. An open one is the
 /// branch's live pull request whoever opened it, and is named.
 #[test]
 fn a_stop_of_a_retry_names_no_pull_request_of_an_earlier_attempt() {
-    let prs =
-        serde_json::json!([serde_json::from_str::<Value>(EARLIER_OPEN_PR.trim_end(),).unwrap()]);
+    let mut prs = open_pr(Some(false));
+    prs[0]["createdAt"] = "2026-11-01T09:39:00Z".into();
     let said = stop_with(prs);
     assert!(
         said.contains("Tehas cycle stopped with pull request #67 open"),
         "OPEN: {said}"
     );
     for state in ["MERGED", "CLOSED"] {
-        let mut prs = serde_json::json!([serde_json::from_str::<Value>(
-            EARLIER_OPEN_PR.trim_end(),
-        )
-        .unwrap()]);
+        let mut prs = open_pr(Some(false));
         prs[0]["state"] = state.into();
+        prs[0]["createdAt"] = "2026-11-01T09:39:00Z".into();
         let said = stop_with(prs);
         assert!(
             said.contains("Tehas cycle stopped without a pull request"),
@@ -867,12 +864,10 @@ fn no_comment_says_without_a_pull_request_and_names_one() {
 
 /// A `prs` entry of the bot on the branch of the cases below, opened at `at`.
 fn earlier_pr(state: &str, at: &str) -> Value {
-    serde_json::from_str(
-        &include_str!("fixtures/templates/earlier-pr.json")
-            .trim_end()
-            .replace("@STATE@", &format!("\"{state}\""))
-            .replace("@AT@", at),
-    )
+    serde_json::from_str(&templates::render(
+        include_str!("fixtures/templates/earlier-pr.json"),
+        &[("@STATE@", state), ("@AT@", at)],
+    ))
     .unwrap()
 }
 

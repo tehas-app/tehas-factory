@@ -490,11 +490,14 @@ fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
     let wide = "x".repeat(200);
     let list: Vec<String> = (0..800)
         .map(|i| {
-            include_str!("fixtures/big-issue.json")
-                .trim_end()
-                .replace("@N@", &(i + 100).to_string())
-                .replace("@I@", &i.to_string())
-                .replace("@X@", &wide)
+            render(
+                include_str!("fixtures/big-issue.json"),
+                &[
+                    ("@N@", &(i + 100).to_string()),
+                    ("@I@", &i.to_string()),
+                    ("@X@", &wide),
+                ],
+            )
         })
         .collect();
     w.fx("issues-page.json", &search_page(&list));

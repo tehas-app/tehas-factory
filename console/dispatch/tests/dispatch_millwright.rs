@@ -184,12 +184,13 @@ fn planning_world(answers: Value) -> World {
 
 /// One comment by the millwright, as the comments after the question.
 fn freply(body: &str, id: u64) -> Value {
-    serde_json::from_str(
-        &include_str!("fixtures/templates/freply.json")
-            .trim_end()
-            .replace("@ID@", &id.to_string())
-            .replace("@BODY@", &json!(body).to_string()),
-    )
+    serde_json::from_str(&words::render(
+        include_str!("fixtures/templates/freply.json"),
+        &[
+            ("@ID@", &id.to_string()),
+            ("@BODY@", &json!(body).to_string()),
+        ],
+    ))
     .unwrap()
 }
 

@@ -10,19 +10,22 @@ use tehas_cycle::report::{report, Action, Given};
 use tehas_cycle::{progress, Facts, Report};
 use tehas_ports::{Mark, State};
 
+mod templates;
+
 const PR: &str = "https://github.com/acme/widget/pull/41";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
 /// these cases starts at 1000, so `createdAt` is after it: the report takes
 /// only what its own cycle opened (#1747).
 fn pr(state: &str, draft: bool) -> Value {
-    serde_json::from_str(
-        &include_str!("fixtures/templates/lean-pr.json")
-            .trim_end()
-            .replace("@URL@", &format!("\"{PR}\""))
-            .replace("@STATE@", &format!("\"{state}\""))
-            .replace("@DRAFT@", &draft.to_string()),
-    )
+    serde_json::from_str(&templates::render(
+        include_str!("fixtures/templates/lean-pr.json"),
+        &[
+            ("@URL@", &format!("\"{PR}\"")),
+            ("@STATE@", &format!("\"{state}\"")),
+            ("@DRAFT@", &draft.to_string()),
+        ],
+    ))
     .unwrap()
 }
 
