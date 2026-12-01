@@ -6,8 +6,7 @@
   "state": "pass",
   "reasons": [],
   "paused": {
-    "local": false,
-    "label": false
+    "local": false
   },
   "limit": {
     "state": "none"

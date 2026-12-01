@@ -455,9 +455,7 @@ fn label_alone(v: &J) -> Vec<u64> {
 }
 
 /// What holds the factory paused: one line when the host's pause flag is
-/// set. The object is {flag: {at, reason} or null, label, lifted}; the last
-/// two are kept and false until the 2.0 contract drops them, and nothing
-/// reads them.
+/// set. The object is {flag: {at, reason} or null}.
 fn pause_lines(p: &J, now: i64) -> Vec<String> {
     let flag = p.get("flag");
     let mut lines = Vec::new();
@@ -948,15 +946,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("stale", J::Bool(stale)),
         ("state", status.clone()),
         ("reasons", J::Arr(reasons)),
-        (
-            "paused",
-            obj(vec![
-                ("local", J::Bool(!flag.is_null())),
-                // The name is kept for the 2.0 readers and goes when the
-                // contract drops them; nothing reads it now.
-                ("label", J::Bool(false)),
-            ]),
-        ),
+        ("paused", obj(vec![("local", J::Bool(!flag.is_null()))])),
         // The fault of a sandbox that cannot push, as health read it off the
         // host's file: the panel asks the same question of it as of `limit`.
         ("pushFault", checks.get("pushFault").clone()),
@@ -1184,7 +1174,7 @@ mod tests {
         let health = h(
             r#"{"status":"warn","output":"Paused.","time":"2026-10-17T14:00:00Z",
           "checks":{"queue":{"inLine":2,"building":0,"review":1,"stopped":0,"paused":true,"time":"2026-10-17T14:00:00Z"},
-          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"},"label":true,"lifted":false},
+          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"}},
           "limit":{"state":"ok","cycles":1,"plan":false,"reason":"night"},
           "demand":{"refreshHold":"two in review"},
           "slice":{"why":"","held":[{"issue":7,"why":"parked","text":"its last cycle parked on `gate`","clear":"edit the body"}]}}}"#,
@@ -1342,7 +1332,7 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
         );
     }
 
