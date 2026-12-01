@@ -19,37 +19,34 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.0.0-beta.4 (2026-12-01)
 
-The fourth beta of tehas 2.0. A person on the allowed list can approve a start with a comment. The poll holds an issue it cannot read in more places, a cycle reads its issue through the ports, an idle poll makes fewer GitHub calls, and four reads fail closed. Betas are a development step and are not recommended for anyone to run.
+The fourth beta of tehas 2.0. A person on the allowed list can approve a start with a comment, four reads fail closed, and an idle poll makes fewer GitHub calls. Betas are a development step and are not recommended for anyone to run.
 
 ### Changes
 
-- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list can start an issue that carries `tehas:ready` or `tehas:blocked` with a one-line comment, `Start #<number> on <sum>`, where the sum covers the issue's title and text. Any other text approves nothing, and tehas's reply gives the line to copy. The newest such comment stands, an edited one approves nothing, and each comment starts at most one cycle.
-- The outage retry, refine and planning loops skip an issue the poll could not read and decide the rest.
-- `tehasbot status` reads the closed issues once per run, not twice.
-- A cycle's start, supervision and report read the issue through the ports. Supervision refuses at once when the issue is not found or not allowed, and still asks up to 3 times when GitHub fails.
-- A failed read of one issue ends the poll with one form of line, `ERROR: the issue #N could not be read`, then the step that needed it. Before, there were three forms.
+- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and text. Any other text approves nothing, and tehas replies with the line to copy. The newest comment stands, an edited one approves nothing, and each starts at most one cycle.
+- The outage retry, refine and planning loops skip an issue the poll could not read.
+- A cycle's start, supervision and report read the issue through the ports. Supervision refuses at once when the issue is not found or not allowed.
+- A failed read of one issue ends the poll with one line, `ERROR: the issue #N could not be read`, then the step that needed it.
 - A 403 that spends the rate limit says `the budget is spent until later` in `tehas setup`, `tehasbot github-token` and `console pins` too.
-- When the bot's id cannot be read, a question counts no answer that poll.
-- A read-only poll whose start records cannot be read ends before any start.
-- `tehas-cycle finish` exits 78 when `TEHAS_ALLOWED_LABELERS` names no account, or when `state/account-ids` under its `--home` cannot be read. It reads the account ids from `--home` only.
-- An idle poll reads the control issue from the queue page alone. It makes 6 GitHub calls, where beta.3 made 8. With `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set it makes 7, and 8 with both, where beta.3 made 9 and 10.
-- The manual now says the bot is the millwright by default. Its own labels never start an epic's parts.
+- When the bot's id cannot be read, a question counts no answer that poll. A read-only poll whose start records cannot be read ends before any start.
+- `tehas-cycle finish` exits 78 when `TEHAS_ALLOWED_LABELERS` names no account, or when `state/account-ids` under its `--home` cannot be read.
+- An idle poll makes 6 GitHub calls, where beta.3 made 8: 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set, and 8 with both. `tehasbot status` reads the closed issues once per run.
+- The manual says the bot is the millwright by default. Its own labels never start an epic's parts.
 
 ### Known issues
 
 - `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
 - Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
-- An idle poll reads the repository's labels a second time when no history was read in between (#3821).
+- An idle poll reads the repository's labels twice (#3821).
 
 ### Adopter action
 
 Coming from beta.3:
 
-- Comment approval is off by default. To use it, set `TEHAS_COMMENT_APPROVAL=on`. With it off, a comment approves nothing, as before.
-- A script that runs `tehas-cycle finish` and reads its exit code must treat 78 as a missing setting: set `TEHAS_ALLOWED_LABELERS` to at least one account and make `state/account-ids` under `--home` readable.
-- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads gh's words from `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:` instead.
-- A log alert on `whether #N is still open could not be read`, `whether the issue #N is closed could not be read` or a bare `the issue #N could not be read` must match the new form. An alert on `could not be read` still catches each one.
-- A host that planned its rate limit for the beta.3 counts needs no change.
+- Comment approval is off by default. To use it, set `TEHAS_COMMENT_APPROVAL=on`. Off, a comment approves nothing, as before.
+- A script that reads the exit code of `tehas-cycle finish` must treat 78 as a missing setting: set `TEHAS_ALLOWED_LABELERS` and make `state/account-ids` under `--home` readable.
+- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:`.
+- An alert on the old one-issue read lines must match the new one. An alert on `could not be read` catches each.
 
 Coming from beta.2 or earlier, read the beta.3 notes first. Coming from 1.4.x, stay on 1.4.x until 2.0.0.
 
