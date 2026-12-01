@@ -1456,8 +1456,7 @@ Two switches stop the factory. Either one is enough.
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
 first flag. **`tehas resume`** removes it, and the name the flag is written
-through with it, and says so when the factory stays
-paused for the other switch.
+through with it. It asks GitHub nothing.
 
 **`tehas:pause`** on the control issue, the one `TEHAS_CONTROL_ISSUE` names (in
 the example, issue 1), is the switch that works from away from the host. It works
