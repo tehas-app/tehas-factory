@@ -144,7 +144,13 @@ pub(super) fn main(
     // carried at its own start; neither reads the issue.
     if asked.mode == Mode::Update {
         if let (Ok(host), Some(mut tickets)) = (host_or_refuse(), carry_tickets()) {
-            carry::run(&host.home, &mut *tickets);
+            if let Err(e) = carry::run(&host.home, &mut *tickets) {
+                tell(&format!(
+                    "tehas update: {e}; the update stops before install.sh, so the pause is not dropped"
+                ));
+                put_back(undo, 69, true);
+                return 69;
+            }
         }
     }
     let rc = match install(&read, lock.as_ref(), &out, &err) {

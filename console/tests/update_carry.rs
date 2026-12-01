@@ -87,9 +87,12 @@ fn flag(h: &Host) -> PathBuf {
     Home::new(&h.home).state(State::Pause)
 }
 
-fn flag_doc(h: &Host) -> serde_json::Value {
+/// The string the key of the carried flag holds. The parse lives inside,
+/// so no value tree crosses a signature (the R4 count).
+fn flag_field(h: &Host, key: &str) -> String {
     let text = fs::read_to_string(flag(h)).expect("the carried flag");
-    serde_json::from_str(&text).expect("a flag object")
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("a flag object");
+    doc[key].as_str().unwrap_or_default().to_string()
 }
 
 /// The calls of the stubbed program of GitHub. The name is built apart so
@@ -129,10 +132,9 @@ fn the_mark_on_the_control_issue_is_carried_to_the_host_flag_once() {
     h.gh(&body(true, false));
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    let doc = flag_doc(&h);
-    assert_eq!(doc["by"], "tehas update");
-    assert_eq!(doc["reason"], carried("7"));
-    let at = doc["at"].as_str().unwrap();
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "reason"), carried("7"));
+    let at = flag_field(&h, "at");
     assert!(
         at.len() == 20 && at.as_bytes()[10] == b'T' && at.ends_with('Z'),
         "{at}"
@@ -180,9 +182,8 @@ fn an_unreadable_digest_carries_the_pause_too() {
     h.gh(&body(false, false));
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    let doc = flag_doc(&h);
-    assert_eq!(doc["by"], "tehas update");
-    assert_eq!(doc["reason"], carried("7"));
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "reason"), carried("7"));
     has(&r.out, "could not be read");
     has(&r.out, "carried to the host flag");
 }
@@ -194,9 +195,8 @@ fn an_unreadable_event_list_carries_the_pause_too() {
     h.gh(&body(true, false));
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    let doc = flag_doc(&h);
-    assert_eq!(doc["by"], "tehas update");
-    assert_eq!(doc["reason"], carried("7"));
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "reason"), carried("7"));
     has(&r.out, "could not be read");
 }
 
@@ -265,4 +265,64 @@ fn a_check_reads_the_issue_nothing() {
     lacks(&calls(&h), "issues/7");
     assert!(!flag(&h).exists());
     lacks(&r.out, "carried");
+}
+
+#[test]
+fn after_a_resume_the_next_update_reads_nothing_and_carries_no_again() {
+    // The carry is one-shot: the marker of the carry beside the flag says
+    // it has run, so a person's resume stands against the next update.
+    let h = host("carry-once");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    assert_eq!(h.update(&[]).rc, 0);
+    assert!(flag(&h).exists());
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas resume",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    let reads = digest_calls(&h);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // No new read of the issue, no new flag: the person's choice stands.
+    assert_eq!(digest_calls(&h), reads, "calls:\n{}", calls(&h));
+    assert!(!flag(&h).exists());
+    lacks(&r.out, "carried");
+}
+
+#[test]
+fn a_pending_run_reads_the_issue_nothing() {
+    // --pending only finishes what an earlier run owed, which carried at
+    // its own start; it asks nothing of the issue and writes nothing.
+    let h = host("pending");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = h.update(&["--pending"]);
+    lacks(&calls(&h), "issues/7");
+    assert!(!flag(&h).exists());
+    lacks(&r.out, "carried");
+}
+
+#[test]
+fn a_flag_which_cannot_be_written_stops_the_update() {
+    // Never a silent ignore of a pause: when the flag cannot be written
+    // the run ends before install.sh can start the units, and says so.
+    let h = host("unwritable");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    // The update opens its lock before the carry writes: let the lock
+    // exist, then close the state directory to the flag's writer alone.
+    let state = Home::new(&h.home).state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(Home::new(&h.home).state(State::UpdateLock), b"").unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = h.update(&[]);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "the pause is not carried");
+    has(&r.out, "the update stops");
+    assert!(!flag(&h).exists());
+    assert!(!Home::new(&h.home).state(State::PauseCarried).exists());
 }

@@ -65,7 +65,8 @@
 //! test's stub, answers. Each call outside goes through `timeout`, and only
 //! what the message says it waited for is waited for.
 //!
-//! Exit: as each verb says; 64 usage, 78 a setting is missing.
+//! Exit: as each verb says; 64 usage, 69 a pause which could not be
+//! carried, 78 a setting is missing.
 
 mod assets;
 pub mod carry;

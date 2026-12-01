@@ -8,8 +8,11 @@
 //! event one that left the host paused, or a read which cannot be answered
 //! (fail closed: a bad minute cannot silently un-pause a factory). The
 //! flag is carried once: a flag already there holds every start, and a
-//! person who resumed made their choice. `tehas resume` lifts what the
-//! carry wrote.
+//! name beside it, the marker of the carry, says the carry has run once on
+//! this host: a person who resumed made their choice, and a later update
+//! reads nothing. `tehas resume` lifts what the carry wrote. A flag or a
+//! marker which cannot be written ends the update with an error: a pause
+//! must never be dropped silently.
 //!
 //! The setting is read raw, from the environment or the instance file: the
 //! load's rules stop knowing the name when the setting is retired, and the
@@ -77,35 +80,51 @@ pub fn decide(
 
 /// The carry of `tehas update`, run under its lock before install.sh can
 /// start the units. `tickets` reads the control issue; the console's
-/// wiring makes it. Nothing pauses, no control issue is named and a flag
-/// is there already all keep the run as it was; a setting of no number
-/// carries like a read which failed. A flag which cannot be written is
-/// said on standard error: the update goes on.
-pub fn run(home: &Path, tickets: &mut dyn Tickets) {
-    let file = Home::new(home).state(State::Pause);
-    if read_flag(&file).state != "none" {
-        return;
+/// wiring makes it. Nothing pauses, no control issue is named, a flag is
+/// there already and the marker of an earlier carry all keep the run as
+/// it was; a setting of no number carries like a read which failed. Err
+/// says a flag which cannot be written: the caller ends the update, so a
+/// pause is never dropped silently.
+pub fn run(home: &Path, tickets: &mut dyn Tickets) -> Result<(), String> {
+    let home = Home::new(home);
+    let file = home.state(State::Pause);
+    let marker = home.state(State::PauseCarried);
+    if marker.exists() || read_flag(&file).state != "none" {
+        return Ok(());
     }
     let Some(raw) = control_setting() else {
-        return;
+        return Ok(());
     };
-    let (name, why) = match raw.parse::<u64>() {
-        Ok(control) if control > 0 => {
+    let (name, control) = judge(&raw);
+    let why = match control {
+        Some(control) => {
             let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
             let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
-            let Some(why) = decide(tickets, control, &allowed) else {
-                return;
-            };
-            (control.to_string(), why)
+            match decide(tickets, control, &allowed) {
+                Some(why) => why,
+                None => return Ok(()),
+            }
         }
         // A setting of no number is as good as a read which failed.
-        _ => (String::from("?"), Why::Read),
+        None => Why::Read,
     };
-    write_flag(&file, &name, why);
+    write_flag(&file, &marker, &name, why)
 }
 
-/// The flag, its bytes and the words which say it is there.
-fn write_flag(file: &Path, name: &str, why: Why) {
+/// The setting as the carry judges it: the name to speak and the number to
+/// ask, or `None` when the value names no issue to read.
+fn judge(raw: &str) -> (String, Option<u64>) {
+    match raw.parse::<u64>() {
+        Ok(control) if control > 0 => (control.to_string(), Some(control)),
+        _ => (String::from("?"), None),
+    }
+}
+
+/// The flag, its bytes, the marker which says the carry has run, and the
+/// words which say it is there. Err is the words of the failure for the
+/// caller: the flag and the marker are written before anything is said, so
+/// what is said is what is true.
+fn write_flag(file: &Path, marker: &Path, name: &str, why: Why) -> Result<(), String> {
     let at = iso(now());
     // The word of the label belongs to the adapter's table (R1): the
     // reason of the ruling quotes it, so this builds it from its halves.
@@ -121,22 +140,31 @@ fn write_flag(file: &Path, name: &str, why: Why) {
         held(&reason),
     );
     let Some(dir) = file.parent() else {
-        return;
+        return Err(format!(
+            "could not find the directory of {}",
+            file.display()
+        ));
     };
     if let Err(e) = fs::create_dir_all(dir) {
-        tell(&format!(
-            "update: could not create {}: {e}; the pause is not carried",
+        return Err(format!(
+            "could not create {}: {e}; the pause is not carried",
             dir.display()
         ));
-        return;
     }
     if let Err(e) = tehas_core::file::write_atomic(file, doc.as_bytes(), 0o600, &Temp::Predictable)
     {
-        tell(&format!(
-            "update: could not write {}: {e}; the pause is not carried",
+        return Err(format!(
+            "could not write {}: {e}; the pause is not carried",
             file.display()
         ));
-        return;
+    }
+    if let Err(e) = tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable) {
+        // The flag holds the host already; a lost marker would let a later
+        // update carry again, which is the lesser harm and is said too.
+        return Err(format!(
+            "could not write {}: {e}; the host is held by the flag written, tehas resume lifts it",
+            marker.display()
+        ));
     }
     match why {
         Why::On => say(&format!(
@@ -153,6 +181,7 @@ fn write_flag(file: &Path, name: &str, why: Why) {
         "no new cycle starts on this host: {}",
         file.display()
     ));
+    Ok(())
 }
 
 /// The raw `TEHAS_CONTROL_ISSUE`: what the load left in the environment,
@@ -198,7 +227,7 @@ fn setting_line(text: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::setting_line;
+    use super::{judge, setting_line};
 
     const NAME: &str = "TEHAS_CONTROL_ISSUE";
 
@@ -231,5 +260,13 @@ mod tests {
         assert_eq!(got("TEHAS_CONTROL_ISSUE=   \n").as_deref(), None);
         // A value which is no number is still the value the run judges.
         assert_eq!(got("TEHAS_CONTROL_ISSUE=7x\n").as_deref(), Some("7x"));
+    }
+
+    #[test]
+    fn a_value_of_no_number_judges_like_a_read_which_failed() {
+        assert_eq!(judge("7"), (String::from("7"), Some(7)));
+        assert_eq!(judge("0"), (String::from("?"), None));
+        assert_eq!(judge("7x"), (String::from("?"), None));
+        assert_eq!(judge(" "), (String::from("?"), None));
     }
 }

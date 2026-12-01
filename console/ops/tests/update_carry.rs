@@ -90,3 +90,17 @@ fn an_answer_which_cannot_be_read_holds_the_host() {
     // An issue which is not there is a read which failed too.
     assert_eq!(decided(&World::new()), Some(Why::Read));
 }
+
+#[test]
+fn an_empty_allowed_list_holds_the_host() {
+    // The wiring asks the instance's TEHAS_ALLOWED_LABELERS: an empty list
+    // lets nobody through, so a removal of the mark by anyone carries.
+    let w = control(&[(Happened::Unmarked(pause()), Some("mallory"))]);
+    let mut t = FakeSite::new(&w)
+        .tickets(&Actor::Operator, Caller::new("update"))
+        .unwrap();
+    assert_eq!(
+        decide(&mut *t, 7, &|_who| false),
+        Some(Why::RemovedBy("mallory".into()))
+    );
+}
