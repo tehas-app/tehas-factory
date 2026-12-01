@@ -1115,6 +1115,16 @@ fn rukas(live: &Path) -> J {
 /// it wrote itself when it is a name. None for a factory with none, and for
 /// a value that is no version: either way health and the footer say nothing
 /// of a manager. A name that is no name is left out and the version stays.
+/// Whether `n` is a name a manager may write for itself: 1 to 40 bytes of
+/// letters, digits, dot, dash and underscore. `update report` asks the same
+/// question of the setting, so a malformed name is not left out quietly.
+pub(crate) fn name_shape(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn manager(given: Option<&str>, name: Option<&str>) -> Option<J> {
     let v = given?;
     let rest = v.strip_prefix('v')?;
@@ -1123,15 +1133,9 @@ fn manager(given: Option<&str>, name: Option<&str>) -> Option<J> {
     let digits = |p: &&str| (1..=6).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     let pre_ok = pre.len() <= 32 && pre.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
     let shaped = parts.len() == 3 && parts.iter().all(digits) && pre_ok && !v.ends_with('-');
-    let is_name = |n: &str| {
-        !n.is_empty()
-            && n.len() <= 40
-            && n.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
     shaped.then(|| {
         let mut fields = vec![("version", J::str(v))];
-        if let Some(n) = name.filter(|n| is_name(n)) {
+        if let Some(n) = name.filter(|n| name_shape(n)) {
             fields.push(("name", J::str(n)));
         }
         obj(fields)

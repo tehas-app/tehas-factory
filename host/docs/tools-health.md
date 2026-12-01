@@ -320,7 +320,10 @@ most 40 bytes. A factory that runs on its own has no `checks.manager`,
 and its status is decided as before. A value that is not `vX.Y.Z`, with
 an optional `-<suffix>` of letters, digits and dots, is left out the
 same way, and nothing fails. The front page shows `name version`, and
-falls back to the word `manager` when no name is written.
+falls back to the word `manager` when no name is written. A name this shape
+refuses is quiet in health and said in one other place: `tehas update --check`
+prints a `Manager: NOT SHOWN` line naming `TEHAS_MANAGER_NAME` when the
+setting holds such a name.
 
 `checks.testFeatures` is `{read, features, lab}`, there only while
 `TEHAS_TEST_FEATURES` is set in the environment health runs in or this is a
