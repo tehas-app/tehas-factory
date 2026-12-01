@@ -13,6 +13,13 @@ fn put(dir: &Path, n: u64, t: Value) {
     std::fs::write(dir.join(format!("tickets/{n}.json")), t.to_string()).unwrap();
 }
 
+// A call and its answer as JSON: the tools answer typed rows, and the tests
+// read the document the server would write.
+fn ask(dir: &Path, name: &str, args: Value) -> Value {
+    let answer = call(dir, name, &args.into()).expect("the call is answered");
+    serde_json::to_value(answer).expect("an answer serialises")
+}
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
@@ -61,7 +68,7 @@ fn fixture(name: &str) -> TestDir {
 #[test]
 fn a_ticket_is_served_masked_with_its_links() {
     let d = fixture("mcp-ticket-one");
-    let v = call(&d, ONE, &json!({"number": 5}).into()).unwrap();
+    let v = ask(&d, ONE, json!({"number": 5}));
     assert_eq!(v["kind"], "issue");
     assert_eq!(v["title"], "Why the gate is slow");
     assert_eq!(v["parent"], 2);
@@ -74,7 +81,7 @@ fn a_ticket_is_served_masked_with_its_links() {
     assert_eq!(v["comments"][0]["author"], "bob");
     assert_eq!(v["readUpTo"], "2026-11-04T00:00:00Z");
     assert!(v["untrusted"].as_str().unwrap().contains("third-party"));
-    let p = call(&d, ONE, &json!({"number": 8}).into()).unwrap();
+    let p = ask(&d, ONE, json!({"number": 8}));
     assert_eq!(p["closes"], json!([5]));
     assert_eq!(p["mergeCommit"], "abc123");
     let why = call(&d, ONE, &json!({"number": 6}).into()).unwrap_err();
@@ -97,7 +104,7 @@ fn a_long_body_is_cut_and_says_so() {
         3,
         json!({"kind": "issue", "number": 3, "state": "open", "body": "x".repeat(30_000)}),
     );
-    let v = call(&d, ONE, &json!({"number": 3}).into()).unwrap();
+    let v = ask(&d, ONE, json!({"number": 3}));
     assert_eq!(v["body"].as_str().unwrap().len(), 20_000);
     assert_eq!(v["bodyCut"], true);
 }
@@ -105,7 +112,7 @@ fn a_long_body_is_cut_and_says_so() {
 #[test]
 fn a_search_finds_the_text_in_any_case_newest_change_first() {
     let d = fixture("mcp-ticket-search");
-    let v = call(&d, SEARCH, &json!({"grep": "cache"}).into()).unwrap();
+    let v = ask(&d, SEARCH, json!({"grep": "cache"}));
     let got: Vec<(u64, Value)> = v["tickets"]
         .as_array()
         .unwrap()
@@ -115,24 +122,18 @@ fn a_search_finds_the_text_in_any_case_newest_change_first() {
     assert_eq!(got, vec![(8, json!(["title"])), (5, json!(["comments"]))]);
     assert_eq!(v["read"], 3);
     assert_eq!(v["more"], false);
-    let v = call(&d, SEARCH, &json!({"grep": "gate", "kind": "pull"}).into()).unwrap();
+    let v = ask(&d, SEARCH, json!({"grep": "gate", "kind": "pull"}));
     assert_eq!(v["tickets"].as_array().unwrap().len(), 1);
-    let v = call(
-        &d,
-        SEARCH,
-        &json!({"grep": "gate", "state": "closed"}).into(),
-    )
-    .unwrap();
+    let v = ask(&d, SEARCH, json!({"grep": "gate", "state": "closed"}));
     assert_eq!(v["tickets"][0]["number"], 5);
-    let v = call(&d, SEARCH, &json!({"grep": "gate", "limit": 1}).into()).unwrap();
+    let v = ask(&d, SEARCH, json!({"grep": "gate", "limit": 1}));
     assert_eq!(v["more"], true);
     // A masked secret is not found by its value.
-    let v = call(
+    let v = ask(
         &d,
         SEARCH,
-        &json!({"grep": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"}).into(),
-    )
-    .unwrap();
+        json!({"grep": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"}),
+    );
     assert_eq!(v["tickets"], json!([]), "a secret is found by its value");
     for bad in [
         json!({}),
@@ -172,13 +173,13 @@ fn golden_one() -> TestDir {
 #[test]
 fn the_ticket_one_answer_is_the_golden() {
     let d = golden_one();
-    let v = call(&d, ONE, &json!({"number": 8}).into()).unwrap();
+    let v = ask(&d, ONE, json!({"number": 8}));
     common::pin("tickets-one", &v);
 }
 
 #[test]
 fn the_ticket_search_answer_is_the_golden() {
     let d = fixture("mcp-ticket-golden-search");
-    let v = call(&d, SEARCH, &json!({"grep": "cache"}).into()).unwrap();
+    let v = ask(&d, SEARCH, json!({"grep": "cache"}));
     common::pin("tickets-search", &v);
 }
