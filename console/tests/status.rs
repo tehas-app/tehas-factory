@@ -164,11 +164,7 @@ fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_writ
         "TEHAS_REPO=acme/widget",
         "TEHAS_ALLOWED_LABELERS=boss",
     ];
-    for name in [
-        "TEHAS_HOME",
-        "TEHAS_REPO",
-        "TEHAS_ALLOWED_LABELERS",
-    ] {
+    for name in ["TEHAS_HOME", "TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"] {
         let given: Vec<&str> = all
             .iter()
             .copied()

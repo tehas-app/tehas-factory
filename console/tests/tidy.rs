@@ -148,10 +148,7 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
     // to run the tidy stops naming its path, which tells it from a missing
     // setting (#3694, hard rule 2). The host here never installs one.
     let w = host("no-shim");
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_REPO=acme/widget",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "cannot be run");
