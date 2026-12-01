@@ -266,6 +266,13 @@ fn a_fresh_ready_after_a_classic_cycle_under_a_lean_default_starts_on_classic_ag
 /// lean_parked, but the start on record used up every label event of #7
 /// up to the time of its tehas:lean.
 fn lean_parked_used(w: &World, reason: &str) {
+    lean_parked_used_unanswered(w, reason);
+    w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
+}
+
+/// lean_parked_used with no answer under the park, as a park of a provider
+/// outage stands.
+fn lean_parked_used_unanswered(w: &World, reason: &str) {
     w.reset();
     lean_on(w);
     w.fx("ready.json", "[]");
@@ -294,7 +301,6 @@ fn lean_parked_used(w: &World, reason: &str) {
     );
     assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
     w.t_park(7, reason, "4001", &[]);
-    w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
 }
 
 #[test]
@@ -305,6 +311,22 @@ fn a_retry_tick_after_a_start_used_the_labels_up_still_runs_lean() {
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, &spent_line(lean()));
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(w.approval(".driver", 7), "lean");
+}
+
+/// The retry after a provider outage reads the driver label through the
+/// same choice as the retry tick: a start that used the labels up leaves
+/// tehas:lean choosing lean.
+#[test]
+fn an_outage_retry_after_a_start_used_the_labels_up_still_runs_lean() {
+    let w = World::new("lean");
+    lean_parked_used_unanswered(&w, "provider-outage");
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, &spent_line(lean()));
+    has(&r.out, "start #7 (requeued by alice)");
     assert_eq!(w.started(), "7 ");
     assert_eq!(w.approval(".driver", 7), "lean");
 }
