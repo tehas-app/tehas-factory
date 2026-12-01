@@ -1,6 +1,8 @@
-# The docker stub of console/tests/plan.rs: it answers `info` and
+# The docker stub of the plan suites, console/tests/plan.rs and
+# plan_turns.rs: it answers `info` and
 # `--capabilities` from the case's files, records each call under calls/,
-# and plays the container of a planning turn. It is a fixture, not a
+# and plays the container of a planning turn. @GIT@ is replaced by the
+# program its owner names (tehas_core::testing::GIT_BIN). It is a fixture, not a
 # command: no shebang, so the shell check skips it. The git-argv count
 # never covered console/tests/fixtures either way.
 if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
@@ -17,11 +19,11 @@ case " $* " in
   ws=$T/home/tehas/work/widget-plan-7
   cat "$ws/.tehas/brief.md" >"$T/calls/brief.seen" 2>/dev/null
   cat "$ws/.tehas/answer.md" >"$T/calls/answer.seen" 2>/dev/null
-  git -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
+  @GIT@ -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
   cp "$ws/.git/info/exclude" "$T/calls/exclude.seen" 2>/dev/null
   mkdir -p "$ws/.tehas/definition" && echo "{}" >"$ws/.tehas/definition/app.json"
-  git -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
-  git -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
+  @GIT@ -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
+  @GIT@ -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
   cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
   (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
   cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null

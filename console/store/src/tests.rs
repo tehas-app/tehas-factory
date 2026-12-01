@@ -2582,6 +2582,12 @@ fn asked(home: &Path, issue: i64, id: i64) {
             "tehas:ready",
             "--body-sha",
             &bound,
+            // The claim's credited approval carries the label event: a row of
+            // no proof is no longer a base a start can run on.
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
         ],
     );
     let attempt = ok(home, &["cycle-start", &n])["attempt"].as_i64().unwrap();

@@ -103,11 +103,17 @@
 //!   store question-show <issue>
 //!   store question-list [--after <id>]
 //!   store approval-record <issue> --at <unix> --by <account> --how <how> ...
-//!                [--input-file <file>] | --undo --at <unix>
+//!                [--input-file <file>]
+//!                [--event-id <id> --label-id <id> [--consumed-through <unix>]]
+//!                | --undo --at <unix> [--keep-mark]
+//!                (the keep is for the undo of a unit that did not come up:
+//!                the row of the issue's newest consumed mark stays, out of
+//!                every start's reach)
 //!                (the hows are approved, refresh, outage-retry, answer, reply,
 //!                millwright and host)
 //!   store approval-current <issue>
 //!   store approval-hosts
+//!   store approval-consumed
 //!   store approval-view <issue> [--attempt N]
 //!   store plan-begin <issue> --by <account> --label <label> --brief-file <file> [--auto]
 //!                | --undo

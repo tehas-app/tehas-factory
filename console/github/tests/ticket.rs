@@ -7,8 +7,10 @@
 //! recording cannot hold, an answer that disagrees with itself among them,
 //! run against a runner that answers from a list.
 
+mod raw_body;
 mod replay;
 
+use raw_body::{marked, with_body};
 use replay::{adapter_of, PROJECT};
 use serde::Deserialize;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -914,6 +916,33 @@ fn what_stands_beside_a_ticket_is_whole_or_the_ticket_is_unread() {
         cut_ticket(vec![Ok(odd), beside("", NO_BLOCKERS, NO_MENTIONS)]).0,
         Err(MALFORMED)
     );
+}
+
+/// What a ticket read makes of each body: none, or one that is not text,
+/// is malformed, a null is the empty text, and a text is read and kept
+/// whole. The answers are made by hand: this tests our reader, not what
+/// GitHub sends.
+#[test]
+fn a_ticket_read_of_each_kind_of_body() {
+    let read = |body: Option<&str>| {
+        let rest = with_body(REST, "", body);
+        let answers = vec![Ok(rest), beside("", NO_BLOCKERS, NO_MENTIONS)];
+        cut_ticket(answers).0
+    };
+    let marked = marked();
+    let json = serde_json::to_string(&marked).unwrap();
+    let refused = [read(None), read(Some("7"))].map(|t| t.err());
+    assert_eq!(refused, [Some(MALFORMED), Some(MALFORMED)]);
+    let [null, text] = [read(Some("null")).unwrap(), read(Some(&json)).unwrap()];
+    let shown = tehas_github::markers::read(&marked, key(7).same_item()).text;
+    assert!(shown.chars().count() > 200 && !shown.contains("<!--"));
+    let cut: String = shown.chars().take(200).collect();
+    assert_eq!([&null.text, &text.text], ["", &cut]);
+    assert_eq!(
+        [null.markers, text.markers],
+        [vec![], vec![tehas_ports::Marker::HoldCleared]]
+    );
+    assert_eq!([null.raw, text.raw], [Some(String::new()), Some(marked)]);
 }
 
 fn node(n: u64, labels: &str, total: u64) -> String {

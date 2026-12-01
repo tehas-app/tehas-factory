@@ -176,30 +176,55 @@ pub fn approve(home: &Path, issue: i64, by: &str, how: &str) -> i64 {
     let at = next_at();
     let n = issue.to_string();
     let at_s = at.to_string();
-    let mut args = vec![
-        "approval-record",
-        &n,
-        "--at",
-        &at_s,
-        "--by",
-        by,
-        "--how",
-        how,
-        "--body-sha",
-        SHA,
-    ];
-    if how == "approved" || crate::approval::is_millwright(how) {
-        args.extend(["--label", "tehas:ready"]);
+    // One row of this issue, as the verb takes it: the label for a granting
+    // how, and the event pair the claim gives a person's row.
+    let row = |at: &str, how: &str| -> Vec<String> {
+        let mut a = vec![
+            "approval-record".to_string(),
+            n.clone(),
+            "--at".to_string(),
+            at.to_string(),
+            "--by".to_string(),
+            by.to_string(),
+            "--how".to_string(),
+            how.to_string(),
+            "--body-sha".to_string(),
+            SHA.to_string(),
+        ];
+        if how == "approved" || crate::approval::is_millwright(how) {
+            a.extend(["--label", "tehas:ready"].map(str::to_string));
+        }
+        // A person's row carries the proof the claim gives it, so a start of
+        // it is not the proof-less row of before the fix.
+        if how == "approved" {
+            a.extend(["--event-id", "LE_1", "--label-id", "LA_1"].map(str::to_string));
+        }
+        if how == "refresh" {
+            a.extend(
+                [
+                    "--refresh-pr",
+                    "40",
+                    "--refresh-head",
+                    "0123456789abcdef0123456789abcdef01234567",
+                ]
+                .map(str::to_string),
+            );
+        }
+        a
+    };
+    let mut a = row(&at_s, how);
+    if how == "outage-retry" {
+        // The retry row rests on a proven root, as the claim reads the
+        // parked cycle's own start off the store.
+        let root = (at - 60).to_string();
+        let root_row = row(&root, "approved");
+        let root_row: Vec<&str> = root_row.iter().map(String::as_str).collect();
+        ok(home, &root_row);
+        a.push("--rests-issue-at".to_string());
+        a.push(root);
     }
-    if how == "refresh" {
-        args.extend([
-            "--refresh-pr",
-            "40",
-            "--refresh-head",
-            "0123456789abcdef0123456789abcdef01234567",
-        ]);
-    }
-    ok(home, &args);
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    ok(home, &a);
     at
 }
 

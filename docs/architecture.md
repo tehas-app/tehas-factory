@@ -56,6 +56,8 @@ The traits that stand between the code and an outside system today.
 v2 adds three ports, with GitHub as their one adapter (T4): **tickets**
 (the work level), **blueprints** (the issues a cycle works from) and the
 **code host** (changes, checks, merges, tags, releases). Each gets a fake.
+The tickets and blueprints ports carry the issue's text as read on `raw`,
+and a label event its own `event_id`, both None where the site gave none.
 
 Their types are in a crate of their own, `console/ports/` (`tehas-ports`),
 which a consumer vendors at the tag: std and serde alone, no supplier word,
@@ -610,8 +612,7 @@ The causes, per area:
   `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
   fixtures) in the sort and project entries, tehas's own state words
-  shared with the cycle-runtime writers, which the private set holds
-  until beta.3; the joint rename is #3657 (milestone 2.0) and the
+  shared with the cycle-runtime writers, which beta.3 changes; the joint rename is #3657 (milestone 2.0) and the
   count falls with it. And 18 of ops's 27 `--json` matches are tehas's
   own flags of `tehas limit/drain/pause` in `holds.rs` (9) and
   `tehas plugin` in `plugin.rs` (9): tehas's own CLI flags, not

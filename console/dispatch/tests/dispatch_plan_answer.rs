@@ -544,6 +544,7 @@ fn the_record_of_a_session_whose_issue_no_longer_asks_is_removed() {
     let w = World::new("plan-answer");
     w.planning();
     w.fx("asking.json", "[]");
+    w.question_taken_off(7);
     w.poll();
     assert_eq!(w.rec_open(), "none");
     assert_eq!(w.notes_any(), 0);

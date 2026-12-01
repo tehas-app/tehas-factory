@@ -13,6 +13,7 @@
 //! `huge`, `endless`).
 
 mod answers;
+mod killed;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -609,6 +610,41 @@ fn gh_s_answer_beside_a_failure_names_it_and_the_rest_settle_by_rest() {
         activity("failed-question", whole(10)),
         Err(Outcome::Unread(Unread::Inconsistent))
     );
+}
+
+/// A question killed after gh printed its answer is a failed read: its
+/// rate limit or its `NOT_FOUND` is never read from what it printed, and
+/// no REST read settles it.
+#[test]
+fn gh_s_answer_beside_a_killed_call_names_nothing() {
+    let failed = Outcome::Unavailable {
+        why: tehas_ports::Passing::Server,
+        sent: tehas_ports::Sent::Maybe,
+    };
+    let killed_in = |state: &str| {
+        let asked = Asked::default();
+        let replay = Replay {
+            state: state.to_string(),
+            asked: Arc::clone(&asked),
+        };
+        let killed = killed::killed(Box::new(replay), |args| args.get(1) == Some(&"graphql"));
+        (
+            GitHub::new(PROJECT, Box::new(killed)).on_clock(replay_now),
+            asked,
+        )
+    };
+    for state in ["rate-limited", "issue"] {
+        let (mut gh, asked) = killed_in(state);
+        assert_eq!(
+            gh.activity(twenty(), whole(10)),
+            Err(failed.clone()),
+            "{state}"
+        );
+        assert_eq!(asked.lock().unwrap().len(), 1, "{state}");
+    }
+    let (mut gh, asked) = killed_in("branch");
+    assert_eq!(gh.branch(&Branch::new("gone").unwrap()), Err(failed));
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
 #[test]

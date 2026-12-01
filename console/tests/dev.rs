@@ -114,13 +114,19 @@ const ENV: &[&str] = &[
     "SECRET_THING=leak",
 ];
 
-/// The answers of the gh of the image cases: the issue's text, and the
-/// events that say who applied its last tehas:ready. Each reads a fixture
-/// the case writes.
-const ATTACH_GH: &str = r#"case "$1 $2" in
+/// The answers of the gh of the image cases: the issue's text, and the two
+/// reads of the judged vouch: the timeline that says who applied its last
+/// ready label, and the repository's labels the pins are checked against.
+/// Each reads a fixture the host sets and the case may write again.
+fn attach_gh() -> String {
+    String::from(
+        r##"case "$1 $2" in
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "api repos/acme/widget/issues/7/events?per_page=100") cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
-esac"#;
+  ""##,
+    ) + GH_API_GRAPHQL
+        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
+esac"##
+}
 
 /// The curl of the image cases: a fetch of an address the case placed in
 /// `$T/fx/net` copies it to the `-o` file and names its type; any other
@@ -606,11 +612,24 @@ exit $?"#,
         self.again();
         self.slice_good();
         let _ = fs::remove_dir_all(self.t().join("fx"));
+        fs::create_dir_all(self.t().join("fx")).unwrap();
+        // The pins pin the ready label, and the timeline and the labels the
+        // judged vouch reads are there, empty: `labelled_by` fills the
+        // timeline of the case.
+        write(
+            self.w.at().state(State::LabelPins),
+            &format!("{}\tLA_ready\n", label_of("Act::Approve")),
+        );
+        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
+        self.w.fx(
+            "fx/marks.json",
+            &marks_answer("LA_ready", &label_of("Act::Approve")),
+        );
         let _ = fs::remove_file(self.t().join("image.label"));
         let _ = fs::remove_dir_all(self.devs.join("main.images"));
         let _ = fs::remove_file(self.devs.join("main.author"));
         self.w.stub(DOCKER_BIN, &docker());
-        self.w.gh_stub(ATTACH_GH);
+        self.w.gh_stub(&attach_gh());
         self.w.stub("curl", CURL_NET);
         self.attach_home();
         self.env(&["GH_TOKEN=test-token"]);
@@ -656,16 +675,23 @@ exit $?"#,
         self.labelled_by_id(who, uid(who));
     }
 
-    /// As `labelled_by`, and the actor carries `id`: `uid(who)` is the one
-    /// the vouch counts, any other it doubts.
+    /// As `labelled_by`, and the actor carries `databaseId`: `uid(who)` is
+    /// the one the vouch counts, any other it doubts. The timeline names the
+    /// event and the label by the site's own ids.
     fn labelled_by_id(&self, who: &str, id: u64) {
-        let v = json!([{
-            "event": "labeled",
-            "label": {"name": label_of("Act::Approve")},
-            "actor": {"login": who, "id": id},
-            "created_at": "2026-10-11T00:00:00Z",
-        }]);
-        self.w.fx("fx/events.json", &format!("{v}\n"));
+        self.w.fx(
+            "fx/timeline.json",
+            &format!(
+                "{}\n",
+                timeline_answer(&[labelled_event(
+                    who,
+                    json!(id),
+                    "LA_ready",
+                    &label_of("Act::Approve"),
+                    "2026-10-11T00:00:00Z",
+                )])
+            ),
+        );
     }
 
     /// Where the images of the session `main` are.

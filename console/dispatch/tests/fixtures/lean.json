@@ -784,6 +784,136 @@
    }
   },
   {
+   "case": "a retry tick over tehas:lean whose repository labels were not read waits, and declines nothing",
+   "world": "parked",
+   "park_q": [
+    "x",
+    " ",
+    " ",
+    "alice"
+   ],
+   "marks_unread": true,
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "wait #7: the repository's labels could not be read, so tehas:lean chooses no driver this poll"
+    ],
+    "log_lacks": [
+     "may not choose the driver"
+    ],
+    "nothing": true
+   },
+   "after": {
+    "asking": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       },
+       {
+        "name": "tehas:lean"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:lean"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ],
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+       "links": [],
+       "driver": "lean"
+      }
+     }
+    }
+   }
+  },
+  {
+   "case": "a retry tick over tehas:lean whose label history was cut waits, and declines nothing",
+   "world": "parked",
+   "park_q": [
+    "x",
+    " ",
+    " ",
+    "alice"
+   ],
+   "history_cut": [
+    7
+   ],
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "wait #7: its label history was cut, so tehas:lean chooses no driver this poll"
+    ],
+    "log_lacks": [
+     "may not choose the driver"
+    ],
+    "nothing": true
+   },
+   "after": {
+    "asking": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       },
+       {
+        "name": "tehas:lean"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:lean"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ],
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+       "links": [],
+       "driver": "lean"
+      }
+     }
+    }
+   }
+  },
+  {
    "case": "a retry tick whose record cannot be read waits, and starts no classic",
    "world": "parked",
    "park_q": [
@@ -3099,6 +3229,15 @@
    },
    "queue": [
     "7"
+   ],
+   "note": {
+    "records": [
+     "7.edit"
+    ],
+    "why": "The adapter would not give this pair. It tests default_driver's own line."
+   },
+   "drop": [
+    "issues.7.edit.rawBody"
    ],
    "expect": {
     "exit": 0,

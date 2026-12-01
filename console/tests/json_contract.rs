@@ -582,7 +582,7 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("host-messages", "console/tests/host_message.rs", ""),
     ("wake", "console/src/wake.rs", ""),
     ("blockers", "console/src/blockers.rs", ""),
-    ("settings-rules", "test/settings_rules_test.sh", "own"),
+    ("settings-rules", "console/tests/settings_rules.rs", "own"),
     ("host-bridge", "console/tests/host_bridge.rs", "open"),
     ("answer", "console/tests/answer.rs", ""),
     ("question", "console/tests/answer.rs", ""),
@@ -1359,6 +1359,13 @@ fn history_world(w: &World, name: &str) {
         &label,
         "--body-sha",
         WORDS_SUM,
+        // H2: an approved row starts a cycle only with a proof on it. The
+        // label event and the label's id are the row's proof, as the
+        // dispatcher's claim writes them.
+        "--event-id",
+        "LE_12",
+        "--label-id",
+        "LA_12",
     ]);
     assert_eq!(
         approval.rc, 0,

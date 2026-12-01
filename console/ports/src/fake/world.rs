@@ -736,6 +736,7 @@ impl World {
             let realm = s.ticket_realm();
             let editor = s.account(by, realm);
             s.items[at].text = text.to_string();
+            s.items[at].text_changed();
             s.items[at].editor = Some(editor);
             s.items[at].edited = Some(now);
             s.touch(at, now);

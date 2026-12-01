@@ -88,12 +88,12 @@ other issue the poll takes it off, as it does an outsider's.
 
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
-| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `test/settings_rules_test.sh` |
+| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `console/tests/settings_rules.rs` |
 | Switch grammar | Every switch takes `on`, `off`, `1` and `0`. The manual writes `on` and `off` | The Rust tests of the settings rules |
 | Commands | The `tehas` commands, their subcommands and the flags of each, but the flags marked `internal` | `api/commands.txt`, held to the commands tehas knows and to the synopsis lines of each command's text by the tests of `console/src/front.rs` |
 | Exit statuses | One meaning per status, and [one table per command](#exit-statuses) | `console/core/src/exit.rs`, the tests of each command, and `console/tests/surface.rs`, which fails when a public command of `api/commands.txt` has no table below |
 | Labels | The rows of `host/labels.tsv`: the name, what the dispatcher does with it, and the word of the ports it is (the fourth column, such as `State::Running`) | The dispatcher's and the tidy's tests, and the table's own test in `console/github/tests/table.rs` |
-| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 33 | The store's migration tests |
+| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 35 | The store's migration tests |
 | analytics.db | `user_version` 8, tables and columns only added | `console/analytics/src/schema.pinned` |
 | Factory API | `tehas api --json`: `api`, `features` (words only added), `flags`, `millwright`, `poll` | `api/api.schema.json` and its samples, and `api/features.txt`, the words of `features` in order, held by `console/tests/api.rs` |
 | `--json` objects | Each object with a schema and samples in `api/`. Fields are only added | `console/tests/json_contract.rs`, which lists every schema in `api/`, holds the samples of its table to the schema and to what their commands print, and names the test that holds each other schema's samples to what its command prints, and the tests of `console/src/front.rs`, which fail when a public `--json` row of `api/commands.txt` has no schema |
@@ -232,7 +232,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
 2. **Run `tehas update`.** It stops and removes the units and files of the
    features 2.0 took out of core, and migrates the state store and analytics.
 3. **The state store** (`state/tehas.db`) goes from schema 23, 1.4.x's, to
-   33 in one run, step by step: 24 adds the answers of `tehas answer`, 25
+   35 in one run, step by step: 24 adds the answers of `tehas answer`, 25
    keeps a stop's question with its choices, 26 lets a cycle's `how` say
    `reply`, 27 rewrites every `retry-tick` to `reply` and marks a question
    open at the upgrade to be asked again, 28 rewrites `fixer` to
@@ -245,13 +245,21 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    is `STEP_30` in `console/store/src/db.rs`), 31 adds
    `cycle_history.reported`, 1 on every row there, as a report wrote each,
    32 adds the table `links`, empty: the links of a ticket to its
-   blueprints, which only a split setup writes, and 33 adds
+   blueprints, which only a split setup writes, 33 adds
    `questions.body_form`, what a question's sum sums: `rendered` on every
    sum of before, the comment as it was posted with its markers in, which
    the first poll adopts in place as the sum of the question's visible text
    when the comment reads as it was posted, and as no sum when it was
    ticked or edited since, asking nothing again and writing nothing to the
-   code host.
+   code host, and 34 adds `approvals.body_form`, what an approval's sum
+   sums: NULL on every row of before, and `raw` on each approval a start or
+   `tehas start` records after it, a sum of the text as GitHub holds it,
+   and 35 adds an approval's proof: the label event and the label it rests
+   on, and how far its start used up the issue's label applications. Every
+   row of before has no proof, and the check exists now: an approved row
+   with no proof starts nothing, and the derived uses and the retry refuse
+   rows of no proof. An approval given before the update holds no proof and
+   must be given again.
    The analytics' own step at the same update says `offered` where its
    `runs.outcome` said `pr`.
    `tehas state check --json` prints the schema.
@@ -772,10 +780,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: `tehas update` removes the last `live/panels.json`.
   Leave `~/tehas/state/panels.json` in place: 2.0 no longer reads it, and
   the 2.1 `panels` plugin migrates its pages into its grant.
-- **The state store is at schema 33.**
+- **The state store is at schema 35.**
   #2794, #2830, #2843, #2867, #2889, #2886, #2911, #2926, #3164.
-  The steps 24 to 33 are listed under [Upgrading to 2.0](#upgrading-to-20).
-  `tehas state check --json` prints `schema` 33, and `rows` counts the new
+  The steps 24 to 35 are listed under [Upgrading to 2.0](#upgrading-to-20).
+  `tehas state check --json` prints `schema` 35, and `rows` counts the new
   tables `answers` and `links` and no longer the tables of outsource. Later 2.x releases
   migrate the store forward by numbered steps in the same way, so a new
   table in 2.1 is an ordinary step.
