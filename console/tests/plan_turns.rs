@@ -11,16 +11,17 @@
 //! private consts beside this file's world.
 
 mod common;
+#[path = "plan/mod.rs"]
+mod plan_world;
 
 use common::*;
+use plan_world::{image, names, quote};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Once;
 use tehas_core::home::TokenDir;
-use tehas_core::testing::GIT_BIN;
 
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
@@ -28,7 +29,7 @@ mod docker_args;
 use docker_args::*;
 
 /// The runner the container runs.
-const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
+const RUNNER: &str = plan_world::RUNNER;
 
 /// The expected call line of the issue read, spelled here once.
 const ISSUE_VIEW_LINE: &str = "issue view 7 --repo acme/widget --json title,body";
@@ -38,9 +39,7 @@ const FOURTEEN: &str =
     "--cgroup-parent tehas.slice --memory 2048m --memory-swap 2048m --memory-reservation 2g --cpus 3.75 --pids-limit 4096 --cpu-shares 1024";
 
 /// The document of a turn that asked one question, as pi-rukas numbers them.
-const ASKED: &str = r#"{"subcommand":"plan","mode":"turn","exitCode":11,"status":"question","session":{"id":"abc-123","turn":1},
-    "text":"The plan needs answers before it can be drafted (1 question).",
-    "questions":[{"id":"q1","question":"Which store, SQLite or files?","options":[],"resolution":"SQLite"}]}"#;
+const ASKED: &str = plan_world::ASKED;
 
 /// The document of a turn that drafted a plan.
 const SHOWN: &str = r###"{"subcommand":"plan","mode":"turn","exitCode":12,"status":"shown","session":{"id":"abc-123","turn":2},
@@ -49,61 +48,22 @@ const SHOWN: &str = r###"{"subcommand":"plan","mode":"turn","exitCode":12,"statu
     "questions":[{"id":"q1","question":"Index on the title too?","options":[],"resolution":"Yes, both"}]}"###;
 
 /// git in `dir`, its output without the last newline.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
-}
-
-fn id_u() -> String {
-    let out = Command::new("id").arg("-u").output().unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-/// The image a turn runs.
-fn image() -> String {
-    format!("tehas/pi-rukas:uid{}", id_u())
-}
-
-/// A word as bash reads it back, in single quotes.
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
-/// The names in `dir`, sorted, none when there is no `dir`.
-fn names(dir: &Path) -> Vec<String> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut v: Vec<String> = rd
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    v.sort();
-    v
-}
-
-/// How many entries are under `dir`, at any depth.
-fn under(dir: &Path) -> usize {
-    fs::read_dir(dir)
-        .map(|rd| {
-            rd.map(|e| {
-                let p = e.unwrap().path();
-                1 + if p.is_dir() && !p.is_symlink() {
-                    under(&p)
-                } else {
-                    0
-                }
-            })
-            .sum()
-        })
-        .unwrap_or(0)
+/// How many lines `find` over these paths would print: an existing start
+/// path counts once, as does every entry under it at any depth, with
+/// symlinks not followed.
+fn found(paths: &[PathBuf]) -> usize {
+    fn walk(p: &Path) -> usize {
+        let Ok(md) = fs::symlink_metadata(p) else {
+            return 0;
+        };
+        if !md.is_dir() {
+            return 1;
+        }
+        1 + fs::read_dir(p)
+            .map(|rd| rd.map(|e| walk(&e.unwrap().path())).sum::<usize>())
+            .unwrap_or(0)
+    }
+    paths.iter().map(|p| walk(p)).sum()
 }
 
 fn write(p: impl AsRef<Path>, text: &str) {
@@ -148,80 +108,16 @@ struct Plan {
     ws: PathBuf,
 }
 
-/// The docker stub of a plan host: the info and the capability answer read
-/// fixtures, every call records its arguments and its token, the runner's
-/// call notes what the container holds and leaves what the turn answers.
-fn docker_stub() -> String {
-    let body = r###"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
-# tehas plan and tehas work ask the image what it supports.
-case " $* " in *" --capabilities "*) cat "$T/caps.json" 2>/dev/null; exit ;; esac
-if [ -e "$T/docker.n" ]; then n=$(<"$T/docker.n"); else n=0; fi
-n=$((n+1)); printf "%s\n" "$n" >"$T/docker.n"
-printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n"
-case " $* " in
-  *" stop "*) : >"$T/calls/stopped" ;;
-  *" @RUNNER@ plan "*)
-  ws=$T/home/tehas/work/widget-plan-7
-  cat "$ws/.tehas/brief.md" >"$T/calls/brief.seen" 2>/dev/null
-  cat "$ws/.tehas/answer.md" >"$T/calls/answer.seen" 2>/dev/null
-  @GIT@ -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
-  cp "$ws/.git/info/exclude" "$T/calls/exclude.seen" 2>/dev/null
-  mkdir -p "$ws/.tehas/definition" && echo "{}" >"$ws/.tehas/definition/app.json"
-  @GIT@ -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
-  @GIT@ -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
-  cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
-  (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
-  cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null
-  [ ! -e "$T/keeps" ] || . "$T/keeps"
-  [ ! -e "$T/live" ] || . "$T/live"
-  cat "$T/doc.json" 2>/dev/null
-  exit "$(cat "$T/doc.rc" 2>/dev/null || echo 11)" ;;
-  *" image inspect "*) cat "$T/image.label" 2>/dev/null ;;
-esac"###;
-    body.replace("@RUNNER@", RUNNER).replace("@GIT@", GIT_BIN)
-}
-
 impl Plan {
     fn new(name: &str) -> Plan {
         static CYCLE: Once = Once::new();
-        static ATTACH: Once = Once::new();
         let w = World::new(&format!("plan-{name}"));
-        fs::remove_file(w.t().join("bin/gh")).unwrap();
-        tehas_core::testing::install_gh_shim(&w.home).unwrap();
-        w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();
-        let upstream = t.join("git/acme/widget");
-        let checkout = w.home.join("repos/widget");
-        fs::create_dir_all(&upstream).unwrap();
-        git(&upstream, &["init", "-q", "-b", "main"]);
-        commit(&upstream, &["--allow-empty", "-m", "first"]);
-        // One case runs tehas work, which parks a product with no gate. The
-        // gate is read at the clone's commit, so it is committed here.
-        write(upstream.join(".pi/verify-cmd"), "scripts/verify.sh\n");
-        git(&upstream, &["add", "-f", "--", ".pi/verify-cmd"]);
-        commit(&upstream, &["-m", "gate"]);
-        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
-        git(
-            &t,
-            &[
-                "clone",
-                "-q",
-                &upstream.to_string_lossy(),
-                &checkout.to_string_lossy(),
-            ],
-        );
-        git(
-            &checkout,
-            &[
-                "fetch",
-                "-q",
-                &upstream.to_string_lossy(),
-                "+refs/heads/main:refs/remotes/origin/main",
-            ],
-        );
-        git(&checkout, &["checkout", "-q", "main"]);
-        w.stub(DOCKER_BIN, &docker_stub());
+        // The product, the stubs and the container: one host world shared
+        // with the command suite (console/tests/plan/mod.rs).
+        let (upstream, checkout) = plan_world::host_git(&w);
+        plan_world::host_stubs(&w);
+        w.stub(DOCKER_BIN, &plan_world::docker_script());
         // The command as a host has it: beside the console, which shapes what
         // a turn says (console/src/plan.rs), with tehas-cycle beside it for
         // the container limits.
@@ -231,24 +127,10 @@ impl Plan {
             t.join("tree/libexec/tehas-cycle"),
         )
         .unwrap();
-        w.fx(
-            "home/.gitconfig",
-            "[user]\n\tname = Test Bot\n\temail = bot@example.com\n",
-        );
-        // Pi's settings as install.sh leaves them on a host.
-        w.fx(
-            "home/.pi/agent/settings.json",
-            "{\"retry\":{\"provider\":{\"timeoutMs\":600000,\"maxRetries\":8,\"maxRetryDelayMs\":60000}}}\n",
-        );
-        w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
-        w.stub(SYSTEMCTL_BIN, r#"cat "$T/slice.show""#);
         // The command looks at the container once a second. Here it looks
         // every 0.05s: a sleep that returned at once would spin until the
         // stubbed run ends.
         w.stub("sleep", r#"exec "$(command -pv sleep)" 0.05"#);
-        // An issue's attachments are read by the real attachment checker.
-        tehas_core::testing::link_exe(built("attach", &ATTACH), w.home.join("libexec/attach"))
-            .unwrap();
         let tree = w.home.join("work/widget-plan-7");
         let ws = w.home.join("work/widget");
         let p = Plan {
@@ -269,8 +151,7 @@ impl Plan {
 
     /// What the runner answers: `turn_doc <exit status> <document>`.
     fn turn_doc(&self, rc: u8, doc: &str) {
-        self.w.fx("doc.json", &format!("{doc}\n"));
-        self.w.fx("doc.rc", &format!("{rc}\n"));
+        plan_world::runner_doc(&self.w, rc, doc);
     }
 
     /// A turn that asked one question.
@@ -286,52 +167,22 @@ impl Plan {
     /// What the runner keeps of the session in the clone's git directory, as
     /// it would leave it.
     fn runner_keeps(&self, record: &str) {
-        self.w.fx(
-            "keeps",
-            &format!(
-                "mkdir -p \"$ws/.git/pi-plan-sessions/abc-123\"\nprintf '%s\\n' '{record}' >\"$ws/.git/pi-plan-sessions/abc-123/session.json\"\n"
-            ),
-        );
+        plan_world::runner_keeps(&self.w, record);
     }
 
     /// The plan turns' capability answer.
     fn caps_plan(&self) {
-        self.w.fx(
-            "caps.json",
-            "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n",
-        );
+        plan_world::caps_plan(&self.w);
     }
 
     fn slice_show(&self, lines: &[&str]) {
-        self.w.fx("slice.show", &format!("{}\n", lines.join("\n")));
-    }
-
-    fn slice_state(&self, full: &str) {
-        let _ = fs::remove_dir_all(self.t().join("cgroup"));
-        write(
-            self.t().join("cgroup/cgroup.controllers"),
-            "cpuset cpu io memory hugetlb pids rdma misc\n",
-        );
-        write(
-            self.t()
-                .join("cgroup/tehas.slice")
-                .join("memory.pressure"),
-            &format!(
-                "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60={full} avg300=0.00 total=0\n"
-            ),
-        );
+        plan_world::slice_show(&self.w, lines);
     }
 
     /// A host with the root step done: an 8 GiB slice (a 2048m container
     /// ceiling), Docker on systemd and cgroup v2.
     fn slice_good(&self) {
-        self.slice_show(&[
-            "FragmentPath=/etc/systemd/system/tehas.slice",
-            "ActiveState=active",
-            "MemoryMax=8589934592",
-        ]);
-        self.w.fx("docker.info", "systemd 2\n");
-        self.slice_state("0.00");
+        plan_world::slice_good(&self.w);
     }
 
     /// The world of the shell's reset(): a fresh fixture set, the asked
@@ -343,8 +194,8 @@ impl Plan {
         fs::create_dir_all(self.t().join("calls")).unwrap();
         let _ = fs::remove_file(self.t().join("docker.n"));
         let _ = fs::remove_file(self.t().join("out.json"));
-        self.w.rm_fx("live");
-        self.w.rm_fx("keeps");
+        self.w.rm_fx("fx/live");
+        self.w.rm_fx("fx/keeps");
         let _ = fs::remove_dir_all(self.t().join("keep"));
         self.asked();
         self.caps_plan();
@@ -368,8 +219,7 @@ impl Plan {
     /// The approved text as a turn is given it: the brief, then the issue
     /// brief.
     fn with_brief(&self, text: &str) -> String {
-        let issue_brief = fs::read_to_string(root().join("lib/issue-brief.md")).unwrap();
-        format!("{text}\n\n---\n\n{issue_brief}")
+        plan_world::brief_and_issue(text)
     }
 
     /// The words of every later run, as T_ENV gave them.
@@ -431,7 +281,7 @@ impl Plan {
         let words = self.first_words();
         let r = self.plan(&words);
         assert_eq!(r.rc, 0, "{}", r.out);
-        self.w.rm_fx("keeps");
+        self.w.rm_fx("fx/keeps");
         self.clear_docker_calls();
     }
 
@@ -445,56 +295,23 @@ impl Plan {
 
     /// How many containers were started.
     fn containers(&self) -> usize {
-        names(&self.t().join("calls"))
-            .into_iter()
-            .filter(|n| n.starts_with("docker.args."))
-            .count()
-    }
-
-    /// The arguments of the call that ran the runner, one per line.
-    fn turn_args(&self) -> Vec<String> {
-        let mut files: Vec<PathBuf> = names(&self.t().join("calls"))
-            .into_iter()
-            .filter(|n| n.starts_with("docker.args."))
-            .map(|n| self.t().join("calls").join(n))
-            .collect();
-        files.sort();
-        for f in files {
-            let text = read(&f);
-            if text.lines().any(|l| l == RUNNER) {
-                return text.lines().map(String::from).collect();
-            }
-        }
-        vec![]
+        plan_world::containers(&self.w)
     }
 
     /// The values that follow a flag of the runner's call.
     fn after(&self, flag: &str) -> Vec<String> {
-        let args = self.turn_args();
-        args.windows(2)
-            .filter(|w| w[0] == flag)
-            .map(|w| w[1].clone())
-            .collect()
+        plan_world::after(&self.w, flag)
     }
 
     /// How many times this exact word stands in the runner's call.
     fn exactly(&self, word: &str) -> usize {
-        self.turn_args().iter().filter(|a| *a == word).count()
+        plan_world::exactly(&self.w, word)
     }
 
     /// The words from the image to the end, as the shell's tail_of printed
     /// them: one line, separated by single spaces, with the last space kept.
     fn tail_of(&self) -> String {
-        let args = self.turn_args();
-        let image = image();
-        match args.iter().position(|a| *a == image) {
-            Some(at) => {
-                let mut s = args[at..].join(" ");
-                s.push(' ');
-                s
-            }
-            None => String::new(),
-        }
+        plan_world::tail_of(&self.w)
     }
 
     /// What the container saw at `rel` under the workspace.
@@ -537,9 +354,13 @@ impl Plan {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0, "{}", r.out);
         lacks("docker calls", &self.w.calls(DOCKER_BIN), "run ");
-        let made = under(&self.w.home.join("work"))
-            + under(&self.w.home.join("logs"))
-            + usize::from(self.t().join("out.json").exists());
+        // As the shell's `find ... | wc -l`: an empty work or logs dir is a
+        // line of its own, so it fails the refusal too.
+        let made = found(&[
+            self.w.home.join("work"),
+            self.w.home.join("logs"),
+            self.t().join("out.json"),
+        ]);
         assert_eq!(made, 0, "{}", r.out);
     }
 }
@@ -931,12 +752,13 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(p.containers(), 0, "{}", r.out);
-    let o = out(&p);
-    eq(
-        "the out",
-        &serde_json::to_string(&(&o.session, &o.text, &o.question, &o.filed)).unwrap(),
-        r#"["abc-123","Filed https://github.com/acme/widget/issues/41: Faster search.",null,["https://github.com/acme/widget/issues/41"]]"#,
-    );
+    // The whole document, as the shell pinned it with jq -c.
+    let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
+    let want: serde_json::Value = serde_json::from_str(
+        r#"{"session":"abc-123","text":"Filed https://github.com/acme/widget/issues/41: Faster search.","question":null,"filed":["https://github.com/acme/widget/issues/41"]}"#,
+    )
+    .unwrap();
+    assert_eq!(got, want, "{}", out_text(&p));
     assert!(!p.t().join("keep/filing").exists());
     eq(
         "the kept exit",
@@ -1158,7 +980,7 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
     p.first_turn_ran();
     p.w.minimal(&["TEHAS_PLAN_TIMEOUT=1"]);
     p.w.fx(
-        "live",
+        "fx/live",
         "nap=$(command -pv sleep)\nfor _ in $(seq 1 50); do [ -e \"$T/calls/stopped\" ] && exit 143; \"$nap\" 0.1; done\n",
     );
     let words = p.later_words(&p.brief_path());
@@ -1186,7 +1008,7 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
         read(p.t().join("keep/exit")).trim_end_matches('\n'),
         "124",
     );
-    p.w.rm_fx("live");
+    p.w.rm_fx("fx/live");
 }
 
 // The twelve calls that are not a turn, from the shell world's loop over bad
@@ -1416,7 +1238,7 @@ fn the_session_the_runner_keeps_is_carried_plain_files_at_most_1_mb() {
     );
     p.reset();
     p.w.fx(
-        "keeps",
+        "fx/keeps",
         "mkdir -p \"$ws/.git/pi-plan-sessions/abc-123/answers\"\necho '{\"turn\":1}' >\"$ws/.git/pi-plan-sessions/abc-123/session.json\"\necho one >\"$ws/.git/pi-plan-sessions/abc-123/answers/1.md\"\nln -s /etc/passwd \"$ws/.git/pi-plan-sessions/abc-123/link.json\"\nhead -c 1048577 /dev/zero >\"$ws/.git/pi-plan-sessions/abc-123/big.json\"\n",
     );
     let words = p.first_words();
@@ -1478,13 +1300,15 @@ fn walk(root: &Path, dir: &Path, files_only: bool, v: &mut Vec<String>) {
     for e in rd {
         let e = e.unwrap();
         let rel = format!("./{}", e.path().strip_prefix(root).unwrap().display());
-        let is_file = e.path().symlink_metadata().unwrap().is_file();
-        if e.path().is_dir() {
+        // As find without -L: symlinks are read as themselves, never
+        // followed, and a symlink entry counts among the found.
+        let md = e.path().symlink_metadata().unwrap();
+        if md.is_dir() {
             if !files_only {
                 v.push(rel.clone());
             }
             walk(root, &e.path(), files_only, v);
-        } else if is_file {
+        } else if md.is_file() || (!files_only && md.is_symlink()) {
             v.push(rel);
         }
     }
@@ -1583,7 +1407,7 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
         read(keep.join("plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
-    p.w.rm_fx("keeps");
+    p.w.rm_fx("fx/keeps");
     p.clear_docker_calls();
     let answer = keep.join("answer.md");
     write(&answer, "Adopt all\n");
@@ -1668,7 +1492,7 @@ fn the_record_the_last_turn_kept_replaces_the_earlier_one() {
         "{\"turn\":2}",
     );
     // A runner that leaves the directory empty: what was kept goes.
-    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
+    p.w.fx("fx/keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
@@ -1681,9 +1505,9 @@ fn the_record_the_last_turn_kept_replaces_the_earlier_one() {
 fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     let p = Plan::new("died-keeps");
     p.first_turn_ran();
-    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
-    let _ = fs::remove_file(p.t().join("doc.json"));
-    p.w.fx("doc.rc", "137\n");
+    p.w.fx("fx/keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
+    let _ = fs::remove_file(p.t().join("fx/doc.json"));
+    p.w.fx("fx/doc.rc", "137\n");
     let answer = answer_at(&p, "answer.md", "Adopt all");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
@@ -1699,7 +1523,7 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
         "{\"session\":\"abc-123\",\"why\":\"the runner exited 137\"}",
     );
     // One that left an empty directory leaves it too.
-    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"/*\n");
+    p.w.fx("fx/keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"/*\n");
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     eq(
@@ -1707,7 +1531,7 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
         read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
-    p.w.rm_fx("keeps");
+    p.w.rm_fx("fx/keeps");
     p.clear_docker_calls();
     p.asked();
     let r = p.plan(&words);
