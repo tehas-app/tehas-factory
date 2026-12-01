@@ -227,6 +227,7 @@ label tehas:finish
 label tehas:improvement
 label tehas:lean
 label tehas:millwright-escalated
+label tehas:pause
 label tehas:plan
 label tehas:planning
 label tehas:question

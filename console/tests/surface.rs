@@ -2,7 +2,8 @@
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
-//! settings and roles, host/labels.tsv for labels, api/*.schema.json for
+//! settings and roles, host/labels.tsv for labels beside the frozen names of
+//! host/labels-frozen.tsv, api/*.schema.json for
 //! the fields of the `--json` objects, and the MCP server's own tool table
 //! (mcp::tools::surface) for the `tool` lines, their `arg` lines and the
 //! `answer` lines its output schemas name. What a feature still being built
@@ -218,6 +219,7 @@ fn surface() -> BTreeSet<String> {
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
     labels(&read("host/labels.tsv"), &mut out);
+    labels(&read("host/labels-frozen.tsv"), &mut out);
     for tool in mcp::tools::surface() {
         out.insert(format!("tool {}", tool.name));
         for arg in &tool.args {

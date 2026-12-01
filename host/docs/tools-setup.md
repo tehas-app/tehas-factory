@@ -176,6 +176,8 @@ pull request a [refresh](/operating#refreshes) works on),
 `epic` (see [epics](/operating#3-what-happens-next)), `tehas:finish` (see
 [finishing a stopped cycle](/operating#finishing-a-stopped-cycle)),
 and `tehas:improvement` (a proposal the factory files).
+`tehas:pause` is made no more: the control issue is gone, the label does
+nothing from 2.0, and its name goes from the public surface in 3.0.
 Run it once for a new product, and again after pulling a version that adds a
 label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that
