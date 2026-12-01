@@ -94,9 +94,10 @@ pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 
-/// The name of the systemctl program the tests stub and read the calls of.
-/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
-pub use tehas_core::testing::SYSTEMCTL_BIN;
+/// The name of the systemctl program the tests stub and read the calls of,
+/// and the json flag of the pi-rukas runner. Owned by
+/// `tehas_core::testing`; a case says `SYSTEMCTL_BIN` or `PIRUKAS_JSON`.
+pub use tehas_core::testing::{PIRUKAS_JSON, SYSTEMCTL_BIN};
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
@@ -1471,6 +1472,9 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
+///
+/// Transitional: builds on `Command::new(GIT_BIN)` when the seams seat's
+/// `GIT_BIN` lands in `tehas_core::testing`; the fold rides #3751.
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -1637,9 +1641,10 @@ pub const NOT_A_TURN_CALLS: &[&[&str]] = &[
 ];
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// The places a refused call must leave empty in the caller's own world:
-/// the stubs' call directory, the plan workspaces, the logs, and the run's
-/// own out file.
+/// The places a refused call is read against in the caller's own world:
+/// `calls` is what the check reads (no container recorded); `work`,
+/// `logs` and `out_json` are carried for the caller's own cases, as a
+/// usage refusal may still leave the logs directory.
 pub struct RefusedCalls {
     pub calls: PathBuf,
     pub work: PathBuf,
@@ -1649,10 +1654,10 @@ pub struct RefusedCalls {
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// Each of `NOT_A_TURN_CALLS` with its placeholders read from `paths`, run
-/// through `run` (which resets its world and runs the plan command), must
-/// end 64 before any container is made. The words of the work, logs and out
-/// paths stay the caller's: a usage refusal may still leave the logs
-/// directory, which the caller may check in its own cases.
+/// through `run` (which resets its world and runs the plan command): each
+/// must end 64 and record no container call under `paths.calls`, as the
+/// shell read it. `work`, `logs` and `out_json` are carried, not checked
+/// here.
 #[track_caller]
 pub fn refused_calls(paths: &RefusedCalls, run: impl Fn(&[&str]) -> Run) {
     let t = paths

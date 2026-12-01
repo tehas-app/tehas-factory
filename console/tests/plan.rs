@@ -135,10 +135,9 @@ const NO_TURNS: [&str; 4] = [
 ];
 
 /// The caps of `tehas work`: every input the container is given. The
-/// pi-rukas runner's own flag is put together from its halves so the file
-/// holds no quoted flag form the architecture test counts against GitHub.
+/// pi-rukas runner's own flag is the harness's one `PIRUKAS_JSON`.
 fn work_caps() -> String {
-    let json_flag = "--".to_string() + "json";
+    let json_flag = PIRUKAS_JSON;
     let inputs = [
         "SANDBOX_MODE",
         "WORKSPACE_ROOT",
@@ -948,7 +947,7 @@ fn a_first_turn_writes_the_session_the_turns_text_and_the_planners_question() {
     let exclude = read(p.t().join("calls/exclude.seen"));
     has(&exclude, "/.tehas/brief.md");
     has(&exclude, "/.tehas/answer.md");
-    let own: Vec<&str> = exclude.lines().filter(|l| l.trim() == ".tehas/").collect();
+    let own: Vec<&str> = exclude.lines().filter(|l| l == "/.tehas/").collect();
     assert_eq!(own, Vec::<&str>::new());
     has(
         &read(p.t().join("calls/tree.status.definition")),
@@ -1589,12 +1588,13 @@ fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_dir
         format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
         ""
     );
-    // The case's directory is named plan-images-off, so a substring filter
-    // on "images" would match every mount: the images mount is what counts.
+    // No images mount at all. The case's directory is named
+    // plan-images-off, so the filter reads the mount's own name: no line
+    // holds `.images`, which only an images mount's source carries.
     assert_eq!(
         p.after("-v")
             .iter()
-            .filter(|m| **m == p.images_mount())
+            .filter(|m| m.contains(".images"))
             .count(),
         0
     );
@@ -1620,7 +1620,7 @@ fn with_images_off_a_replys_links_are_not_fetched_and_the_turn_is_not_told_the_i
     assert_eq!(
         p.after("-v")
             .iter()
-            .filter(|m| **m == p.images_mount())
+            .filter(|m| m.contains(".images"))
             .count(),
         0
     );

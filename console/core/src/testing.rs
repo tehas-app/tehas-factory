@@ -23,6 +23,10 @@ pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 /// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
 pub const SYSTEMCTL_BIN: &str = "systemctl";
 
+/// The json flag of the pi-rukas runner. One owner here; both harnesses
+/// read it, a case says `PIRUKAS_JSON`.
+pub const PIRUKAS_JSON: &str = "--json";
+
 /// The outside programs a test stubs to fail and record, to show that a
 /// command that must reach nothing called none of them.
 pub const UNREACHED: [&str; 3] = ["gh", "docker", "git"];
