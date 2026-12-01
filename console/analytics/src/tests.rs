@@ -2193,6 +2193,7 @@ fn a_sample_reads_the_report_the_dispatcher_writes() {
         refresh_room: Some(2),
         endpoint: Some("backup".into()),
         held: Vec::new(),
+        ..Default::default()
     };
     let at = iso(now - 20);
     let v = json!(r.written(Some(&at)));
