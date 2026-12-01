@@ -124,7 +124,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(health_line(&o));
+        faults.push(tehas_core::github_fails::line_of(&o));
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
@@ -286,27 +286,6 @@ fn control_labels(
     (got.ok()?.marks.iter())
         .map(|m| Some(mark_name(m)).filter(|l| !l.is_empty()))
         .collect()
-}
-
-/// The kind of a port failure as the host's health record names it: the
-/// class the old gh words carried, read off the outcome instead.
-fn health_line(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_core::retry::Fault;
-    use tehas_ports::{Outcome as O, Passing as P};
-    let fault = match o {
-        O::Spent { .. } => Fault::Limit,
-        O::Unavailable {
-            why: P::Timeout, ..
-        } => Fault::Slow,
-        O::Unavailable {
-            why: P::Unreachable,
-            ..
-        } => Fault::Down,
-        O::Unavailable { .. } => Fault::Server,
-        O::Forbidden | O::Refused(_) => Fault::Refused,
-        _ => Fault::Unread,
-    };
-    tehas_core::github_fails::line(fault)
 }
 
 /// A read the queue owes a retry to: the ports' words for the bad minute
@@ -2350,6 +2329,39 @@ esac"#,
             f.line,
             "ERROR: the poll has no tickets handle to read the queue by"
         );
+    }
+
+    /// A queue read the site fails leaves the kind the health record names
+    /// on `faults`, from core's one mapping of an answer to its line.
+    #[test]
+    fn a_failed_queue_read_leaves_its_kind_for_the_health_record() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        for (fault, kind) in [
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Unreachable, "GitHub could not be reached"),
+        ] {
+            let mut src = sources(&dir);
+            src.tickets = Some(
+                Faulty::new(FakeSite::new(&blocked()))
+                    .on(Op::Tickets(TicketsOp::Marks), fault)
+                    .tickets(&by, caller)
+                    .unwrap(),
+            );
+            let Err(f) = snapshot(&mut src, &settings()) else {
+                panic!("a failed read of the marks must end the poll");
+            };
+            assert!(
+                f.line
+                    .starts_with("ERROR: the repository's marks of the queue could not be read"),
+                "{}",
+                f.line
+            );
+            assert_eq!(src.faults, [kind]);
+        }
     }
 
     /// The states of the blockers a case expects, as `Issue::blockers` holds
