@@ -156,9 +156,7 @@ fn a_required_setting_with_a_bad_value_fails() {
     let got = lines(&r);
     assert_eq!(got.len(), 2, "{}", r.out);
     assert!(
-        got[0].starts_with(
-            "fail TEHAS_REPO: TEHAS_REPO is not valid: expected owner/name (see "
-        ),
+        got[0].starts_with("fail TEHAS_REPO: TEHAS_REPO is not valid: expected owner/name (see "),
         "{}",
         r.out
     );

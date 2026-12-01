@@ -68,6 +68,7 @@
 //! Exit: as each verb says; 64 usage, 78 a setting is missing.
 
 mod assets;
+pub mod carry;
 mod checkout;
 mod files;
 pub(crate) mod findings;
@@ -617,9 +618,15 @@ fn prepare(file: &Path, asked: &Asked, site: release::Releases) -> Result<Prepar
 }
 
 /// `site` makes the code host handle on tehas's release project.
-pub fn main(given: &[String], site: release::Releases) -> u8 {
+/// `carry_tickets` makes the one-shot handle `run` reads the old control
+/// issue with; the console's wiring builds it, as ops names no adapter.
+pub fn main(
+    given: &[String],
+    site: release::Releases,
+    carry_tickets: &dyn Fn() -> Option<Box<dyn tehas_ports::Tickets>>,
+) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run::main(rest, site),
+        Some((verb, rest)) if verb == "run" => run::main(rest, site, carry_tickets),
         Some((verb, [])) if verb == "api" => {
             say(&API.to_string());
             0

@@ -417,6 +417,16 @@ mod wiring {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
+    /// The handle `tehas update` carries a live pause from the old control
+    /// issue with: the instance's own repository, asked through the host's
+    /// gh, each call bounded like a poll's read. None when the instance
+    /// names no repository to ask.
+    pub(crate) fn carry_tickets() -> Option<Box<dyn tehas_ports::Tickets>> {
+        let repo = tehas_ops::forge::repo()?;
+        let runner = Box::new(Bounded::new(host_gh(), tehas_ops::forge::CALL_BOUND));
+        Some(Box::new(tehas_github::GitHub::new(&repo, runner)))
+    }
+
     /// A tickets handle on `repo`, asking the site through `runner`: the
     /// tidy's, whose runner holds its bound and its retry.
     pub(crate) fn tickets_over(
@@ -853,7 +863,13 @@ fn main() -> ExitCode {
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),
             Some("tehasbot") => return ExitCode::from(commands::tehasbot(&given[1..])),
             Some("top") => return ExitCode::from(top::main(&given[1..])),
-            Some("update") => return ExitCode::from(update::main(&given[1..], &wiring::releases)),
+            Some("update") => {
+                return ExitCode::from(update::main(
+                    &given[1..],
+                    &wiring::releases,
+                    &wiring::carry_tickets,
+                ))
+            }
             Some("usage") => return ExitCode::from(commands::usage(&given[1..])),
             _ => {}
         }

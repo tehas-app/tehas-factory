@@ -293,8 +293,8 @@ applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
 its question, starts nothing: no cycle, no planning turn, no retry. The poll
 changes no label of it, and says so once, in one line of `logs/dispatch.log`
 as it says a label from an account that is not allowed: `skip #N: the control
-issue is never worked on`. The dashboard and `tehas status` do not count it in
-line.
+issue is never worked on`. The dashboard and `tehas status` count it like any
+other issue.
 
 ## 3. What happens next
 
@@ -393,8 +393,7 @@ the query of `console/ops/src/shipped.rs` and go by the same rule:
 `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
-`~/tehas/logs/dispatch.log`. `tehasbot status` does not give it to the control
-issue. An issue
+`~/tehas/logs/dispatch.log`, and does not give it to the control issue. An issue
 that already carries the label is not
 labelled again, and one that the read could not answer is never labelled on a
 guess: its state labels still come off and the tidy line says no merged pull
@@ -1312,8 +1311,7 @@ label off and a timeline cut right after it still ends on an application;
 an issue the page gave no timeline at all is always
 read again, and the only label the queue does not ask about is `tehas:running`,
 which the bot applies itself and whose park rests on the lock file rather than
-the timeline; the control issue is asked about with no label exempt, because
-its `tehas:pause` history holds the whole factory), the decision, the actions,
+the timeline), the decision, the actions,
 and the end every
 poll that held the lock has. Each write to GitHub goes through the state
 store's action journal first, and a poll begins by settling the writes a poll
@@ -1458,8 +1456,7 @@ Two switches stop the factory. Either one is enough.
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
 first flag. **`tehas resume`** removes it, and the name the flag is written
-through with it, and says so when the factory stays
-paused for the other switch.
+through with it. It asks GitHub nothing.
 
 **`tehas:pause`** on the control issue, the one `TEHAS_CONTROL_ISSUE` names (in
 the example, issue 1), is the switch that works from away from the host. It works
@@ -1479,8 +1476,8 @@ finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints a line for each switch that is set, with when the
-flag was written and why; the dashboard says the factory is
+already done. `tehas status` prints one line for the flag, with when it was
+written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
 The reason is written to the flag and shown on pages that may be public, so write
@@ -2335,7 +2332,12 @@ An update is a person's choice: nothing updates tehas on its own. Run
 `tehas update --check` to see the version installed, the newest release and
 the `Adopter action` of each release between, do what they ask, then run
 `tehas update`. `tehas update --to <version>` goes back (see
-[Rolling back tehas](/host#rolling-back-tehas)). An update does not wait for
+[Rolling back tehas](/host#rolling-back-tehas)). While the instance still
+sets `TEHAS_CONTROL_ISSUE`, a real update reads that issue once before it
+starts the units, and only when the host flag is absent: if the pause mark
+is on it, if its last pause event left it paused, or if the read fails, the
+update carries the pause to `state/pause.json` with by `tehas update` and
+says so; `tehas resume` lifts it. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).
