@@ -598,7 +598,10 @@ fn the_push_asks_gh_for_the_credential_and_no_token_is_on_a_command_line() {
     assert_eq!(r.rc, 0);
     has(
         &cat(&w, "calls/push"),
-        "-c credential.helper= -c credential.helper=!gh auth git-credential push -q origin tehas/init-product",
+        &format!(
+            "-c credential.helper= -c credential.helper={} push -q origin tehas/init-product",
+            tehas_core::sandbox::HELPER
+        ),
     );
 }
 

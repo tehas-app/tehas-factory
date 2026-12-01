@@ -870,11 +870,12 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
          Check them, and fill in AGENTS.md, before you merge. \
          `tehas check-product` says what is still missing."
     );
+    let cred = format!("credential.helper={}", tehas_core::sandbox::HELPER);
     if !(ran(git(tree).args(["add", "--"]).args(&wrote))
         && ran(git(tree).args(["commit", "-q", "-m", COMMIT]))
         && ran(git(tree)
             .args(["-c", "credential.helper="])
-            .args(["-c", "credential.helper=!gh auth git-credential"])
+            .args(["-c", cred.as_str()])
             .args(["push", "-q", "origin", HEAD])))
     {
         complain(&format!(
