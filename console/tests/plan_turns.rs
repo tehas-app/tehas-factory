@@ -13,12 +13,13 @@
 mod common;
 
 use common::*;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+use tehas_core::home::TokenDir;
 
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
@@ -555,14 +556,90 @@ fn commit(dir: &Path, args: &[&str]) {
     git(dir, &a);
 }
 
-fn out(p: &Plan) -> Value {
+/// `out.json` as the cases read it: the fields they name, and the order
+/// their pins spell them in. `out_text` is the whole document.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Out {
+    text: Option<String>,
+    session: Option<String>,
+    question: Option<Question>,
+    update: Option<Update>,
+    filed: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Question {
+    question: Option<String>,
+    options: Vec<Opt>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Opt {
+    label: Option<String>,
+}
+
+/// The field order is the order the pins spell: body, then title.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Update {
+    body: Option<String>,
+    title: Option<String>,
+}
+
+impl Out {
+    /// The text the document says.
+    fn text_said(&self) -> &str {
+        self.text.as_deref().expect("the text is said")
+    }
+
+    /// The question the document says.
+    fn question_said(&self) -> &str {
+        self.question
+            .as_ref()
+            .and_then(|q| q.question.as_deref())
+            .expect("the question is said")
+    }
+
+    /// The options as the document says them, for a pin of the whole list.
+    fn options_said(&self) -> String {
+        serde_json::to_string(
+            &self
+                .question
+                .iter()
+                .flat_map(|q| q.options.iter())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
+    /// The labels the options say, in their order.
+    fn option_labels(&self) -> String {
+        serde_json::to_string(
+            &self
+                .question
+                .iter()
+                .flat_map(|q| q.options.iter())
+                .map(|o| &o.label)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+}
+
+fn out(p: &Plan) -> Out {
     serde_json::from_str(&read(p.t().join("out.json"))).expect("out.json")
 }
 
 /// The bytes of `out.json` as the shell's `$(jq -c .)` saw them: the file is
-/// pretty, the pin is the same document reprinted compact.
+/// pretty, the pin is the same document reprinted compact. The document as a
+/// whole, not the `Out` above, which keeps only the fields the cases read.
 fn out_text(p: &Plan) -> String {
-    serde_json::to_string(&out(p)).unwrap()
+    let doc: serde_json::Value =
+        serde_json::from_str(&read(p.t().join("out.json"))).expect("out.json");
+    serde_json::to_string(&doc).unwrap()
 }
 
 fn answer_at(p: &Plan, name: &str, text: &str) -> PathBuf {
@@ -613,25 +690,17 @@ fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
     let o = out(&p);
     eq(
         "the text",
-        o["text"].as_str().unwrap(),
+        o.text_said(),
         "Drafted plan: Faster search. It has 1 open point: answer them, ask for changes, or confirm to file it as it is.\n\n### Faster search\n\n## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms",
     );
     eq(
         "the question",
-        o["question"]["question"].as_str().unwrap(),
+        o.question_said(),
         "Open points, with the planner's proposals:\n\n1. Index on the title too?\n   Proposed: Yes, both\n\nReply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.",
     );
     eq(
         "the options",
-        &serde_json::to_string(
-            &o["question"]["options"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| &x["label"])
-                .collect::<Vec<_>>(),
-        )
-        .unwrap(),
+        &o.option_labels(),
         r#"["Update this issue"]"#,
     );
     eq(
@@ -661,20 +730,12 @@ fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
     let o = out(&p);
     has(
         "the question",
-        o["question"]["question"].as_str().unwrap(),
+        o.question_said(),
         "this issue's text, `2` (File as a new issue) to file it as its own issue, or reply in your own words to change it.",
     );
     eq(
         "the options",
-        &serde_json::to_string(
-            &o["question"]["options"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| &x["label"])
-                .collect::<Vec<_>>(),
-        )
-        .unwrap(),
+        &o.option_labels(),
         r#"["Update this issue","File as a new issue"]"#,
     );
 }
@@ -709,13 +770,16 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     let o = out(&p);
     eq(
         "the out",
-        &serde_json::to_string(&vec![&o["session"], &o["question"], &o["update"]]).unwrap(),
+        &serde_json::to_string(&(&o.session, &o.question, &o.update)).unwrap(),
         r###"["abc-123",null,{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}]"###,
     );
     eq(
         "the text",
-        o["text"].as_str().unwrap(),
-        "This issue now holds the plan. Apply `tehas:ready` to build it.\n\n<details><summary>The text it replaced</summary>\n\n> # search\n> \n> make it fast\n> \n> really\n\n</details>",
+        o.text_said(),
+        &format!(
+            "This issue now holds the plan. Apply `{}` to build it.\n\n<details><summary>The text it replaced</summary>\n\n> # search\n> \n> make it fast\n> \n> really\n\n</details>",
+            label_of("Act::Approve")
+        ),
     );
 }
 
@@ -774,15 +838,15 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         let o = out(&p);
         // Shown with the rule it failed and no box to tick, and no clear is
         // said: jq's [.clear, .question.options[].label] is then [null].
-        assert!(o["clear"].is_null(), "no clear is said: {:?}", o["clear"]);
         eq(
-            "no options",
-            &serde_json::to_string(&o["question"]["options"]).unwrap(),
-            "[]",
+            "no clear is said",
+            &json_at(&read(p.t().join("out.json")), "/clear"),
+            "null",
         );
+        eq("no options", &o.options_said(), "[]");
         has(
             "the refusal",
-            o["question"]["question"].as_str().unwrap(),
+            o.question_said(),
             "Tehas does not offer this plan as the text of an issue",
         );
         let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
@@ -803,22 +867,22 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         let o = out(&p);
         eq(
             "no update, no box, one line",
-            &serde_json::to_string(&vec![
-                &o["update"],
-                &o["question"]["options"].as_array().unwrap().len().into(),
-                &o["text"].as_str().unwrap().lines().count().into(),
-            ])
+            &serde_json::to_string(&(
+                &o.update,
+                o.question.as_ref().map_or(0, |q| q.options.len()),
+                o.text_said().lines().count(),
+            ))
             .unwrap(),
             "[null,0,1]",
         );
-        let q = o["question"]["question"].as_str().unwrap();
+        let q = o.question_said();
         has(
             "the refusal",
             q,
             "Tehas did not make the drafted plan this issue's text",
         );
         has("the ask", q, "Reply");
-        eq("the text is the question", o["text"].as_str().unwrap(), q);
+        eq("the text is the question", o.text_said(), q);
     }
 }
 
@@ -841,13 +905,13 @@ fn a_plan_longer_than_a_comment_holds_is_cut_and_says_so() {
     let o = out(&p);
     has(
         "the cut is said",
-        o["text"].as_str().unwrap(),
+        o.text_said(),
         "(cut: the plan is longer than a comment holds)",
     );
-    assert!(o["text"].as_str().unwrap().chars().count() < 41000);
+    assert!(o.text_said().chars().count() < 41000);
     eq(
         "the question",
-        o["question"]["question"].as_str().unwrap(),
+        o.question_said(),
         "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.",
     );
 }
@@ -875,13 +939,7 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     let o = out(&p);
     eq(
         "the out",
-        &serde_json::to_string(&vec![
-            &o["session"],
-            &o["text"],
-            &o["question"],
-            &o["filed"],
-        ])
-        .unwrap(),
+        &serde_json::to_string(&(&o.session, &o.text, &o.question, &o.filed)).unwrap(),
         r#"["abc-123","Filed https://github.com/acme/widget/issues/41: Faster search.",null,["https://github.com/acme/widget/issues/41"]]"#,
     );
     assert!(!p.t().join("keep/filing").exists());
@@ -920,7 +978,7 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     let o = out(&p);
     eq(
         "the filed list",
-        &serde_json::to_string(&o["filed"]).unwrap(),
+        &serde_json::to_string(&o.filed).unwrap(),
         r#"["https://github.com/acme/widget/issues/41"]"#,
     );
 }
@@ -968,14 +1026,10 @@ fn two_or_more_questions_are_posted_as_one_numbered_text() {
     let o = out(&p);
     eq(
         "the question",
-        o["question"]["question"].as_str().unwrap(),
+        o.question_said(),
         "The planner asked 2 questions. Answer each by its number in a reply.\n\n1. Which store?\n\n2. Keep the old flag?\n   Proposed: No",
     );
-    eq(
-        "no options",
-        &serde_json::to_string(&o["question"]["options"]).unwrap(),
-        "[]",
-    );
+    eq("no options", &o.options_said(), "[]");
 }
 
 #[test]
@@ -989,14 +1043,10 @@ fn a_duplicate_risk_is_posted_with_the_turn_s_text() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = out(&p);
-    eq(
-        "the text",
-        o["text"].as_str().unwrap(),
-        "This looks like #12.",
-    );
+    eq("the text", o.text_said(), "This looks like #12.");
     has(
         "the ask",
-        o["question"]["question"].as_str().unwrap(),
+        o.question_said(),
         "duplicates open work. Reply to say why it does not",
     );
 }
@@ -1267,8 +1317,8 @@ fn the_security_guard_refuses_any_other_list_of_options() {
 fn no_token_to_be_had_starts_no_container() {
     let p = Plan::new("no-token");
     p.reset();
-    for d in ["state/github", "state/github-cycle", "state/github-session"] {
-        let _ = fs::remove_dir_all(p.w.home.join(d));
+    for t in TokenDir::ALL {
+        let _ = fs::remove_dir_all(p.w.at().token_dir(t));
     }
     // The shell replaced T_ENV whole: the cgroup root it still needs, the
     // key that is not there, and no token.
@@ -1557,7 +1607,7 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
         "Adopt all",
     );
     let mut under_state = Vec::new();
-    let state = p.w.home.join("state");
+    let state = p.w.at().state_dir();
     walk(&state, &state, false, &mut under_state);
     assert_eq!(
         under_state
