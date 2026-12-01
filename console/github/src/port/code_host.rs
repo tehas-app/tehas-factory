@@ -484,14 +484,19 @@ fn takes(f: &ChangeFilter, me: Option<&AccountId>, l: &Lead) -> bool {
 /// A page with
 /// errors, or a page that says more follows and holds none, is
 /// `Unread(Inconsistent)`. A bot's login is written as GraphQL writes it,
-/// `name`, so one account has one login whichever read named it.
+/// `name`, so one account has one login whichever read named it. The logins
+/// are vouched by the accounts the site gave the handle, or by the process's
+/// settings when it gave none.
 fn read_page(gh: &mut GitHub, out: &str, me: bool, f: &ChangeFilter) -> Got<Page> {
     let malformed = Outcome::Unread(Unread::Malformed);
     if let Some(refused) = crate::graphql::refusal(out, (gh.now)()) {
         return Err(refused);
     }
     let mut v: Value = serde_json::from_str(out.trim()).map_err(|_| malformed.clone())?;
-    tehas_core::accounts::vouch(&mut v);
+    match &gh.accounts {
+        Some(a) => a.vouch(&mut v),
+        None => tehas_core::accounts::vouch(&mut v),
+    }
     let repo = v.pointer("/data/repository").ok_or(malformed.clone())?;
     let list = repo.get("pullRequests").ok_or(malformed.clone())?;
     let total = list

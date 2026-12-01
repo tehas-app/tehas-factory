@@ -352,8 +352,10 @@ as by `tehas resume`, `tehas plan`, `tehas dev` and a cycle started by hand.
     the ids are checked against.
 - Until the file is repaired no listed login counts: the dispatcher and the
   cycles say on standard error that the file cannot be read. The dispatcher
-  still knows its own questions by the bot's login, as it does before the
-  first record.
+  counts no answer to its own questions: it skips the questions on each poll,
+  holds a parked issue whose Retry it would read, and its log says the bot's
+  user id cannot be read. Only a file that is not there leaves the bot known
+  by its login, as before the first record.
 - GitHub that cannot be asked stops them with 78 as well, before anything is
   installed.
 - The ids are asked with the app's token, made from its key as
