@@ -105,8 +105,8 @@ fn listed(open: &[github::Open], label: &str) -> Value {
 }
 
 /// The queue as the ports answer it: the open work, with the history of its
-/// marks and retitles, the changes that close each issue and the control
-/// ticket, on `Board::open_work`; the open pull requests with their bodies
+/// marks and retitles and the changes that close each issue, on
+/// `Board::open_work`; the open pull requests with their bodies
 /// on the code host; and the closed issues still carrying the running mark,
 /// the repository's marks with their ids and, when the settings name an
 /// improvement type, the owner's issue types, on the tickets port. All of
@@ -137,7 +137,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     // queue takes them all, and one past the bound ends the poll as a
     // failed read would.
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
-    let control = NonZeroU64::try_from(c.control).map_err(|_| GhFail {
+    NonZeroU64::try_from(c.control).map_err(|_| GhFail {
         line: format!(
             "ERROR: the control issue is numbered {0}, which is no ticket",
             c.control
@@ -145,8 +145,10 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         ran: None,
     })?;
     // The ask the queue makes of the board: no notes, every mark's events
-    // whole beside the newest retitle, the open changes that close each
-    // issue, and the control ticket beside the rest.
+    // whole beside the newest retitle, and the open changes that close each
+    // issue. Not the control ticket: the poll reads the control issue off
+    // the page, and its labels apart only when the page does not hold it,
+    // so a read of it whole beside the rest would be two calls for nothing.
     let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
     ask.history_by_kind = vec![
         (HappenedKind::Marked, Window::Whole(ALL_MAX)),
@@ -157,7 +159,6 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         ChangeStates::Open,
         Window::Last(NonZeroU32::new(20).expect("20 is a window")),
     ));
-    ask.control = Some(TicketKey::Number(control));
     // The running mark is the bot's own: every running cycle carries it,
     // the bot applies it alone, and the rules read the mark and the lock
     // rather than its events. The page answers it without, and the board
@@ -443,11 +444,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     });
     match q.open.iter().find(|o| o.number == c.control) {
         Some(o) => {
-            // The control issue asks about every label it carries, so the
-            // mark's exemption cannot reach it: the page's timeline is kept
-            // only when the guard vouches for it, and one cut short of the
-            // last `tehas:pause` event is read again rather than decide the
-            // pause. A page that left the control issue's events out entirely
+            // The guard here asks about every label the control issue
+            // carries, so the mark's exemption cannot reach it: the page's
+            // timeline is kept only when the guard vouches for it, and one
+            // cut short of the last `tehas:pause` event is read again rather
+            // than decide the pause. A page that left the control issue's events out entirely
             // is already in `dropped` and holds its REST read. The guard runs
             // again here, with nothing exempt, and its answer for the queue is
             // kept beside the issue: the two differ only for an issue whose
