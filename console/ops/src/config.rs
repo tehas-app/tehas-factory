@@ -110,7 +110,7 @@ fn parses(bash: &str, file: &str) -> bool {
 }
 
 /// The pairs of `set`, or 64 with the usage or the line that says why.
-fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
+pub fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
     let Some(("set", pairs)) = given
         .split_first()
         .map(|(verb, rest)| (verb.as_str(), rest))
