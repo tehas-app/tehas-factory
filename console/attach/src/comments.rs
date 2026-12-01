@@ -527,7 +527,13 @@ mod tests {
                 "x"
             )
         );
-        assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"alice\",\"id\":7,\"source\":\"issue-comment\",\"text\":\"x\",\"url\":\"https://api.github.com/repos/acme/widget/issues/comments/7\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
+        let url = tehas_core::forge::issue_comment_url("acme/widget", 7);
+        assert_eq!(
+            b.text,
+            format!(
+                r#"{{"issue":42,"items":[{{"at":"2026-11-03T09:00:00Z","by":"alice","id":7,"source":"issue-comment","text":"x","url":"{url}"}}],"until":"2026-11-04T10:12:00Z","version":1}}"#
+            )
+        );
     }
 
     #[test]
