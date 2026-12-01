@@ -23,13 +23,14 @@ const DAY: i64 = 86_400;
 
 /// How long the open waits for the database's turn, and how long it waits
 /// when a write lock is held past the busy timeout; both try again every
-/// OPEN_RETRY. The wait bounds one holder's turn, not the whole queue: it
-/// restarts whenever the waiter sees the file change between retries
-/// ([`progress`]), so openers behind a holder that keeps writing all get
-/// their turn, and a holder that makes no progress for OPEN_WAIT is an
-/// error that leaves the file as it is. The journal switch needs no wait of
-/// its own: openers hold the turn across the whole of an open, so they queue
-/// for it and never contend with one another's switch.
+/// OPEN_RETRY. The wait bounds one holder's turn: it restarts whenever the
+/// waiter sees a writer change the file between retries ([`progress`]), so
+/// openers behind a holder that keeps writing all get their turn, and a
+/// holder that makes no progress for OPEN_WAIT is an error that leaves the
+/// file as it is. A queue of read-only opens moves no file and stays bounded
+/// as a whole. The journal switch needs no wait of its own: openers hold the
+/// turn across the whole of an open, so they queue for it and never contend
+/// with one another's switch.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 // Past the busy timeout, or a second try never starts.
 const OPEN_RETRY: Duration = Duration::from_millis(50);
