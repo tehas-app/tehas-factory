@@ -811,8 +811,9 @@ impl World {
             self.as_run(&store, &self.t.join("store-bin"));
         }
         let env = |k: &str| self.setting(k);
-        let facts_json = tehas_cycle::host::facts_with(&self.home, &start, &env);
-        let facts = tehas_cycle::Facts::from_json(&facts_json).expect("the facts read");
+        let facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
+            .checked()
+            .expect("the facts read");
         let mut ask = self.fx_answers();
         let mut r = tehas_cycle::report::report(&facts, &mut ask);
         let fake = through;
