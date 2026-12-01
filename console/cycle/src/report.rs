@@ -29,8 +29,8 @@ pub trait Ask {
     /// Whether the issue carries needs-human-attention now; None when its
     /// labels could not be read.
     fn attention(&mut self) -> Option<bool>;
-    /// The issue as GitHub's REST API answers it; None when it could not be
-    /// read.
+    /// The issue's text as the site holds it, under "body" (null for
+    /// none); None when it could not be read.
     fn issue(&mut self) -> Option<Value>;
 }
 

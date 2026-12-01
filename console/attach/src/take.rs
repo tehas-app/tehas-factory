@@ -933,6 +933,14 @@ pub struct IssueRun<'a> {
     pub data: &'a str,
 }
 
+/// The answer a caller that read the issue gives as `IssueRun::data`: the two
+/// fields `issue` reads of GitHub's answer, the text as the site holds it
+/// (None for none) and how its author stands to the project in GitHub's word.
+/// The one owner of their names on the caller's side.
+pub fn issue_input(body: Option<&str>, association: &str) -> String {
+    serde_json::json!({"author_association": association, "body": body}).to_string()
+}
+
 /// The seconds a `gh api` of the issue is given before it is stopped.
 pub const READ_SECS: u64 = 60;
 

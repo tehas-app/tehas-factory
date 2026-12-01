@@ -19,6 +19,7 @@ mod numbers;
 pub(super) mod releases;
 mod remote;
 mod reviews;
+pub(super) use change::relation;
 pub use checks::WORKFLOW_RUNS_FORBIDDEN;
 pub(super) use remote::parts;
 pub use remote::project_of;

@@ -36,14 +36,17 @@ fn start_runs_on_the_marked_text_and_refuses_a_changed_one() {
 #[test]
 fn start_sums_an_absent_text_empty_and_ignores_line_ends() {
     let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    for answer in [
-        json!({"number": 7, "state": "open", "body": ""}),
-        json!({"number": 7, "state": "open", "body": null}),
-        json!({"number": 7, "state": "open"}),
-    ] {
+    for body in [Some(json!("")), Some(json!(null)), None] {
         let w = World::new("it-6");
         w.stub_github();
         w.images_off();
+        w.issue_is("", "NONE", "");
+        let read = std::fs::read_to_string(w.fx.join("issue.json")).unwrap();
+        let mut answer: serde_json::Value = serde_json::from_str(&read).unwrap();
+        match body {
+            Some(b) => answer["body"] = b,
+            None => drop(answer.as_object_mut().unwrap().remove("body")),
+        }
         w.fx("issue.json", format!("{answer}\n"));
         w.record_is("alice", "Words.", &[]);
         w.record_edit(|r| r["body_sha256"] = json!(empty));
