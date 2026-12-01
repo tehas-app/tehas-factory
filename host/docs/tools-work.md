@@ -425,7 +425,10 @@ no link, at most 16 files and 4 MB together, and listed in
 `plugin-files/manifest.json` with each file's size and sha256. A line no such
 record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
-`plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. No plugin files records yet:
+`plugin-files-changed` (exit 4) and the note
+`state/cycles/<issue>.plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files.
+`tehasbot cycle` reads the note and parks the issue on the reason
+`plugin-files-changed`, not on the reason of any other exit 4. No plugin files records yet:
 plugins are still being built.
 
 When the record has a `retry_context`, `tehas work` writes it to
