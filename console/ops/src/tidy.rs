@@ -1023,12 +1023,7 @@ mod tests {
         assert_eq!(s.repo, "acme/widget");
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/h/tehas");
-        let s = read(&[
-            GOOD[0],
-            ("TEHAS_TIDY_WAIT", ""),
-            ("TEHAS_HOME", "/t"),
-        ])
-        .unwrap();
+        let s = read(&[GOOD[0], ("TEHAS_TIDY_WAIT", ""), ("TEHAS_HOME", "/t")]).unwrap();
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/t");
     }
