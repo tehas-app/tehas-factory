@@ -271,7 +271,8 @@ pub fn issue(o: &Open) -> Map<String, Value> {
 /// The marker of a read whose gh call failed, with the call's line: a rule
 /// that ends the poll on the marker says what gh said, and a marker with no
 /// line is a read no gh call failed for. The line holds only the words of
-/// `gh_why`'s fixed list, so nothing gh printed beyond them reaches the log.
+/// `gh_why`'s fixed list, so nothing gh printed beyond them reaches the log,
+/// or tehas's own words of a local file the read rests on.
 pub fn failed_read(f: &GhFail) -> Value {
     json!({"failed": true, "line": f.line})
 }

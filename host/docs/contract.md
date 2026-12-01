@@ -12,8 +12,7 @@ it does not name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
-adopter does. What is still to land before 2.0 is tagged is in
-Pending for 2.0, and moves to the first list as it lands.
+adopter does.
 
 ## Public and internal
 
@@ -1082,7 +1081,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   ports' outcomes: `not found, or not visible to this actor`, `the
   credential is no longer good`, `this actor may not do this`, `the site
   could not be reached`, `the site failed`, `timed out before sending`, and
-  the like. They no longer pass on curl's words or `HTTP <status>`.
+  the like. They no longer pass on curl's words or `HTTP <status>`. A 403
+  whose rate headers say the budget is spent, or that names a time to wait,
+  reads `the budget is spent until later`, not `this actor may not do this`.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched curl's words or `HTTP <status>` in
   those lines matches the fixed lines.
@@ -1242,7 +1243,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   seconds: the factory asks again after a minute. 1.x held it until now
   and asked again at once. A reset time or `retry-after` GitHub gives is kept, but
   never past an hour from the answer; one at or before the answer (a
-  skewed clock, a negative `retry-after`) holds the minute.
+  skewed clock, a negative `retry-after`) holds the minute. tehas's own
+  curl calls (`tehas setup`, `tehasbot github-token`, `console pins`) read a
+  403 with the budget spent or a `retry-after` as a limit too, by the same
+  headers. They hold no budget: they stop and say it once.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories, the end-to-end suite.
   Adopter action: none.
@@ -1454,14 +1458,6 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
 
-## Pending for 2.0
-
-Planned or in review, not merged. Each moves to
-[Changed in 2.0](#changed-in-20) when it lands, with its readers and
-adopter action as the pull request states them.
-
-Nothing is pending: every 2.0 change has landed and is listed there.
-
 ## Features still being built
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
@@ -1565,8 +1561,8 @@ What 2.0 holds for 2.1's plugins:
   wins. 2.0 refuses the word as reserved, like the other words of 2.1, and
   reserves `how` `plugin` and the field `plugin` in `api/answer.schema.json`
   ([the rules for 2.x](#the-rules-for-2x)).
-- **The events a plugin can see.** The events of the
-  [list under Pending](#pending-for-20) and their gates, by the names and
+- **The events a plugin can see.** The events named in
+  `api/events.txt` and their gates, by the names and
   schemas in `api/` ([the rules for 2.x](#the-rules-for-2x)). A listener's
   answer to a gate is an answer by `api/gate-answer.schema.json`; where a
   listener writes it, and how a plugin is granted an event, are 2.1's

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{site_of, World};
+use common::{issue_answer, site_of, World};
 use std::sync::Arc;
 use tehas_core::raise::Writer;
 use tehas_cycle::{after, events};
@@ -167,7 +167,7 @@ fn a_merged_change_ends_and_raises_its_merge_once() {
 #[test]
 fn a_start_refused_before_its_runner_raises_its_start_and_its_end_once() {
     let w = World::new("events-refused");
-    w.fx("issue-7.json", r#"{"number":7,"state":"closed"}"#);
+    w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
     let r = w.run7();
     assert_eq!(r.rc, 65, "{}", r.out);
     let all = raised(&r.out);

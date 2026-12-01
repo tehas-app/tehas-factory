@@ -20,6 +20,11 @@ pub enum Call {
         issue: i64,
         rukas: Option<String>,
         by_hand: bool,
+        /// The `at` of the approval row the supervisor checked against the
+        /// list of accounts allowed now. A start given it takes only that
+        /// row: a newer unused row is refused, so the row that starts is the
+        /// row that was checked.
+        approval_at: Option<i64>,
     },
     Image {
         issue: i64,
@@ -160,13 +165,23 @@ fn start_args(rest: &[String]) -> Result<Call, String> {
     let a = Args::parse(
         "cycle-start",
         rest,
-        &[("--rukas", Kind::Value), ("--by-hand", Kind::Switch)],
+        &[
+            ("--rukas", Kind::Value),
+            ("--by-hand", Kind::Switch),
+            ("--approval-at", Kind::Value),
+        ],
         true,
     )?;
+    let by_hand = a.has("--by-hand");
+    let approval_at = a.strict("--approval-at", "a Unix time", verbs::unix)?;
+    if by_hand && approval_at.is_some() {
+        return Err(a.usage("--approval-at", "is given only without --by-hand"));
+    }
     Ok(Call::Start {
         issue: a.issue()?,
         rukas: a.strict("--rukas", "a commit", verbs::commit)?,
-        by_hand: a.has("--by-hand"),
+        by_hand,
+        approval_at,
     })
 }
 
@@ -303,7 +318,8 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
             issue,
             rukas,
             by_hand,
-        } => start(home, *issue, rukas.as_deref(), *by_hand, now),
+            approval_at,
+        } => start(home, *issue, rukas.as_deref(), *by_hand, *approval_at, now),
         Call::Image {
             issue,
             attempt,
@@ -463,6 +479,7 @@ fn start(
     issue: i64,
     rukas: Option<&str>,
     by_hand: bool,
+    approval_at: Option<i64>,
     now: i64,
 ) -> Result<String, Fail> {
     verbs::write(home, |c| {
@@ -509,6 +526,20 @@ fn start(
                 .optional()
                 .q()?;
             let a = a.ok_or_else(|| refuse("unapproved", issue, "no unused approval"))?;
+            // The supervisor checks the account of one row and this
+            // transaction re-reads the newest unused one. When the start
+            // names the row it was checked on, only that row may start: a
+            // newer unused row is refused, so the row the list was checked
+            // against is the row that starts.
+            if let Some(want) = approval_at {
+                if a.0 != want {
+                    return Err(refuse(
+                        "unapproved",
+                        issue,
+                        "the approval this start was checked on is no longer the unused one",
+                    ));
+                }
+            }
             // H2: a person's row starts a cycle only with a proof on it;
             // the words have one owner, `tehas_core::approval::proven`.
             if a.2 == "approved" && !tehas_core::approval::proven(a.4.as_deref()) {

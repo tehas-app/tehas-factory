@@ -149,6 +149,9 @@ pub struct GitHub {
     named: Option<(u64, String)>,
     /// A write of this handle confirmed the repository: none asks again.
     confirmed: bool,
+    /// The accounts the site was given: what the list of pull requests is
+    /// vouched by. None vouches by the process's settings.
+    pub(crate) accounts: Option<std::sync::Arc<tehas_core::accounts::Accounts>>,
 }
 
 /// What a handle learned of its repository's database id.
@@ -186,6 +189,7 @@ impl GitHub {
             asked_name: false,
             named: None,
             confirmed: false,
+            accounts: None,
         }
     }
 

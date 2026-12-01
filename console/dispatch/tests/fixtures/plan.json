@@ -1634,7 +1634,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: the issue #7 could not be read"
+     "ERROR: the issue #7 could not be read before its planning turn"
     ],
     "nothing": true
    }
