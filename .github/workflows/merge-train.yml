@@ -13,13 +13,12 @@
 # The post job reads everything again, waits while checks run, and posts
 # success, or failure when the go was taken back or a success no longer holds,
 # or a push replaced its head. A success is read again only when a run starts.
-# A newer event of the same pull request cancels the older wait. The job has
-# run live on pull_request_target from this branch since 2026-12-01, so a
-# landing here needs no hand-posted status. To look again after a re-run of a
-# check, dispatch this workflow from refactor/coding-standard-v2 with the
-# pull request's number. A manual dispatch lists only a workflow that is on
-# the default branch; until this one is, remove the label and apply it again
-# instead.
+# A newer event of the same pull request cancels the older wait. Pull
+# request events into this branch start the job on pull_request_target. The
+# file has been on main, the default branch, since the beta.3 release
+# merge, so GitHub lists a manual dispatch of it: to look again after a
+# re-run of a check, dispatch it from the default branch with the pull
+# request's number.
 # Changed only with the PM's or owner's gate-file yes; a work cycle may not edit CI files.
 name: merge-train
 on:

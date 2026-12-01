@@ -178,17 +178,15 @@ came off or was applied again on another head, or the pull request was
 closed, made a draft or moved to another base. A push turns its success
 on the head the push replaced into failure, so no success outlives its
 head. When an answer cannot be read it posts no success, and a run that
-would take a success back posts failure instead. It has run live on this
-branch since 2026-12-01, so a landing needs no hand-posted status. Its
-limits: nothing runs when the branch moves or a check is run again, so
-with the ruleset's strict status policy on, a moved tip also needs the
-branch brought up to date; and a dispatch, to look again, works only
-once the workflow is on the default branch. Until then, remove the
-label and apply it again. The
-label events the API lists can lag a few seconds behind, so a quick
-re-application by an account not allowed may be seen only on the next
-event. The status is trusted by its context and its poster, so another
-workflow of the repository could post it too (#3559).
+would take a success back posts failure instead. Its limits: nothing runs
+when the branch moves or a check is run again, so with the ruleset's
+strict status policy on, a moved tip also needs the branch brought up to
+date; a dispatch, to look again, is made from the default branch, which
+has held this file since the beta.3 release merge. The label events the
+API lists can lag a few seconds behind, so a quick re-application by an
+account not allowed may be seen only on the next event. The status is
+trusted by its context and its poster, so another workflow of the
+repository could post it too (#3559).
 
 To release and deploy:
 
