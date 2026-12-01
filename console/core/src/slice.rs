@@ -21,7 +21,7 @@ pub fn ceiling_mb(max: u64, n: u64) -> u64 {
 
 /// A ceiling of [`ceiling_mb`] in bytes, as the poll's report and status
 /// give it.
-pub fn bytes_of_mib(mib: u64) -> u64 {
+pub(crate) fn bytes_of_mib(mib: u64) -> u64 {
     mib.saturating_mul(MIB)
 }
 

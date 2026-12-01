@@ -82,6 +82,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use tehas_core::env_file;
 use tehas_core::exit;
 use tehas_core::file::{fresh, write_atomic, Temp};
@@ -91,12 +92,25 @@ use tehas_core::settings::rules;
 use tehas_core::slice::{self, Probe};
 
 /// The settings `tehas config set` changes.
-pub const NAMES: [&str; 2] = ["TEHAS_MAX_CYCLES", "TEHAS_SLICE_CONTAINERS"];
+const NAMES: [&str; 2] = ["TEHAS_MAX_CYCLES", "TEHAS_SLICE_CONTAINERS"];
 
 const USAGE: &str = "usage: tehas config set NAME=VALUE [NAME=VALUE...]";
 
+/// Whether `bash -n` takes `file` as complete commands: status 0 and
+/// nothing on standard error, where bash warns of a here-doc the file ends
+/// in. The file is parsed, not run, with no environment.
+fn parses(bash: &str, file: &str) -> bool {
+    Command::new(bash)
+        .args(["-n", file])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .is_ok_and(|done| done.status.success() && done.stderr.is_empty())
+}
+
 /// The pairs of `set`, or 64 with the usage or the line that says why.
-pub fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
+fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
     let Some(("set", pairs)) = given
         .split_first()
         .map(|(verb, rest)| (verb.as_str(), rest))
@@ -338,7 +352,7 @@ fn set(
                 format!("could not write a copy of {file} to check: {e}"),
             )
         })?;
-        if !settings::parses(bash, &scratch.0.to_string_lossy()) {
+        if !parses(bash, &scratch.0.to_string_lossy()) {
             return Err(refused(format!(
                 "{file} sets {name} in a line that is part of a larger command; edit instance.env by hand"
             )));
@@ -909,7 +923,7 @@ mod tests {
         ] {
             fs::write(&file, above).unwrap();
             assert_eq!(
-                settings::parses("bash", &file.to_string_lossy()),
+                parses("bash", &file.to_string_lossy()),
                 whole,
                 "{above:?}"
             );
