@@ -588,7 +588,7 @@ impl Accounts {
             &var("TEHAS_MILLWRIGHT_LOGIN"),
         );
         let home = var("TEHAS_HOME");
-        Accounts::of(listed, Some(Path::new(&home)).filter(|_| !home.is_empty()))
+        Accounts::of(listed, (!home.is_empty()).then(|| Path::new(&home)))
     }
 
     /// [`Accounts::from_env_checked`], with a list of no account taken as
