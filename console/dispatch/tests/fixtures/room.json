@@ -303,7 +303,7 @@
      "why": "",
      "maxCycles": 2,
      "sliceContainers": 4,
-     "ceilingMb": 2048
+     "ceilingBytes": 2147483648
     }
    }
   },
@@ -431,7 +431,7 @@
      "sliceContainers": 4
     },
     "report_lacks": [
-     "ceilingMb"
+     "ceilingBytes"
     ]
    }
   },

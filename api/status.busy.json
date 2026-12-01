@@ -91,7 +91,7 @@
   "capacity": {
     "maxCycles": 2,
     "sliceContainers": 4,
-    "ceilingMb": 8192
+    "ceilingBytes": 8589934592
   },
   "versions": {
     "platform": {

@@ -207,7 +207,7 @@ tehas status --json
   "hold": {"why": "pause", "text": "paused by the flag tehas pause wrote: weekend"},
   "held": [],
   "room": {"cycles": 0, "slice": 2},
-  "capacity": {"maxCycles": 2, "sliceContainers": 4, "ceilingMb": 8192},
+  "capacity": {"maxCycles": 2, "sliceContainers": 4, "ceilingBytes": 8589934592},
   "versions": {"platform": {"release": "v0.25.0", "commit": "0123456789abcdef0123456789abcdef01234567", "latest": "v0.26.0", "behind": true},
                "rukas": {"version": "v0.14.54", "latest": "v0.14.54", "behind": false}},
   "previews": [{"number": 31, "state": "serving", "url": "https://uat-31.example.org/"},
@@ -258,7 +258,7 @@ tehas status --json
 | `room` | `null` when no poll got as far as the room check in the last ten minutes, as while the factory is paused |
 | `capacity.maxCycles` | `TEHAS_MAX_CYCLES` as the last poll read it: the most cycles running at once. [`tehas config set`](#tehas-config) changes it |
 | `capacity.sliceContainers` | `TEHAS_SLICE_CONTAINERS` as the last poll read it: the containers the slice's memory is shared out to |
-| `capacity.ceilingMb` | One container's memory ceiling in MiB, the slice's memory over `capacity.sliceContainers`, as the last poll worked it out; `null` when the slice could not be used |
+| `capacity.ceilingBytes` | One container's memory ceiling in bytes, the slice's memory over `capacity.sliceContainers` in whole MiB, as the last poll worked it out; `null` when the slice could not be used |
 | `capacity` | The counts the last poll ran under, so a program that changed them can see them taken. `null` when no poll said them in the last ten minutes, as while the factory is paused, and from a release before them. The feature `config-set` of [`tehas api`](#tehas-api) says a factory has the field |
 | `versions` | The platform and the pi-rukas this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform` and `checks.rukas`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
 | `versions.platform` | The tehas release: `release`, `commit`, `latest` and `behind` |

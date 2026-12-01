@@ -35,7 +35,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
-use tehas_core::hold::{KEY_CEILING_MB, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
+use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
@@ -617,10 +617,14 @@ fn in_flight(p: &J) -> bool {
     matches!(p.get("state"), J::Null) || p.get("state").as_str() == Some("running")
 }
 
+/// Bytes in GiB to one decimal, 0 when `v` is no number.
+fn gib(v: &J) -> J {
+    J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0)
+}
+
 /// The slice check of the dispatcher's last poll.
 fn slice_line(h: &J, now: i64) -> String {
     let s = h.at(&["checks", "slice"]);
-    let gib = |v: &J| J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0);
     let resources = match s.get("why") {
         J::Null | J::Bool(false) => true,
         why => matches!(why.as_str(), Some("" | "resources")),
@@ -665,7 +669,10 @@ fn capacity(slice: &J) -> J {
     obj(vec![
         ("maxCycles", J::num(cycles)),
         ("sliceContainers", J::num(containers)),
-        ("ceilingMb", whole(KEY_CEILING_MB).map_or(J::Null, J::num)),
+        (
+            "ceilingBytes",
+            whole(KEY_CEILING_BYTES).map_or(J::Null, J::num),
+        ),
     ])
 }
 
@@ -675,9 +682,9 @@ fn counts_line(h: &J) -> Option<String> {
     if c.is_null() {
         return None;
     }
-    let ceiling = match c.get("ceilingMb") {
+    let ceiling = match c.get("ceilingBytes") {
         J::Null => "a ceiling the slice did not give".to_string(),
-        mb => format!("{} MiB each", mb.text()),
+        b => format!("{} GiB each", gib(b).text()),
     };
     let cycles = match c.get("maxCycles").text().as_str() {
         "1" => "1 cycle".to_string(),
@@ -1333,22 +1340,22 @@ mod tests {
     fn the_counts_are_those_of_the_last_poll_and_null_without_them() {
         let poll = |slice: &str| h(&format!(r#"{{"checks":{{"slice":{slice}}}}}"#));
         let full = poll(&format!(
-            r#"{{"why":"","{KEY_MAX_CYCLES}":4,"{KEY_SLICE_CONTAINERS}":4,"{KEY_CEILING_MB}":6144}}"#
+            r#"{{"why":"","{KEY_MAX_CYCLES}":4,"{KEY_SLICE_CONTAINERS}":4,"{KEY_CEILING_BYTES}":6442450944}}"#
         ));
         assert_eq!(
             capacity(full.at(&["checks", "slice"])).dump(),
-            r#"{"maxCycles":4,"sliceContainers":4,"ceilingMb":6144}"#
+            r#"{"maxCycles":4,"sliceContainers":4,"ceilingBytes":6442450944}"#
         );
         assert_eq!(
             counts_line(&full).as_deref(),
-            Some("counts    at most 4 cycles, 4 containers of 6144 MiB each")
+            Some("counts    at most 4 cycles, 4 containers of 6 GiB each")
         );
         let unusable = poll(&format!(
             r#"{{"why":"","{KEY_MAX_CYCLES}":1,"{KEY_SLICE_CONTAINERS}":4}}"#
         ));
         assert_eq!(
             capacity(unusable.at(&["checks", "slice"])).dump(),
-            r#"{"maxCycles":1,"sliceContainers":4,"ceilingMb":null}"#
+            r#"{"maxCycles":1,"sliceContainers":4,"ceilingBytes":null}"#
         );
         assert_eq!(
             counts_line(&unusable).as_deref(),

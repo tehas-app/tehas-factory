@@ -43,9 +43,10 @@ pub const KEY_REFRESH_ROOM: &str = "refreshRoom";
 pub const KEY_MAX_CYCLES: &str = "maxCycles";
 /// `sliceContainers`: TEHAS_SLICE_CONTAINERS as the poll read it.
 pub const KEY_SLICE_CONTAINERS: &str = "sliceContainers";
-/// `ceilingMb`: one container's memory ceiling in MiB, the slice's memory
-/// over TEHAS_SLICE_CONTAINERS; left out when the slice could not be used.
-pub const KEY_CEILING_MB: &str = "ceilingMb";
+/// `ceilingBytes`: one container's memory ceiling in bytes, the slice's
+/// memory over TEHAS_SLICE_CONTAINERS in whole MiB; left out when the slice
+/// could not be used.
+pub const KEY_CEILING_BYTES: &str = "ceilingBytes";
 /// `endpoint`: which model endpoint the subagent provider is on. The mesh
 /// read (`tehas-mesh-feed`) asks only that endpoint for the factory's draw.
 pub const KEY_ENDPOINT: &str = "endpoint";
@@ -213,7 +214,8 @@ pub struct Report {
     pub max_cycles: Option<i64>,
     /// TEHAS_SLICE_CONTAINERS; left out when the poll did not say.
     pub slice_containers: Option<u64>,
-    /// One container's ceiling in MiB; left out when the slice was not usable.
+    /// One container's ceiling in MiB, written in bytes; left out when the
+    /// slice was not usable.
     pub ceiling_mb: Option<u64>,
 }
 
@@ -239,7 +241,7 @@ impl Report {
             held: &self.held,
             max_cycles: self.max_cycles,
             slice_containers: self.slice_containers,
-            ceiling_mb: self.ceiling_mb,
+            ceiling_bytes: self.ceiling_mb.map(crate::slice::bytes_of_mib),
         }
     }
 }
@@ -273,8 +275,8 @@ pub struct Written<'a> {
     max_cycles: Option<i64>,
     #[serde(rename = "sliceContainers", skip_serializing_if = "Option::is_none")]
     slice_containers: Option<u64>,
-    #[serde(rename = "ceilingMb", skip_serializing_if = "Option::is_none")]
-    ceiling_mb: Option<u64>,
+    #[serde(rename = "ceilingBytes", skip_serializing_if = "Option::is_none")]
+    ceiling_bytes: Option<u64>,
 }
 
 /// Whether the poll held no issue one by one: then `held` is left out.
@@ -427,7 +429,7 @@ mod tests {
             KEY_HELD,
             KEY_MAX_CYCLES,
             KEY_SLICE_CONTAINERS,
-            KEY_CEILING_MB,
+            KEY_CEILING_BYTES,
         ] {
             assert!(v.get(k).is_none(), "{k}");
         }
@@ -461,7 +463,7 @@ mod tests {
         let v = json!(r.written(None));
         assert_eq!(v[KEY_MAX_CYCLES], json!(2));
         assert_eq!(v[KEY_SLICE_CONTAINERS], json!(4));
-        assert_eq!(v[KEY_CEILING_MB], json!(6144));
+        assert_eq!(v[KEY_CEILING_BYTES], json!(6144_u64 * 1024 * 1024));
         assert_eq!(v[KEY_WHY], json!("count"));
         assert_eq!(v[KEY_COUNT], json!(2));
         assert_eq!(v[KEY_ROOM], json!(3));

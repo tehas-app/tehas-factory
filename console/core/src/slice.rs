@@ -19,6 +19,12 @@ pub fn ceiling_mb(max: u64, n: u64) -> u64 {
     max / n / MIB
 }
 
+/// A ceiling of [`ceiling_mb`] in bytes, as the poll's report and status
+/// give it.
+pub fn bytes_of_mib(mib: u64) -> u64 {
+    mib.saturating_mul(MIB)
+}
+
 const GIB: u64 = 1_073_741_824;
 
 /// What the host said about the slice. Each field is None when it gave no
@@ -995,6 +1001,8 @@ mod tests {
         assert_eq!(ceiling_mb(24 * GIB, 2), 12288);
         assert_eq!(ceiling_mb(24 * GIB, 4), 6144);
         assert_eq!(ceiling_mb(3 * MIB - 1, 2), 1);
+        assert_eq!(bytes_of_mib(6144), 6 * GIB);
+        assert_eq!(bytes_of_mib(u64::MAX), u64::MAX);
         assert_eq!(
             usable(&host(), "2g", "4").unwrap().ceiling_mb,
             ceiling_mb(usable(&host(), "2g", "4").unwrap().max, 4)

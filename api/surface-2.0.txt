@@ -1143,6 +1143,6 @@ setting TEHAS_COMMENT_APPROVAL
 command config
 command config set
 field status.capacity
-field status.capacity.ceilingMb
+field status.capacity.ceilingBytes
 field status.capacity.maxCycles
 field status.capacity.sliceContainers

@@ -1268,7 +1268,7 @@ fn slice(live: &Path, now: i64) -> J {
         hold::KEY_REFRESH_ROOM,
         hold::KEY_MAX_CYCLES,
         hold::KEY_SLICE_CONTAINERS,
-        hold::KEY_CEILING_MB,
+        hold::KEY_CEILING_BYTES,
     ] {
         if !d.get(k).is_null() {
             f.push((k.to_string(), d.get(k).clone()));
@@ -2930,7 +2930,7 @@ mod tests {
             (hold::KEY_REFRESH_ROOM, 1.0),
             (hold::KEY_MAX_CYCLES, 2.0),
             (hold::KEY_SLICE_CONTAINERS, 4.0),
-            (hold::KEY_CEILING_MB, 5120.0),
+            (hold::KEY_CEILING_BYTES, 5120.0 * 1_048_576.0),
         ] {
             assert_eq!(slice.get(key).as_f64(), Some(want), "{key}");
         }
