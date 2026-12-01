@@ -650,12 +650,12 @@ fn summary_a_health_file_written_before_the_slice_was_known_says_unknown() {
 #[test]
 fn health_and_summary_read_files_only_and_ask_systemd_only_for_the_failed_units() {
     let w = World::new("files-only");
-    w.stub("systemctl", "");
+    w.stub(SYSTEMCTL_BIN, "");
     w.stub("docker", "");
     poll(&w, "room", "holding: the reason", 40);
     and_summary(&w);
     assert_eq!(
-        w.calls("systemctl").trim_end(),
+        w.calls(SYSTEMCTL_BIN).trim_end(),
         "--user --failed --plain --no-legend tehas-*"
     );
     // Only status asks docker, for the labels of the image cycles run
