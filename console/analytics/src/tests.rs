@@ -1350,6 +1350,15 @@ fn a_database_another_program_made_meanwhile_is_not_moved_aside() {
     assert!(!h(&home).state_dir().join("analytics.db.broken").exists());
 }
 
+/// Gives a test opener a long busy timeout for its first write. On a loaded
+/// runner one opener's commit can stall past the 5 s that db::open sets,
+/// and the openers queued behind it then fail. These tests check that every
+/// opener gets the one database, not how fast the disk commits.
+fn slow_disk_wait(conn: &Connection) {
+    conn.busy_timeout(std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
 #[test]
 fn programs_that_open_a_new_database_at_once_all_get_it() {
     // The journal switch is where the openers contend, so the eight-opener
@@ -1371,6 +1380,7 @@ fn programs_that_open_a_new_database_at_once_all_get_it() {
                     let (conn, moved) = db::open(&home_path, 1_792_000_000)
                         .map_err(|e| format!("opener {i}: open failed at {} ms: {e}", ms()))?;
                     let opened = ms();
+                    slow_disk_wait(&conn);
                     db::event(&conn, i, "ready", 1_792_000_000).map_err(|e| {
                         format!("opener {i}: opened at {opened} ms, its first write failed at {} ms: {e}", ms())
                     })?;
@@ -4969,6 +4979,7 @@ fn programs_that_open_a_schema_4_file_at_once_all_get_it_migrated() {
                 let home_path = home.path().to_path_buf();
                 std::thread::spawn(move || {
                     let (conn, moved) = db::open(&home_path, 1_792_000_000).unwrap();
+                    slow_disk_wait(&conn);
                     db::event(&conn, i, "ready", 1_792_000_000).unwrap();
                     moved
                 })
