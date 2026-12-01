@@ -313,7 +313,7 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
         Home::new(&w.home).refresh_request(1),
         &json!({"at": "2026-10-17T09:00:00Z", "pr": 50, "head_sha": RHEAD,
                 "base_sha": RBASE, "asked": "pr"})
-            .to_string(),
+        .to_string(),
     );
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -325,7 +325,10 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
         "{:?}",
         w.writes_of(1)
     );
-    assert!(!refresh_dir(&w).join("1.json").exists(), "the request is spent");
+    assert!(
+        !refresh_dir(&w).join("1.json").exists(),
+        "the request is spent"
+    );
 }
 
 #[test]
