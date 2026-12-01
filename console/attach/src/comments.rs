@@ -231,13 +231,10 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
     items.sort_by(|a, b| a.at.cmp(&b.at));
     // The runner wants an ISO `until` or rejects the whole blob, so a record
     // that cannot give one gets no file rather than one that is dropped.
-    let Some(until) = record
+    let until = record
         .get("at")
         .and_then(Value::as_str)
-        .filter(|s| is(Some(s), &AT))
-    else {
-        return None;
-    };
+        .filter(|s| is(Some(s), &AT))?;
     let mut dropped = 0;
     loop {
         let mut v = json!({"version": 1, "issue": issue, "until": until, "items": items});
