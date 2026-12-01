@@ -11,9 +11,9 @@
 //!
 //! Counts are kept, never a body: nothing here logs.
 
-use crate::conn::{read_by, read_head, send, MAX_HEAD};
 use crate::day::Day;
 use crate::upstream::Upstream;
+use crate::{read_by, read_head, send};
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -43,6 +43,7 @@ pub const MAX_ANSWER: usize = 4 << 20;
 pub const MAX_TOKENS: u64 = 16_384;
 /// curl's bound on one request, in seconds.
 pub const UPSTREAM_SECONDS: u64 = 300;
+const MAX_HEAD: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 // Connections served at once; one more is 503. Only one is sent at a time.
 const MAX_OPEN: usize = 16;
@@ -207,7 +208,7 @@ impl Answer {
 
 fn exchange(stream: &mut UnixStream, shared: &Shared) -> Answer {
     let deadline = Instant::now() + IO_TIMEOUT;
-    let (head, body) = match read_head(stream, deadline) {
+    let (head, body) = match read_head(stream, deadline, MAX_HEAD) {
         Ok(v) => v,
         Err(status) => return Answer::error(status, "the request could not be read"),
     };

@@ -4,12 +4,13 @@
 //! every answer closes the connection. The gate's answers are made in
 //! [`super::Gate::answer`]; this file only reads and writes them.
 
-use crate::conn::{read_by, read_head, send};
+use crate::{read_by, read_head, send};
 use std::fs::File;
 use std::io::Read;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+pub const MAX_HEAD: usize = 8192;
 /// A press and a sign-out carry no body the gate reads; this bounds what it
 /// drains.
 pub const MAX_BODY: usize = 16 * 1024;
@@ -139,7 +140,7 @@ impl Response {
 /// Reads one request's head, and drains a body of at most [`MAX_BODY`].
 /// Err is the status to answer.
 pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
-    let (head, mut body) = read_head(stream, deadline)?;
+    let (head, mut body) = read_head(stream, deadline, MAX_HEAD)?;
     let req = parse_head(&head).ok_or(400u16)?;
     if req.has("Transfer-Encoding") {
         return Err(411);
