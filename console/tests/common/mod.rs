@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
 
 /// The answers of the stub gh. One answer per search: the count is the only
 /// call that asks for a total and no nodes, so that shape tells the two apart.
@@ -1471,11 +1471,8 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
-///
-/// Transitional: builds on `Command::new(GIT_BIN)` when the seams seat's
-/// `GIT_BIN` lands in `tehas_core::testing`; the fold rides #3751.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(dir)
         .args(args)
