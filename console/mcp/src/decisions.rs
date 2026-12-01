@@ -299,7 +299,36 @@ impl DecisionsArgs {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<Map<String, Value>, ToolError> {
+/// One decision of the answer: the time and word of the line, the issue it
+/// names among its first words, and the reason. The reason is masked before
+/// the cut, so a cut never leaves part of a secret.
+#[derive(serde::Serialize)]
+struct DecisionAnswer {
+    time: String,
+    decision: String,
+    issue: u64,
+    reason: String,
+}
+
+/// The answer of `factory_decisions`: the last lines of the dispatcher's log
+/// it can read, and whether that is the whole file.
+#[derive(serde::Serialize)]
+pub(crate) struct DecisionsAnswer {
+    decisions: Vec<DecisionAnswer>,
+    whole: bool,
+}
+
+impl From<DecisionsAnswer> for Map<String, Value> {
+    fn from(answer: DecisionsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer, ToolError> {
     let limit = asked.limit;
     let (text, whole) = tail(&dirs.logs.join(FILE))?;
     let mut last: VecDeque<Decision> = VecDeque::new();
@@ -309,18 +338,16 @@ pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<Map<String, Val
         }
         last.push_back(d);
     }
-    let decisions: Vec<Value> = last
+    let decisions = last
         .iter()
-        .map(|d| {
-            // Masked before the cut, so a cut never leaves part of a secret.
-            let reason: String = mask(d.reason).chars().take(REASON_MAX).collect();
-            json!({"time": d.time, "decision": d.word, "issue": d.issue, "reason": reason})
+        .map(|d| DecisionAnswer {
+            time: d.time.to_string(),
+            decision: d.word.to_string(),
+            issue: d.issue,
+            reason: mask(d.reason).chars().take(REASON_MAX).collect(),
         })
         .collect();
-    let mut out = Map::new();
-    out.insert("decisions".into(), Value::Array(decisions));
-    out.insert("whole".into(), json!(whole));
-    Ok(out)
+    Ok(DecisionsAnswer { decisions, whole })
 }
 
 /// The last `TAIL_BYTES` of a plain file, never one through a link, from its
