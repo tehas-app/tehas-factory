@@ -46,7 +46,9 @@ pub struct BoardAsk {
     /// Which tickets.
     pub filter: Filter,
     /// The control ticket, read whole with its history beside the rest,
-    /// whatever the ask's depth and history say.
+    /// whatever the ask's depth and history say. Kept for the 2.0 port
+    /// freeze, unused by core: the control issue is gone and the factory
+    /// asks for none.
     pub control: Option<TicketKey>,
     /// Marks the ask reads no events of: a page whose timeline names none
     /// of a mark the ticket carries still vouches for the ticket when the
@@ -110,7 +112,8 @@ pub struct OpenWork {
     /// Each open ticket, with its own answer, in list order.
     pub items: Whole<(TicketKey, Got<WorkItem>)>,
     /// The control ticket with its own answer, if it was asked for. Its
-    /// failure fails it alone, not the list.
+    /// failure fails it alone, not the list. Kept for the 2.0 port freeze,
+    /// unused by core: core never asks, so it is always `None`.
     pub control: Option<Got<Ticket>>,
 }
 

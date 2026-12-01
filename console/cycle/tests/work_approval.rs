@@ -10,7 +10,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tehas_core::home::Home;
+use tehas_core::cycle_notes::Note;
+use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testing::install_gh_shim;
 use work::{has, lacks, World, A, GIF, JPG, PNG, WANT};
 
@@ -117,6 +118,47 @@ fn without_the_state_store_a_start_stops_at_78_before_github_is_asked() {
     );
     assert_eq!(gh(&w), "");
     assert_eq!(containers(&w), 0);
+}
+
+/// An account ids file that is there and cannot be read stops a start with an
+/// approval at 78 before GitHub is asked: no read, no comment, no label. One
+/// line says what cannot be read and how to repair it, and the refusal note
+/// carries it to the factory's line. With no token kept, a start that asked
+/// for one would mint it from GitHub: none is asked for.
+#[test]
+fn an_account_ids_file_that_cannot_be_read_stops_a_start_at_78_before_github_is_asked() {
+    let w = world("ids-unread");
+    w.images_off();
+    w.issue_is("Words only.", "NONE", "");
+    w.record_is("alice", "Words only.", &[]);
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(dir));
+    }
+    let ids = Home::new(&w.home).state(State::AccountIds);
+    let _ = fs::remove_file(&ids);
+    fs::create_dir_all(&ids).unwrap();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    let file = State::AccountIds.relative();
+    let said: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.starts_with("tehas work:") && l.contains(file))
+        .collect();
+    assert_eq!(said.len(), 1, "{}", r.out);
+    has(said[0], &format!("tehas work: {file} cannot be read: "));
+    has(said[0], "tehas update");
+    has(said[0], "not starting a cycle");
+    assert_eq!(gh(&w), "", "no call reaches the code host");
+    assert_eq!(curl(&w), "", "no token is minted");
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        assert!(!Home::new(&w.home).token_dir(dir).join("token").exists());
+    }
+    assert_eq!(containers(&w), 0);
+    assert_eq!(
+        fs::read_to_string(Home::new(&w.home).cycle_note(7, Note::Refused)).unwrap(),
+        "account-ids-unreadable\n"
+    );
 }
 
 // --- The title of the issue --------------------------------------------------

@@ -454,35 +454,24 @@ fn label_alone(v: &J) -> Vec<u64> {
     n.into_iter().take(50).collect()
 }
 
-/// What holds the factory paused, one line for each switch that is set:
-/// {flag: {at, reason} or null, label, lifted}. lifted is the label taken off
-/// by an account that may not lift it, so the host stays paused.
+/// What holds the factory paused: one line when the host's pause flag is
+/// set. The object is {flag: {at, reason} or null}.
 fn pause_lines(p: &J, now: i64) -> Vec<String> {
     let flag = p.get("flag");
-    let label = p.get("label").is_true();
-    let lifted = p.get("lifted").is_true();
     let mut lines = Vec::new();
-    if p.is_null() || (flag.is_null() && !label && !lifted) {
+    if p.is_null() || flag.is_null() {
         return lines;
     }
-    if !flag.is_null() {
-        let reason = oneline_of(flag.get("reason"));
-        lines.push(format!(
-            "pause     flag, written {}{}",
-            age(flag.get("at"), now),
-            if reason.is_empty() {
-                String::new()
-            } else {
-                format!(": {reason}")
-            }
-        ));
-    }
-    if label {
-        lines.push("pause     label: tehas:pause on the control issue".to_string());
-    }
-    if lifted {
-        lines.push("pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off".to_string());
-    }
+    let reason = oneline_of(flag.get("reason"));
+    lines.push(format!(
+        "pause     flag, written {}{}",
+        age(flag.get("at"), now),
+        if reason.is_empty() {
+            String::new()
+        } else {
+            format!(": {reason}")
+        }
+    ));
     lines
 }
 
@@ -816,8 +805,6 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
     let p = checks.get("pause").or(&empty);
     let s = checks.get("slice").or(&J::Null);
     let flag = p.get("flag");
-    let label = p.get("label").is_true();
-    let lifted = p.get("lifted").is_true();
     let status = h.get("status");
     let reasons = if status.as_str() == Some("pass") {
         vec![]
@@ -915,10 +902,6 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
                 format!(": {reason}")
             }
         ))
-    } else if label {
-        pause("paused by tehas:pause on the control issue".to_string())
-    } else if lifted {
-        pause("paused: tehas:pause was taken off by an account that may not lift it".to_string())
     } else if !s.is_null() && !s.get("why").or(&J::Str(String::new())).text().is_empty() {
         obj(vec![
             ("why", s.get("why").clone()),
@@ -967,7 +950,9 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
             "paused",
             obj(vec![
                 ("local", J::Bool(!flag.is_null())),
-                ("label", J::Bool(label || lifted)),
+                // A public 2.x name, always false from 2.0 on: kept for the
+                // 2.x promise and removed in 3.0. Read `local`.
+                ("label", J::Bool(false)),
             ]),
         ),
         // The fault of a sandbox that cannot push, as health read it off the
@@ -1197,7 +1182,7 @@ mod tests {
         let health = h(
             r#"{"status":"warn","output":"Paused.","time":"2026-10-17T14:00:00Z",
           "checks":{"queue":{"inLine":2,"building":0,"review":1,"stopped":0,"paused":true,"time":"2026-10-17T14:00:00Z"},
-          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"},"label":true,"lifted":false},
+          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"}},
           "limit":{"state":"ok","cycles":1,"plan":false,"reason":"night"},
           "demand":{"refreshHold":"two in review"},
           "slice":{"why":"","held":[{"issue":7,"why":"parked","text":"its last cycle parked on `gate`","clear":"edit the body"}]}}}"#,
@@ -1209,7 +1194,6 @@ mod tests {
                 "poll      last 1 s",
                 "queue     2 in line, 0 building, 1 in review, 0 stopped, paused (20 s ago)",
                 "pause     flag, written 60 min ago: a b",
-                "pause     label: tehas:pause on the control issue",
                 "limit     1 cycle at once, planning off, until cleared: night",
                 "refresh   held: two in review",
                 "held      #7: its last cycle parked on `gate`; edit the body",

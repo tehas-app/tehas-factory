@@ -2,7 +2,8 @@
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
-//! settings and roles, host/labels.tsv for labels, api/*.schema.json for
+//! settings and roles, host/labels.tsv for labels beside the frozen names of
+//! api/frozen-2.x.txt, api/*.schema.json for
 //! the fields of the `--json` objects, and the MCP server's own tool table
 //! (mcp::tools::surface) for the `tool` lines, their `arg` lines and the
 //! `answer` lines its output schemas name. What a feature still being built
@@ -13,11 +14,8 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to the baseline. A name the product no
-//! longer makes keeps its baseline line and joins api/frozen-2.x.txt, whose
-//! lines the surface adds: kept accepted with a warning, gone in 3.0. A
-//! second test holds every public command to an exit table in
-//! host/docs/contract.md.
+//! not fails until it is appended to the baseline. A second test holds every
+//! public command to an exit table in host/docs/contract.md.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -172,6 +170,16 @@ fn labels(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The frozen public names: `api/frozen-2.x.txt` holds one surface line
+/// per name, with its why and when it goes in the second column. A public
+/// name is never removed within 2.x: a made table losing its row keeps the
+/// line here until the name goes in 3.0.
+fn frozen(text: &str, out: &mut BTreeSet<String>) {
+    for line in rows(text) {
+        out.insert(line.split('\t').next().unwrap_or_default().to_string());
+    }
+}
+
 /// `field <path>` for every property a schema names, an array's items as `[]`.
 fn fields(path: &str, schema: &Value, out: &mut BTreeSet<String>) {
     if let Some(props) = schema["properties"].as_object() {
@@ -214,16 +222,6 @@ fn schemas() -> Vec<(String, Value)> {
             Some((object.to_string(), serde_json::from_str(&text).expect(name)))
         })
         .collect()
-}
-
-/// The frozen public names: `api/frozen-2.x.txt` holds one surface line
-/// per name, with its why and when it goes in the second column. A public
-/// name is never removed within 2.x: a made table losing its row keeps the
-/// line here until the name goes in 3.0.
-fn frozen(text: &str, out: &mut BTreeSet<String>) {
-    for line in rows(text) {
-        out.insert(line.split('\t').next().unwrap_or_default().to_string());
-    }
 }
 
 fn surface() -> BTreeSet<String> {
@@ -271,23 +269,9 @@ fn no_name_of_the_baseline_is_gone() {
     assert!(
         gone.is_empty(),
         "{BASELINE}: within 2.x a public name is never removed, renamed or made \
-         internal, and a building feature's is not public. A name the product no \
-         longer makes keeps its line here and joins api/frozen-2.x.txt, where \
-         the surface holds it until 3.0. Gone:\n{}",
+         internal, and a building feature's is not public. Gone:\n{}",
         gone.join("\n")
     );
-}
-
-#[test]
-fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
-    let listed: BTreeSet<String> = baseline().into_iter().collect();
-    for line in rows(&read("api/frozen-2.x.txt")) {
-        let name = line.split('\t').next().unwrap_or_default();
-        assert!(
-            listed.contains(name),
-            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
-        );
-    }
 }
 
 #[test]
@@ -528,4 +512,16 @@ fn the_reads_leave_out_what_is_not_public() {
         got,
         ["role OPS", "setting TEHAS_HOME", "setting TEHAS_REPO"]
     );
+}
+
+#[test]
+fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    for line in rows(&read("api/frozen-2.x.txt")) {
+        let name = line.split('\t').next().unwrap_or_default();
+        assert!(
+            listed.contains(name),
+            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
+        );
+    }
 }

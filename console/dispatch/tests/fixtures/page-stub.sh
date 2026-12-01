@@ -8,7 +8,7 @@ read_or() { # <file> <second file or ""> <default>
   printf '%s' "$3"
 }
 lists=$(for f in ready blocked asking plans refines awaiting marked; do read_or "$fx/$f.json" "" "[]"; echo; done | jq -cs 'map((. // []) | flatten)')
-nums=$(jq -r '[.[][] | select((.state // "OPEN") != "CLOSED") | .number | tonumber? // empty] + [1] | unique | .[]' <<<"$lists")
+nums=$(jq -r '[.[][] | select((.state // "OPEN") != "CLOSED") | .number | tonumber? // empty] | unique | .[]' <<<"$lists")
 # An issue whose cycle holds a lock file is marked running, as on a host; and
 # an issue a case wrote the REST answer of is on GitHub too: an open one is in
 # the queue whether or not a list names it. With $fx/page-drops-events the
@@ -40,7 +40,7 @@ items=$(for n in $nums; do
     --argjson i "$(read_or "$fx/issue-$n.json" "" "{}")" \
     '{n: $n, ev: $ev, w: $w, e: ($e.data.repository.issue // {}), p: $p, i: $i}'
 done | jq -cs .)
-jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(read_or "$fx/control.json" "" '{"labels":[]}')" \
+jq -n --argjson lists "$lists" --argjson items "$items" \
   --argjson repo "$(read_or "$fx/repo.json" "" '{}')" --argjson locked "$locked" \
   --argjson dropped "$([ -e "$fx/page-drops-events" ] && echo true || echo false)" '
   # GraphQL names the user id databaseId; an id the REST fixture gives is kept.
@@ -52,7 +52,6 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
        elif ($a.login // "") != "" then {databaseId: ($a.login | sub("\\[bot\\]$"; "") | explode | add)}
        else {} end) end;
   def labels($n): [$lists[][] | select((.number | tonumber?) == $n) | (.labels // [])[].name]
-    + (if $n == 1 then [$control.labels[].name] else [] end)
     # Being on a list is carrying its label, as gh issue list --label has it.
     + [range(7) as $i | select(any($lists[$i][]; (.number | tonumber?) == $n))
        | ["tehas:ready", "tehas:blocked", "tehas:question", "tehas:plan", "tehas:refine",

@@ -1340,9 +1340,6 @@ pub struct Snapshot {
     pub repo: Option<String>,
     /// tehas pause's flag: None when there is none.
     pub pause_flag: Option<PauseFlag>,
-    /// The control issue's labels, None when the call failed.
-    pub control_labels: Option<Vec<String>>,
-    pub control_events: Option<Events>,
     /// With TEHAS_ISSUE_TYPES mapping improvement: the issue types of the
     /// repository's owner, None when the page did not say.
     pub issue_types: Option<Vec<String>>,
@@ -1417,7 +1414,7 @@ pub struct Snapshot {
     pub images: Option<Images>,
     pub issues: BTreeMap<u64, Issue>,
     /// The open issues whose title starts with the epic marker and that do not
-    /// carry `epic`, the control issue left out.
+    /// carry `epic`.
     pub epic_titled: Vec<u64>,
     /// The poll's clock, in seconds, and this host's name.
     pub now: Option<u64>,
@@ -1860,7 +1857,6 @@ impl Snapshot {
                 .unwrap_or_default())
         };
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let control = v.get("control").cloned().unwrap_or(Value::Null);
         let asked = |i: &Value| Asked {
             number: i.get("number").and_then(Value::as_u64),
             labels: names(i.get("labels")),
@@ -1919,11 +1915,6 @@ impl Snapshot {
                     _ => PauseFlag::Unreadable,
                 }
             }),
-            control_labels: control
-                .get("labels")
-                .filter(|l| !failed(l))
-                .map(|l| names(Some(l))),
-            control_events: control.get("events").map(Events::parse),
             issue_types: v.get("issue_types").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(|t| t.as_str().map(str::to_string))
