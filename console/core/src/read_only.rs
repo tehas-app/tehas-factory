@@ -114,20 +114,31 @@ pub fn record(home: &Path, issue: u64, how: &str, at: &str) -> io::Result<()> {
 }
 
 /// The issues a start is on record for, in order. A file whose name is not a
-/// number is not a record.
-pub fn recorded(home: &Path) -> Vec<u64> {
-    let Ok(rd) = fs::read_dir(records(home)) else {
-        return Vec::new();
+/// number is not a record. A directory that is not there holds no record;
+/// one that cannot be listed, or an entry that cannot be read, is the error,
+/// so a reader that starts work stops rather than read it as none.
+pub fn recorded_checked(home: &Path) -> io::Result<Vec<u64>> {
+    let rd = match fs::read_dir(records(home)) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    let mut v: Vec<u64> = rd
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            name.strip_suffix(".json")?.parse().ok()
-        })
-        .collect();
+    let mut v = Vec::new();
+    for e in rd {
+        let name = e?.file_name().into_string().ok();
+        if let Some(n) = name.and_then(|n| n.strip_suffix(".json")?.parse().ok()) {
+            v.push(n);
+        }
+    }
     v.sort_unstable();
-    v
+    Ok(v)
+}
+
+/// [`recorded_checked`], with a directory that cannot be read taken as no
+/// record: for the status listing and the callers that have not moved to
+/// the checked read yet. It goes once they have.
+pub fn recorded(home: &Path) -> Vec<u64> {
+    recorded_checked(home).unwrap_or_default()
 }
 
 /// The records themselves, for the status: each file that reads as an object.
@@ -223,6 +234,21 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn only_a_record_directory_that_is_not_there_is_no_record() {
+        let h = dir("checked");
+        assert_eq!(recorded_checked(&h).unwrap(), Vec::<u64>::new());
+        record(&h, 12, "start", "now").unwrap();
+        record(&h, 7, "start", "now").unwrap();
+        fs::write(records(&h).join("notes.json"), "{}").unwrap();
+        assert_eq!(recorded_checked(&h).unwrap(), vec![7, 12]);
+        fs::remove_dir_all(records(&h)).unwrap();
+        fs::write(records(&h), "").unwrap();
+        let e = recorded_checked(&h).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        assert_eq!(recorded(&h), Vec::<u64>::new());
     }
 
     #[test]

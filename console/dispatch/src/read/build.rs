@@ -346,7 +346,16 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     s["refresh_held"] = json!(host::head(&Home::new(home).state(State::RefreshHeld), 300));
     s["push_fault"] = host::push_fault(home);
     if c.read_only {
-        s["read_only_ran"] = json!(tehas_core::read_only::recorded(home));
+        // Records that cannot be read are not none: the poll would start the
+        // same issue again, so it ends here, as a failed queue read does.
+        let ran = tehas_core::read_only::recorded_checked(home).map_err(|e| GhFail {
+            line: format!(
+                "ERROR: {} cannot be read: {e}. The poll does nothing until it can",
+                State::ReadOnly.relative()
+            ),
+            ran: None,
+        })?;
+        s["read_only_ran"] = json!(ran);
     }
     s["refine_brief"] = json!(Path::new(&c.libexec)
         .join("../lib/refine-brief.md")
@@ -2350,6 +2359,26 @@ esac"#,
             f.line,
             "ERROR: the poll has no tickets handle to read the queue by"
         );
+    }
+
+    #[test]
+    fn a_read_only_poll_whose_start_records_cannot_be_read_starts_nothing() {
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let mut c = settings();
+        c.read_only = true;
+        let records = Home::new(&*dir).state(State::ReadOnly);
+        std::fs::write(&records, "").unwrap();
+        let Err(f) = snapshot(&mut sources(&dir), &c) else {
+            panic!("a poll whose start records cannot be read must end");
+        };
+        assert!(f.line.starts_with("ERROR: "), "{}", f.line);
+        assert!(f.line.contains(State::ReadOnly.relative()), "{}", f.line);
+        assert!(f.line.contains("does nothing"), "{}", f.line);
+        assert!(f.ran.is_none());
+        std::fs::remove_file(&records).unwrap();
+        let snap = snapshot(&mut sources(&dir), &c).unwrap_or_else(|f| panic!("{}", f.line));
+        assert_eq!(snap["read_only_ran"], json!([]));
     }
 
     /// The states of the blockers a case expects, as `Issue::blockers` holds
