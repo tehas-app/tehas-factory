@@ -209,12 +209,9 @@ fn unix_now() -> u64 {
 fn a_fact_the_store_has_none_of_for_this_attempt_or_cannot_give_is_null() {
     let mut w = World::new("an-atnull");
     analytics_stub(&w, "");
-    // The store's clock stays at the record's moment, so no rule of the store
-    // that reads it, such as the publish's lost boundary, moves mid-case on a
-    // slow runner.
-    let now = unix_now().to_string();
+    // The store's clock stays at the record's moment for the whole case.
+    w.env("TEHAS_STORE_TEST_NOW", &unix_now().to_string());
     record(&w);
-    w.env("TEHAS_STORE_TEST_NOW", &now);
     let r = run_facts(&w, "2");
     assert_eq!(r.rc, 0, "{}", r.out);
     let f = facts(&w);
