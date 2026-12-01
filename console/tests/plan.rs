@@ -56,35 +56,10 @@ const CYCLE_VARS: &[&str] = &[
 /// into `calls/docker.args.<n>` with the token it was given beside it. The
 /// runner's answer of a plan run reads the workspace before it exits with
 /// `fx/doc.rc`, and sources `fx/keeps` and `fx/live` as the runner's own
-/// side effects.
-const DOCKER: &str = r###"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
-case " $* " in *" --capabilities "*) cat "$T/caps.json" 2>/dev/null; exit ;; esac
-n=0
-[ -e "$T/docker.n" ] && n=$(<"$T/docker.n")
-n=$((n + 1))
-printf "%s\n" "$n" >"$T/docker.n"
-printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n"
-case " $* " in
-  *" stop "*) : >"$T/calls/stopped" ;;
-  *" /opt/pi-rukas/bin/pi-rukas-headless plan "*)
-  ws=$T/home/tehas/work/widget-plan-7
-  cat "$ws/.tehas/brief.md" >"$T/calls/brief.seen" 2>/dev/null
-  cat "$ws/.tehas/answer.md" >"$T/calls/answer.seen" 2>/dev/null
-  git -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
-  cp "$ws/.git/info/exclude" "$T/calls/exclude.seen" 2>/dev/null
-  mkdir -p "$ws/.tehas/definition" && echo "{}" >"$ws/.tehas/definition/app.json"
-  git -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
-  git -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
-  cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
-  (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
-  cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null
-  [ ! -e "$T/fx/keeps" ] || . "$T/fx/keeps"
-  [ ! -e "$T/fx/live" ] || . "$T/fx/live"
-  cat "$T/fx/doc.json" 2>/dev/null
-  exit "$(cat "$T/fx/doc.rc" 2>/dev/null || echo 11)" ;;
-  *" image inspect "*) cat "$T/image.label" 2>/dev/null ;;
-esac"###;
+/// side effects. The script is a file beside the other fixtures, read at
+/// run time: its words are a shell's, and the file holds no command the
+/// test itself runs.
+const DOCKER: &str = include_str!("../fixtures/plan-docker.sh");
 
 /// The answers of the gh of the image cases: the issue's text, and the label
 /// events that say who applied the planning label. Each reads a fixture the
@@ -178,20 +153,6 @@ fn work_caps() -> String {
         "features": {"handoffChannel": true, "cycleDeadline": true},
     })
     .to_string()
-}
-
-/// git in `dir`, its output without the last newline.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
 fn id(flag: &str) -> String {
@@ -426,7 +387,7 @@ impl Plan {
             "{\"retry\":{\"provider\":{\"timeoutMs\":600000,\"maxRetries\":8,\"maxRetryDelayMs\":60000}}}\n",
         );
         w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
-        w.stub("systemctl", r#"cat "$T/slice.show""#);
+        w.stub(SYSTEMCTL_BIN, r#"cat "$T/slice.show""#);
         // The command looks at the container once a second. Here it looks
         // every 0.05s: a sleep that returned at once would spin until the
         // stubbed run ends.
@@ -1212,7 +1173,7 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
 
     // The slice is read once: one systemctl call, one docker info.
     assert_eq!(
-        p.w.calls("systemctl").trim_end(),
+        p.w.calls(SYSTEMCTL_BIN).trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
     assert_eq!(count_lines(&p.w.calls(DOCKER_BIN), "info "), 1);
