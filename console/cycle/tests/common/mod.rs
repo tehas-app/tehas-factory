@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN};
 
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
@@ -419,7 +419,7 @@ impl World {
         fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
-            "docker",
+            DOCKER_BIN,
             "[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
         );
         for s in ["fake-status", "fake-console", "systemctl"] {

@@ -6,6 +6,7 @@ use common::{has, lacks, World};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::time::Instant;
+use tehas_core::testing::DOCKER_BIN;
 
 const RUKAS: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -54,7 +55,7 @@ fn the_run_in_analytics_carries_when_its_image_was_built_as_docker_says_of_the_i
         )
     );
     has(
-        &w.calls("docker"),
+        &w.calls(DOCKER_BIN),
         &format!("image inspect --format {{{{.Created}}}} {id}"),
     );
 }
