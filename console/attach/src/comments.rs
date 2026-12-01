@@ -7,7 +7,8 @@
 //! a refresh.
 
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 /// Each item's text, in characters, and the whole blob, in bytes.
@@ -30,39 +31,74 @@ pub struct Blob {
     pub dropped: usize,
 }
 
-fn is(v: &Value, re: &Regex) -> bool {
-    v.as_str().is_some_and(|s| re.is_match(s))
+fn is(v: Option<&str>, re: &Regex) -> bool {
+    v.is_some_and(|s| re.is_match(s))
 }
 
 fn cut(text: &str) -> String {
     text.replace('\r', "").chars().take(CUT_ITEM).collect()
 }
 
+/// One entry of the record's `retry_context`, as this reads it: each field
+/// that is text or a whole number, and None of one of another shape. `by`,
+/// `at`, `text` and `source` were there; an entry without them is read as no
+/// entry at all.
+struct Told<'a> {
+    source: &'a str,
+    by: Option<&'a str>,
+    at: Option<&'a str>,
+    text: &'a str,
+    id: Option<u64>,
+    url: Option<&'a str>,
+    pr: Option<u64>,
+    path: Option<&'a str>,
+    line: Option<u64>,
+}
+
+/// One item of the blob, in the format of the runner. serde_json's map sorts
+/// its keys, and the blob was printed so, so the fields are in that order.
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize), serde(deny_unknown_fields))]
+struct Item {
+    at: String,
+    by: String,
+    id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr: Option<u64>,
+    source: String,
+    text: String,
+    url: String,
+}
+
 /// One entry of the record as an item of the blob, or None when it is of no
 /// shape this start may be given.
-fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
-    let (by, at, text) = (e.get("by")?, e.get("at")?, e.get("text")?.as_str()?);
-    let source = e.get("source")?.as_str()?;
-    let mut m = Map::new();
+fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
+    let (by, at, text, source) = (e.by, e.at, e.text, e.source);
     if source == "refresh" {
         // The dispatcher's own words, on a refresh only.
         if how != "refresh" || !is(at, &AT) {
             return None;
         }
-        m.insert("source".into(), json!("refresh"));
-        m.insert("id".into(), json!(0));
-        m.insert("by".into(), json!("tehas"));
-        m.insert("at".into(), at.clone());
-        m.insert(
-            "url".into(),
-            json!(format!("https://github.com/{repo}/issues/{issue}")),
-        );
-        m.insert("text".into(), json!(cut(text)));
-        return Some(Value::Object(m));
+        return Some(Item {
+            at: at?.to_string(),
+            by: "tehas".to_string(),
+            id: 0,
+            line: None,
+            path: None,
+            pr: None,
+            source: "refresh".to_string(),
+            text: cut(text),
+            url: format!("https://github.com/{repo}/issues/{issue}"),
+        });
     }
     if !is(by, &BY) || !is(at, &AT) {
         return None;
     }
+    let (by, at) = (by?.to_string(), at?.to_string());
     if let Some(c) = OLD.captures(source) {
         let id: u64 = c[1].parse().ok()?;
         if !matches!(how, "answer" | "reply") {
@@ -70,16 +106,17 @@ fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
         }
         // GitHub keeps a pull request's conversation comment as an issue
         // comment, and the old record names no pull request.
-        m.insert("source".into(), json!("issue-comment"));
-        m.insert("id".into(), json!(id));
-        m.insert("by".into(), by.clone());
-        m.insert("at".into(), at.clone());
-        m.insert(
-            "url".into(),
-            json!(tehas_core::forge::issue_comment_url(repo, id)),
-        );
-        m.insert("text".into(), json!(cut(text)));
-        return Some(Value::Object(m));
+        return Some(Item {
+            at,
+            by,
+            id,
+            line: None,
+            path: None,
+            pr: None,
+            source: "issue-comment".to_string(),
+            text: cut(text),
+            url: tehas_core::forge::issue_comment_url(repo, id),
+        });
     }
     // The shape of #1492, written for a comments retry alone.
     let on_pr = match source {
@@ -90,43 +127,57 @@ fn item(e: &Value, how: &str, issue: u64, repo: &str) -> Option<Value> {
     if !matches!(how, "answer" | "reply") {
         return None;
     }
-    let id = e.get("id").filter(|i| i.is_u64())?;
-    let url = e.get("url").filter(|u| u.is_string())?;
-    m.insert("source".into(), json!(source));
-    m.insert("id".into(), id.clone());
-    if on_pr {
-        m.insert("pr".into(), e.get("pr").filter(|p| p.is_u64())?.clone());
-    }
-    if source == "review-comment" {
-        if let Some(p) = e.get("path").filter(|p| p.is_string()) {
-            m.insert("path".into(), p.clone());
-        }
-        if let Some(l) = e.get("line").filter(|l| l.is_u64()) {
-            m.insert("line".into(), l.clone());
-        }
-    }
-    m.insert("by".into(), by.clone());
-    m.insert("at".into(), at.clone());
-    m.insert("url".into(), url.clone());
-    m.insert("text".into(), json!(cut(text)));
-    Some(Value::Object(m))
+    let id = e.id?;
+    let url = e.url?.to_string();
+    let pr = if on_pr { Some(e.pr?) } else { None };
+    let inline = source == "review-comment";
+    Some(Item {
+        at,
+        by,
+        id,
+        line: e.line.filter(|_| inline),
+        path: e.path.filter(|_| inline).map(String::from),
+        pr,
+        source: source.to_string(),
+        text: cut(text),
+        url,
+    })
 }
 
 /// The blob of an approval record, or None when it gives nothing. Items are
 /// oldest first; past `BLOB_MAX` the oldest are dropped and counted.
 pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
     let how = record.get("how").and_then(Value::as_str).unwrap_or("");
-    let mut items: Vec<Value> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     for e in record
         .get("retry_context")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        let Some(i) = item(e, how, issue, repo) else {
+        let (Some(by), Some(at), Some(text), Some(source)) = (
+            e.get("by"),
+            e.get("at"),
+            e.get("text").and_then(Value::as_str),
+            e.get("source").and_then(Value::as_str),
+        ) else {
             continue;
         };
-        if i["source"] == "refresh" && items.iter().any(|x| x["source"] == "refresh") {
+        let told = Told {
+            source,
+            by: by.as_str(),
+            at: at.as_str(),
+            text,
+            id: e.get("id").and_then(Value::as_u64),
+            url: e.get("url").and_then(Value::as_str),
+            pr: e.get("pr").and_then(Value::as_u64),
+            path: e.get("path").and_then(Value::as_str),
+            line: e.get("line").and_then(Value::as_u64),
+        };
+        let Some(i) = item(&told, how, issue, repo) else {
+            continue;
+        };
+        if i.source == "refresh" && items.iter().any(|x| x.source == "refresh") {
             continue;
         }
         items.push(i);
@@ -134,7 +185,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
     if items.is_empty() {
         return None;
     }
-    items.sort_by(|a, b| a["at"].as_str().cmp(&b["at"].as_str()));
+    items.sort_by(|a, b| a.at.cmp(&b.at));
     let until = record.get("at").cloned().unwrap_or(Value::Null);
     let mut dropped = 0;
     loop {
@@ -250,14 +301,55 @@ mod tests {
         }
     }
 
-    fn said(source: &str, id: u64, at: &str, text: &str) -> Value {
-        json!({"source": source, "id": id, "by": "alice", "at": at,
-            "url": format!("https://github.com/acme/widget/issues/42#issuecomment-{id}"), "text": text})
+    /// An entry of a record's `retry_context`, as the dispatcher writes it.
+    #[derive(Clone, Serialize)]
+    struct Said {
+        source: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        by: String,
+        at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pr: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<u64>,
+    }
+
+    fn said(source: &str, id: u64, at: &str, text: &str) -> Said {
+        Said {
+            source: source.to_string(),
+            id: Some(id),
+            by: "alice".to_string(),
+            at: at.to_string(),
+            url: Some(format!(
+                "https://github.com/acme/widget/issues/42#issuecomment-{id}"
+            )),
+            text: text.to_string(),
+            pr: None,
+            path: None,
+            line: None,
+        }
+    }
+
+    /// An entry with no id and no link: the dispatcher's own task, or a
+    /// comment of a record written before #1492.
+    fn bare(source: &str, by: &str, text: &str) -> Said {
+        Said {
+            id: None,
+            url: None,
+            by: by.to_string(),
+            ..said(source, 0, "2026-11-03T09:00:00Z", text)
+        }
     }
 
     const ISSUE: u64 = 42;
 
-    fn of(how: &str, ctx: Value) -> Option<Blob> {
+    fn of(how: &str, ctx: &[Said]) -> Option<Blob> {
         blob(
             &json!({"how": how, "at": "2026-11-04T10:12:00Z", "retry_context": ctx}),
             ISSUE,
@@ -265,32 +357,48 @@ mod tests {
         )
     }
 
-    /// The blob's items, when the runner keeps each one.
-    fn items(b: &Blob) -> Vec<Value> {
+    /// The blob's items, when the runner keeps each one. An item with a key
+    /// of no field of [`Item`] fails to read.
+    fn items(b: &Blob) -> Vec<Item> {
         let dropped = runner::drops(&b.text, ISSUE);
         assert!(dropped.is_empty(), "the runner drops {dropped:?}");
         let v: Value = serde_json::from_str(&b.text).unwrap();
-        v["items"].as_array().unwrap().clone()
+        serde_json::from_value(v["items"].clone()).unwrap()
+    }
+
+    /// An item of the blob, of the fields every item has.
+    fn item(source: &str, id: u64, by: &str, at: &str, url: &str, text: &str) -> Item {
+        Item {
+            at: at.to_string(),
+            by: by.to_string(),
+            id,
+            line: None,
+            path: None,
+            pr: None,
+            source: source.to_string(),
+            text: text.to_string(),
+            url: url.to_string(),
+        }
     }
 
     #[test]
     fn a_comments_retry_gives_each_source_oldest_first_in_the_format_of_the_runner() {
         let mut inline = said("review-comment", 126, "2026-11-03T09:03:00Z", "line");
-        inline["pr"] = json!(57);
-        inline["path"] = json!("src/x.rs");
-        inline["line"] = json!(88);
+        inline.pr = Some(57);
+        inline.path = Some("src/x.rs".to_string());
+        inline.line = Some(88);
         let mut review = said("review", 125, "2026-11-03T09:02:00Z", "rev");
-        review["pr"] = json!(57);
+        review.pr = Some(57);
         let mut talk = said("pr-comment", 124, "2026-11-03T09:01:00Z", "talk\r\nmore");
-        talk["pr"] = json!(57);
+        talk.pr = Some(57);
         let b = of(
             "reply",
-            json!([
+            &[
                 inline,
                 said("issue-comment", 123, "2026-11-03T09:00:00Z", "one"),
                 review,
-                talk
-            ]),
+                talk,
+            ],
         )
         .unwrap();
         let v: Value = serde_json::from_str(&b.text).unwrap();
@@ -299,19 +407,36 @@ mod tests {
         assert_eq!(v["until"], "2026-11-04T10:12:00Z");
         assert!(v.get("dropped").is_none());
         let got = items(&b);
+        let url = |id: u64| format!("https://github.com/acme/widget/issues/42#issuecomment-{id}");
         assert_eq!(
             got[0],
-            json!({"source": "issue-comment", "id": 123, "by": "alice", "at": "2026-11-03T09:00:00Z",
-                "url": "https://github.com/acme/widget/issues/42#issuecomment-123", "text": "one"})
+            item(
+                "issue-comment",
+                123,
+                "alice",
+                "2026-11-03T09:00:00Z",
+                &url(123),
+                "one"
+            )
         );
-        assert_eq!(got[1]["text"], "talk\nmore");
-        assert_eq!(got[1]["pr"], 57);
-        assert_eq!(got[2]["source"], "review");
+        assert_eq!(got[1].text, "talk\nmore");
+        assert_eq!(got[1].pr, Some(57));
+        assert_eq!(got[2].source, "review");
         assert_eq!(
             got[3],
-            json!({"source": "review-comment", "id": 126, "pr": 57, "path": "src/x.rs", "line": 88,
-                "by": "alice", "at": "2026-11-03T09:03:00Z",
-                "url": "https://github.com/acme/widget/issues/42#issuecomment-126", "text": "line"})
+            Item {
+                line: Some(88),
+                path: Some("src/x.rs".to_string()),
+                pr: Some(57),
+                ..item(
+                    "review-comment",
+                    126,
+                    "alice",
+                    "2026-11-03T09:03:00Z",
+                    &url(126),
+                    "line"
+                )
+            }
         );
         assert_eq!((b.count, b.dropped, b.bytes), (4, 0, b.text.len()));
         assert_eq!(b.sha256.len(), 64);
@@ -320,37 +445,39 @@ mod tests {
 
     #[test]
     fn comments_go_only_with_a_comments_retry() {
-        let ctx = json!([said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")]);
+        let ctx = [said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")];
         for how in ["approved", "refresh", "millwright", "outage-retry"] {
-            assert_eq!(of(how, ctx.clone()), None, "{how}");
+            assert_eq!(of(how, &ctx), None, "{how}");
         }
     }
 
     #[test]
     fn an_item_of_another_shape_is_left_out() {
-        let mut no_pr = said("review", 2, "2026-11-03T09:00:00Z", "x");
+        let mut no_pr = json!(said("review", 2, "2026-11-03T09:00:00Z", "x"));
         no_pr["pr"] = json!("57");
         for bad in [
-            said("issue-comment", 1, "now", "x"),
+            json!(said("issue-comment", 1, "now", "x")),
             json!({"source": "issue-comment", "id": "1", "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             json!({"source": "issue-comment", "id": 1, "by": "a b", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             json!({"source": "issue-comment", "id": 1, "by": "alice", "at": "2026", "text": "x"}),
             json!({"source": "other", "id": 1, "by": "alice", "at": "2026", "url": "https://github.com/acme/widget/issues/42#issuecomment-1", "text": "x"}),
             no_pr,
         ] {
-            assert_eq!(of("reply", json!([bad])), None, "{bad}");
+            let record =
+                json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": [bad]});
+            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{bad}");
         }
     }
 
     #[test]
     fn a_refresh_task_goes_only_with_a_refresh() {
-        let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
-        let b = of("refresh", json!([task])).unwrap();
+        let task = [bare("refresh", "tehas", "Merge it.")];
+        let b = of("refresh", &task).unwrap();
         let v: Value = serde_json::from_str(&b.text).unwrap();
         assert_eq!(v["items"][0]["source"], "refresh");
         assert_eq!(v["items"][0]["text"], "Merge it.");
         assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"tehas\",\"id\":0,\"source\":\"refresh\",\"text\":\"Merge it.\",\"url\":\"https://github.com/acme/widget/issues/42\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
-        assert_eq!(of("approved", json!([task])), None);
+        assert_eq!(of("approved", &task), None);
     }
 
     /// The refresh note has id 0, and the runner wants a positive id. Its fix
@@ -358,8 +485,8 @@ mod tests {
     /// cycle does not see the note. This test says so; it does not hide it.
     #[test]
     fn the_runner_drops_the_refresh_note_until_pi_rukas_2724() {
-        let task = json!({"source": "refresh", "by": "tehas", "at": "2026-11-03T09:00:00Z", "text": "Merge it."});
-        let b = of("refresh", json!([task])).unwrap();
+        let task = [bare("refresh", "tehas", "Merge it.")];
+        let b = of("refresh", &task).unwrap();
         let v: Value = serde_json::from_str(&b.text).unwrap();
         assert_eq!(v["items"][0]["id"], 0);
         assert_eq!(runner::drops(&b.text, ISSUE), [v["items"][0].to_string()]);
@@ -369,7 +496,7 @@ mod tests {
     /// whole blob. The mirror says so, so `items` fails on such a blob.
     #[test]
     fn the_mirror_rejects_a_blob_the_runner_rejects_whole() {
-        let ctx = json!([said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")]);
+        let ctx = [said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")];
         let no_at = blob(
             &json!({"how": "reply", "retry_context": ctx}),
             ISSUE,
@@ -377,7 +504,7 @@ mod tests {
         );
         let b = no_at.unwrap();
         assert_eq!(runner::drops(&b.text, ISSUE), ["the whole blob: bad-blob"]);
-        let b = of("reply", ctx).unwrap();
+        let b = of("reply", &ctx).unwrap();
         assert_eq!(
             runner::drops(&b.text, ISSUE + 1),
             ["the whole blob: issue-mismatch"]
@@ -387,12 +514,18 @@ mod tests {
 
     #[test]
     fn a_record_of_before_gives_its_pull_request_comments_as_issue_comments() {
-        let old = json!({"source": "pr-comment:7", "by": "alice", "at": "2026-11-03T09:00:00Z", "text": "x"});
-        let b = of("reply", json!([old])).unwrap();
+        let old = [bare("pr-comment:7", "alice", "x")];
+        let b = of("reply", &old).unwrap();
         assert_eq!(
             items(&b)[0],
-            json!({"source": "issue-comment", "id": 7, "by": "alice", "at": "2026-11-03T09:00:00Z",
-                "url": tehas_core::forge::issue_comment_url("acme/widget", 7), "text": "x"})
+            item(
+                "issue-comment",
+                7,
+                "alice",
+                "2026-11-03T09:00:00Z",
+                &tehas_core::forge::issue_comment_url("acme/widget", 7),
+                "x"
+            )
         );
         assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"alice\",\"id\":7,\"source\":\"issue-comment\",\"text\":\"x\",\"url\":\"https://api.github.com/repos/acme/widget/issues/comments/7\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
     }
@@ -400,7 +533,7 @@ mod tests {
     #[test]
     fn each_item_is_cut_and_past_the_cap_the_oldest_are_dropped_and_counted() {
         let long = "\u{e4}".repeat(5000);
-        let ctx: Vec<Value> = (0..40)
+        let ctx: Vec<Said> = (0..40)
             .map(|i| {
                 said(
                     "issue-comment",
@@ -410,16 +543,16 @@ mod tests {
                 )
             })
             .collect();
-        let b = of("reply", json!(ctx)).unwrap();
+        let b = of("reply", &ctx).unwrap();
         assert!(b.bytes <= BLOB_MAX);
         let v: Value = serde_json::from_str(&b.text).unwrap();
         let got = items(&b);
-        assert_eq!(got[0]["text"].as_str().unwrap().chars().count(), CUT_ITEM);
+        assert_eq!(got[0].text.chars().count(), CUT_ITEM);
         assert_eq!(b.count + b.dropped, 40);
         assert!(b.dropped > 0);
         assert_eq!(v["dropped"], b.dropped);
-        assert_eq!(got.last().unwrap()["id"], 39);
-        assert_eq!(got[0]["id"], b.dropped);
+        assert_eq!(got.last().unwrap().id, 39);
+        assert_eq!(got[0].id, b.dropped as u64);
         assert_eq!(
             (b.bytes, b.count, b.dropped, b.sha256.as_str()),
             (
@@ -433,7 +566,8 @@ mod tests {
 
     #[test]
     fn a_record_that_gives_nothing_has_no_blob() {
-        assert_eq!(of("reply", json!([])), None);
-        assert_eq!(of("reply", Value::Null), None);
+        assert_eq!(of("reply", &[]), None);
+        let null = json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": null});
+        assert_eq!(blob(&null, ISSUE, "acme/widget"), None);
     }
 }

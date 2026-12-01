@@ -183,7 +183,8 @@ fn chmod(path: &str, mode: u32) -> io::Result<()> {
 }
 
 /// Why a child run of this program gave no answer. The word is its refusal
-/// (unreadable, unwritable), timeout, crashed or absent, or empty.
+/// (unreadable, unwritable), timeout, crashed or absent, or empty: also for
+/// an answer without the fields of its verb.
 #[derive(Debug, PartialEq)]
 pub struct Failure {
     pub word: &'static str,
@@ -194,8 +195,11 @@ pub struct Failure {
 pub trait Net {
     /// Download a link into a file of at most `most` bytes: curl's exit status.
     fn fetch(&self, link: &str, file: &str, most: i64) -> i32;
-    /// This program run as a child, for its answer.
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure>;
+    /// `attach sniff` run as a child on a file, for what its bytes say.
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure>;
+    /// `attach unpack` run as a child with these arguments, for each entry
+    /// of the archive.
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure>;
 }
 
 /// curl and this program as children.
@@ -209,14 +213,20 @@ impl Net for Children<'_> {
         fetch::fetch(link, Path::new(file), most, self.token).code
     }
 
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure> {
-        run_attach(self.program, verb, args)
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        sniffed(&run_attach(self.program, "sniff", &[file.to_string()])?)
+    }
+
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
+        unpacked(&run_attach(self.program, "unpack", args)?)
     }
 }
 
 /// One verb that fetches nothing, for a child that holds nothing: only
-/// PATH, to find timeout and the program.
-fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<Value, Failure> {
+/// PATH, to find timeout and the program. Its answer is the one line it
+/// printed, once that says api 1, ok and the verb; [`sniffed`] and
+/// [`unpacked`] read the fields of their verb from it.
+fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<String, Failure> {
     if !tehas_core::file::runnable(Path::new(program)) {
         return Err(Failure {
             word: "absent",
@@ -249,7 +259,7 @@ fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<Value, Failu
     if rc == 0 && !text.contains('\n') {
         let answer: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         if answer["api"] == 1 && answer["ok"] == true && answer["verb"] == verb {
-            return Ok(answer);
+            return Ok(text.to_string());
         }
     }
     Err(failed(verb, rc, &out))
@@ -286,16 +296,93 @@ pub fn failed_for_test(rc: i32, out: &[u8]) -> Failure {
 }
 
 #[cfg(test)]
-pub fn run_attach_for_test(program: &str) -> Result<Value, Failure> {
+pub fn run_attach_for_test(program: &str) -> Result<String, Failure> {
     run_attach(program, "sniff", &[])
 }
 
-struct Sniffed {
+/// What `attach sniff` answered of a file: its size, its sum, the image its
+/// first bytes say, and whether it starts an archive or is text.
+pub struct Sniffed {
     bytes: i64,
     sha256: String,
     image: Option<String>,
     zip: bool,
     text: bool,
+}
+
+/// The answer of `attach sniff`, or a failure when it holds no size or no
+/// sum of 64 hex digits. A field of another shape is read as the shell read
+/// it: an image that is not text is none, a zip or a text that is not true
+/// is false.
+pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
+    let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+    let sha256 = v["sha256"].as_str().unwrap_or_default().to_string();
+    let hex = sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    match v["bytes"].as_i64() {
+        Some(bytes) if bytes >= 0 && hex => Ok(Sniffed {
+            bytes,
+            sha256,
+            image: v["image"].as_str().map(String::from),
+            zip: v["zip"] == true,
+            text: v["text"] == true,
+        }),
+        _ => Err(Failure {
+            word: "",
+            why: "attach: sniff answered without its fields".to_string(),
+        }),
+    }
+}
+
+/// One entry of what `attach unpack` answered: a file it wrote under the
+/// directory, or one it left out, by the archive's name for it and why.
+#[derive(Debug, PartialEq)]
+pub enum Unzipped {
+    Written {
+        name: String,
+        bytes: i64,
+        sha256: String,
+        /// The answer named an image format for its bytes.
+        image: bool,
+        text: bool,
+    },
+    Left {
+        name: String,
+        reason: String,
+    },
+}
+
+/// The entries of an answer of `attach unpack`, or a failure when it holds
+/// no list of them. An entry with a `skip` is one left out; any other is
+/// one written, and a field of another shape is read as empty, zero or
+/// false, as the shell read it.
+pub fn unpacked(line: &str) -> Result<Vec<Unzipped>, Failure> {
+    let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+    let Some(entries) = v["entries"].as_array() else {
+        return Err(Failure {
+            word: "",
+            why: "attach answered what cannot be read".to_string(),
+        });
+    };
+    let text = |e: &Value, key: &str| e[key].as_str().unwrap_or_default().to_string();
+    Ok(entries
+        .iter()
+        .map(|e| match e.get("skip") {
+            Some(skip) => Unzipped::Left {
+                name: skip.as_str().unwrap_or_default().to_string(),
+                reason: text(e, "reason"),
+            },
+            None => Unzipped::Written {
+                name: text(e, "name"),
+                bytes: e["bytes"].as_i64().unwrap_or(0),
+                sha256: text(e, "sha256"),
+                image: e["image"].is_string(),
+                text: e["text"] == true,
+            },
+        })
+        .collect())
 }
 
 /// How much of each kind a directory holds so far.
@@ -379,25 +466,7 @@ impl Take<'_> {
 
     fn sniff(&self, link: &str) -> Result<Sniffed, String> {
         let why = |what: &str| format!("{link} could not be checked ({what})");
-        let v = self
-            .net
-            .attach("sniff", &[self.part()])
-            .map_err(|f| why(&f.why))?;
-        let sha256 = v["sha256"].as_str().unwrap_or_default().to_string();
-        let hex = sha256.len() == 64
-            && sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        match v["bytes"].as_i64() {
-            Some(bytes) if bytes >= 0 && hex => Ok(Sniffed {
-                bytes,
-                sha256,
-                image: v["image"].as_str().map(String::from),
-                zip: v["zip"] == true,
-                text: v["text"] == true,
-            }),
-            _ => Err(why("attach: sniff answered without its fields")),
-        }
+        self.net.sniff(&self.part()).map_err(|f| why(&f.why))
     }
 
     /// Move a checked file into the directory under the name made for it.
@@ -587,7 +656,7 @@ impl Take<'_> {
             "--max-files".to_string(),
             most_files.to_string(),
         ];
-        let unpacked = self.net.attach("unpack", &args);
+        let unpacked = self.net.unpack(&args);
         if unpacked.is_err() {
             let _ = rm_rf(&part);
             let _ = rm_rf(&zdir);
@@ -595,8 +664,10 @@ impl Take<'_> {
         // What the archive did is left out with a reason, so its author cannot
         // stop a cycle with it. A program that is missing or did not answer is
         // the host's fault, and nothing starts on it.
-        let answer = match unpacked {
-            Ok(answer) => answer,
+        // An answer without its list of entries is a failure of no word, and
+        // stops the start as a program that did not answer does.
+        let entries = match unpacked {
+            Ok(entries) => entries,
             Err(Failure {
                 word: "unreadable" | "crashed",
                 ..
@@ -614,34 +685,40 @@ impl Take<'_> {
             Err(f) => return Err(format!("{} could not be unpacked ({})", l.link, f.why)),
         };
         rm_f(&part);
-        let got = match answer["entries"].as_array() {
-            Some(entries) => self.entries(l, entries, &zdir),
-            None => Err(format!(
-                "{} could not be unpacked (attach answered what cannot be read)",
-                l.link
-            )),
-        };
+        let got = self.entries(l, &entries, &zdir);
         let _ = rm_rf(&zdir);
         got
     }
 
-    fn entries(&mut self, l: &Linked, entries: &[Value], zdir: &str) -> Result<(), String> {
+    fn entries(&mut self, l: &Linked, entries: &[Unzipped], zdir: &str) -> Result<(), String> {
         let other = self.wants.other();
         // A name the directory already holds keeps its file: this one goes in
         // front of it with a number, counted over this archive.
         let mut n = 2;
         for e in entries {
-            if let Some(skip) = e.get("skip") {
-                // An entry attach refused, named as the archive named it: nothing
-                // was ever written for it. One of more than the room it was read
-                // at is said of that room, not of the 10 MB of a ticket.
-                let f = as_listed(skip.as_str().unwrap_or_default());
-                let reason = e["reason"].as_str().unwrap_or_default();
-                let reason = if reason == TOOBIG { FBIG } else { reason };
-                self.leave(l, reason, Some(&f));
-                continue;
-            }
-            let f = e["name"].as_str().unwrap_or_default();
+            let (f, size, sha256, image, text) = match e {
+                Unzipped::Left { name, reason } => {
+                    // An entry attach refused, named as the archive named it:
+                    // nothing was ever written for it. One of more than the
+                    // room it was read at is said of that room, not of the
+                    // 10 MB of a ticket.
+                    let f = as_listed(name);
+                    let reason = if reason == TOOBIG {
+                        FBIG
+                    } else {
+                        reason.as_str()
+                    };
+                    self.leave(l, reason, Some(&f));
+                    continue;
+                }
+                Unzipped::Written {
+                    name,
+                    bytes,
+                    sha256,
+                    image,
+                    text,
+                } => (name.as_str(), *bytes, sha256.as_str(), *image, *text),
+            };
             let from = format!("{zdir}/{f}");
             let plain = fs::symlink_metadata(&from).is_ok_and(|m| m.is_file());
             if !inside(f) || !plain {
@@ -654,7 +731,7 @@ impl Take<'_> {
             // one of the five a cycle is given as an image. An entry whose bytes
             // look like a png under another extension is the file its extension
             // says, as a link of the issue is.
-            let image = is_image_ext(&ext) && e["image"].is_string();
+            let image = is_image_ext(&ext) && image;
             let (kind, name) = if image {
                 (
                     format!("image/{}", ext.replacen("jpg", "jpeg", 1)),
@@ -664,7 +741,7 @@ impl Take<'_> {
                         ext.replacen("jpeg", "jpg", 1)
                     ),
                 )
-            } else if let Some(kind) = text_type(&ext).filter(|_| e["text"] == true) {
+            } else if let Some(kind) = text_type(&ext).filter(|_| text) {
                 (
                     kind.to_string(),
                     format!("file-{}.{ext}", self.n.fcount + 1),
@@ -673,7 +750,6 @@ impl Take<'_> {
                 self.leave(l, left_reason(f, other), Some(f));
                 continue;
             };
-            let size = e["bytes"].as_i64().unwrap_or(0);
             if image {
                 if self.n.count >= MOST_IMAGES {
                     self.leave(l, &format!("More than {MOST_IMAGES} images."), None);
@@ -708,7 +784,7 @@ impl Take<'_> {
                 name: (!image).then(|| last_part(f)),
                 kind: &kind,
                 bytes: size,
-                sha256: e["sha256"].as_str().unwrap_or_default(),
+                sha256,
                 source: &l.source,
                 path: Some(f),
             };

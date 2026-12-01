@@ -42,16 +42,20 @@ impl Net for Fake {
         0
     }
 
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure> {
-        if verb == "sniff" {
-            let mut s = Sniffer::default();
-            s.write_all(&fs::read(&args[0]).unwrap()).unwrap();
-            let s = s.finish();
-            return Ok(
-                json!({"bytes": s.bytes, "sha256": s.sha256, "image": s.image,
-                "zip": s.zip, "text": s.text}),
-            );
-        }
+    /// The answer of the program's sniff, as its line holds it.
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        let mut s = Sniffer::default();
+        s.write_all(&fs::read(file).unwrap()).unwrap();
+        let s = s.finish();
+        sniffed(
+            &json!({"api": 1, "verb": "sniff", "ok": true, "bytes": s.bytes, "sha256": s.sha256,
+                "image": s.image, "zip": s.zip, "text": s.text})
+            .to_string(),
+        )
+    }
+
+    /// The answer of the program's unpack, as its line holds it.
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
         if let Some(Failure2(word)) = self.unpack {
             return Err(Failure {
                 word,
@@ -65,7 +69,7 @@ impl Net for Fake {
         })?;
         let (bytes, files) = (args[3].parse().unwrap(), args[5].parse().unwrap());
         let entries = unpack::unpack(&archive, Path::new(&args[1]), bytes, files).unwrap();
-        Ok(json!({"entries": entries}))
+        unpacked(&json!({"api": 1, "verb": "unpack", "ok": true, "entries": entries}).to_string())
     }
 }
 
@@ -301,6 +305,84 @@ fn a_program_that_is_not_there_is_absent() {
         f.why,
         "attach: absent: /no/such/attach is not an executable file"
     );
+}
+
+/// The lines the program answers are read for the fields of their verb, as
+/// the shell read them; one without them is a failure that says so.
+#[test]
+fn an_answer_is_read_for_the_fields_of_its_verb() {
+    let sha = "a".repeat(64);
+    let line = json!({"api": 1, "verb": "sniff", "ok": true, "bytes": 3, "sha256": sha,
+        "image": "png", "zip": false, "text": 1})
+    .to_string();
+    assert!(sniffed(&line).is_ok());
+    for bad in [
+        json!({"bytes": -1, "sha256": sha}),
+        json!({"bytes": 3, "sha256": "A".repeat(64)}),
+        json!({"bytes": "3", "sha256": sha}),
+        json!({"sha256": sha}),
+    ] {
+        assert_eq!(
+            sniffed(&bad.to_string()).err(),
+            Some(Failure {
+                word: "",
+                why: "attach: sniff answered without its fields".to_string()
+            }),
+            "{bad}"
+        );
+    }
+    let line = json!({"api": 1, "verb": "unpack", "ok": true, "entries": [
+        {"bytes": 5, "image": null, "kind": "text", "name": "a.md", "sha256": "s", "text": true},
+        {"bytes": 2, "image": "gif", "kind": "image", "name": "b.gif", "sha256": "t", "text": false},
+        {"reason": "Not a type the host serves.", "skip": "c.exe"},
+        {"skip": 7},
+        7
+    ]})
+    .to_string();
+    assert_eq!(
+        unpacked(&line).unwrap(),
+        [
+            Unzipped::Written {
+                name: "a.md".to_string(),
+                bytes: 5,
+                sha256: "s".to_string(),
+                image: false,
+                text: true
+            },
+            Unzipped::Written {
+                name: "b.gif".to_string(),
+                bytes: 2,
+                sha256: "t".to_string(),
+                image: true,
+                text: false
+            },
+            Unzipped::Left {
+                name: "c.exe".to_string(),
+                reason: "Not a type the host serves.".to_string()
+            },
+            Unzipped::Left {
+                name: String::new(),
+                reason: String::new()
+            },
+            Unzipped::Written {
+                name: String::new(),
+                bytes: 0,
+                sha256: String::new(),
+                image: false,
+                text: false
+            },
+        ]
+    );
+    for bad in ["{}", "[]", "", r#"{"entries":{}}"#] {
+        assert_eq!(
+            unpacked(bad),
+            Err(Failure {
+                word: "",
+                why: "attach answered what cannot be read".to_string()
+            }),
+            "{bad}"
+        );
+    }
 }
 
 // --- Names ---------------------------------------------------------------------
@@ -682,16 +764,18 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
             fs::write(file, zip_of(&[("a.md", b"x")])).unwrap();
             0
         }
-        fn attach(&self, verb: &str, _: &[String]) -> Result<Value, Failure> {
-            if verb == "sniff" {
-                let sha = "0".repeat(64);
-                return Ok(
-                    json!({"bytes": 1, "sha256": sha, "image": null, "zip": true, "text": false}),
-                );
-            }
+        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
+            let sha = "0".repeat(64);
+            sniffed(
+                &json!({"bytes": 1, "sha256": sha, "image": null, "zip": true, "text": false})
+                    .to_string(),
+            )
+        }
+        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
             let e = |name: &str| json!({"name": name, "kind": "part", "bytes": 1, "sha256": "aa", "image": null, "text": true});
-            Ok(
-                json!({"entries": [e("../../secret.md"), e("/etc/passwd.md"), e("a/../b.md"), e("gone.md")]}),
+            unpacked(
+                &json!({"entries": [e("../../secret.md"), e("/etc/passwd.md"), e("a/../b.md"), e("gone.md")]})
+                    .to_string(),
             )
         }
     }

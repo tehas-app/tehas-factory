@@ -25,6 +25,9 @@ use std::sync::LazyLock;
 pub type Refused = (&'static str, String);
 type Why = &'static str;
 
+/// The refusal of `.key` of a value that is no object.
+const NOT_OBJECT: Why = "not an object";
+
 pub const CUT_LINK: usize = 512;
 pub const MOST_LEFT: usize = 100;
 
@@ -60,7 +63,7 @@ pub fn get<'a>(v: &'a Value, key: &str) -> Result<&'a Value, Why> {
     match v {
         Value::Object(m) => Ok(m.get(key).unwrap_or(&NULL)),
         Value::Null => Ok(&NULL),
-        _ => Err("not an object"),
+        _ => Err(NOT_OBJECT),
     }
 }
 
@@ -363,16 +366,6 @@ enum Source {
 }
 
 impl Source {
-    /// `.source`, with the objectness of the entry.
-    fn of(entry: &Value) -> Result<Source, Why> {
-        match get(entry, "source")? {
-            Value::Null | Value::Bool(false) => Ok(Source::Body),
-            Value::String(source) if source == "body" => Ok(Source::Body),
-            Value::String(source) => Ok(Source::Named(source.clone())),
-            _ => Ok(Source::Other),
-        }
-    }
-
     /// `({source})` with its first colon a space; "" for a body entry; the
     /// refusal of a source that is not text.
     fn place(&self) -> Result<String, Why> {
@@ -397,17 +390,29 @@ struct Entry {
     reason: String,
 }
 
-impl Entry {
-    fn read(entry: &Value) -> Result<Entry, Why> {
+/// An entry is read from its value as the interpolation read it: `.source`
+/// first, with the objectness of the entry, then each field it prints.
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Entry, D::Error> {
+        let entry = Value::deserialize(d)?;
+        let field = |key: &str| get(&entry, key).map_err(D::Error::custom);
+        let source = match field("source")? {
+            Value::Null | Value::Bool(false) => Source::Body,
+            Value::String(source) if source == "body" => Source::Body,
+            Value::String(source) => Source::Named(source.clone()),
+            _ => Source::Other,
+        };
         Ok(Entry {
-            source: Source::of(entry)?,
-            link: get(entry, "link")?.jq_shown(),
-            file: get(entry, "file")?.jq_shown(),
-            sha: get(entry, "sha256")?.jq_shown(),
-            reason: get(entry, "reason")?.jq_shown(),
+            source,
+            link: field("link")?.jq_shown(),
+            file: field("file")?.jq_shown(),
+            sha: field("sha256")?.jq_shown(),
+            reason: field("reason")?.jq_shown(),
         })
     }
+}
 
+impl Entry {
     /// The source's place in the line.
     fn place(&self) -> Result<String, Why> {
         self.source.place()
@@ -507,7 +512,9 @@ impl Said {
                 .left
                 .iter()
                 .map(|e| {
-                    let e = Entry::read(e)?;
+                    // `.key` of what is no object is the one refusal of an
+                    // entry's read.
+                    let e = Entry::deserialize(e).map_err(|_| NOT_OBJECT)?;
                     Ok(format!("- {}{}: {}", e.link, e.place()?, e.reason))
                 })
                 .collect::<Result<Vec<_>, Why>>()?;
@@ -552,7 +559,7 @@ impl<'de> Deserialize<'de> for Said {
         };
         let entries = |list: &[&Value]| -> Result<Vec<Entry>, D::Error> {
             list.iter()
-                .map(|e| Entry::read(e).map_err(D::Error::custom))
+                .map(|e| Entry::deserialize(*e).map_err(D::Error::custom))
                 .collect()
         };
         // The images and the files are read first and in order: the first
