@@ -79,7 +79,7 @@ use crate::shipped;
 use crate::status::oneline;
 use std::env;
 use std::fs;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -772,8 +772,8 @@ fn closed_read(
         Ok(whole) => {
             let whole = whole.into_items();
             // shipped.rs's rule, with no number excluded.
-            let shipped = (shipped_since >= events_since)
-                .then(|| shipped::of(&whole, shipped_since, &[]));
+            let shipped =
+                (shipped_since >= events_since).then(|| shipped::of(&whole, shipped_since, &[]));
             let mut kept: Vec<ClosedTicket> = whole
                 .into_iter()
                 .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
@@ -969,12 +969,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if let (Ok(s), true, true) = (&written, on, stale.is_empty()) {
         record(
             analytics,
-            &events(
-                s,
-                &was,
-                closed.as_deref().unwrap_or_default(),
-                time::now(),
-            ),
+            &events(s, &was, closed.as_deref().unwrap_or_default(), time::now()),
         );
     }
 }
@@ -1019,6 +1014,7 @@ pub fn main() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::num::NonZeroU64;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
 
