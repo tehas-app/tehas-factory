@@ -105,8 +105,8 @@ fn listed(open: &[github::Open], label: &str) -> Value {
 }
 
 /// The queue as the ports answer it: the open work, with the history of its
-/// marks and retitles, the changes that close each issue and the control
-/// ticket, on `Board::open_work`; the open pull requests with their bodies
+/// marks and retitles and the changes that close each issue, on
+/// `Board::open_work`; the open pull requests with their bodies
 /// on the code host; and the closed issues still carrying the running mark,
 /// the repository's marks with their ids and, when the settings name an
 /// improvement type, the owner's issue types, on the tickets port. All of
@@ -124,7 +124,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(health_line(&o));
+        faults.push(tehas_core::github_fails::line_of(&o));
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
@@ -137,7 +137,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     // queue takes them all, and one past the bound ends the poll as a
     // failed read would.
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
-    let control = NonZeroU64::try_from(c.control).map_err(|_| GhFail {
+    NonZeroU64::try_from(c.control).map_err(|_| GhFail {
         line: format!(
             "ERROR: the control issue is numbered {0}, which is no ticket",
             c.control
@@ -145,8 +145,10 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         ran: None,
     })?;
     // The ask the queue makes of the board: no notes, every mark's events
-    // whole beside the newest retitle, the open changes that close each
-    // issue, and the control ticket beside the rest.
+    // whole beside the newest retitle, and the open changes that close each
+    // issue. Not the control ticket: the poll reads the control issue off
+    // the page, and its labels apart only when the page does not hold it,
+    // so a read of it whole beside the rest would be two calls for nothing.
     let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
     ask.history_by_kind = vec![
         (HappenedKind::Marked, Window::Whole(ALL_MAX)),
@@ -157,7 +159,6 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         ChangeStates::Open,
         Window::Last(NonZeroU32::new(20).expect("20 is a window")),
     ));
-    ask.control = Some(TicketKey::Number(control));
     // The running mark is the bot's own: every running cycle carries it,
     // the bot applies it alone, and the rules read the mark and the lock
     // rather than its events. The page answers it without, and the board
@@ -286,27 +287,6 @@ fn control_labels(
     (got.ok()?.marks.iter())
         .map(|m| Some(mark_name(m)).filter(|l| !l.is_empty()))
         .collect()
-}
-
-/// The kind of a port failure as the host's health record names it: the
-/// class the old gh words carried, read off the outcome instead.
-fn health_line(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_core::retry::Fault;
-    use tehas_ports::{Outcome as O, Passing as P};
-    let fault = match o {
-        O::Spent { .. } => Fault::Limit,
-        O::Unavailable {
-            why: P::Timeout, ..
-        } => Fault::Slow,
-        O::Unavailable {
-            why: P::Unreachable,
-            ..
-        } => Fault::Down,
-        O::Unavailable { .. } => Fault::Server,
-        O::Forbidden | O::Refused(_) => Fault::Refused,
-        _ => Fault::Unread,
-    };
-    tehas_core::github_fails::line(fault)
 }
 
 /// A read the queue owes a retry to: the ports' words for the bad minute
@@ -443,11 +423,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     });
     match q.open.iter().find(|o| o.number == c.control) {
         Some(o) => {
-            // The control issue asks about every label it carries, so the
-            // mark's exemption cannot reach it: the page's timeline is kept
-            // only when the guard vouches for it, and one cut short of the
-            // last `tehas:pause` event is read again rather than decide the
-            // pause. A page that left the control issue's events out entirely
+            // The guard here asks about every label the control issue
+            // carries, so the mark's exemption cannot reach it: the page's
+            // timeline is kept only when the guard vouches for it, and one
+            // cut short of the last `tehas:pause` event is read again rather
+            // than decide the pause. A page that left the control issue's events out entirely
             // is already in `dropped` and holds its REST read. The guard runs
             // again here, with nothing exempt, and its answer for the queue is
             // kept beside the issue: the two differ only for an issue whose
@@ -2350,6 +2330,39 @@ esac"#,
             f.line,
             "ERROR: the poll has no tickets handle to read the queue by"
         );
+    }
+
+    /// A queue read the site fails leaves the kind the health record names
+    /// on `faults`, from core's one mapping of an answer to its line.
+    #[test]
+    fn a_failed_queue_read_leaves_its_kind_for_the_health_record() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        for (fault, kind) in [
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Unreachable, "GitHub could not be reached"),
+        ] {
+            let mut src = sources(&dir);
+            src.tickets = Some(
+                Faulty::new(FakeSite::new(&blocked()))
+                    .on(Op::Tickets(TicketsOp::Marks), fault)
+                    .tickets(&by, caller)
+                    .unwrap(),
+            );
+            let Err(f) = snapshot(&mut src, &settings()) else {
+                panic!("a failed read of the marks must end the poll");
+            };
+            assert!(
+                f.line
+                    .starts_with("ERROR: the repository's marks of the queue could not be read"),
+                "{}",
+                f.line
+            );
+            assert_eq!(src.faults, [kind]);
+        }
     }
 
     /// The states of the blockers a case expects, as `Issue::blockers` holds

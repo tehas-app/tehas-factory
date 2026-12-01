@@ -36,7 +36,7 @@ fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
 fn millwright_answer_why(c: &Settings, view: &Value) -> String {
     millwright_why(c, crate::snapshot::plan_view(view).as_ref())
 }
-use super::{has, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
+use super::{has, issue_unread, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
 use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
@@ -377,6 +377,9 @@ impl Poll<'_> {
             if !room.slice_ok {
                 break;
             }
+            if self.unread(n) {
+                continue;
+            }
             if self.control_ask(n, &format!("`{label}`")) {
                 continue;
             }
@@ -397,7 +400,7 @@ impl Poll<'_> {
                     return Ok(());
                 }
                 Some(View::Failed) => {
-                    return Err(self.fail(format!("ERROR: the issue #{n} could not be read"), 1));
+                    return Err(self.fail(issue_unread(n, "before its planning turn"), 1));
                 }
                 Some(View::Read(_)) => {}
             }
@@ -581,6 +584,9 @@ impl Poll<'_> {
                 break;
             }
             self.mesh_ok()?;
+            if self.unread(n) {
+                continue;
+            }
             if self.park_ticked.contains(&n) {
                 self.log(format!(
                     "skip #{n}: not refined: a choice was made on its park question"
@@ -610,11 +616,9 @@ impl Poll<'_> {
             } else {
                 let view = match self.owed_view(n) {
                     None => {
-                        if !self.unread(n) {
-                            self.log(format!(
-                                "skip #{n}: its refine waits: its issue could not be read this poll"
-                            ));
-                        }
+                        self.log(format!(
+                            "skip #{n}: its refine waits: its issue could not be read this poll"
+                        ));
                         continue;
                     }
                     Some(View::Failed) => {

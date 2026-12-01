@@ -397,12 +397,12 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `ERROR: gh issue list failed: HTTP 502 (tried 2 times)`. After `failed`,
   that line names gh's own error when it is one of a fixed list (`HTTP 502`,
   `rate limit`, `timed out`, `connection reset`, `no such host`, `unexpected
-  EOF`); nothing else of gh's error is logged, since an agent can write it. A 5xx was tried once more already, and the
-  line ends `(tried 2 times)`. The poll ends there on purpose: the pause
-  switch, the limit and the labeller check are never decided on an answer
-  that did not come. When it repeats, `tehas status` shows a `github` line
-  with the count of the last ten minutes; GitHub's status page is often
-  green through these.
+  EOF`); nothing else of gh's error is logged, since an agent can write it.
+  A 5xx was tried once more already, and the line ends `(tried 2 times)`.
+  The poll ends there on purpose: the pause switch, the limit and the
+  labeller check are never decided on an answer that did not come. When it
+  repeats, `tehas status` shows a `github` line with the count of the last
+  ten minutes; GitHub's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
   of #N`, `pull request #N`): the poll holds no usable answer for that read
   and ends there, for the same reason. When a gh call is what failed, its
