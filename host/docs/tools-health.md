@@ -25,8 +25,8 @@ requests the tickets port reads, so the two commands cannot disagree on what a
 merge closed. `tehasbot status` reads from the same answer which shipped
 issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
-`console tidy run` is the one that logs the read, and its read leaves the
-control issue unlabelled. Each read goes under the same 60 seconds as the count
+`console tidy run` is the one that logs the read. Each read goes under the same
+60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
