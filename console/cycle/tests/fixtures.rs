@@ -772,27 +772,28 @@ fn open_pr(draft: Option<bool>) -> Value {
 }
 
 /// The same pull request a minute earlier, as the answer of a case whose
-/// own cycle started after it.
-fn earlier_open_pr() -> Value {
-    let p =
-        serde_json::from_str::<Value>(include_str!("fixtures/open-pr-earlier.json").trim_end())
-            .unwrap();
-    serde_json::json!([p])
-}
+/// own cycle started after it: the template behind `open_pr`'s `@` tokens.
+const EARLIER_OPEN_PR: &str = include_str!("fixtures/open-pr-earlier.json");
 
 /// #1747: the merged or closed pull request of an attempt before this one is
 /// not its own, so the stop of the cycle says it has none. An open one is the
 /// branch's live pull request whoever opened it, and is named.
 #[test]
 fn a_stop_of_a_retry_names_no_pull_request_of_an_earlier_attempt() {
-    let prs = earlier_open_pr();
+    let prs = serde_json::json!([serde_json::from_str::<Value>(
+        EARLIER_OPEN_PR.trim_end(),
+    )
+    .unwrap()]);
     let said = stop_with(prs);
     assert!(
         said.contains("Tehas cycle stopped with pull request #67 open"),
         "OPEN: {said}"
     );
     for state in ["MERGED", "CLOSED"] {
-        let mut prs = earlier_open_pr();
+        let mut prs = serde_json::json!([serde_json::from_str::<Value>(
+            EARLIER_OPEN_PR.trim_end(),
+        )
+        .unwrap()]);
         prs[0]["state"] = state.into();
         let said = stop_with(prs);
         assert!(
