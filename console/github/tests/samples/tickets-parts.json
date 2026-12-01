@@ -120,10 +120,10 @@
     "answer": {
       "Err": "NotFound"
     },
-    "fixture": "The number 30 names a change, where tickets and changes share one number space.",
+    "fixture": "The number 29 names a change, where tickets and changes share one number space.",
     "op": "Tickets::parts",
     "ticket": {
-      "Number": 30
+      "Number": 29
     }
   }
 ]

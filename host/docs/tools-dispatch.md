@@ -301,7 +301,9 @@ it is not reported as cut off while it may be at work.
 
 A comment is a question only if the host has its id on record
 on the state store: the question of the issue's open planning session, or of
-its current park (`question-known`). An answer that begins a turn answers that
+its current park (`question-known`). The bot's own comment is known by the
+user id `state/account-ids` records for the bot. When that file cannot be
+read, no answer counts that poll. An answer that begins a turn answers that
 question on record, so a second answer to it runs nothing. A question of an earlier attempt, one taken off the record,
 one already answered and one of another issue are none of those: an answer to
 it starts nothing, and the bot says once that the factory is not waiting on

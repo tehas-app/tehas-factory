@@ -41,14 +41,14 @@ fn an_issue_waits_on_what_its_links_name() {
     assert!(gh.blockers(&key(25)).unwrap().into_items().is_empty());
 }
 
-/// The replay makes no answer of another question's: 20's parents read
-/// has no recording (its hand-made stub is the old single-issue shape,
-/// not an alias node), so asking it panics.
+/// The replay makes no answer of another question's: 21's parents read
+/// is the recording of the question of 27, 28 and 30, which holds no
+/// alias of 21, so asking it panics.
 #[test]
-#[should_panic(expected = "no recording of the parents' question")]
+#[should_panic(expected = "no recording of the parents' question of 21")]
 fn the_replay_answers_no_parents_question_from_another_recording() {
     let (mut gh, _) = adapter_of(PROJECT);
-    let _ = gh.several(&[key(20)]);
+    let _ = gh.several(&[key(21)]);
 }
 
 #[test]

@@ -128,9 +128,19 @@ so what it works on is what the caller named. It asks no authorisation: who aske
 is what [the poll's finish step](/operating#finishing-a-stopped-cycle) checks
 before it calls this.
 
+When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
+setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
+account` on standard error. It says so before it asks GitHub anything, and
+`TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
+from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
+check and its list of open pull requests both use these ids. When that file
+cannot be read it also exits 78, with the file's line on standard error,
+before it asks GitHub anything. A readable file under `TEHAS_HOME` does not
+stand in for it.
+
 It refuses with one line on standard error and exit 1, and changes nothing,
-when: `TEHAS_ALLOWED_LABELERS` names no account, `state/account-ids` records
-no id for the bot's account or cannot be read (then it cannot tell the
+when: `state/account-ids` under `--home` records
+no id for the bot's account (then it cannot tell the
 factory's own pull requests), the workspace or the branch
 is missing or is no git repository, the
 working tree holds work that was never committed (nobody has checked it), the

@@ -342,6 +342,30 @@ pub fn spent(pool: tehas_ports::Pool, now: i64, until: Option<i64>) -> tehas_por
     }
 }
 
+/// Whether the rate headers of an answer say a limit, and until when: the one
+/// owner of how a header says it. None is no limit. `Some(until)` is a limit
+/// that holds until the reset time when `remaining` is "0" and `reset`
+/// parses, else `now` plus a `retry-after` count of seconds that parses, else
+/// None, which [`spent`]'s floor holds. A `remaining` of "0" says a limit,
+/// and so does any `retry-after` given, even an empty one or a date. A
+/// reader that cannot tell an absent header from an empty one (curl's
+/// `%header{}`) passes None for an empty field. The floor and the hold stay
+/// [`spent`]'s; the cap on a far reset stays the adapter's.
+pub fn header_limit(
+    remaining: Option<&str>,
+    reset: Option<&str>,
+    after: Option<&str>,
+    now: i64,
+) -> Option<Option<i64>> {
+    let out = remaining == Some("0");
+    if !out && after.is_none() {
+        return None;
+    }
+    let reset = reset.and_then(|v| v.parse::<i64>().ok()).filter(|_| out);
+    let after = after.and_then(|v| v.parse::<i64>().ok());
+    Some(reset.or_else(|| after.map(|a| now.saturating_add(a))))
+}
+
 /// The ports' outcome of a failed gh or git call, from what it said, so the
 /// line a command prints is its own context and `Outcome::line()`, never gh's
 /// words (the ports spec, Decided 69, B7a). `sent` is whether a request that
@@ -569,6 +593,25 @@ pub fn retry_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rate_headers_of_an_answer_say_a_limit_and_until_when() {
+        let reset = (NOW + 600).to_string();
+        let said = |r, t, a| header_limit(r, t, a, NOW);
+        assert_eq!(said(Some("0"), Some(&*reset), None), Some(Some(NOW + 600)));
+        assert_eq!(said(Some("0"), None, None), Some(None));
+        assert_eq!(said(Some("0"), Some("soon"), None), Some(None));
+        assert_eq!(said(None, None, Some("30")), Some(Some(NOW + 30)));
+        let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+        assert_eq!(said(None, None, Some(date)), Some(None));
+        assert_eq!(said(None, None, Some("")), Some(None));
+        assert_eq!(
+            said(Some("0"), Some(&*reset), Some("30")),
+            Some(Some(NOW + 600))
+        );
+        assert_eq!(said(Some("57"), Some(&*reset), None), None);
+        assert_eq!(said(None, None, None), None);
+    }
 
     // gh's own form of a status is read by `read_of`, whose cases are below;
     // these give git's, which reads the same.

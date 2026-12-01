@@ -51,7 +51,8 @@ pub struct Sources<'a> {
     /// markers with it, from the program's wiring.
     pub marker_text: crate::apply::MarkerText,
     /// Lines the reads leave for the poll to say once, each once: the code
-    /// host's refusal of the branch's checks (`read::checks::refused`).
+    /// host's refusal of the branch's checks (`read::checks::refused`), and
+    /// an ids file that cannot be read, so no answer counts.
     pub said: Vec<String>,
     /// What the snapshot read that credit takes, judged once the poll has
     /// settled the pins. None until a snapshot is read.
@@ -326,7 +327,16 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     s["refresh_held"] = json!(host::head(&Home::new(home).state(State::RefreshHeld), 300));
     s["push_fault"] = host::push_fault(home);
     if c.read_only {
-        s["read_only_ran"] = json!(tehas_core::read_only::recorded(home));
+        // Records that cannot be read are not none: the poll would start the
+        // same issue again, so it ends here, as a failed queue read does.
+        let ran = tehas_core::read_only::recorded_checked(home).map_err(|e| GhFail {
+            line: format!(
+                "ERROR: {} cannot be read: {e}. The poll does nothing until it can",
+                State::ReadOnly.relative()
+            ),
+            ran: None,
+        })?;
+        s["read_only_ran"] = json!(ran);
     }
     s["refine_brief"] = json!(Path::new(&c.libexec)
         .join("../lib/refine-brief.md")
@@ -368,12 +378,26 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         typed_as_label(&mut q.open, t, crate::decide::IMPROVEMENT);
     }
     s["user"] = json!({"login": c.bot_login});
-    // A file that cannot be read gives no id: the bot is then known by its
-    // login, as before the first record. Its questions authorise nothing.
-    s["bot_id"] = json!(tehas_core::accounts::id_of(
-        &tehas_core::accounts::read(home),
+    // A file that is not there gives no id: the bot is then known by its
+    // login, as before the first record. One that cannot be read counts no
+    // answer this poll: the questions and the parks that may lift are read
+    // as failed below, so no comment is taken for the bot's by its login.
+    let ids = tehas_core::accounts::read_checked(home);
+    s["bot_id"] = json!(ids.as_ref().ok().and_then(|m| tehas_core::accounts::id_of(
+        m,
         &tehas_core::accounts::bot_key(&c.bot_login)
-    ));
+    )));
+    let ids_unread = ids.err().map(|u| GhFail {
+        line: format!(
+            "the bot's user id cannot be read, so no answer counts: {}",
+            u.says(tehas_core::accounts::FILE)
+                .trim_start_matches("tehas: ")
+        ),
+        ran: None,
+    });
+    if let Some(f) = &ids_unread {
+        src.said.push(f.line.clone());
+    }
     // What rule 6 holds an issue on out of an open pull request's body:
     // every open pull request of `own_pull` that names it with a closing
     // keyword, by number, whatever base it targets. GitHub's own links are
@@ -827,6 +851,17 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .collect(),
         );
     }
+    // With the bot's id unread, a Retry ticked in a park's question proves
+    // nothing: the comments of each candidate whose park may lift are a
+    // failed read. After the blockers were read, so their states stand.
+    if let Some(f) = &ids_unread {
+        for &n in &candidates {
+            let i = entry(&mut issues, n);
+            if i.get("comments").is_some() && park_lifts(&i["park"]) {
+                i["comments"] = github::failed_read(f);
+            }
+        }
+    }
     // A page cut right after the label the last start used still ends on an
     // application of it, which the guard above cannot tell from a whole one.
     let behind: Vec<u64> = q
@@ -915,6 +950,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let wanted = edit_wanted(&s, &q, &candidates);
     edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
     s["issues"] = Value::Object(issues);
+    // Last, so the reads above still knew which issues ask: decide skips the
+    // questions of a failed list and goes on with the poll.
+    if let Some(f) = &ids_unread {
+        s["asking"] = github::failed_read(f);
+    }
     Ok(s)
 }
 
@@ -1761,6 +1801,15 @@ mod tests {
             ["plan-show", "history-show", "park-show"].join("\n"),
         )
         .unwrap();
+        // `account-ids`: "unreadable" puts a directory at the file's name.
+        if world["account-ids"] == "unreadable" {
+            std::fs::create_dir_all(Home::new(&*dir).state(State::AccountIds)).unwrap();
+        }
+        // `parks`: the store's answer of `park-show <n>`, as its park.
+        for (n, park) in world["parks"].as_object().into_iter().flatten() {
+            let said = json!({"api": 1, "ok": true, "verb": "park-show", "park": park});
+            std::fs::write(dir.join(format!(".park-show-{n}")), said.to_string()).unwrap();
+        }
         // `approvals`: the store's answer of `approval-current <n>`, as its line.
         for (n, said) in world["approvals"].as_object().into_iter().flatten() {
             std::fs::write(
@@ -2330,6 +2379,26 @@ esac"#,
             f.line,
             "ERROR: the poll has no tickets handle to read the queue by"
         );
+    }
+
+    #[test]
+    fn a_read_only_poll_whose_start_records_cannot_be_read_starts_nothing() {
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let mut c = settings();
+        c.read_only = true;
+        let records = Home::new(&*dir).state(State::ReadOnly);
+        std::fs::write(&records, "").unwrap();
+        let Err(f) = snapshot(&mut sources(&dir), &c) else {
+            panic!("a poll whose start records cannot be read must end");
+        };
+        assert!(f.line.starts_with("ERROR: "), "{}", f.line);
+        assert!(f.line.contains(State::ReadOnly.relative()), "{}", f.line);
+        assert!(f.line.contains("does nothing"), "{}", f.line);
+        assert!(f.ran.is_none());
+        std::fs::remove_file(&records).unwrap();
+        let snap = snapshot(&mut sources(&dir), &c).unwrap_or_else(|f| panic!("{}", f.line));
+        assert_eq!(snap["read_only_ran"], json!([]));
     }
 
     /// A queue read the site fails leaves the kind the health record names
@@ -3181,6 +3250,42 @@ esac"#,
         );
         let parsed = Snapshot::parse(&snap);
         assert!(parsed.issues[&22].comments.is_some());
+        assert_eq!(
+            parsed.issues[&22].blockers,
+            states(&[(11, "OPEN"), (12, "CLOSED")])
+        );
+    }
+
+    /// A bot id that cannot be read counts no answer: the questions are a
+    /// failed read for the poll, and so are the comments of a blocked issue
+    /// whose park may lift. An absent ids file still reads (the test above).
+    #[test]
+    fn a_bot_id_that_cannot_be_read_counts_no_answer_this_poll() {
+        let mut w = world();
+        w["account-ids"] = json!("unreadable");
+        w["asking"] = json!([{"number": 22}]);
+        w["parks"] = json!({"21": {"question": "q-21"}});
+        let queue = blocked().ticket(22, |t| {
+            t.mark(tehas_ports::Mark::State(tehas_ports::State::Question))
+        });
+        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        assert!(snap["bot_id"].is_null());
+        assert_eq!(snap["asking"]["failed"], true, "{}", snap["asking"]);
+        let line = snap["asking"]["line"].as_str().unwrap_or_default();
+        assert!(
+            line.contains("user id") && line.contains("no answer counts"),
+            "{line}"
+        );
+        let parsed = Snapshot::parse(&snap);
+        let lifting = &parsed.issues[&21];
+        assert!(lifting.comments.is_none());
+        assert!(lifting
+            .comments_failed
+            .as_deref()
+            .unwrap_or("")
+            .contains("user id"));
+        assert_eq!(lifting.blockers, states(&[(11, "OPEN")]));
+        assert!(parsed.issues[&23].comments.is_some(), "no park: kept");
         assert_eq!(
             parsed.issues[&22].blockers,
             states(&[(11, "OPEN"), (12, "CLOSED")])
