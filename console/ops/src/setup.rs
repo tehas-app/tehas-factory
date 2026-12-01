@@ -131,9 +131,9 @@ fn retired(option: &str) -> Option<&'static str> {
         "--app-installation" => {
             Some("is no longer used: the app's installation on the repository is looked up")
         }
-        "--control-issue" => Some(
-            "is no longer used: pause is the host flag alone and setup makes no control issue",
-        ),
+        "--control-issue" => {
+            Some("is no longer used: pause is the host flag alone and setup makes no control issue")
+        }
         _ => None,
     }
 }
@@ -1012,7 +1012,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             "the app's ID and key are written; fix that and run tehas setup again".to_string(),
         ),
     };
-    let (login, bot_id, token) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+    let (login, bot_id, _) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
     drop(scratch);
 
     // The files.
