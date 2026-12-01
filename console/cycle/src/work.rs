@@ -1158,6 +1158,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unreadable_account_ids_ask_for_the_file_repaired_not_the_images() {
+        let why = format!(
+            "{}: state/account-ids cannot be read: it is a directory. Run tehas update again",
+            gives::IDS_UNREAD
+        );
+        let body = refused_comment(&why);
+        assert!(body.contains("state/account-ids cannot be read"), "{body}");
+        assert!(body.contains("run `tehas update`"), "{body}");
+        assert!(body.contains("then apply `tehas:ready`"), "{body}");
+        assert!(!body.contains("This instance gives a cycle"), "{body}");
+        assert!(!body.contains("File them again"), "{body}");
+    }
+
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
     }

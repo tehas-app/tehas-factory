@@ -949,7 +949,7 @@ mod tests {
         fs::remove_file(&ids).unwrap();
         fs::create_dir_all(&ids).unwrap();
         let why = take(&f).unwrap_err();
-        assert!(!why.starts_with(FILES_CHANGED), "{why}");
+        assert!(why.starts_with(IDS_UNREAD), "{why}");
         assert!(why.contains(State::AccountIds.relative()), "{why}");
         assert!(
             !why.contains(&f.d.path().to_string_lossy().into_owned()),
