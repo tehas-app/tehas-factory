@@ -559,12 +559,10 @@ fn out(p: &Plan) -> Value {
     serde_json::from_str(&read(p.t().join("out.json"))).expect("out.json")
 }
 
-/// The bytes of `out.json` as the shell's `$(jq -c .)` saw them, without the
-/// newline at the end.
+/// The bytes of `out.json` as the shell's `$(jq -c .)` saw them: the file is
+/// pretty, the pin is the same document reprinted compact.
 fn out_text(p: &Plan) -> String {
-    read(p.t().join("out.json"))
-        .trim_end_matches('\n')
-        .to_string()
+    serde_json::to_string(&out(p)).unwrap()
 }
 
 fn answer_at(p: &Plan, name: &str, text: &str) -> PathBuf {
@@ -729,6 +727,9 @@ fn an_update_this_issue_that_cannot_be_read_or_has_no_draft_fails() {
     words.extend(["--kind".into(), "refine".into()]);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
+    // The t_case of the shell's case clears the calls: the seed turn belongs
+    // to the case before and stands in the keep only.
+    p.clear_docker_calls();
     p.w.fx(
         "view.json",
         "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n",
@@ -1124,8 +1125,8 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
     has("the why", &r.out, "the turn ran out of time");
     eq(
         "the out",
-        &read(p.t().join("out.json")),
-        "{\"session\":\"abc-123\",\"why\":\"the turn ran out of time\"}\n",
+        &out_text(&p),
+        "{\"session\":\"abc-123\",\"why\":\"the turn ran out of time\"}",
     );
     let stopped = names(&p.t().join("calls"))
         .into_iter()
