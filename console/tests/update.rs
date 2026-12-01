@@ -139,11 +139,16 @@ fn cycle_bin() -> PathBuf {
 }
 
 /// A host with this repository's real install.sh and the instance it accepts.
+/// These cases are not about the carry of the old control issue, and the
+/// stubbed gh answers none of its reads: the host starts with the carry's
+/// once marker, so install.sh reads nothing.
 fn real(name: &str) -> Host {
     let mut h = Host::new(name);
     h.instance_models();
     h.env("CYCLE_BIN", &s(&cycle_bin()));
     h.real_platform();
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
     h
 }
 
