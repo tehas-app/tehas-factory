@@ -39,19 +39,14 @@ load the cycle unit (before any label changes), or a cycle could not be
 started.
 
 Rules, in order:
-  1. Two pause switches stop all dispatch: the flag $TEHAS_HOME/state/pause.json,
-     which tehas pause writes on this host and which is read before this poll
-     asks GitHub anything, and the label tehas:pause on the control issue, which
-     works from away from the host. The label works one way: anyone who may
-     label applies it, only an account in TEHAS_ALLOWED_LABELERS lifts it. When
-     the label is gone but its last tehas:pause event is a removal by anyone
-     else, or names nobody, the poll starts nothing and says who removed it.
-     A flag that cannot be read counts as paused, and events that cannot be
-     read end the poll. The switches say what this poll may start, not what it
-     may clean up: rules 2 and 3 run while the factory is paused, so a cycle
-     whose work is done or that nobody has heard from is stopped and a mark
-     with no cycle behind it is cleared. The poll ends after that, before
-     rule 4.
+  1. The pause switch stops all dispatch: the flag
+     $TEHAS_HOME/state/pause.json, which tehas pause writes on this host and
+     which is read before this poll asks GitHub anything. A flag that cannot
+     be read counts as paused. The switch says what this poll may start, not
+     what it may clean up: rules 2 and 3 run while the factory is paused, so
+     a cycle whose work is done or that nobody has heard from is stopped and
+     a mark with no cycle behind it is cleared. The poll ends after that,
+     before rule 4.
   2. At most TEHAS_MAX_CYCLES cycles run at once. With
      TEHAS_REFRESH_SLOTS above 0, while a refresh request waits or a refresh
      runs, refreshes run in a lane of their own: at most TEHAS_REFRESH_SLOTS

@@ -945,7 +945,7 @@ fn body(
     // not run holds nothing, so the start's own check decides, as before. A
     // poll that could start nothing asks nothing: the record holds no start.
     if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-        && may_start(&snap, settings)
+        && may_start(&snap)
     {
         let slice = crate::snapshot::reading(snap.get("slice").unwrap_or(&Value::Null));
         w.host.container_mb = slice
