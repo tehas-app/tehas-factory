@@ -13,7 +13,7 @@
 
 use super::finish::INSTALL_LIMIT;
 use super::lock::Held;
-use super::{code, gate, output, parse, prepare, release, tell, temp_dir, timed, wait};
+use super::{carry, code, gate, output, parse, prepare, release, tell, temp_dir, timed, wait};
 use super::{host_or_refuse, Mode, Plan, Prepared, Undo, API, NO_LOCK};
 use crate::settings;
 use std::env;
@@ -79,7 +79,11 @@ fn copy(file: &Path, to: &mut dyn Write) {
     }
 }
 
-pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
+pub(super) fn main(
+    given: &[String],
+    site: release::Releases,
+    carry_tickets: &dyn Fn() -> Option<Box<dyn tehas_ports::Tickets>>,
+) -> u8 {
     let Some((console, rest)) = given.split_first() else {
         tell("console update run: usage: run <console> <arguments>");
         return 64;
@@ -134,6 +138,15 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         put_back(undo, 1, true);
         return 1;
     };
+    // The one carry of a pause left on the old control issue, before
+    // install.sh can start the units (src/update/carry.rs). --check starts
+    // nothing and --pending only finishes what an earlier run owed, which
+    // carried at its own start; neither reads the issue.
+    if asked.mode == Mode::Update {
+        if let (Ok(host), Some(mut tickets)) = (host_or_refuse(), carry_tickets()) {
+            carry::run(&host.home, &mut *tickets);
+        }
+    }
     let rc = match install(&read, lock.as_ref(), &out, &err) {
         Ok(rc) => rc,
         Err(e) => {

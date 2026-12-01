@@ -674,7 +674,13 @@ fn a_failed_run_leaves_the_record_and_nothing_else_in_state() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["account-ids", "update-pending", "update.lock"]);
+    // The stub answers nothing of the control issue, so the run carries a
+    // pause to the flag before install.sh runs: see src/update/carry.rs and
+    // the carry's own tests in console/tests/update_carry.rs.
+    assert_eq!(
+        names,
+        ["account-ids", "pause.json", "update-pending", "update.lock"]
+    );
     assert_eq!(
         h.owed_steps(),
         "docs --force-recreate\nedge --force-recreate"

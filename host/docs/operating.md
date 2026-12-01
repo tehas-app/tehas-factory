@@ -2332,7 +2332,12 @@ An update is a person's choice: nothing updates tehas on its own. Run
 `tehas update --check` to see the version installed, the newest release and
 the `Adopter action` of each release between, do what they ask, then run
 `tehas update`. `tehas update --to <version>` goes back (see
-[Rolling back tehas](/host#rolling-back-tehas)). An update does not wait for
+[Rolling back tehas](/host#rolling-back-tehas)). While the instance still
+sets `TEHAS_CONTROL_ISSUE`, a real update reads that issue once before it
+starts the units, and only when the host flag is absent: if the pause mark
+is on it, if its last pause event left it paused, or if the read fails, the
+update carries the pause to `state/pause.json` with by `tehas update` and
+says so; `tehas resume` lifts it. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).
