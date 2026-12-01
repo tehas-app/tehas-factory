@@ -220,12 +220,14 @@ impl Writer {
             }
         }
         let lock = Home::new(&self.home).cycle_note(n, Note::Lock);
+        // The lock of #3798 again: given back by unlocking, so a child
+        // another thread forked while it was taken cannot keep it held.
         let taken = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&lock)
             .ok()
-            .filter(|f| f.try_lock().is_ok());
+            .and_then(|f| tehas_core::lock::Held::try_take(f).ok());
         let Some(_held) = taken else {
             log.push(format!(
                 "WARN: could not take the lock of #{n}, so nothing of it was removed"
