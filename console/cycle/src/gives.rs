@@ -296,6 +296,10 @@ pub fn issue_images(
 /// its record pins: the issue is parked, and a person files again.
 pub const FILES_CHANGED: &str = "plugin-files-changed";
 
+/// The word a cycle's start is refused with when `state/account-ids` is there
+/// and cannot be read: a retry stops the same way until the file is repaired.
+pub const IDS_UNREAD: &str = "account-ids-unread";
+
 /// What a plugin's record must be for a cycle to take its files: filed in
 /// this issue, by an account that may label, the login holding the id
 /// `state/account-ids` records for it, not closed, and pinning the hash the
@@ -329,8 +333,8 @@ fn takes(
 /// The lines are read from `data`, the issue as the start held it to the
 /// approval's body hash, never from a fresh read. A line no such record
 /// matches gives nothing. Err, [`FILES_CHANGED`], when a record's files are
-/// not what its hash pins: no cycle starts on files no one filed. Err too
-/// when `state/account-ids` is there and cannot be read.
+/// not what its hash pins: no cycle starts on files no one filed. Err,
+/// [`IDS_UNREAD`], when `state/account-ids` is there and cannot be read.
 pub fn plugin_files(
     home: &Path,
     issue: u64,
@@ -385,9 +389,11 @@ fn plugin_files_of(
     // An ids file that cannot be read is not one with no ids: the start stops
     // rather than go on without the files a person filed.
     let ids = tehas_core::accounts::read_checked(home).map_err(|u| {
-        u.says(tehas_core::accounts::FILE)
-            .trim_start_matches("tehas: ")
-            .to_string()
+        format!(
+            "{IDS_UNREAD}: {}",
+            u.says(tehas_core::accounts::FILE)
+                .trim_start_matches("tehas: ")
+        )
     })?;
     let mut given = Vec::new();
     for line in &lines {

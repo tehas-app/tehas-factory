@@ -427,8 +427,11 @@ record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
 `plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. A
 `state/account-ids` that is there but cannot be read stops the start too,
-with a comment on the issue, so no cycle starts without the files a person
-filed; a file that is not there records no id, and its lines give nothing.
+with `account-ids-unread`, so no cycle starts without the files a person
+filed. The comment on the issue names the file and asks a person to repair it
+and run `tehas update` before applying `tehas:ready`, since a retry before that
+stops the same way. A file that is not there records no id, and its lines give
+nothing.
 No plugin files records yet:
 plugins are still being built.
 

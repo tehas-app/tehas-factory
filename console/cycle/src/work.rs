@@ -581,10 +581,18 @@ fn files_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply `tehas:ready`.", disarm(why))
 }
 
+/// The comment of a start that could not read `state/account-ids`: a retry
+/// stops the same way until a person repairs the file.
+fn ids_refused(why: &str) -> String {
+    format!("Tehas started no cycle: {}. The issue names a plugin's files, and a cycle takes them only when the host can check who filed them. Repair the file on the host and run `tehas update`, then apply `tehas:ready`. A retry before that stops the same way.", disarm(why))
+}
+
 /// The words of the comment on a start the issue's files refused.
 fn refused_comment(why: &str) -> String {
     if why.starts_with(gives::FILES_CHANGED) {
         files_refused(why)
+    } else if why.starts_with(gives::IDS_UNREAD) {
+        ids_refused(why)
     } else {
         images_refused(why)
     }
@@ -1135,6 +1143,7 @@ mod tests {
             images_refused(&why),
             comments_refused(&why),
             files_refused(&why),
+            ids_refused(&why),
         ] {
             assert!(!has_marker(&body), "{body}");
             assert!(body.contains("could not be read"), "{body}");
