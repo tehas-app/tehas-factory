@@ -41,8 +41,15 @@ if [ -f "$d/../gh-fail" ]; then
     [ ! -f "$d/../gh-fail-once" ] || rm -f "$d/../gh-fail"
     cat "$d/../gh-says" >&2 2>/dev/null || echo "gh: HTTP 422" >&2; exit 1 ;; esac; done <"$d/../gh-fail"
 fi
+# The bot's pull requests on a branch, as the code host's list asks them:
+# prs.json as GitHub's GraphQL gives it.
+case "$*" in *"pullRequests(first: 100"*)
+  head=$(printf "%s\n" "$@" | sed -n "s/^head=//p")
+  jq -n --argjson prs "$(cat "$d/../prs.json" 2>/dev/null || echo '[]')" --arg head "$head" \
+    --arg repo a/b -f "$d/../pulls.jq"
+  exit ;;
+esac
 case "$1 $2" in
-  "pr list") cat "$d/../prs.json" 2>/dev/null || echo '[]' ;;
   "api repos/a/b/issues/7/comments?per_page=100") cat "$d/../comments.json" 2>/dev/null || exit 1 ;;
   "api repos/a/b/issues/7/comments") echo 4002 ;;
   "api repos/a/b/pulls/9") cat "$d/../pull.json" 2>/dev/null || exit 1 ;;
@@ -73,6 +80,7 @@ impl Host {
         fs::create_dir_all(Home::new(dir.path()).cycles_dir()).unwrap();
         exe(&dir.join("libexec/store"), STORE);
         exe(&dir.join("bin/gh"), GH);
+        fs::write(dir.join("pulls.jq"), include_str!("fixtures/pulls.jq")).unwrap();
         exe(&dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
         exe(&dir.join("bin/systemctl"), "#!/bin/sh\nexit 0\n");
         Host { dir }

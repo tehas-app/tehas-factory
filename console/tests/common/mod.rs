@@ -70,10 +70,6 @@ case "$*" in
     [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
 esac"####;
 
-/// The name of the docker program the tests stub and read the calls of.
-/// The harness owns the name; a case says `DOCKER_BIN`.
-pub const DOCKER_BIN: &str = "docker";
-
 /// The calls of the tickets port, in the words the forge puts in them
 /// (console/ops/src/tidy.rs). The harness owns the words; a stub case and
 /// an assertion of a recorded call say `GH_ISSUE_LIST` and the like, so a
@@ -97,6 +93,10 @@ pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 /// The name of the systemctl program the tests stub and read the calls of.
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
 pub use tehas_core::testing::SYSTEMCTL_BIN;
+
+/// The name of the docker program the tests stub and read the calls of.
+/// Owned by `tehas_core::testing`; a case says `DOCKER_BIN`.
+pub use tehas_core::testing::DOCKER_BIN;
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
@@ -1046,6 +1046,16 @@ impl World {
                 if how == "approved" || how == "millwright" {
                     args.extend(["--label".into(), label_of("Act::Approve")]);
                 }
+                // A row of no proof starts no cycle (the store's H2 check):
+                // the seed gives it the event a claim's row carries.
+                if how == "approved" {
+                    args.extend([
+                        "--event-id".into(),
+                        "LE_12".into(),
+                        "--label-id".into(),
+                        "LA_12".into(),
+                    ]);
+                }
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.store_must(&args, None, None);
                 self.store_must(&["cycle-start", &n_s], Some(started), Some(&lock));
@@ -1378,6 +1388,46 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
             ("@AT@", closed_at),
         ],
     )
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site's answer of the label events of issue 7, from
+/// `tests/fixtures/timeline-answer.json`, of the `nodes` given.
+pub fn timeline_answer(nodes: &[String]) -> String {
+    include_str!("../fixtures/timeline-answer.json")
+        .trim_end()
+        .replace("@NODES@", &nodes.join(","))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One label event as the site names it, from
+/// `tests/fixtures/labelled-event.json`: the ready label applied by
+/// `login`, the actor carrying `id` as its user id, the label given by
+/// `label_id` and `label`, at the time `at`.
+pub fn labelled_event(login: &str, id: Value, label_id: &str, label: &str, at: &str) -> String {
+    include_str!("../fixtures/labelled-event.json")
+        .trim_end()
+        .replace("@ID@", &id.to_string())
+        .replace(
+            "@DIGITS@",
+            &at.chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>(),
+        )
+        .replace("@LOGIN@", login)
+        .replace("@LABEL_ID@", label_id)
+        .replace("@LABEL@", label)
+        .replace("@AT@", at)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site's answer of the repository's labels, from
+/// `tests/fixtures/marks-answer.json`: the one label given.
+pub fn marks_answer(label_id: &str, label: &str) -> String {
+    include_str!("../fixtures/marks-answer.json")
+        .trim_end()
+        .replace("@LABEL_ID@", label_id)
+        .replace("@LABEL@", label)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

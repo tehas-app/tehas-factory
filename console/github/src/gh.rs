@@ -120,6 +120,16 @@ pub(crate) struct Facts {
     pub(crate) kind: Option<String>,
 }
 
+/// One label event of the REST list with what it says beyond [`Event`]:
+/// its account's facts and its own node id. That is the id the timeline
+/// gives the event where GitHub gives the current form of id, as recorded
+/// on tehas-app; an older repository's legacy ids may differ.
+pub(crate) struct Read {
+    pub(crate) event: Event,
+    pub(crate) facts: Facts,
+    pub(crate) node_id: Option<String>,
+}
+
 /// What the reader of the events says of an answer that holds none of them.
 /// It carries no `": "` of its own: that is the line of the error, not the
 /// reason's.
@@ -132,7 +142,7 @@ const NO_EVENTS: &str = "no events to read";
 /// event, which the site answers with its own fields: it is read as the empty
 /// fields it has and sorted out by the caller, not made into a failure. A
 /// reason carries no `": "` of its own: the error's line adds that.
-fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
+fn page_events(page: &Value) -> Result<Vec<Read>, String> {
     let Some(items) = page.as_array() else {
         return Err("a page of events is no list".to_string());
     };
@@ -192,7 +202,14 @@ fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
                 .to_string(),
             at: stamp,
         };
-        out.push((event, facts));
+        // A node id that is no text reads as none, where the timeline
+        // refuses its page: both grant nothing on the event.
+        let node_id = o.get("node_id").and_then(Value::as_str).map(str::to_string);
+        out.push(Read {
+            event,
+            facts,
+            node_id,
+        });
     }
     Ok(out)
 }
@@ -204,11 +221,14 @@ fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
 /// between them are two. Anything else says nothing of the issue's events,
 /// which is the answer a caller must never be handed as an empty list.
 pub(crate) fn parse_events(out: &str) -> Result<Vec<Event>, String> {
-    Ok(parse_with_facts(out)?.into_iter().map(|(e, _)| e).collect())
+    Ok(parse_with_facts(out)?
+        .into_iter()
+        .map(|r| r.event)
+        .collect())
 }
 
-/// [`parse_events`], each event with what it says of its account.
-pub(crate) fn parse_with_facts(out: &str) -> Result<Vec<(Event, Facts)>, String> {
+/// [`parse_events`], each event with what it says beyond [`Event`].
+pub(crate) fn parse_with_facts(out: &str) -> Result<Vec<Read>, String> {
     let mut pages = serde_json::Deserializer::from_str(out)
         .into_iter::<Value>()
         .peekable();

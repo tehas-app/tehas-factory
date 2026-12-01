@@ -205,6 +205,10 @@ fn cycle_start_uses_the_unused_row_whatever_its_at() {
             "tehas:ready",
             "--body-sha",
             SHA,
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
         ],
     );
     let v = ok(&home, &["cycle-start", "17"]);

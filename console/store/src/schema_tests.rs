@@ -109,6 +109,8 @@ fn step_sql(to: i64) -> &'static str {
         31 => db::STEP_31,
         32 => db::STEP_32,
         33 => db::STEP_33,
+        34 => db::STEP_34,
+        35 => db::STEP_35,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -250,13 +252,13 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_33() {
-    assert_eq!(db::SCHEMA_VERSION, 33);
+fn init_writes_schema_35() {
+    assert_eq!(db::SCHEMA_VERSION, 35);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 33);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "33"
+        "35"
     );
     // Schema 33: what a question's sum sums.
     assert_eq!(
@@ -1342,7 +1344,7 @@ fn the_step_to_33_marks_every_sum_of_before_as_rendered() {
     let rows = host_rows(&conn(&home));
     let summed = count(&home, "questions WHERE body_sha256 IS NOT NULL");
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 33);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(
         count(&home, "questions WHERE body_form = 'rendered'"),
@@ -1365,6 +1367,133 @@ fn the_step_to_33_marks_every_sum_of_before_as_rendered() {
         .is_err());
     let made = crate::verbs_tests::home("step-33-shape");
     same_shape_as_init(&home, &conn(&made), "32");
+}
+
+/// The step to 34 from a store at 33 with approvals in it: `approvals.body_form`
+/// is added with no backfill, so every row kept says NULL; no row is added or
+/// lost; NULL and `raw` satisfy the CHECK and any other word is refused; and the
+/// store has the shape init lays.
+#[test]
+fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
+    let home = at_29("step-34");
+    let mut c = conn(&home);
+    for (to, run) in db::STEPS {
+        if (30..=33).contains(to) {
+            run(&mut c).unwrap();
+        }
+    }
+    let issue: i64 = c
+        .query_row("SELECT issue FROM issues ORDER BY issue LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO approvals (issue, at, by_account, how, label, body_sha256)
+           VALUES ({issue}, 1790009000, 'alice', 'approved', 'the label', '{}');",
+        "d".repeat(64)
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    drop(c);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 33);
+    let kept = count(&home, "approvals");
+    assert!(kept >= 2, "{kept}");
+    let rows = host_rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(db::SCHEMA_VERSION, 35);
+    assert_eq!(host_rows(&conn(&home)), rows);
+    assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
+    assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
+    let c = conn(&home);
+    let set = |form: Option<&str>| {
+        c.execute(
+            "UPDATE approvals SET body_form = ?1 WHERE at = 1790009000",
+            [form],
+        )
+    };
+    set(None).unwrap();
+    set(Some("raw")).unwrap();
+    for word in ["board", "rendered", "visible", "RAW", "raw ", ""] {
+        assert!(set(Some(word)).is_err(), "{word:?}");
+    }
+    set(None).unwrap();
+    drop(c);
+    let made = crate::verbs_tests::home("step-34-shape");
+    same_shape_as_init(&home, &conn(&made), "33");
+}
+
+/// The step to 35 from a store at 34 with approvals in it: the five columns
+/// of an approval's proof are added with no backfill, so every row kept reads
+/// NULL proof and no row is added or lost; the proof's CHECK takes NULL and
+/// its three words and nothing else; and the store has the shape init lays.
+#[test]
+fn the_step_to_35_reads_null_proof_on_every_old_row() {
+    let home = at_29("step-35");
+    let mut c = conn(&home);
+    for (to, run) in db::STEPS {
+        if (30..=34).contains(to) {
+            run(&mut c).unwrap();
+        }
+    }
+    let issue: i64 = c
+        .query_row("SELECT issue FROM issues ORDER BY issue LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO approvals (issue, at, by_account, how, label, body_sha256)
+           VALUES ({issue}, 1790009000, 'alice', 'approved', 'the label', '{}');",
+        "d".repeat(64)
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    drop(c);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 34);
+    let kept = count(&home, "approvals");
+    assert!(kept >= 2, "{kept}");
+    let rows = host_rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(host_rows(&conn(&home)), rows);
+    for column in [
+        "event_id",
+        "label_id",
+        "proof",
+        "rests_issue_at",
+        "consumed_through",
+    ] {
+        assert_eq!(
+            count(&home, &format!("approvals WHERE {column} IS NULL")),
+            kept,
+            "{column}"
+        );
+    }
+    assert_eq!(
+        columns(&conn(&home), "approvals")[columns(&conn(&home), "approvals").len() - 5..],
+        [
+            "event_id",
+            "label_id",
+            "proof",
+            "rests_issue_at",
+            "consumed_through"
+        ]
+    );
+    let c = conn(&home);
+    let set = |proof: Option<&str>| {
+        c.execute(
+            "UPDATE approvals SET proof = ?1 WHERE at = 1790009000",
+            [proof],
+        )
+    };
+    for word in [None, Some("event"), Some("host"), Some("comment")] {
+        set(word).unwrap();
+    }
+    for word in ["label", "Event", "event ", "", "approved"] {
+        assert!(set(Some(word)).is_err(), "{word:?}");
+    }
+    set(None).unwrap();
+    drop(c);
+    let made = crate::verbs_tests::home("step-35-shape");
+    same_shape_as_init(&home, &conn(&made), "34");
 }
 
 /// Two stores laid apart have two ids, and a migrate run again keeps the id.

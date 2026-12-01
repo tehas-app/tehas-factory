@@ -281,20 +281,66 @@ fn a_labels_description_reaches_gh_as_one_argument_as_the_table_has_it() {
 
 // --- console label allowed ----------------------------------------------------
 
-const EVENTS: &str = "api repos/acme/widget/issues/7/events?per_page=100 --paginate";
+/// The id of the ready label the pins name and the timeline carries.
+const READY_ID: &str = "LA_ready";
 
-/// A host whose gh answers issue 7's events from events.json, or fails while
-/// events-fail is there.
+/// The two calls of the judged read, in order: the repository's labels, so
+/// the pins' word is checked against the site, then the issue's timeline of
+/// label events.
+fn labels_call() -> String {
+    GH_API_GRAPHQL.to_string()
+        + " -F owner=acme -F name=widget -f query=query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { id name } } } }"
+}
+
+fn timeline_call() -> String {
+    GH_API_GRAPHQL.to_string()
+        + " -F owner=acme -F name=widget -F number=7 -f query=query($owner: String!, $name: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $name) { databaseId issue(number: $number) { number milestone { number title } events: timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT], first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on LabeledEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } id label { id name } } ... on UnlabeledEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } id label { id name } } ... on RenamedTitleEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } previousTitle currentTitle } } } } } }"
+}
+
+/// The user id the site gives a login of these tests. The case of a login
+/// is no difference to GitHub.
+fn uid(login: &str) -> u64 {
+    match login.to_lowercase().as_str() {
+        "alice" => 510,
+        "bob" => 307,
+        _ => 777,
+    }
+}
+
+/// The timeline of issue 7, of these label events, as GitHub answers.
+fn timeline(nodes: Vec<String>) -> String {
+    timeline_answer(&nodes)
+}
+
+/// One application of the ready label, as the site names it: the event
+/// carries its own id, the label pin, and the actor's user id.
+fn event(login: &str, id: Value, at: &str) -> String {
+    labelled_event(login, id, READY_ID, &label_of("Act::Approve"), at)
+}
+
+/// The repository's labels, as GitHub answers: the ready label, pinned.
+fn marks() -> String {
+    marks_answer(READY_ID, &label_of("Act::Approve"))
+}
+
+/// A host whose gh answers the two reads of the judged read: the timeline
+/// from timeline.json, or fails while events-fail is there, and the
+/// repository's labels from marks.json. The pins name the ready label.
 fn events_host(name: &str) -> World {
     let w = World::new(&format!("labels-allowed-{name}"));
     install_gh_shim(&w.home).unwrap();
-    w.gh_stub(&format!(
+    w.gh_stub(
         r#"case "$*" in
-  "{EVENTS}")
-    [ ! -e "$T/events-fail" ] || exit 1
-    cat "$T/events.json" ;;
-esac"#
-    ));
+  *"number=7"*) [ ! -e "$T/events-fail" ] || exit 1; cat "$T/timeline.json" ;;
+  *"labels(first: 100"*) cat "$T/marks.json" ;;
+esac"#,
+    );
+    fs::write(
+        pins(&w),
+        format!("{}\t{READY_ID}\n", label_of("Act::Approve")),
+    )
+    .unwrap();
+    fs::write(w.t().join("marks.json"), marks()).unwrap();
     w
 }
 
@@ -306,62 +352,61 @@ fn allowed(w: &World) -> Run {
     ))
 }
 
-/// Each of `logins` applies the ready label in turn. The object names no id
-/// at all: no `id` key.
+/// Each of `logins` applies the ready label in turn, oldest first, each
+/// actor carrying the site's user id of its login.
 fn labelled(logins: &[&str]) -> String {
-    labelled_events(&logins.iter().map(|l| (*l, None, false)).collect::<Vec<_>>())
-}
-
-/// As `labelled`, with each actor's id given: None writes `"id": null`, as
-/// GitHub returns for an account it cannot name.
-fn labelled_ids(cases: &[(&str, Option<u64>)]) -> String {
-    labelled_events(
-        &cases
+    timeline(
+        logins
             .iter()
-            .map(|(l, id)| (*l, *id, true))
-            .collect::<Vec<_>>(),
+            .enumerate()
+            .map(|(i, login)| {
+                event(
+                    login,
+                    json!(uid(login)),
+                    &format!("2026-10-1{}T00:00:00Z", i + 1),
+                )
+            })
+            .collect(),
     )
 }
 
-/// One `labeled` event of the ready label per case, oldest first: the login,
-/// the id it carries, and whether the object names the id key at all.
-fn labelled_events(cases: &[(&str, Option<u64>, bool)]) -> String {
-    let list: Vec<Value> = cases
-        .iter()
-        .enumerate()
-        .map(|(i, (login, id, give))| {
-            let mut actor = json!({"login": login});
-            if *give {
-                actor["id"] = id.map(|id| json!(id)).unwrap_or(Value::Null);
-            }
-            json!({"event": "labeled", "label": {"name": label_of("Act::Approve")},
-                "actor": actor, "created_at": format!("2026-10-1{}T00:00:00Z", i + 1)})
-        })
-        .collect();
-    Value::from(list).to_string()
+/// `labelled` of one login, the actor carrying this user id: None is the
+/// id GitHub gives for an account it cannot name.
+fn labelled_id(login: &str, id: Option<u64>) -> String {
+    timeline(vec![event(
+        login,
+        id.map(|i| json!(i)).unwrap_or(Value::Null),
+        "2026-10-11T00:00:00Z",
+    )])
 }
 
-fn events(w: &World, text: &str) {
-    fs::write(w.t().join("events.json"), text).unwrap();
+/// The timeline gh answers from.
+fn timeline_of(w: &World, text: &str) {
+    fs::write(w.t().join("timeline.json"), text).unwrap();
 }
 
 #[test]
 fn the_label_counts_when_an_allowed_account_applied_it_most_recently() {
     let w = events_host("counts");
-    events(&w, &labelled(&["mallory", "bob"]));
+    timeline_of(&w, &labelled(&["mallory", "bob"]));
     let r = allowed(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.gh().trim_end(), EVENTS);
+    // The judged read asks the timeline, not the REST events: the two
+    // GH_API_GRAPHQL calls, the labels first, then the timeline.
+    assert_eq!(
+        w.gh().trim_end(),
+        format!("{}\n{}", labels_call(), timeline_call())
+    );
 }
 
 #[test]
 fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
     let w = events_host("not");
-    events(&w, &labelled(&["alice", "mallory"]));
+    timeline_of(&w, &labelled(&["alice", "mallory"]));
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
     assert_eq!(r.out, "");
-    events(&w, "[]");
+    timeline_of(&w, &timeline(vec![]));
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
     assert_eq!(r.out, "");
@@ -376,7 +421,7 @@ fn it_does_not_when_the_allowed_login_in_any_case_comes_with_another_user_id_or_
         ("Bob", Some(99)),
         ("BOB", None),
     ] {
-        events(&w, &labelled_ids(&[(login, id)]));
+        timeline_of(&w, &labelled_id(login, id));
         let r = allowed(&w);
         assert_eq!(r.rc, 1, "{login} {id:?}: {}", r.out);
         has(&r.out, "does not count");
@@ -389,7 +434,7 @@ fn events_that_cannot_be_read_are_2_not_a_refusal() {
     fs::write(w.t().join("events-fail"), "").unwrap();
     assert_eq!(allowed(&w).rc, 2);
     fs::remove_file(w.t().join("events-fail")).unwrap();
-    fs::write(w.t().join("events.json"), r#"{"message":"Not Found"}"#).unwrap();
+    fs::write(w.t().join("timeline.json"), r#"{"message":"Not Found"}"#).unwrap();
     assert_eq!(allowed(&w).rc, 2);
 }
 

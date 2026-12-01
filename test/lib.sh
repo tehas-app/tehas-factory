@@ -1012,6 +1012,7 @@ t_approve() { # <home> <issue> <by> <how> [<at>] [<approval-record args>...]
   if [ "$#" -ge 5 ]; then shift 5; else shift "$#"; fi
   t_args=(approval-record "$t_n" --at "$t_when" --by "$t_by" --how "$t_how")
   case $t_how in approved | millwright) t_args+=(--label tehas:ready) ;; esac
+  [ "$t_how" != approved ] || case " $* " in *" --event-id "*) ;; *) t_args+=(--event-id LE_12 --label-id LA_12) ;; esac
   case " $* " in *" --body-sha "*) ;; *) t_args+=(--body-sha "$T_WSUM") ;; esac
   TEHAS_HOME=$t_home "$T_STORE" "${t_args[@]}" "$@" >/dev/null ||
     t_bad "t_approve: the store refused ${t_args[*]} $*"
@@ -1085,11 +1086,10 @@ t_record() { # <home> <issue> <JSON>
     + (if $how == "refresh" then {refresh_of: (.refresh_of // null)} else {} end)' <<<"$t_j" >"$t_in"
   t_args=(approval-record "$t_n" --at "$t_at" --by "$(jq -r .by <<<"$t_j")" --how "$t_how"
     --body-sha "$(jq -r .body_sha256 <<<"$t_j")" --input-file "$t_in")
-  case $t_how in approved | millwright) t_args+=(--label tehas:ready) ;; esac
+  case $t_how in approved) t_args+=(--label tehas:ready --event-id LE_12 --label-id LA_12) ;; millwright) t_args+=(--label tehas:ready) ;; esac
   t_k=$(jq -r '.title_sha256 // ""' <<<"$t_j")
   [ -z "$t_k" ] || t_args+=(--title-sha "$t_k")
-  [ "$t_how" != refresh ] ||
-    t_args+=(--refresh-pr "$(jq -r '.refresh_of.pr // 50' <<<"$t_j")" --refresh-head "$(jq -r '.refresh_of.head_sha // ("a" * 40)' <<<"$t_j")")
+  [ "$t_how" != refresh ] || t_args+=(--refresh-pr "$(jq -r '.refresh_of.pr // 50' <<<"$t_j")" --refresh-head "$(jq -r '.refresh_of.head_sha // ("a" * 40)' <<<"$t_j")")
   TEHAS_HOME=$t_home "$T_STORE" "${t_args[@]}" >/dev/null || t_bad "t_record: the store refused ${t_args[*]}"
   t_started "$t_home" "$t_n"
 }

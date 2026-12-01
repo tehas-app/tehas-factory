@@ -2584,7 +2584,7 @@
      "body": "Words."
     }
    },
-   "expect": {
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "exit": 0,
     "picked": [
      7
@@ -2780,8 +2780,8 @@
    },
    "approved": {
     "7": {
-     "by": "bob",
-     "at": "2026-01-01T20:00:00Z",
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
      "body": "Words."
     }
    },
@@ -2796,6 +2796,76 @@
      }
     ],
     "exit": 0
+   }
+  },
+  {
+   "case": "a retry whose approval row of another account names another cycle waits, starts nothing and keeps the retry owed",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "body": {
+    "7": "Words."
+   },
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice",
+      "attempt": 1
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {
+    "7": {
+     "by": "bob",
+     "at": "2026-01-01T20:00:00Z",
+     "body": "Words.",
+     "used_by": 2
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: its retry after a provider outage waits: its approval names a different cycle than its park"
+    ],
+    "no_actions": [
+     {
+      "park_retry": 7
+     },
+     {
+      "start": 7
+     }
+    ]
    }
   },
   {
@@ -2843,11 +2913,11 @@
      "body": "Words."
     }
    },
-   "expect": {
+   "approved": {"7": {"by": "carol", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: its retry after a provider outage is not started; it waits for a person"
+     "skip #7: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
     ],
     "actions": [
      {
@@ -2902,9 +2972,9 @@
     }
    },
    "dry": true,
-   "expect": {
+   "approved": {"7": {"by": "carol", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "log": [
-     "skip #7: its retry after a provider outage is not started; it waits for a person"
+     "skip #7: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
     ],
     "nothing": true,
     "exit": 0
@@ -2958,7 +3028,7 @@
      "body": "Words."
     }
    },
-   "expect": {
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "exit": 0,
     "picked": [],
     "log": [
@@ -3020,7 +3090,7 @@
      "body": "Words."
     }
    },
-   "expect": {
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "picked": [],
     "log": [
      "its text was changed by 'mallory' after its last cycle began; apply tehas:ready to approve it",
@@ -3075,7 +3145,7 @@
     }
    },
    "dry": true,
-   "expect": {
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
     "log": [
      "would run a cycle for #7 (retry after a provider outage, started by alice)"
     ],
@@ -3752,6 +3822,142 @@
      }
     ]
    }
+  },
+{
+  "case": "a retry whose root holds no proof is not started, spends the retry, and waits for a person",
+  "world": "parked",
+  "park_q": [
+   " ",
+   " ",
+   " ",
+   ""
+  ],
+  "body": {
+   "7": "Words."
+  },
+  "snapshot": {
+   "endpoint": {
+    "end": "main"
+   },
+   "owed": [
+    {
+     "issue": 7,
+     "started_at": 1767232800,
+     "started_by": "alice"
+    }
+   ],
+   "issues": {
+    "7": {
+     "view": {
+      "state": "OPEN",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "parked": {
+   "7": {
+    "reason": "provider-outage",
+    "body": "Words."
+   }
+  },
+  "approved": {
+   "7": {
+    "by": "alice",
+    "at": "2026-01-01T01:00:00Z",
+    "body": "Words.",
+    "proof": null
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "log": [
+    "skip #7: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
+   ],
+   "actions": [
+    {
+     "park_retry": 7
+    }
+   ]
   }
+ },
+{
+  "case": "a retry whose approval row belongs to another cycle waits, starts nothing and keeps the retry owed",
+  "world": "parked",
+  "park_q": [
+   " ",
+   " ",
+   " ",
+   ""
+  ],
+  "body": {
+   "7": "Words."
+  },
+  "snapshot": {
+   "endpoint": {
+    "end": "main"
+   },
+   "owed": [
+    {
+     "issue": 7,
+     "started_at": 1767232800,
+     "started_by": "alice",
+     "attempt": 1
+    }
+   ],
+   "issues": {
+    "7": {
+     "view": {
+      "state": "OPEN",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "parked": {
+   "7": {
+    "reason": "provider-outage",
+    "body": "Words."
+   }
+  },
+  "approved": {
+   "7": {
+    "by": "alice",
+    "at": "2026-01-01T01:00:00Z",
+    "body": "Words.",
+    "used_by": 2
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "log": [
+    "skip #7: its retry after a provider outage waits: its approval names a different cycle than its park"
+   ],
+   "no_actions": [
+    {
+     "park_retry": 7
+    },
+    {
+     "start": 7
+    }
+   ]
+  }
+ }
  ]
 }

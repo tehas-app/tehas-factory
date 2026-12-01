@@ -3,6 +3,7 @@
 //! mark with no cycle, a tehas:refreshing with no refresh, and what an old
 //! cycle left on this host.
 
+use super::known::{change_ended, Known, Reason};
 use super::{has, or_unknown, Action, LabelChange, Poll, QuietDue, Step};
 #[cfg(test)]
 use crate::snapshot::own_branch;
@@ -75,6 +76,7 @@ pub(crate) fn quiet_why(n: u64, heard: u64) -> String {
 
 impl Poll<'_> {
     pub(super) fn clean_up(&mut self, bot: &str) -> Step {
+        self.say_unread();
         let running: Vec<u64> = self.s.running.iter().map(|(n, _)| *n).collect();
         if !running.is_empty() {
             if let Err(e) = &self.s.cycles {
@@ -110,6 +112,9 @@ impl Poll<'_> {
     /// while the lock is still free (T11.3).
     fn lost(&mut self) {
         for (n, attempt) in self.s.lost.clone() {
+            if self.unread(n) {
+                continue;
+            }
             if self.dry {
                 self.log(format!(
                     "would end #{n} as lost: its record is open and no cycle holds its lock"
@@ -124,6 +129,9 @@ impl Poll<'_> {
     /// minutes is stopped, and asked again, spaced, until it is a person's.
     fn quiet(&mut self, running: &[u64]) {
         for &n in running {
+            if self.unread(n) {
+                continue;
+            }
             let r = self.cycle(n);
             let heard = r.heard.max(r.took);
             if heard == 0 {
@@ -203,9 +211,10 @@ impl Poll<'_> {
         }
     }
 
-    /// A running cycle whose issue is closed, or whose pull request opened
-    /// since it began is merged or closed, is stopped, and its slot is free.
-    /// With no list to read, only the stops for an issue are made.
+    /// A running cycle whose issue its own read answered closed this poll,
+    /// or whose pull request opened since it began is merged or closed, is
+    /// stopped, and its slot is free. An issue in no list is not closed. With
+    /// no list of pull requests, only the stops for an issue are made.
     fn finished(&mut self, running: &[u64]) -> Step {
         if running.is_empty() {
             return Ok(());
@@ -214,21 +223,20 @@ impl Poll<'_> {
         let url_ok = Regex::new("^https://[A-Za-z0-9./_-]+$").unwrap();
         for &n in running {
             let took = self.cycle(n).took;
-            if took == 0 {
+            if took == 0 || self.unread(n) {
                 continue;
             }
-            let Some(work) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
+            let known = self.known(n);
+            // A read of the issue the snapshot holds and could not use, with
+            // nothing read of it this poll, ends the poll.
+            if known == Known::Missing && self.s.issues.get(&n).is_some_and(|i| i.work.is_none()) {
                 return Err(self.fail(
                     format!("ERROR: whether the issue #{n} is closed could not be read"),
                     1,
                 ));
-            };
-            let state = match &work {
-                Work::Issue(w) => w.state.as_deref().unwrap_or("").to_ascii_lowercase(),
-                Work::Unreadable => String::new(),
-            };
-            let (why, text) = if state == "closed" {
-                ("closed", "its issue is closed".to_string())
+            }
+            let (why, text) = if let Known::Closed(r) = known {
+                (Reason::IssueClosed(r), "its issue is closed".to_string())
             } else {
                 let since = iso(took);
                 let mut mine: Vec<&BotPr> = prs
@@ -241,24 +249,22 @@ impl Poll<'_> {
                     .map(|p| p.url.as_str())
                     .filter(|u| url_ok.is_match(u))
                     .unwrap_or("");
-                match last.map_or("", |p| p.state.as_str()) {
-                    "MERGED" => ("merged", format!("its pull request {url} is merged")),
-                    "CLOSED" => (
-                        "pr-closed",
-                        format!("its pull request {url} was closed without a merge"),
-                    ),
-                    _ => continue,
-                }
+                let Some(ended) = change_ended(last.map_or("", |p| p.state.as_str()), url) else {
+                    continue;
+                };
+                let why = Reason::ChangeEnded(ended);
+                let text = match why.word() {
+                    "merged" => format!("its pull request {url} is merged"),
+                    _ => format!("its pull request {url} was closed without a merge"),
+                };
+                (why, text)
             };
             if self.dry {
                 self.log(format!("would stop tehas-cycle@{n}.service: {text}"));
                 continue;
             }
             self.log(format!("stop #{n}: {text}"));
-            self.act(Action::StopDone {
-                issue: n,
-                why: why.to_string(),
-            });
+            self.act(Action::StopDone { issue: n, why });
             self.stopped.push(n);
         }
         Ok(())
@@ -283,28 +289,37 @@ impl Poll<'_> {
         list.sort_by_key(|i| i.number);
         for i in list {
             let n = i.number;
-            if self.running(n) || self.stopped.contains(&n) {
+            if self.running(n) || self.stopped.contains(&n) || self.unread(n) {
                 continue;
             }
             if !self.dry {
                 self.act(Action::Reap {
                     name: format!("tehas-work-{n}"),
                     why: format!("no cycle holds the lock of #{n}"),
+                    lock: n,
                 });
             }
             if i.closed {
+                // The closed list may be cut: the mark comes off only an
+                // issue its own read answered closed, and apply reads the
+                // mark again before it takes it off.
+                if !matches!(self.known(n), Known::Closed(_)) {
+                    continue;
+                }
                 let line = format!(
                     "clear #{n}: it is closed, marked tehas:running, and no cycle holds its lock"
                 );
                 if self.dry {
                     self.log(format!("would {line}"));
                 } else {
-                    self.log(line);
-                    self.act(Action::Label(LabelChange::new(
-                        n,
-                        &[RUNNING],
-                        format!("WARN: label change on #{n} failed"),
-                    )));
+                    self.act(Action::Label(
+                        LabelChange::new(
+                            n,
+                            &[RUNNING],
+                            format!("WARN: label change on #{n} failed"),
+                        )
+                        .reread(RUNNING, Some(line)),
+                    ));
                 }
                 continue;
             }
@@ -362,7 +377,7 @@ impl Poll<'_> {
         };
         let open = open.clone();
         for n in marked {
-            if open.contains(&n) || self.running(n) {
+            if open.contains(&n) || self.running(n) || self.unread(n) {
                 continue;
             }
             let line = format!(
@@ -451,9 +466,11 @@ impl Poll<'_> {
         for pr in prs {
             let why = match owner.get(&pr) {
                 None => "no refresh on this host names it".to_string(),
+                // An owner that could not be read is held: its mark stays.
+                Some(&o) if self.unread(o) => continue,
                 Some(&o) if !self.running(o) => format!("no cycle runs on #{o}"),
                 Some(_) => {
-                    let ev = self.events(pr)?;
+                    let ev = self.change_events(pr)?;
                     let (who, _) = label_actor(&ev, "tehas:refreshing");
                     if account(&who) == account(bot) {
                         continue;
@@ -475,9 +492,12 @@ impl Poll<'_> {
         Ok(())
     }
 
-    /// What a cycle left for an issue goes once its issue is closed, or once
-    /// nothing has used it for TEHAS_WORKSPACE_KEEP_DAYS days, three issues a
-    /// poll at most.
+    /// What a cycle left for an issue goes once the issue's own read says
+    /// closed, or once the issue was read open and nothing has used what it
+    /// left for TEHAS_WORKSPACE_KEEP_DAYS days, three issues a poll at most.
+    /// An issue missing from every list, or unread, keeps what it left and
+    /// spends none of the three. A cycle this poll stops keeps it until a
+    /// later poll.
     fn sweep(&mut self) {
         let mut seen = Vec::new();
         let mut count = 0;
@@ -500,25 +520,29 @@ impl Poll<'_> {
                 ));
                 continue;
             }
-            if self.running(n) {
+            if self.s.running.iter().any(|(r, _)| *r == n) {
                 continue;
             }
-            if l.young && !l.closed {
-                continue;
-            }
-            count += 1;
-            let line = if l.closed {
-                format!("what #{n} left on this host: its issue is closed")
-            } else {
-                let days = self.c.keep_days;
-                format!("what #{n} left on this host: no cycle has run on it for {days} days")
+            let days = self.c.keep_days;
+            let (why, line) = match self.known(n) {
+                Known::Closed(r) => (
+                    Reason::IssueClosed(r),
+                    format!("what #{n} left on this host: its issue is closed"),
+                ),
+                Known::Open(read) if !l.young => (
+                    Reason::Aged { read, days },
+                    format!("what #{n} left on this host: no cycle has run on it for {days} days"),
+                ),
+                _ => continue,
             };
+            count += 1;
             if self.dry {
                 self.log(format!("would remove {line}"));
             } else {
                 self.act(Action::Sweep {
                     issue: n,
                     log: format!("removed {line}"),
+                    why,
                 });
             }
         }

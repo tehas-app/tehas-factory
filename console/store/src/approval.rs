@@ -1,5 +1,5 @@
-//! The approval verbs: approval-record, approval-current, approval-view and
-//! approval-hosts. An
+//! The approval verbs: approval-record, approval-current, approval-view,
+//! approval-hosts and approval-consumed. An
 //! issue has at most one unused approval; the current one is the used row with the highest
 //! `used_by`. Order never depends on `at`, which mixes GitHub's clock with the
 //! host's.
@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
     Record(Box<Record>),
-    Undo { issue: i64, at: i64 },
+    Undo { issue: i64, at: i64, keep: bool },
     Current { issue: i64 },
     View { issue: i64, want: Option<i64> },
     Hosts,
+    Consumed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +35,21 @@ pub struct Record {
     /// takes it, and one that says 1 has had the one easy merge its approval is
     /// owed.
     pub easy: bool,
+    /// The label event a person's label start rests on, and the label's id:
+    /// given together, with `--how approved` alone, and the row's proof is
+    /// `event`.
+    pub event: Option<(String, String)>,
+    /// The newest time of a granting label's event the start used up. Only
+    /// a start on a label event gives it.
+    pub consumed_through: Option<i64>,
+    /// What `body_sha` sums: `raw` for the text as the site holds it, None
+    /// for a form not on record.
+    pub body_form: Option<&'static str>,
+    /// The `at` of the root row a retry row rests on: given with
+    /// `--how outage-retry` alone. The row's proof, event id and label id
+    /// are copied from that row, which must be a proven row; the retry row
+    /// is no base of its own.
+    pub rests_issue_at: Option<i64>,
 }
 
 /// The word a millwright's start is written as: the one in
@@ -51,6 +67,10 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
 const DRIVER: &str = "lean";
+/// The key that says the start's decision saw the attention label on a
+/// label list read whole, and this approval answers it. Only true is
+/// written: a start without it may not take the label off.
+pub const ATTENTION: &str = "attention";
 
 /// The how of an approval `tehas start` records on the host (#1967): no GitHub
 /// login gave it, and its row says `host` for the account too.
@@ -66,8 +86,9 @@ pub const REPLY: &str = "reply";
 pub const APPROVED: &str = "approved";
 
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
-/// The host's approval is one of them.
-const BASES: &str = "('approved', 'outage-retry', 'host', 'answer', 'reply')";
+/// The host's approval is one of them. `outage-retry` is not: a retry row is no
+/// base of its own, it points at its root with `rests_issue_at`.
+const BASES: &str = "('approved', 'host', 'answer', 'reply')";
 
 /// The hows of this release: what `approval-record` takes, in the order a
 /// refusal prints them (the case in `verbs_tests.rs` pins that string).
@@ -99,6 +120,9 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
         "approval-current" => Args::parse("approval-current", rest, &[], true)
             .and_then(|a| Ok(Call::Current { issue: a.issue()? })),
         "approval-hosts" => Args::parse("approval-hosts", rest, &[], false).map(|_| Call::Hosts),
+        "approval-consumed" => {
+            Args::parse("approval-consumed", rest, &[], false).map(|_| Call::Consumed)
+        }
         "approval-view" => Args::parse("approval-view", rest, &[("--attempt", Kind::Value)], true)
             .and_then(|a| {
                 Ok(Call::View {
@@ -121,6 +145,15 @@ fn approval_label(s: &str) -> Option<String> {
     ok.then(|| s.to_string())
 }
 
+/// A site's node id, of a label event or a label: letters, digits, `_`,
+/// `-` and `=`, at most 100.
+fn node_id(s: &str) -> Option<String> {
+    let ok = (1..=100).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
+    ok.then(|| s.to_string())
+}
+
 fn record_args(rest: &[String]) -> Result<Call, String> {
     let a = Args::parse(
         "approval-record",
@@ -136,16 +169,29 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
             ("--refresh-pr", Kind::Value),
             ("--refresh-head", Kind::Value),
             ("--input-file", Kind::Value),
+            ("--event-id", Kind::Value),
+            ("--label-id", Kind::Value),
+            ("--consumed-through", Kind::Value),
+            ("--rests-issue-at", Kind::Value),
             ("--easy", Kind::Switch),
+            ("--body-form", Kind::Value),
             ("--undo", Kind::Switch),
+            ("--keep-mark", Kind::Switch),
         ],
         true,
     )?;
     let issue = a.issue()?;
     let at = a.strict_need("--at", "a Unix time", verbs::unix)?;
     if a.has("--undo") {
-        a.only(&["--undo", "--at"], "--undo")?;
-        return Ok(Call::Undo { issue, at });
+        a.only(&["--undo", "--at", "--keep-mark"], "--undo")?;
+        return Ok(Call::Undo {
+            issue,
+            at,
+            keep: a.has("--keep-mark"),
+        });
+    }
+    if a.has("--keep-mark") {
+        return Err(a.usage("--keep-mark", "is given only with --undo"));
     }
     a.need("--how")?;
     let how = a.word("--how", &CURRENT_HOWS)?.expect("--how was given");
@@ -156,6 +202,34 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
     let pr = a.strict("--refresh-pr", "a number", verbs::number)?;
     let head = a.strict("--refresh-head", "a head sha", verbs::head_sha)?;
     let input = a.path("--input-file")?;
+    let event_id = a.strict("--event-id", "a label event's id", node_id)?;
+    let label_id = a.strict("--label-id", "a label's id", node_id)?;
+    let consumed_through = a.strict("--consumed-through", "a Unix time", verbs::unix)?;
+    let event = match (event_id, label_id) {
+        (Some(e), Some(l)) => Some((e, l)),
+        (None, None) => None,
+        (Some(_), None) => return Err(a.usage("--label-id", "is required with --event-id")),
+        (None, Some(_)) => return Err(a.usage("--event-id", "is required with --label-id")),
+    };
+    if event.is_some() && how != APPROVED {
+        return Err(a.usage(
+            "--event-id",
+            &format!("is given only with --how {APPROVED}"),
+        ));
+    }
+    if consumed_through.is_some() && event.is_none() {
+        return Err(a.usage("--consumed-through", "is given only with --event-id"));
+    }
+    let body_form = a.word("--body-form", &[("raw", "raw")])?;
+    // A retry row is no base of its own: it names the root row it rests on,
+    // and the store copies the root's proof to it. Nothing else takes the flag.
+    let rests_issue_at = a.strict("--rests-issue-at", "a Unix time", verbs::unix)?;
+    if rests_issue_at.is_some() && how != "outage-retry" {
+        return Err(a.usage("--rests-issue-at", "is given only with --how outage-retry"));
+    }
+    if rests_issue_at.is_none() && how == "outage-retry" {
+        return Err(a.usage("--rests-issue-at", "is required with --how outage-retry"));
+    }
     // The mark of an easy merge belongs to a refresh and to nothing else: a
     // row of another how is no approval that was owed one, and taking the flag
     // for one would let a caller write a fact it cannot mean.
@@ -203,6 +277,10 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         refresh,
         input,
         easy,
+        event,
+        consumed_through,
+        body_form,
+        rests_issue_at,
     })))
 }
 
@@ -222,6 +300,8 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
             value.is_object() || value.is_null()
         } else if key == "driver" {
             value == DRIVER
+        } else if key == ATTENTION {
+            value == &Value::Bool(true)
         } else {
             return Err(bad(&format!(
                 "holds a key it may not: {}",
@@ -237,16 +317,53 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
 
 pub fn run(home: &Path, call: &Call) -> Result<String, Fail> {
     match call {
-        Call::Record(r) => record(home, r),
-        Call::Undo { issue, at } => undo(home, *issue, *at),
+        Call::Record(r) => record(home, r, r.body_form),
+        Call::Undo { issue, at, keep } => undo(home, *issue, *at, *keep),
         Call::Current { issue } => verbs::look(home, |c| current(c, *issue)),
         Call::View { issue, want } => view(home, *issue, *want),
         Call::Hosts => verbs::look(home, |c| hosts(home, c)),
+        Call::Consumed => verbs::look(home, consumed),
     }
 }
 
+/// What a row's proof is: the host's own start, a label event, or none.
+/// The words belong to `tehas_core::approval`.
+fn proof(r: &Record) -> Option<&'static str> {
+    if r.how == HOST {
+        Some(tehas_core::approval::PROOF_HOST)
+    } else {
+        r.event.as_ref().map(|_| tehas_core::approval::PROOF_EVENT)
+    }
+}
+
+/// `approval-consumed`: for each issue a start used up applications of, the
+/// newest time it used up, the lowest issue first. Rows a start ran on and
+/// rows kept for the mark alone are read alike.
+fn consumed(c: &Connection) -> Result<String, Fail> {
+    let mut q = c
+        .prepare(
+            "SELECT issue, max(consumed_through) FROM approvals
+             WHERE consumed_through IS NOT NULL GROUP BY issue ORDER BY issue",
+        )
+        .q()?;
+    let rows = q
+        .query_map([], |r| {
+            Ok(obj(&[
+                ("issue", j(r.get::<_, i64>(0)?)),
+                ("through", j(r.get::<_, i64>(1)?)),
+            ]))
+        })
+        .q()?
+        .collect::<Result<Vec<_>, _>>()
+        .q()?;
+    Ok(line(
+        "approval-consumed",
+        &[("consumed", format!("[{}]", rows.join(",")))],
+    ))
+}
+
 const COLUMNS: &str = "issue, at, by_account, how, label, body_sha256, title_sha256, comment_id,
-  refresh_pr, refresh_head, used_at, used_by, input_json, easy";
+  refresh_pr, refresh_head, used_at, used_by, input_json, easy, proof";
 const NAMES: [&str; 12] = [
     "issue",
     "at",
@@ -282,11 +399,15 @@ fn approval_json(
                 // as: row_json answers what is in the column, and this one is
                 // a yes or a no.
                 r.get::<_, bool>(NAMES.len() + 1)?,
+                // The proof is named and answered on its own: a row with none
+                // holds no proof key, as the reader of no proof and the reader
+                // of an older store both read its absence.
+                r.get::<_, Option<String>>(NAMES.len() + 2)?,
             ))
         })
         .optional()
         .q()?;
-    let Some((mut p, input, easy)) = row else {
+    let Some((mut p, input, easy, proof)) = row else {
         return Ok("null".to_string());
     };
     // Written by this store as JSON; one that does not parse is damage.
@@ -302,10 +423,16 @@ fn approval_json(
     };
     p.push(("input", input));
     p.push((EASY, j(easy)));
+    // A row of no proof holds no proof key: a reader of no proof and a reader
+    // of an older store both read its absence as no proof.
+    if let Some(t) = proof {
+        p.push(("proof", j(t)));
+    }
     Ok(obj(&p))
 }
 
-fn record(home: &Path, r: &Record) -> Result<String, Fail> {
+/// Writes the approval with `body_form`, what its `body_sha256` sums.
+pub(crate) fn record(home: &Path, r: &Record, body_form: Option<&str>) -> Result<String, Fail> {
     let input = match &r.input {
         Some(p) => Some(read_input(p, r.issue)?),
         None => None,
@@ -326,25 +453,78 @@ fn record(home: &Path, r: &Record) -> Result<String, Fail> {
                 &format!("the approval at {} has started a cycle", r.at),
             ));
         }
+        // A retry row rests on its root: the row it names must stand and be
+        // proven, and its proof, event id and label id are the row's own. The
+        // proof of a row is thus never what a caller gave for it alone. The
+        // read is before the pruning below, and the pruning keeps the root.
+        let root = match r.rests_issue_at {
+            Some(t) => {
+                let root = c
+                    .query_row(
+                        "SELECT proof, event_id, label_id FROM approvals
+                         WHERE issue = ?1 AND at = ?2",
+                        params![r.issue, t],
+                        |x| {
+                            Ok((
+                                x.get::<_, Option<String>>(0)?,
+                                x.get::<_, Option<String>>(1)?,
+                                x.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .q()?
+                    .ok_or_else(|| {
+                        refuse(
+                            "unproven",
+                            r.issue,
+                            &format!("there is no row to rest on at {}", t),
+                        )
+                    })?;
+                if !tehas_core::approval::proven(root.0.as_deref()) {
+                    return Err(refuse(
+                        "unproven",
+                        r.issue,
+                        "the row it would rest on has no proof",
+                    ));
+                }
+                Some(root)
+            }
+            None => None,
+        };
         c.execute(
-            "DELETE FROM approvals WHERE issue = ?1 AND used_at IS NULL AND at <> ?2",
-            params![r.issue, r.at],
+            "DELETE FROM approvals WHERE issue = ?1 AND used_at IS NULL AND at <> ?2
+               AND at <> ?3",
+            params![r.issue, r.at, r.rests_issue_at.unwrap_or(-1)],
         )
         .q()?;
         let (pr, head) = match &r.refresh {
             Some((pr, head)) => (Some(*pr), Some(head.as_str())),
             None => (None, None),
         };
+        let (event_e, event_l, proof_v) = match (&root, &r.event) {
+            (Some((p, e, l)), _) => (e.clone(), l.clone(), p.clone()),
+            (None, _) => (
+                r.event.as_ref().map(|e| e.0.clone()),
+                r.event.as_ref().map(|e| e.1.clone()),
+                proof(r).map(str::to_string),
+            ),
+        };
         c.execute(
             "INSERT INTO approvals (issue, at, by_account, how, label, body_sha256, title_sha256,
-               comment_id, refresh_pr, refresh_head, used_at, used_by, input_json, easy)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?12)
+               comment_id, refresh_pr, refresh_head, used_at, used_by, input_json, easy,
+               body_form, event_id, label_id, proof, consumed_through, rests_issue_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?12, ?13, ?14,
+               ?15, ?16, ?17, ?18)
              ON CONFLICT (issue, at) DO UPDATE SET by_account = excluded.by_account,
                how = excluded.how, label = excluded.label, body_sha256 = excluded.body_sha256,
                title_sha256 = excluded.title_sha256, comment_id = excluded.comment_id,
                refresh_pr = excluded.refresh_pr, refresh_head = excluded.refresh_head,
                used_at = NULL, used_by = NULL, input_json = excluded.input_json,
-               easy = excluded.easy",
+               easy = excluded.easy, body_form = excluded.body_form,
+               event_id = excluded.event_id, label_id = excluded.label_id,
+               proof = excluded.proof, consumed_through = excluded.consumed_through,
+               rests_issue_at = excluded.rests_issue_at",
             params![
                 r.issue,
                 r.at,
@@ -358,6 +538,12 @@ fn record(home: &Path, r: &Record) -> Result<String, Fail> {
                 head,
                 input,
                 r.easy,
+                body_form,
+                event_e,
+                event_l,
+                proof_v,
+                r.consumed_through,
+                r.rests_issue_at,
             ],
         )
         .q()?;
@@ -371,15 +557,33 @@ fn record(home: &Path, r: &Record) -> Result<String, Fail> {
     })
 }
 
-fn undo(home: &Path, issue: i64, at: i64) -> Result<String, Fail> {
+/// `approval-record --undo`: the approval this poll recorded, off the
+/// record. With `keep`, the row that holds the issue's newest consumed mark
+/// is not deleted: as `delete_used` does, it is taken out of every start's
+/// reach, used and of no start, so the undo of a unit that did not come up
+/// cannot let the same approval start again when the label's unmark failed
+/// too. A row that holds no mark has nothing to keep and goes.
+fn undo(home: &Path, issue: i64, at: i64, keep: bool) -> Result<String, Fail> {
     verbs::write(home, |c| {
+        let kept = if keep {
+            c.execute(
+                "UPDATE approvals SET used_at = at WHERE issue = ?1 AND at = ?2
+                   AND used_at IS NULL AND used_by IS NULL
+                   AND consumed_through = (SELECT max(consumed_through) FROM approvals
+                                            WHERE issue = ?1)",
+                params![issue, at],
+            )
+            .q()?
+        } else {
+            0
+        };
         let n = c
             .execute(
                 "DELETE FROM approvals WHERE issue = ?1 AND at = ?2 AND used_at IS NULL",
                 params![issue, at],
             )
             .q()?;
-        Ok(line("approval-record", &[("undone", j(n > 0))]))
+        Ok(line("approval-record", &[("undone", j(n > 0 || kept > 0))]))
     })
 }
 
@@ -437,8 +641,8 @@ fn hosts(home: &Path, c: &Connection) -> Result<String, Fail> {
 }
 
 /// The person's approval the current one rests on: `(at, by, how, body_sha256,
-/// used_by)`, from used rows only.
-type Base = (i64, String, String, String, i64);
+/// used_by, proof)`, from used rows only.
+type Base = (i64, String, String, String, i64, Option<String>);
 
 fn current_used_by(c: &Connection, issue: i64) -> Result<Option<(i64, String)>, Fail> {
     c.query_row(
@@ -493,12 +697,21 @@ fn rests_on(c: &Connection, issue: i64, last: Option<i64>) -> Result<Option<Base
     };
     c.query_row(
         &format!(
-            "SELECT at, by_account, how, body_sha256, used_by FROM approvals
+            "SELECT at, by_account, how, body_sha256, used_by, proof FROM approvals
              WHERE issue = ?1 AND used_by IS NOT NULL AND used_by <= ?2 AND how IN {BASES}
              ORDER BY used_by DESC LIMIT 1"
         ),
         params![issue, below],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
     )
     .optional()
     .q()
@@ -515,12 +728,38 @@ pub fn retain(c: &Connection, issue: i64) -> Result<(), Fail> {
             None => return Ok(()),
         },
     };
+    delete_used(c, issue, keep_from)
+}
+
+/// Deletes the used approvals of `issue` below the start `below`, but for
+/// the rows of an easy merge `EASY_KEPT` keeps. The row that holds the
+/// issue's newest consumed mark is not deleted: it is taken out of every
+/// start's reach instead, used and of no start, so no start, base or record
+/// reads it and the mark still says what a start used up. Older such rows
+/// go.
+pub(crate) fn delete_used(c: &Connection, issue: i64, below: i64) -> Result<(), Fail> {
+    let doomed =
+        format!("issue = ?1 AND used_by IS NOT NULL AND used_by < ?2 AND NOT ({EASY_KEPT})");
     c.execute(
         &format!(
-            "DELETE FROM approvals WHERE issue = ?1 AND used_by IS NOT NULL
-               AND used_by < ?2 AND NOT ({EASY_KEPT})"
+            "UPDATE approvals SET used_by = NULL WHERE {doomed}
+               AND consumed_through = (SELECT max(consumed_through) FROM approvals
+                                        WHERE issue = ?1)"
         ),
-        params![issue, keep_from],
+        params![issue, below],
+    )
+    .q()?;
+    c.execute(
+        &format!("DELETE FROM approvals WHERE {doomed}"),
+        params![issue, below],
+    )
+    .q()?;
+    c.execute(
+        "DELETE FROM approvals WHERE issue = ?1 AND used_by IS NULL AND used_at IS NOT NULL
+           AND (consumed_through IS NULL
+                OR consumed_through < (SELECT max(consumed_through) FROM approvals
+                                        WHERE issue = ?1))",
+        [issue],
     )
     .q()?;
     Ok(())
@@ -643,14 +882,18 @@ pub(crate) fn current(c: &Connection, issue: i64) -> Result<String, Fail> {
     // starts still stand or the keeping has deleted them and left the mark behind,
     // which is the read #1751 is for.
     let easy = easy_had(c, issue, floor)?;
-    let base = base.map_or("null".to_string(), |(at, by, how, sha, used_by)| {
-        obj(&[
+    let base = base.map_or("null".to_string(), |(at, by, how, sha, used_by, proof)| {
+        let mut p = vec![
             ("at", j(at)),
             ("by", j(by)),
             ("how", j(how)),
             ("body_sha256", j(sha)),
             ("used_by", j(used_by)),
-        ])
+        ];
+        if let Some(t) = proof {
+            p.push(("proof", j(t)));
+        }
+        obj(&p)
     });
     Ok(line(
         "approval-current",
@@ -717,12 +960,16 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
         false => Some(j(verbs::view_time(&base["at"])?)),
     };
     let rests_on = base_at.as_ref().map_or("null".to_string(), |at| {
-        obj(&[
+        let mut p = vec![
             ("at", at.clone()),
             ("by", base["by"].to_string()),
             ("how", base["how"].to_string()),
             ("body_sha256", base["body_sha256"].to_string()),
-        ])
+        ];
+        if !base["proof"].is_null() {
+            p.push(("proof", base["proof"].to_string()));
+        }
+        obj(&p)
     });
     let how = match c["how"].as_str() {
         Some(how) => how,
@@ -751,12 +998,18 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));
     }
-    if how == MILLWRIGHT || how == "refresh" {
+    // A derived row (the retry of a parked cycle) is no base of its own: the
+    // cycle reads the root it points at, as the millwright's and the refresh's
+    // read the base they rest on.
+    if matches!(how, MILLWRIGHT | "refresh" | "outage-retry") {
         p.push(("rests_on", rests_on));
     }
     if how == "refresh" {
         p.push(("refreshes", answer["refreshes"].to_string()));
         p.push(("refresh_of", at_input("refresh_of").to_string()));
+    }
+    if !c["proof"].is_null() {
+        p.push(("proof", c["proof"].to_string()));
     }
     Ok(obj(&p))
 }

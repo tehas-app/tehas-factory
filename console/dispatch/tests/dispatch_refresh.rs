@@ -226,6 +226,7 @@ fn the_reaper_clears_a_mark_its_cycle_could_not_take_off() {
     fs::remove_file(refresh_dir(&w).join("7.json")).unwrap();
     refresh_record(&w, 1, false);
     marked_refreshing(&w);
+    w.change_carries_refreshing(50);
     w.touch("unmark-fails");
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -418,6 +419,7 @@ fn a_stale_tehas_refreshing_is_cleared_while_a_pr_request_waits() {
         "refreshing.json",
         r#"[{"number":60,"labels":[{"name":"tehas:refreshing"}]}]"#,
     );
+    w.change_carries_refreshing(60);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.gh(), "--label tehas:refreshing");

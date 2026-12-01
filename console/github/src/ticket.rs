@@ -17,9 +17,9 @@ use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part, ProjectName,
-    Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent, TicketKey,
-    TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part,
+    ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent,
+    TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -57,13 +57,18 @@ const EVENTS: [(HappenedKind, &str, &str, &str); 14] = [
         "LabeledEvent",
         // The label's id beside its name: a mark renamed keeps its old id,
         // and a caller that pins a mark reads the event's id against the pin.
-        "label { id name }",
+        // The event's own id before it. The label events' REST read
+        // (`mark_events`) gives its node id, the same text where GitHub
+        // gives the current form of id, as recorded on tehas-app
+        // (`tests/recorded/issue-2824`). An older repository's legacy ids
+        // may differ between the two reads.
+        "id label { id name }",
     ),
     (
         HappenedKind::Unmarked,
         "UNLABELED_EVENT",
         "UnlabeledEvent",
-        "label { id name }",
+        "id label { id name }",
     ),
     (
         HappenedKind::Assigned,
@@ -352,6 +357,8 @@ pub(crate) struct Page<T> {
 pub(crate) struct Event {
     #[serde(rename = "__typename")]
     pub(crate) is: String,
+    /// The event's own id, where the question asked it.
+    id: Option<String>,
     pub(crate) created_at: Option<String>,
     pub(crate) actor: Option<Who>,
     pub(crate) label: Option<Name>,
@@ -576,7 +583,9 @@ impl GitHub {
             Some(w) => self.pages(issue, None, w, Some(first), false)?,
         };
 
-        let read = markers::read(rest.body.as_deref().unwrap_or_default(), key.same_item());
+        // `present` refused an answer with no body: None is its null.
+        let raw = rest.body.unwrap_or_default();
+        let read = markers::read(&raw, key.same_item());
         let text = match depth {
             Depth::Cut { .. } => read.text.chars().take(CUT_TEXT).collect(),
             _ => read.text,
@@ -584,6 +593,7 @@ impl GitHub {
         let closed = rest.closed_at.as_deref().map(time).transpose()?;
         let mut ticket = Ticket::new(digest);
         ticket.text = text;
+        ticket.raw = Some(raw);
         ticket.closed = closed;
         ticket.closer = closer;
         ticket.parts = parts;
@@ -969,11 +979,7 @@ impl GitHub {
                 if kinds.is_some_and(|ks| !ks.contains(&what.kind())) {
                     continue;
                 }
-                let mut event = TicketEvent::new(what);
-                event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
-                event.at = e.created_at.as_deref().map(time).transpose()?;
-                event.mark_id = e.label.as_ref().and_then(|l| l.id.clone()).map(MarkId::new);
-                read.push(event);
+                read.push(self.ticket_event(&e, what)?);
             }
             let next = pages.next(page.page_info)?;
             match window {
@@ -1006,6 +1012,18 @@ impl GitHub {
         }
         order(&mut all);
         take(all, window)
+    }
+
+    /// A page's event as the ticket event `what` names: its account, its
+    /// time, its label's id and its own, each where the page gave it.
+    pub(crate) fn ticket_event(&self, e: &Event, what: Happened) -> Got<TicketEvent> {
+        let mut event = TicketEvent::new(what);
+        event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
+        event.at = e.created_at.as_deref().map(time).transpose()?;
+        event.mark_id = e.label.as_ref().and_then(|l| l.id.clone()).map(MarkId::new);
+        // An empty id is no id: a proof needs one.
+        event.event_id = e.id.clone().filter(|i| !i.is_empty()).map(EventId::new);
+        Ok(event)
     }
 
     /// What one event of GitHub's is in the ports' words. None for a label

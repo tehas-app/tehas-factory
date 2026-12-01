@@ -69,6 +69,14 @@ title or text changed since the host approved it at <time>; run `tehas start
 N` again to approve it`. A list of those approvals the poll cannot read is
 logged as `WARN: the host's approvals could not be read from the state store:
 no issue starts on one this poll`, and the labelled issues start as before.
+Every rule that reads an issue's text reads it as GitHub holds it, markers
+included. When the poll's read gave no such text, the issue waits, logged
+once a poll as `wait #N: its text could not be read`: nothing starts,
+nothing is taken off or written, and the issues behind it go on. A refresh
+request, a `tehas:ready`, a retry and an owed refine all stay for the next
+poll. The wait ends when a poll reads the text again, or when what asked for
+the start goes: the issue is closed, the label comes off, or the approval is
+withdrawn.
 The cap on issues
 awaiting merge holds no refresh: it takes a pull request out of awaiting
 merge as it starts. Who applied `tehas:ready` is read at the decision, when
@@ -316,12 +324,25 @@ its retry. The store says the park owes one retry when the cycle
 was started on an approval (not by hand) and was not itself that retry
 (`park-show --automatic`). When nothing holds cycles back, so the model
 endpoint answers and there is a slot, the poll starts the issue and says on it
-that it does so once. The start rests on the account that started the cycle
-that parked, as that start is on record in the state store, whatever approval
-came after it: it must still be allowed, the issue must still be open and
-parked, and nobody else may have changed its text since that cycle began.
-Otherwise the log says `skip #N: its retry after a provider outage is not
-started; it waits for a person` and the retry is spent on record (`park-retry`).
+that it does so once. The start rests on the root approval the parked cycle's
+own start used, as that start is on record in the state store, whatever
+approval came after it: the row it rests on must hold a proof and be by an
+account the list names now, and the row the poll reads must be the one that
+parked cycle ran on; the account that started the parked cycle must still be
+allowed, the issue must still be open and parked, and nobody else may have
+changed its text since that cycle began. A row that names another
+cycle than the park keeps the retry owed: the log says `skip #N: its retry
+after a provider outage waits: its approval names a different cycle than its
+park`. A park that rests on no approval on record is spent, and the log says
+`skip #N: its retry after a provider outage is not started: it rests on no
+approval on record; it waits for a person`; so is one whose root holds no
+proof, or is by an account the list no longer names: `skip #N: its retry after
+a provider outage is not started: it rests on no approval of a person the list
+names now; it waits for a person`. Otherwise the log says `skip #N: its retry
+after a provider outage is not started; it waits for a person` and the retry
+is spent on record (`park-retry`). The refine a park is owed rests on the same
+root, and a row of another cycle waits with the log line `skip #N: its refine
+waits: its approval names a different cycle than its park`.
 A park the poll cannot read is logged, not skipped in silence. One with no
 time its cycle began says `skip #N: its retry after a provider outage is not
 started: its park record has no time its cycle began` and is spent the same
@@ -458,8 +479,11 @@ issue and the next poll tries again. An issue the poll does not read as a
 candidate keeps its labels as they are, which covers one whose own cycle is
 alive and every issue while a hold applies. No other label holds it
 back: `tehas:awaiting-merge` and `tehas:question` are taken off as the cycle
-starts. `needs-human-attention` is left for the cycle, which starts with
-`--restart` and has pi-rukas take it off. While the issue's own cycle is alive the log
+starts. `needs-human-attention` is left for a start that answered it: the
+poll saw it on a list read whole, or the start is an answer, a reply, an
+outage retry, or made by hand. Such a start runs with `--restart` and takes
+it off. Any other start that finds it refuses, the log says why, and the
+label waits for an answer and a new approval. While the issue's own cycle is alive the log
 says `wait #N: its cycle is still running`, and the issue is taken once that
 cycle has ended. Every list of issues is read up to 1000. A cycle starts only once the
 issue is marked `tehas:running`; if that label change fails, the poll stops.
@@ -479,7 +503,13 @@ was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to GitHub's attachment storage in that body, and
 `driver` when the start [chose lean](/operating#choosing-the-driver). A record
-with no `driver` is classic. `at` is
+with no `driver` is classic. The record keeps a proof too: `event` for a
+start an approval gave and `host` for `tehas start`, and with it the id of the
+label event and of the label, and `consumed_through`, how far the start used
+up the issue's label applications. An `outage-retry` row names in
+`rests_issue_at` the `at` of the row it rests on; the store copies that row's
+proof, event id and label id into the new row, never what a caller gives for
+it, and refuses to record a row whose root holds no proof. `at` is
 the time GitHub gave the label or the answer; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last

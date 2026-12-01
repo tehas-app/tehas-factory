@@ -49,8 +49,9 @@ pub struct Failed {
     /// The runner's own words for the failure, as [`GhRunner::run`] gives
     /// them: never gh's answer, which a host writes and may carry a token.
     pub why: String,
-    /// gh's standard output when it exited non-zero and said something,
-    /// for the adapter alone to read the error's type from. Never logged.
+    /// gh's standard output when it exited non-zero of its own and said
+    /// something, for the adapter alone to read the error's type from.
+    /// None for a call that was killed or signalled. Never logged.
     pub answer: Option<String>,
 }
 
@@ -77,6 +78,8 @@ pub fn is_gh(program: &str) -> bool {
 /// `read::run::run_input_env` is the same bound and the same signals; it is
 /// `tehas-dispatch`'s, so the wait is held here where the forge is, and the two
 /// go into one with the callers of #800.
+/// That wait answers 137 for its own KILL and a child's own exit alike; this
+/// one tells them apart (`Ended`), and the merge must keep that.
 pub struct Bounded {
     /// The program to run. A host runs its shim, `host/shim/gh`, which takes
     /// the token from `TEHAS_GH_TOKEN` when the caller holds one.
@@ -265,39 +268,51 @@ impl Bounded {
             })
         });
 
-        let code = wait(&mut child, self.bound, self.grace);
+        let ended = wait(&mut child, self.bound, self.grace);
         if let Some(w) = writing {
             let _ = w.join();
         }
         let out = reading.join().ok().flatten();
         let err = reading_err.join().ok().flatten().unwrap_or_default();
-        match code {
-            Some(0) => {
+        match ended {
+            Ended::Exit(0) => {
                 out.ok_or_else(|| failed(format!("{}'s answer could not be read", self.program)))
             }
             // Outlived its bound: a call that says nothing of itself still
             // says what stopped it.
-            None => Err(failed(format!(
+            Ended::Outlived => Err(failed(format!(
                 "{} ran out of its {}s bound",
                 self.program,
                 self.bound.as_secs()
             ))),
-            Some(c) => Err(Failed {
+            Ended::Exit(c) => Err(Failed {
                 why: why(&err, Some(c)),
                 answer: out.filter(|o| !o.is_empty()),
             }),
+            // Killed or signalled: a failed read, whatever it printed.
+            Ended::Signalled(c) => Err(failed(why(&err, Some(c)))),
         }
     }
 }
 
-/// The child's exit status, the signal as 128 plus its number, and None when
-/// it outlived its bound and was stopped. The child leads a group of its own,
-/// so the signals go to it and to what it started, as `timeout -k` sends them.
+/// How a call ended.
+enum Ended {
+    /// The child's own exit status.
+    Exit(i32),
+    /// Ended by a signal, as 128 plus its number: one sent from outside, or
+    /// the KILL after the grace.
+    Signalled(i32),
+    /// Outlived its bound and ended at the TERM.
+    Outlived,
+}
+
+/// How the child ended. It leads a group of its own, so the signals go to it
+/// and to what it started, as `timeout -k` sends them.
 fn wait(
     child: &mut std::process::Child,
     bound: std::time::Duration,
     grace: std::time::Duration,
-) -> Option<i32> {
+) -> Ended {
     use std::os::unix::process::ExitStatusExt;
     use std::time::{Duration, Instant};
 
@@ -307,7 +322,12 @@ fn wait(
     let began = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return s.code().or_else(|| s.signal().map(|g| 128 + g)),
+            Ok(Some(s)) => {
+                return match (s.code(), s.signal()) {
+                    (Some(c), _) => Ended::Exit(c),
+                    (None, g) => Ended::Signalled(128 + g.unwrap_or(0)),
+                }
+            }
             Ok(None) if began.elapsed() < bound => std::thread::sleep(Duration::from_millis(20)),
             _ => break,
         }
@@ -317,7 +337,7 @@ fn wait(
     while term.elapsed() < grace {
         if let Ok(Some(_)) = child.try_wait() {
             // Stopped by TERM: timeout answers 124.
-            return None;
+            return Ended::Outlived;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -325,7 +345,7 @@ fn wait(
     let _ = child.kill();
     let _ = child.wait();
     // One that had to be killed: timeout -k answers 137.
-    Some(137)
+    Ended::Signalled(137)
 }
 
 /// One signal to the group, in a call that can neither print nor block.
@@ -746,6 +766,61 @@ mod tests {
             runner.run(&["api", "graphql"]),
             Err(": gh exited 1".to_string())
         );
+    }
+
+    /// A call killed or signalled after it printed a whole answer is a
+    /// failed read: its output is never handed on.
+    #[test]
+    fn a_killed_or_signalled_call_hands_back_no_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-killed");
+        let body = r#"{"data":{"repository":{"databaseId":7001}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        for (signal, code) in [("KILL", 137), ("TERM", 143)] {
+            let mut runner = recording(&d, &format!("printf '%s' '{body}'\nkill -{signal} $$"));
+            let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+            assert_eq!(failed.answer, None, "{signal}");
+            assert_eq!(failed.why, format!(": gh exited {code}"), "{signal}");
+        }
+    }
+
+    /// A gh that ignores TERM and is killed after the grace has printed an
+    /// answer: tehas's own KILL hands it on no more than another's does.
+    #[test]
+    fn a_call_killed_after_the_grace_hands_back_no_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-grace-kill");
+        let body = r#"{"data":{"repository":{"databaseId":7001}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        let program = d.join("runner");
+        crate::testing::write_exe(
+            &program,
+            format!("#!/bin/sh\ntrap '' TERM\nprintf '%s' '{body}'\nsleep 30\n"),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(failed.answer, None);
+        assert_eq!(failed.why, ": gh exited 137");
+    }
+
+    /// A child's own exit of 137 is no signal: its answer is kept as any
+    /// other failed exit's is.
+    #[test]
+    fn a_child_s_own_exit_of_137_keeps_its_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-exit-137");
+        let body = r#"{"data":null,"errors":[{"type":"NOT_FOUND"}]}"#;
+        let mut runner = recording(&d, &format!("printf '%s' '{body}'\nexit 137"));
+        let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+        assert_eq!(failed.answer.as_deref(), Some(body));
+        assert_eq!(failed.why, ": gh exited 137");
     }
 
     #[test]

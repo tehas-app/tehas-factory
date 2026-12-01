@@ -321,7 +321,18 @@ case "$1 $2" in
   "api repos/acme/widget/issues/"*)
     n=${2#repos/acme/widget/issues/}
     case "$n" in
-      */*) cat "$T/fx/events-${n%/events*}.json" || exit 1 ;;
+      # A label event carries the ids and the stamp the page's timeline
+      # gives it (page-stub.sh), unless the case wrote them (a null too).
+      */*) f="$T/fx/events-${n%/events*}.json"
+        jq -c --argjson n "${n%%/*}" 'def two($x): ($x | tostring) as $t | if ($t | length) < 2 then "0" + $t else $t end;
+          if type != "array" then error("not a list") else to_entries | map(.key as $k | .value
+          | if type == "object" and (.event == "labeled" or .event == "unlabeled") then
+            . + {created_at: (if has("created_at") then .created_at else ("2020-01-01T" + two($k / 3600 | floor) + ":"
+                  + two($k % 3600 / 60 | floor) + ":" + two($k % 60) + "Z") end),
+                 node_id: (.node_id // "LE_\($n)_\($k)")}
+            + (if (.label | type) == "object" then {label: ({node_id: (if .label | has("id") then .label.id
+                  else "LA_" + (.label.name // "" | tostring | ltrimstr("tehas:")) end)} + .label)} else {} end)
+            else . end) end' "$f" 2>/dev/null || cat "$f" || exit 1 ;;
       # What the number is: an open issue, unless a case writes the fixture.
       # It carries tehas:running when the list of marked issues names it.
       *)
@@ -520,6 +531,15 @@ case "$1 $2" in
         fi
         echo "{\"data\":{\"repository\":$acc}}" ;;
       # The states of the issues a tehas:blocked comment names.
+      # Pull requests by number, an alias n<no> each, as the code host
+      # reads a few changes: each node as pulls.json's list gives it, or
+      # null for a number it does not hold.
+      *": pullRequest(number: "*) all=$("$T/pulls-stub") || exit 1
+        acc='{"databaseId":111}'
+        for k in $(printf "%s\n" "$*" | grep -o "n[0-9]*: pullRequest(number:" | sed "s/^n\([0-9]*\):.*/\1/"); do
+          acc=$(jq -c --argjson all "$all" --arg k "$k" '. + {("n" + $k): ([$all.data.repository.pullRequests.nodes[] | select(.number == ($k | tonumber))] | first)}' <<<"$acc") || exit 1
+        done
+        echo "{\"data\":{\"repository\":$acc}}" ;;
       # One pull request, as a refresh reads it at the start.
       *"pullRequest(number"*) cat "$T/fx/pull-$n.json" || exit 1 ;;
       *issueOrPullRequest*) [ ! -e "$T/fx/blockers-fail" ] || exit 1
@@ -990,6 +1010,21 @@ pub struct Run {
     pub out: String,
 }
 
+/// A mark's label as `host/labels.tsv` names it, by the mark's key there:
+/// the table owns the word.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn label_of_mark(key: &str) -> String {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/labels.tsv"
+    ))
+    .lines()
+    .find(|l| l.split('\t').next_back() == Some(key))
+    .and_then(|l| l.split('\t').next())
+    .expect("the table names the mark")
+    .to_string()
+}
+
 /// The ready mark's word, so the harness names it once.
 pub const READY_MARK: &str = "tehas:ready";
 #[allow(dead_code)] // only the planning worlds name it
@@ -1153,6 +1188,26 @@ impl World {
         );
         self.fx("awaiting.json", "[]");
         self.fx("marked.json", "[]");
+        // The repository's granting labels, each with the id `tehas labels`
+        // pins it to, and the pins it keeps: the marks a poll reads twice
+        // and judges credit on.
+        let pins: tehas_core::label_pins::Pins = tehas_core::label_pins::GRANTING
+            .iter()
+            .map(|l| {
+                (
+                    l.to_string(),
+                    format!("LA_{}", l.trim_start_matches("tehas:")),
+                )
+            })
+            .collect();
+        self.fx_json(
+            "labels.json",
+            &json!(pins
+                .iter()
+                .map(|(name, id)| json!({"id": id, "name": name}))
+                .collect::<Vec<_>>()),
+        );
+        tehas_core::label_pins::save(&self.home, &pins).unwrap();
         self.fx_json(
             "ready.json",
             &json!([{"number": 7,
@@ -1877,13 +1932,34 @@ impl World {
     /// body of "Words." unless `extra` names one, tehas:ready for label and
     /// millwright (t_approve).
     pub fn t_approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
-        let (n, at, sum) = (n.to_string(), at.to_string(), wsum());
-        let mut a = vec!["approval-record", &n, "--at", &at, "--by", by, "--how", how];
+        let (ns, ats, sum) = (n.to_string(), at.to_string(), wsum());
+        let mut a = vec![
+            "approval-record",
+            &ns,
+            "--at",
+            &ats,
+            "--by",
+            by,
+            "--how",
+            how,
+        ];
         if matches!(how, "approved" | "millwright") {
             a.extend(["--label", "tehas:ready"]);
         }
         if !extra.contains(&"--body-sha") {
             a.extend(["--body-sha", &sum]);
+        }
+        // The dispatcher claims a person's approval from its event, so the
+        // row holds the event's proof; a retry row rests on a root, which
+        // the claim reads from the store, so the seed stands one a minute
+        // before it.
+        if how == "approved" && !extra.contains(&"--event-id") {
+            a.extend(["--event-id", "LE_1", "--label-id", "LA_1"]);
+        }
+        let root = (at - 60).to_string();
+        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+            self.t_approve(n, by, "approved", at - 60, &[]);
+            a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
         self.store_must(&a, None, None);
@@ -2384,6 +2460,49 @@ impl World {
             7,
             json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
                 "pending": false, "failed": false, "comment": 4001}),
+        );
+    }
+
+    /// The question mark put on `n` by alice and taken off again, after
+    /// the events the case wrote, as the issue's history gives it: its
+    /// question is over.
+    pub fn question_taken_off(&self, n: u64) {
+        let q = label_of_mark("State::Question");
+        let file = self.fx.join(format!("events-{n}.json"));
+        let mut all: Vec<Value> = fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        for (event, at) in [
+            ("labeled", "2026-10-20T00:00:00Z"),
+            ("unlabeled", "2026-10-20T00:01:00Z"),
+        ] {
+            all.push(json!({"event": event, "label": {"name": q},
+                "actor": {"login": "alice"}, "created_at": at}));
+        }
+        self.fx_json(&format!("events-{n}.json"), &Value::Array(all));
+    }
+
+    /// Pull request `n` among the repository's, carrying the refreshing
+    /// mark, as the code host answers a read of it by number.
+    pub fn change_carries_refreshing(&self, n: u64) {
+        let refreshing = label_of_mark("State::Refreshing");
+        let file = self.fx.join("pulls.json");
+        let mut all: Vec<Value> = fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        all.push(json!({"number": n, "labels": {"nodes": [{"name": refreshing}]}}));
+        self.fx_json("pulls.json", &Value::Array(all));
+    }
+
+    /// GitHub's answer for `n`: closed, and still carrying the running
+    /// mark, as an issue the list of closed marked issues names is.
+    pub fn closed_marked_running(&self, n: u64) {
+        let running = label_of_mark("State::Running");
+        self.fx_json(
+            &format!("work-{n}.json"),
+            &json!({"number": n, "state": "closed", "labels": [{"name": running}]}),
         );
     }
 
