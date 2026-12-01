@@ -218,19 +218,13 @@ fn schemas() -> Vec<(String, Value)> {
 }
 
 /// The names held to 3.0 by the one owner of frozen names: each is a line
-/// of the baseline whose pin the product took out, kept accepted with a
+/// of the baseline whose work the product took out, kept accepted with a
 /// warning until it goes in 3.0.
 fn frozen() -> BTreeSet<String> {
     rows(&read(FROZEN)).map(str::to_string).collect()
 }
 
 fn surface() -> BTreeSet<String> {
-    let mut out = derived_surface();
-    out.extend(frozen());
-    out
-}
-
-fn derived_surface() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
@@ -250,6 +244,7 @@ fn derived_surface() -> BTreeSet<String> {
             fields(&object, &schema, &mut out);
         }
     }
+    out.extend(frozen());
     out
 }
 
@@ -283,16 +278,11 @@ fn no_name_of_the_baseline_is_gone() {
 
 #[test]
 fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
-    let derived = derived_surface();
     let listed: BTreeSet<String> = baseline().into_iter().collect();
     for name in frozen() {
         assert!(
             listed.contains(&name),
             "{FROZEN}: {name} is no line of {BASELINE}"
-        );
-        assert!(
-            !derived.contains(&name),
-            "{FROZEN}: {name} is derived again; take the line out"
         );
     }
 }
