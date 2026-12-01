@@ -460,17 +460,6 @@ pub fn read_checked(home: &Path) -> Result<BTreeMap<String, u64>, Unreadable> {
     settled(home).map(|p| p.ids)
 }
 
-/// [`read_checked`], for a reader that vouches. A file that cannot be read
-/// is said on standard error and gives no pairs, so no listed login counts
-/// until it is repaired. It stays for the callers that have not moved to the
-/// checked read yet, and goes once they have.
-pub fn read(home: &Path) -> BTreeMap<String, u64> {
-    read_checked(home).unwrap_or_else(|u| {
-        say_once(unread(&u));
-        BTreeMap::new()
-    })
-}
-
 /// The logins of the two settings, as `key` gives them.
 pub fn listed(allowed: &str, millwright: &str) -> Vec<String> {
     let mut all: Vec<String> = allowed
@@ -971,7 +960,6 @@ mod tests {
             "{}",
             u.says(FILE)
         );
-        assert!(read(&h).is_empty());
         std::fs::remove_dir(&file).unwrap();
         std::fs::write(&file, "code-host alice 1001\n").unwrap();
         assert_eq!(id_of(&read_checked(&h).unwrap(), "alice"), Some(1001));
@@ -1242,7 +1230,7 @@ mod tests {
         let h = home("vouch");
         std::fs::write(h.join(FILE), "alice 1001\nbob  1002\n").unwrap();
         let u = load(&h).unwrap_err();
-        assert!(read(&h).is_empty());
+        assert!(read_checked(&h).is_err());
         let a = Accounts::unreadable(listed("alice bob", ""), &u);
         assert_eq!(a.doubt("alice", Some(1001)), Some(Doubt::Unrecorded));
         let mut v = json!({"actor": {"login": "alice", "id": 1001}});
@@ -1251,7 +1239,7 @@ mod tests {
         assert!(unread(&u).contains("no listed login counts"));
         // A file with only trailing damage vouches as its pairs say.
         std::fs::write(h.join(FILE), "alice 1001 \r\n").unwrap();
-        assert_eq!(read(&h).get("alice"), Some(&1001));
+        assert_eq!(read_checked(&h).unwrap().get("alice"), Some(&1001));
         std::fs::remove_dir_all(&h).unwrap();
     }
 
@@ -1525,7 +1513,7 @@ mod bot_tests {
         assert!(line.contains(super::FILE), "{line}");
         assert!(line.contains("tehas-bot[bot]"), "{line}");
         assert!(line.contains("Run console ids record"), "{line}");
-        assert!(super::read(d.path()).is_empty());
+        assert!(super::read_checked(d.path()).is_err());
         // A file that cannot be read is no bare key: the readers say it.
         let realm = home_with(Some("tehas-bot[bot]"), Some("code-host tehas-bot 7\n"));
         assert_eq!(bot(realm.path()).1, None);
