@@ -56,12 +56,6 @@ const GH: &str = r####"gh_graphql() {
 case "$*" in
   "api -X POST repos/acme/widget/issues/"*"/labels "*) [ -z "${GH_MARK_FAILS:-}" ] || exit 1 ;;
   "auth status") exit "${GH_AUTH:-0}" ;;
-  "api repos/acme/widget/issues/"*"/events"*) cat "$T/events.json" 2>/dev/null || exit 1 ;;
-  # The control issue's REST read: its labels, as the paused fixture has them.
-  "api repos/acme/widget/issues/"[0-9]*) [ ! -e "$T/control-down" ] || exit 1
-    lbl='[]'
-    [ "$(cat "$T/paused" 2>/dev/null)" = true ] && lbl='[{"name":"tehas:pause"}]'
-    printf '%s\n' "{\"number\":1,\"title\":\"control\",\"body\":\"\",\"state\":\"open\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"created_at\":\"2025-12-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"labels\":$lbl}" ;;
   "api graphql"*) gh_graphql "$*" ;;
   # The published releases of the platform, read through the code host port;
   # nothing until rel.json is there. GH_AUTH says the gh has no credential:
@@ -147,7 +141,6 @@ const RESET: &[&str] = &[
     "closed.json",
     "events-next",
     "count-down",
-    "control-down",
     "epics-down",
     "issues-down",
     "tickets-page.json",
@@ -372,7 +365,7 @@ impl World {
             issue(6, "needs-human-attention", "OPEN"),
         ];
         self.fx("issues-page.json", &search_page(&issues));
-        self.fx("paused", "false\n");
+        // tests/pause.rs' own stub cats this; the label is not read.
         self.fx("events.json", "[]\n");
     }
 

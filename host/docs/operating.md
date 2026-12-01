@@ -393,7 +393,7 @@ the query of `console/ops/src/shipped.rs` and go by the same rule:
 `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
-`~/tehas/logs/dispatch.log`. Neither gives it to the control issue. An issue
+`~/tehas/logs/dispatch.log`, and does not give it to the control issue. An issue
 that already carries the label is not
 labelled again, and one that the read could not answer is never labelled on a
 guess: its state labels still come off and the tidy line says no merged pull
@@ -1311,8 +1311,7 @@ label off and a timeline cut right after it still ends on an application;
 an issue the page gave no timeline at all is always
 read again, and the only label the queue does not ask about is `tehas:running`,
 which the bot applies itself and whose park rests on the lock file rather than
-the timeline; the control issue is asked about with no label exempt, because
-its `tehas:pause` history holds the whole factory), the decision, the actions,
+the timeline), the decision, the actions,
 and the end every
 poll that held the lock has. Each write to GitHub goes through the state
 store's action journal first, and a poll begins by settling the writes a poll
@@ -1478,8 +1477,8 @@ finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints a line for each switch that is set, with when the
-flag was written and why; the dashboard says the factory is
+already done. `tehas status` prints one line for the flag, with when it was
+written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
 The reason is written to the flag and shown on pages that may be public, so write
