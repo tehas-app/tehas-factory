@@ -55,7 +55,6 @@ fn base() -> (Value, Value) {
     });
     let snapshot = json!({
         "repo": "acme/widget",
-        "control": {"labels": [], "events": []},
         "plan_open": [],
         "running": [],
         "ready": [{"number": 7, "labels": [{"name": "tehas:ready"}]}],
@@ -1136,11 +1135,6 @@ fn millwright() {
 #[test]
 fn park() {
     run_suite("park");
-}
-
-#[test]
-fn control() {
-    run_suite("control");
 }
 
 #[test]

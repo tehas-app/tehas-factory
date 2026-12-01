@@ -196,7 +196,7 @@ pub fn tehas(given: &[String]) -> u8 {
             crate::wiring::host_gh(),
         ),
         "host-message" => host_message::main(rest),
-        "resume" => holds::resume(rest, &mut *control_tickets()),
+        "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
         "history" => history::main(rest),
         "export" => export::main(rest),
@@ -466,12 +466,6 @@ pub fn usage(given: &[String]) -> u8 {
             64
         }
     }
-}
-
-/// The handle `tehas resume` reads the control issue with.
-fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    path_tickets(&repo, crate::forge::CALL_BOUND)
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in

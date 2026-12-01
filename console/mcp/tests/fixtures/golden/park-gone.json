@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "cap": "verify-failed:develop",
+  "days": 36500,
+  "ended": "2026-10-20T08:56:07Z",
+  "exitCode": 10,
+  "id": "work-7-1792485967",
+  "issue": 7,
+  "kind": "verify",
+  "latest": true,
+  "outcome": "handoff",
+  "provider": false,
+  "result": "gone",
+  "sig": "a3e22363362fd7e9eaeee67a44164f72acc1065fd338f9ba93ed49e21dab554b",
+  "stale": true,
+  "started": "2026-10-20T08:46:07Z",
+  "status": "handoff",
+  "step": "develop"
+}

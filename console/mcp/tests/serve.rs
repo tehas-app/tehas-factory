@@ -637,6 +637,15 @@ fn a_header_that_never_ends_is_refused() {
     s.stop();
 }
 
+#[test]
+fn a_whole_head_past_the_limit_is_refused() {
+    let s = Server::start();
+    let pad = "a".repeat(mcp::http::MAX_HEAD);
+    let req = format!("POST /mcp HTTP/1.1\r\nHost: x\r\nX: {pad}\r\nContent-Length: 2\r\n\r\n{{}}");
+    assert_eq!(s.raw(req.as_bytes(), Duration::from_secs(3)).0, 431);
+    s.stop();
+}
+
 // Idle connections take their places for a few seconds at most, and the server
 // says it is full instead of hanging or dying.
 #[test]

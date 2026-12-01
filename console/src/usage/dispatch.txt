@@ -39,19 +39,14 @@ load the cycle unit (before any label changes), or a cycle could not be
 started.
 
 Rules, in order:
-  1. Two pause switches stop all dispatch: the flag $TEHAS_HOME/state/pause.json,
-     which tehas pause writes on this host and which is read before this poll
-     asks GitHub anything, and the label tehas:pause on the control issue, which
-     works from away from the host. The label works one way: anyone who may
-     label applies it, only an account in TEHAS_ALLOWED_LABELERS lifts it. When
-     the label is gone but its last tehas:pause event is a removal by anyone
-     else, or names nobody, the poll starts nothing and says who removed it.
-     A flag that cannot be read counts as paused, and events that cannot be
-     read end the poll. The switches say what this poll may start, not what it
-     may clean up: rules 2 and 3 run while the factory is paused, so a cycle
-     whose work is done or that nobody has heard from is stopped and a mark
-     with no cycle behind it is cleared. The poll ends after that, before
-     rule 4.
+  1. The pause switch stops all dispatch: the flag
+     $TEHAS_HOME/state/pause.json, which tehas pause writes on this host and
+     which is read before this poll asks GitHub anything. A flag that cannot
+     be read counts as paused. The switch says what this poll may start, not
+     what it may clean up: rules 2 and 3 run while the factory is paused, so
+     a cycle whose work is done or that nobody has heard from is stopped and
+     a mark with no cycle behind it is cleared. The poll ends after that,
+     before rule 4.
   2. At most TEHAS_MAX_CYCLES cycles run at once. With
      TEHAS_REFRESH_SLOTS above 0, while a refresh request waits or a refresh
      runs, refreshes run in a lane of their own: at most TEHAS_REFRESH_SLOTS
@@ -187,11 +182,8 @@ Rules, in order:
      A tehas:ready from an account outside the list authorises nothing, so
      the poll takes it off and says so once on the issue: left in place it
      reads as a request for a cycle to everyone who reads the issue. A
-     tehas:plan from such an account is taken off the same way. The control
-     issue that carries tehas:pause is never work: whoever applies
-     tehas:ready or tehas:plan to the number TEHAS_CONTROL_ISSUE names, or
-     replies retry on it, starts nothing, and the label stays where it
-     is. The poll says so once, as it says a label of an account that is not
+     tehas:plan from such an account is taken off the same way. The
+     poll says so once, as it says a label of an account that is not
      allowed. The millwright, the app's login or the app
      TEHAS_MILLWRIGHT_APP names, is no allowed account: its tehas:ready is
      taken off the same way, except on a sub-issue of an epic a person made
@@ -242,7 +234,7 @@ Rules, in order:
 
 Instance settings (lib/config.sh; defaults in brackets):
   TEHAS_REPO                owner/name of the product repository, required
-  TEHAS_CONTROL_ISSUE       issue that carries tehas:pause, required
+  TEHAS_CONTROL_ISSUE       number of the control issue, required
   TEHAS_ALLOWED_LABELERS    space-separated logins, required
   TEHAS_MAX_AWAITING        open tehas:awaiting-merge issues plus running
                             cycles allowed [TEHAS_MAX_CYCLES + 2]

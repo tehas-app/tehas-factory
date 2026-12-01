@@ -18,7 +18,7 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
@@ -227,7 +227,7 @@ impl Host {
         // The CPU quota and the ticket ceiling follow the host's CPUs: the
         // same on every test machine.
         h.stub("nproc", "echo 16");
-        h.stub("docker", &DOCKER.replace("@IMAGE_ID@", IMAGE_ID));
+        h.stub(DOCKER_BIN, &DOCKER.replace("@IMAGE_ID@", IMAGE_ID));
         h.stub("timeout", TIMEOUT);
         h.stub("systemctl", r#"cat "$T/slice.show""#);
         h.slice_good();
@@ -438,7 +438,7 @@ impl Host {
     }
 
     pub fn docker(&self) -> String {
-        self.calls("docker")
+        self.calls(DOCKER_BIN)
     }
 
     /// The files of the docker calls that hold the word `index_repository`,

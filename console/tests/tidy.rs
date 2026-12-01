@@ -55,9 +55,6 @@ fn refine() -> &'static str {
 fn shipped() -> &'static str {
     word("State::Shipped")
 }
-fn pause() -> &'static str {
-    word("Act::Pause")
-}
 fn replaced() -> &'static str {
     word("State::Replaced")
 }
@@ -107,15 +104,6 @@ fn without_the_repository_nothing_is_called_exit_78() {
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set");
-}
-
-#[test]
-fn without_the_control_issue_nothing_is_called_exit_78() {
-    let w = host("no-control");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
-    let r = tidy(&w, "");
-    rc(&r, 78);
-    has(&r.out, "TEHAS_CONTROL_ISSUE is not set");
 }
 
 #[test]
@@ -438,7 +426,6 @@ fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
         NEXT,
         PROTOTYPE,
         epic(),
-        pause(),
         replaced(),
         refined(),
     ] {
@@ -924,11 +911,9 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
 }
 
 #[test]
-fn the_control_issue_is_tidied_like_any_other_and_the_label_never_goes_on_it() {
-    // The host's status leaves the number the control issue names out of
-    // every list and every count: it holds the pause switch and is not
-    // work. tidy writes the label too, so it follows the same rule,
-    // whatever the closer read answers.
+fn the_issue_the_control_setting_named_is_tidied_like_any_other() {
+    // The minimal instance sets TEHAS_CONTROL_ISSUE=1, which tidy no longer
+    // reads: issue 1 is tidied by the same rule as 23, the label included.
     let w = poll_host("control-issue");
     merged(&w, 1);
     merged(&w, 23);
@@ -941,18 +926,19 @@ fn the_control_issue_is_tidied_like_any_other_and_the_label_never_goes_on_it() {
     );
     let r = tidy(&w, "");
     rc(&r, 0);
-    assert_eq!(
-        edits(&w),
+    let edit = |n: u64| {
         format!(
-            "{GH_ISSUE_EDIT} 23 --repo acme/widget --remove-label {RUNNING} --add-label {SHIPPED}",
+            "{GH_ISSUE_EDIT} {n} --repo acme/widget --remove-label {RUNNING} --add-label {SHIPPED}",
             RUNNING = running(),
             SHIPPED = shipped()
         )
-    );
-    lacks(&r.out, "#1:");
+    };
+    assert_eq!(edits(&w), format!("{}\n{}", edit(1), edit(23)));
+    assert_eq!(count_lines(&r.out, "tidy #1"), 2);
+    assert_eq!(count_lines(&r.out, "tidy #23"), 2);
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
-    lacks(&reads, "issue(number: 1)");
+    has(&reads, "i1: issue(number: 1)");
     has(&reads, "i23: issue(number: 23)");
 }
 
