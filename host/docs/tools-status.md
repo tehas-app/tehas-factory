@@ -31,13 +31,11 @@ record ([What a poll costs](/operating#what-a-poll-costs)). Where
 `TEHAS_POLL_SECS` moved the timer off two minutes, it ends with `every <n> s`,
 read from the timer's drop-in. The `slice` line reads
 `holding: ...` when that poll held cycles back, and `unknown: no poll has
-reported in 10 min` when no poll read the slice in that time. While the factory
-is paused it adds one line for each switch that is set:
+reported in 10 min` when no poll read the slice in that time. While the host's
+pause flag is set it adds one line:
 
 ```
 pause     flag, written 4 min ago: waiting for the gate
-pause     label: tehas:pause on the control issue
-pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off
 ```
 
 When the last snapshot kept a part from an earlier read, and while GitHub calls
@@ -109,7 +107,7 @@ file older than ten minutes is therefore not believed. The first line then
 starts `factory   stale:` and asks whether the timer is running.
 
 With `--json` it prints the same facts as one object for a program, with
-the demand, the pause switches, the running cycles, what holds cycles back
+the demand, the pause flag, the running cycles, what holds cycles back
 and the room under each cap. [The factory API](/api#tehas-status---json) has
 every field. Without a health file it prints nothing on standard output.
 

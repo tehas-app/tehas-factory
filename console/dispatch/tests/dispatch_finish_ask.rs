@@ -174,7 +174,7 @@ fn an_ask_from_an_account_that_is_not_allowed_is_ignored() {
 #[test]
 fn a_paused_factory_runs_no_finish() {
     let w = asked("alice");
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"weekend"}"#);
     w.poll();
     assert_eq!(w.calls("fake-finish"), "");
     assert!(!w.off(7, Mark::Act(Act::Finish)), "{:?}", w.writes_of(7));

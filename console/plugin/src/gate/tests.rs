@@ -1543,6 +1543,25 @@ fn the_listener_writes_the_answer_and_closes() {
 }
 
 #[test]
+fn a_whole_head_past_the_limit_is_431() {
+    use std::io::{Read, Write};
+    let f = fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(f.gate);
+    std::thread::spawn(move || serve(listener, gate, 4));
+    let pad = "a".repeat(super::http::MAX_HEAD);
+    let raw = format!(
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nX-Pad: {pad}\r\n\r\n"
+    );
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 431 "), "{out}");
+}
+
+#[test]
 fn a_path_is_served_only_inside_a_granted_views_folder() {
     let seg = |p: &str| -> Vec<String> {
         p.split('/')

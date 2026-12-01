@@ -13,6 +13,7 @@
 
 use crate::day::Day;
 use crate::upstream::Upstream;
+use crate::{read_by, read_head, send};
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -207,7 +208,7 @@ impl Answer {
 
 fn exchange(stream: &mut UnixStream, shared: &Shared) -> Answer {
     let deadline = Instant::now() + IO_TIMEOUT;
-    let (head, body) = match read_head(stream, deadline) {
+    let (head, body) = match read_head(stream, deadline, MAX_HEAD) {
         Ok(v) => v,
         Err(status) => return Answer::error(status, "the request could not be read"),
     };
@@ -700,42 +701,6 @@ fn forward(up: &Upstream, curl: &str, body: &str) -> Result<(u16, Vec<u8>), Fail
     Ok((status, out))
 }
 
-/// One read that ends by the deadline: the bytes read, or None at the end of
-/// the stream, an error or the deadline.
-fn read_by(stream: &mut UnixStream, deadline: Instant, buf: &mut [u8]) -> Option<usize> {
-    let left = deadline.checked_duration_since(Instant::now())?;
-    stream
-        .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-        .ok()?;
-    match stream.read(buf) {
-        Ok(0) | Err(_) => None,
-        Ok(n) => Some(n),
-    }
-}
-
-/// The head up to its blank line, and whatever of the body came with it.
-fn read_head(stream: &mut UnixStream, deadline: Instant) -> Result<(Vec<u8>, Vec<u8>), u16> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            if end > MAX_HEAD {
-                return Err(431);
-            }
-            let body = buf.split_off(end + 4);
-            buf.truncate(end);
-            return Ok((buf, body));
-        }
-        if buf.len() > MAX_HEAD {
-            return Err(431);
-        }
-        match read_by(stream, deadline, &mut chunk) {
-            Some(n) => buf.extend_from_slice(&chunk[..n]),
-            None => return Err(408),
-        }
-    }
-}
-
 type Head = (String, String, Vec<(String, String)>);
 
 fn parse_head(head: &[u8]) -> Option<Head> {
@@ -800,29 +765,6 @@ fn drain(stream: &mut UnixStream, max_body: usize) {
             None => return,
         }
     }
-}
-
-/// Writes `bytes` by `deadline`; false when the deadline or an error came
-/// first.
-fn send(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) -> bool {
-    while !bytes.is_empty() {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        else {
-            return false;
-        };
-        if stream.set_write_timeout(Some(left)).is_err() {
-            return false;
-        }
-        match stream.write(bytes) {
-            Ok(0) => return false,
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
-        }
-    }
-    true
 }
 
 #[cfg(test)]
