@@ -1283,7 +1283,6 @@ pub fn render(tpl: &str, pairs: &[(&str, &str)]) -> String {
     for (token, value) in pairs {
         out = out.replace(token, value);
     }
-    let bytes = out.as_bytes();
     let mut at = 0;
     while let Some(i) = out[at..].find('@') {
         let name = &out[at + 1 + i..];
