@@ -37,7 +37,7 @@ fn a_recipe_less_commit_after_a_failed_start_leaves_nothing_to_retry() {
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
     assert_eq!(count(&pdir(&w).join("12"), ".retry"), 0);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
     lacks(&docker(&w), "rm -f -v tehas-preview-12");
@@ -144,11 +144,11 @@ fn stopped_after_start(answer: &str) {
         reason_of(&w, "12"),
         r#"The container started and stopped. See "docker logs" in logs/preview-12.log on the host."#
     );
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     // The image it built goes with it, asked for by the id the build answered
     // with and not by the tag a stopped container still holds, and nothing is
     // built for that commit again.
-    assert_eq!(count(&fx_file(&w, "docker"), "image-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "image-12"), 0);
     has(&docker(&w), &format!("image rm {served}"));
     lacks(&docker(&w), "image rm tehas-preview:12");
     // Its last lines are kept before it goes.
@@ -194,7 +194,7 @@ fn a_container_that_stopped_at_once_is_not_started_again_nor_built_again() {
     preview(&w, "");
     unput(&w, "settle");
     assert_eq!(count(&pdir(&w).join("12"), ".retry"), 0);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
     assert_eq!(state_of(&w, "12"), "build-failed");
@@ -246,7 +246,7 @@ fn a_stopped_commit_takes_its_own_image_and_the_image_of_the_commit_before_it_by
     pulls(&w, &[&pull(&w, 12, &a2)]);
     let stopped = image_of(&w, &a2);
     put(&w, "settle", "false 0\n");
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, ""); // its build made a new image and its container stopped
                      // The build moved the tag off the image of the commit that served, and that
                      // commit's container went before the new one was started: nothing runs it and
@@ -279,7 +279,7 @@ fn a_stopped_commit_leaves_no_image_and_nothing_serving_until_a_new_commit_serve
     assert_eq!(image_id(&w, "12"), "");
     assert_eq!(untagged(&w, "12"), "");
     // The container of the earlier commit went before this one was started.
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     assert_eq!(
         jq_r(
             r#".previews[0] | "\(.state) \(.address)""#,
@@ -288,10 +288,10 @@ fn a_stopped_commit_leaves_no_image_and_nothing_serving_until_a_new_commit_serve
         "build-failed null"
     );
     // And it stays so at the next run: the same commit is not built again.
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     let a3 = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a3)]);
     let next = image_of(&w, &a3);

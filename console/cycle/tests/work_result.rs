@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use tehas_core::home::Home;
+use tehas_core::testing::DOCKER_BIN;
 use work::{has, lacks, World, GONE, HOLD};
 
 /// The log a run names in its line `tehas work: issue 7 started, log <path>`.
@@ -556,7 +557,7 @@ fn a_container_that_exits_137_with_no_result_is_reported_as_killed_and_the_comma
     has(&r.out, "status=killed");
     let v = json_of(&w.live.join("cycles/7.json"));
     assert_eq!(json!([v["running"], v["status"]]), json!([false, "killed"]));
-    lacks(&w.calls("docker"), "stop ");
+    lacks(&w.calls(DOCKER_BIN), "stop ");
 }
 
 #[test]
