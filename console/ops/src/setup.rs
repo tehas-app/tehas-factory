@@ -1595,7 +1595,9 @@ fn landing(file: &Path) -> PathBuf {
         return real;
     }
     match fs::read_link(file) {
-        Ok(to) => file.parent().map_or_else(|| to.clone(), |dir| dir.join(&to)),
+        Ok(to) => file
+            .parent()
+            .map_or_else(|| to.clone(), |dir| dir.join(&to)),
         Err(_) => file.to_path_buf(),
     }
 }
@@ -1844,7 +1846,10 @@ mod tests {
         std::os::unix::fs::symlink("real/instance.env", &link).unwrap();
         assert!(put(&link, "B", "2", false).unwrap());
         assert!(put(&link, "A", "3", false).unwrap());
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(
             fs::read_link(&link).unwrap(),
             Path::new("real/instance.env")

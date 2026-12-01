@@ -922,11 +922,7 @@ mod tests {
             ("cat <<EOF\nx\n", false),
         ] {
             fs::write(&file, above).unwrap();
-            assert_eq!(
-                parses("bash", &file.to_string_lossy()),
-                whole,
-                "{above:?}"
-            );
+            assert_eq!(parses("bash", &file.to_string_lossy()), whole, "{above:?}");
         }
     }
 
