@@ -1,0 +1,38 @@
+{
+  "api": 1,
+  "days": 36500,
+  "leftOut": 1,
+  "next": "plan-3-1792485847",
+  "sessions": [
+    {
+      "attempt": 1,
+      "ended": "2026-10-20T08:47:07Z",
+      "how": "approved",
+      "id": "work-1-1792485967",
+      "issue": 1,
+      "issueUrl": "https://fake.test/a/b/b/1",
+      "kind": "work",
+      "outcome": "merged",
+      "prUrl": "https://fake.test/a/b/c/8",
+      "rukasVersion": "v0.14.0",
+      "seconds": 60,
+      "started": "2026-10-20T08:46:07Z",
+      "tehasVersion": "v0.7.31"
+    },
+    {
+      "attempt": 1,
+      "ended": "2026-10-20T08:45:07Z",
+      "how": "refine",
+      "id": "plan-3-1792485847",
+      "issue": 3,
+      "issueUrl": "https://fake.test/a/b/b/3",
+      "kind": "plan",
+      "outcome": "merged",
+      "rukasVersion": "v0.14.0",
+      "seconds": 60,
+      "started": "2026-10-20T08:44:07Z",
+      "tehasVersion": "v0.7.31"
+    }
+  ],
+  "stale": true
+}

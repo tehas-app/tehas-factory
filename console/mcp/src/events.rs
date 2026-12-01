@@ -21,6 +21,7 @@
 use crate::args::{Arg, Args, Shape};
 use crate::tools::{bad, ToolError};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -568,7 +569,29 @@ impl EventsArgs {
     }
 }
 
-pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_events`: the events, oldest first, the cursor just
+/// past them, the logs whose middle may be missing, and whether more can be
+/// read now.
+#[derive(Serialize)]
+pub(crate) struct EventsAnswer {
+    events: Vec<Event>,
+    next: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gaps: Option<Vec<&'static str>>,
+    more: bool,
+}
+
+impl From<EventsAnswer> for Map<String, Value> {
+    fn from(answer: EventsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<EventsAnswer, ToolError> {
     let (limit, after) = (asked.limit, &asked.after);
 
     let mut streams = Vec::new();
@@ -592,22 +615,17 @@ pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<Map<String, Value>
         }
     };
     let next = [streams[0].after(taken[0])?, streams[1].after(taken[1])?];
-    let events: Vec<Value> = picked
+    let events: Vec<Event> = picked
         .iter()
-        .map(|(s, i)| {
-            serde_json::to_value(event(&streams[*s], &streams[*s].lines[*i]))
-                .expect("an event serialises")
-        })
+        .map(|(s, i)| event(&streams[*s], &streams[*s].lines[*i]))
         .collect();
-    let mut out = Map::new();
-    out.insert("events".into(), Value::Array(events));
-    out.insert("next".into(), json!(format_cursor(&next)));
     let gaps: Vec<&str> = streams.iter().filter(|s| s.gap).map(|s| s.log).collect();
-    if !gaps.is_empty() {
-        out.insert("gaps".into(), json!(gaps));
-    }
-    out.insert("more".into(), json!(more));
-    Ok(out)
+    Ok(EventsAnswer {
+        events,
+        next: format_cursor(&next),
+        gaps: (!gaps.is_empty()).then_some(gaps),
+        more,
+    })
 }
 
 pub fn tool() -> Value {
