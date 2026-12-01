@@ -194,7 +194,7 @@ pub(super) const IGNORED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_CONTROL_ISSUE",
-        "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and tehas:pause on that issue no longer pauses",
+        "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses",
     ),
 ];
 
@@ -2680,7 +2680,7 @@ mod tests {
             assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
             assert_eq!(
                 host.warned,
-                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and tehas:pause on that issue no longer pauses; remove it from the instance"],
+                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; remove it from the instance"],
                 "{value}"
             );
             assert!(!vars.is_set("TEHAS_CONTROL_ISSUE"), "{value}");
