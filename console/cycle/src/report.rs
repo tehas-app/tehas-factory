@@ -471,8 +471,11 @@ fn iso(secs: i64) -> String {
 /// dispatcher reads the same field, and one it cannot place is never taken as
 /// this cycle's.
 fn opened_at_or_after(pr: &Value, started: i64) -> bool {
-    tehas_core::time::from_iso_jq(&text(pr, "createdAt")).is_some_and(|at| at >= started)
+    tehas_core::time::from_iso_jq(&text(pr, CREATED)).is_some_and(|at| at >= started)
 }
+
+/// The field of the time a pull request was created.
+const CREATED: &str = "createdAt";
 
 /// The approval this start used, if the store's answer names one.
 fn approval_used(f: &Facts) -> Option<&Value> {
@@ -1280,29 +1283,42 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         })
         .filter(|n| re(r"^[1-9][0-9]{0,9}$", n))
         .unwrap_or_default();
-    let url_in = |st: &str| {
-        prs.iter()
-            .filter(|p| {
-                p.is_object()
-                    && text(p, "state").to_ascii_uppercase() == st
-                    && names_issue(p, issue)
-                    && (st == "OPEN"
-                        || opened_at_or_after(p, f.started)
-                        || is_pull(&text(p, "url"), &refresh_of))
-            })
-            .filter_map(|p| p.get("url").and_then(Value::as_str))
-            .find(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
-            .map(v)
-            .unwrap_or_default()
+    let takes = |p: &Value, st: &str| {
+        p.is_object()
+            && text(p, "state").to_ascii_uppercase() == st
+            && names_issue(p, issue)
+            && (st == "OPEN"
+                || opened_at_or_after(p, f.started)
+                || is_pull(&text(p, "url"), &refresh_of))
+            && p.get("url")
+                .and_then(Value::as_str)
+                .is_some_and(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
     };
-    let mut pr = url_in("OPEN");
+    let taken = |st: &'static str| prs.iter().filter(move |p| takes(p, st));
+    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
+    let mut pr = taken("OPEN").next().map(url_of).unwrap_or_default();
     let pr_draft = !pr.is_empty()
         && prs.iter().any(|p| {
             p.get("url").and_then(Value::as_str) == Some(pr.as_str())
                 && p.get("isDraft").and_then(Value::as_bool) == Some(true)
         });
-    let merged_pr = url_in("MERGED");
-    let closed_pr = url_in("CLOSED");
+    // An open pull request wins. A merged or closed one speaks only with no
+    // open one, and only the newest of them: an older merge or close is not
+    // the branch's end.
+    let created = |p: &&Value| tehas_core::time::from_iso_jq(&text(p, CREATED));
+    // Of two as new, the merged one: the last of the greatest.
+    let newest = taken("CLOSED")
+        .chain(taken("MERGED"))
+        .max_by_key(created)
+        .filter(|_| pr.is_empty());
+    let ended_in = |st: &str| {
+        newest
+            .filter(|p| text(p, "state").to_ascii_uppercase() == st)
+            .map(url_of)
+            .unwrap_or_default()
+    };
+    let merged_pr = ended_in("MERGED");
+    let closed_pr = ended_in("CLOSED");
     let mine: Vec<bool> = prs
         .iter()
         .filter(|p| p.is_object())
@@ -2729,6 +2745,65 @@ mod tests {
         });
         let f = Facts::from_json(&facts).expect("the facts read");
         report(&f, &mut Given(facts["github"].clone()))
+    }
+
+    /// A cycle of #7 that handed off at `awaiting-human-merge`, its branch
+    /// holding pull requests `(no, state, at)`: each of #7, opened at `at`.
+    fn handed_with(pulls: &[(u64, &str, i64)]) -> Report {
+        let prs: Vec<Value> = pulls
+            .iter()
+            .map(|&(no, state, at)| {
+                json!({"url": format!("https://github.com/acme/widget/pull/{no}"), "state": state,
+                    "isDraft": false, "body": "Fixes #7", "headRefName": "feature/x", "createdAt": iso(at)})
+            })
+            .collect();
+        let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": "awaiting-human-merge"}]});
+        let facts = json!({
+            "issue": 7,
+            "repo": "acme/widget",
+            "signalled": false,
+            "home": "/home/tehas",
+            "rc": 10,
+            "started": 1000,
+            "now": 2620,
+            "start": { "attempt": 1 },
+            "files": {"result.json": result.to_string(), "runner_exit": "10\n",
+                "progress.json": "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n"},
+            "record": { "cycle": { "attempt": 1 } },
+            "github": { "prs": prs, "attention": false },
+        });
+        let f = Facts::from_json(&facts).expect("the facts read");
+        report(&f, &mut Given(facts["github"].clone()))
+    }
+
+    #[test]
+    fn an_open_pull_request_wins_over_an_older_merged_one() {
+        let r = handed_with(&[(8, "MERGED", 1100), (9, "OPEN", 1200)]);
+        assert_eq!(r.arm, "awaiting-merge", "{:?}", r.log);
+        assert!(
+            r.done.contains("pr=https://github.com/acme/widget/pull/9"),
+            "{}",
+            r.done
+        );
+        // A closed one newer than a merge is the branch's end, not the merge.
+        let r = handed_with(&[(8, "MERGED", 1100), (9, "CLOSED", 1200)]);
+        assert_ne!(r.arm, "merged-outside", "{:?}", r.log);
+        let r = handed_with(&[(8, "CLOSED", 1100), (9, "MERGED", 1200)]);
+        assert_eq!(r.arm, "merged-outside", "{:?}", r.log);
+    }
+
+    // The report rule newest by createdAt, its own test: with no open pull
+    // request, the newest of the merged and closed ones is the branch's end.
+    // A closed one newer than a merge is the end, not the older merge.
+    #[test]
+    fn a_newer_closed_pull_request_beats_an_older_merged_one() {
+        let r = handed_with(&[(9, "MERGED", 1100), (8, "CLOSED", 1200)]);
+        assert_ne!(r.arm, "merged-outside", "{:?}", r.log);
+        assert_eq!(r.arm, "pr-closed", "{:?}", r.log);
+        let said = comments(&r).join("\n");
+        assert!(said.contains("pull/8"), "{said}");
+        assert!(!said.contains("pull/9"), "{said}");
     }
 
     // A review whose progress does not say it held nothing is not taken for

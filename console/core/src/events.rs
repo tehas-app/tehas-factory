@@ -2,7 +2,7 @@
 //!
 //! One rule for an event with no time, and it has two directions: an event
 //! with no `created_at` is older than any when it must not authorise something
-//! (`label_actor`, `label_state`, `standing_actor`, `pause_holds`: an
+//! (`label_actor`, `label_state`, `pause_holds`: an
 //! unstamped application is not the latest one), and later than any when it
 //! must veto one
 //! (`first_unallowed_rename`: an unstamped rename is never the title an
@@ -112,7 +112,8 @@ pub fn allowed_in(list: &str, login: &str) -> bool {
 /// Who applied `label` most recently, and when: tehas_label_actor. Events
 /// sharing a stamp keep their order; one with no stamp is older than any.
 /// Empty strings when no event applied it. A label taken off since still names
-/// its applier here, so an approval reads `standing_actor` instead.
+/// its applier here; whether an application approves is
+/// `crate::credit::Credits::standing`'s.
 pub fn label_actor(events: &[Event], label: &str) -> (String, String) {
     named(&ordered(events, label), grant::last_application)
 }
@@ -178,27 +179,6 @@ pub fn plan_credit(
     (!by.is_empty() && who == by && allowed(by) && !millwright(by)).then_some(at)
 }
 
-/// Whether the only event of `label` after `since` is one application by the
-/// account `who` names. An event with no time counts as after, as a veto does:
-/// a label taken off or applied again is no longer the one a plan's record
-/// stood for.
-pub fn sole_application(
-    events: &[Event],
-    label: &str,
-    since: &str,
-    who: &dyn Fn(&str) -> bool,
-) -> bool {
-    let mut after = events.iter().filter(|e| {
-        (e.event == "labeled" || e.event == "unlabeled")
-            && e.label == label
-            && e.at.as_deref().is_none_or(|at| at > since)
-    });
-    match (after.next(), after.next()) {
-        (Some(e), None) => e.event == "labeled" && who(&e.actor),
-        _ => false,
-    }
-}
-
 /// The newest labeled or unlabeled event of one label.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LabelState {
@@ -253,27 +233,6 @@ pub fn label_state(events: &[Event], label: &str) -> LabelState {
             at,
         }
     }
-}
-
-/// Who applied `label` and when, as `label_actor` gives it, when the newest
-/// event of the label in `label_state`'s order is that application: the
-/// account an approval is judged by. Empty strings when the label was taken
-/// off since or never applied, so a removal the issue's labels do not show yet
-/// grants nothing.
-pub fn standing_actor(events: &[Event], label: &str) -> (String, String) {
-    named(&ordered(events, label), grant::standing)
-}
-
-/// `standing_actor`, but a removal by the factory's own account `bot`
-/// (`accounts::factorys`) does not take the label off. Tehas takes
-/// `tehas:ready` off an epic and the person's application still approves its
-/// sub-issues; a removal by anyone else ends it.
-pub fn standing_past_bot(events: &[Event], label: &str, bot: &str) -> (String, String) {
-    let v: Vec<(&Event, Change)> = ordered(events, label)
-        .into_iter()
-        .filter(|(e, c)| !(*c == Change::Removed && crate::accounts::factorys(&e.actor, bot)))
-        .collect();
-    named(&v, grant::standing)
 }
 
 /// The labeled and unlabeled events of `label`, in [`changes`]'s order.
@@ -333,7 +292,7 @@ pub fn pause_holds_marks(
 }
 
 /// Who put `mark` on, over the tickets port's history, when that is the
-/// mark's newest event: the rule of [`standing_actor`]. A mark taken off since
+/// mark's newest event, as `grant::standing` reads it. A mark taken off since
 /// names nobody, so a check of who applied it never answers for a mark that
 /// is no longer on. An event with no time is older than any. None when no
 /// application stands, or that one names nobody.
@@ -456,6 +415,30 @@ pub enum Text {
     Unreadable,
 }
 
+/// The key of an issue's text as the site holds it, in a record of the
+/// poll's page. Left out where the read gave none.
+pub const RAW_BODY: &str = "rawBody";
+
+/// An issue's text as the site holds it: Missing when the record has none or
+/// a null, Unreadable when it holds anything but text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Raw {
+    #[default]
+    Missing,
+    Unreadable,
+    Text(String),
+}
+
+impl Raw {
+    /// The text, None when there is none to read.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Raw::Text(t) => Some(t),
+            Raw::Missing | Raw::Unreadable => None,
+        }
+    }
+}
+
 /// An issue's `lastEditedAt`: null for a text never edited, a time (empty
 /// included) for one edited, Unread when the field is missing or no text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -472,6 +455,8 @@ pub enum History {
     Missing,
     Failed {
         line: Option<String>,
+        /// The question of several issues failed whole: it names none.
+        whole: bool,
     },
     Read {
         /// totalCount, None when it is no u64.
@@ -484,9 +469,14 @@ impl History {
     /// The line of the gh call a failed read failed on.
     pub fn line(&self) -> Option<&str> {
         match self {
-            History::Failed { line } => line.as_deref(),
+            History::Failed { line, .. } => line.as_deref(),
             _ => None,
         }
+    }
+
+    /// Whether the read failed for a question of several issues as a whole.
+    pub fn whole(&self) -> bool {
+        matches!(self, History::Failed { whole: true, .. })
     }
 }
 
@@ -510,6 +500,7 @@ pub struct EditRecord {
     pub author: String,
     pub created_at: String,
     pub body: Text,
+    pub raw: Raw,
     /// None when it is missing or no text.
     pub title: Option<String>,
     pub history: History,
@@ -525,6 +516,7 @@ impl Default for EditRecord {
             author: String::new(),
             created_at: String::new(),
             body: Text::None,
+            raw: Raw::Missing,
             title: None,
             history: History::Missing,
         }
@@ -552,10 +544,16 @@ impl EditRecord {
                 Some(Value::String(b)) => Text::Some(b.clone()),
                 Some(_) => Text::Unreadable,
             },
+            raw: match v.get(RAW_BODY) {
+                None | Some(Value::Null) => Raw::Missing,
+                Some(Value::String(t)) => Raw::Text(t.clone()),
+                Some(_) => Raw::Unreadable,
+            },
             title: v.get("title").and_then(Value::as_str).map(str::to_string),
             history: match (history, history.and_then(|h| h.get("nodes"))) {
                 (Some(h), _) if h.get("failed") == Some(&Value::Bool(true)) => History::Failed {
                     line: h.get("line").and_then(Value::as_str).map(str::to_string),
+                    whole: h.get("whole") == Some(&Value::Bool(true)),
                 },
                 (Some(h), Some(Value::Array(nodes))) => History::Read {
                     total: h.get("totalCount").and_then(Value::as_u64),
@@ -652,6 +650,39 @@ mod mark_actor_tests {
         assert_eq!(mark_actor(&v, &ready), None);
         let v = [ev(Happened::Marked(plan.clone()), Some("alice"), Some(1))];
         assert_eq!(mark_actor(&v, &ready), None);
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::{EditRecord, Raw};
+    use serde_json::json;
+
+    /// An absent key and a null read as Missing, text as itself, the empty
+    /// text included, and anything else as Unreadable.
+    #[test]
+    fn a_raw_body_reads_as_missing_unreadable_or_text() {
+        let records = [
+            json!({"body": "Read."}),
+            json!({"body": "Read.", "rawBody": null}),
+            json!({"body": "Read.", "rawBody": ""}),
+            json!({"body": "Read.", "rawBody": "Read.\r\n<!-- a note -->"}),
+            json!({"body": "Read.", "rawBody": 42}),
+        ];
+        let want = [
+            Raw::Missing,
+            Raw::Missing,
+            Raw::Text(String::new()),
+            Raw::Text("Read.\r\n<!-- a note -->".into()),
+            Raw::Unreadable,
+        ];
+        assert_eq!(records.each_ref().map(|r| EditRecord::parse(r).raw), want);
+        assert_eq!(EditRecord::default().raw, Raw::Missing);
+        let texts = want.each_ref().map(Raw::text);
+        assert_eq!(
+            texts,
+            [None, None, Some(""), Some("Read.\r\n<!-- a note -->"), None]
+        );
     }
 }
 
@@ -785,7 +816,7 @@ mod parse_tests {
 
 #[cfg(test)]
 mod plan_tests {
-    use super::{plan_credit, sole_application, Event};
+    use super::{plan_credit, Event};
 
     fn event(event: &str, label: &str, actor: &str, at: Option<&str>) -> Event {
         Event {
@@ -831,163 +862,6 @@ mod plan_tests {
         assert_eq!(credit(&later, "alice"), None);
         let refine = [event("labeled", "tehas:refine", "alice", Some(T))];
         assert_eq!(credit(&refine, "alice"), None);
-    }
-
-    #[test]
-    fn the_bots_one_application_since_is_sole() {
-        let bot = |w: &str| w == "bot";
-        let once = [
-            event(
-                "labeled",
-                "tehas:ready",
-                "alice",
-                Some("2026-09-01T00:00:00Z"),
-            ),
-            event(
-                "unlabeled",
-                "tehas:ready",
-                "alice",
-                Some("2026-09-02T00:00:00Z"),
-            ),
-            event("labeled", "tehas:ready", "bot", Some(L)),
-        ];
-        assert!(sole_application(&once, "tehas:ready", T, &bot));
-        assert!(!sole_application(&[], "tehas:ready", T, &bot));
-        let again = [
-            event("labeled", "tehas:ready", "bot", Some(L)),
-            event("unlabeled", "tehas:ready", "alice", Some(L)),
-            event(
-                "labeled",
-                "tehas:ready",
-                "bot",
-                Some("2026-10-02T00:00:00Z"),
-            ),
-        ];
-        assert!(!sole_application(&again, "tehas:ready", T, &bot));
-        let theirs = [event("labeled", "tehas:ready", "mallory", Some(L))];
-        assert!(!sole_application(&theirs, "tehas:ready", T, &bot));
-        // An event with no time is later than any when it must veto.
-        let unstamped = [
-            event("labeled", "tehas:ready", "bot", Some(L)),
-            event("unlabeled", "tehas:ready", "mallory", None),
-        ];
-        assert!(!sole_application(&unstamped, "tehas:ready", T, &bot));
-    }
-}
-
-#[cfg(test)]
-mod standing_tests {
-    use super::{label_actor, standing_actor, standing_past_bot, Event};
-
-    fn event(event: &str, actor: &str, at: Option<&str>) -> Event {
-        Event {
-            event: event.into(),
-            label: "tehas:ready".into(),
-            actor: actor.into(),
-            at: at.map(str::to_string),
-        }
-    }
-
-    const T: &str = "2026-10-01T00:00:00Z";
-    const L: &str = "2026-10-01T00:01:00Z";
-
-    fn who(events: &[Event]) -> (String, String) {
-        standing_actor(events, "tehas:ready")
-    }
-
-    fn none() -> (String, String) {
-        (String::new(), String::new())
-    }
-
-    /// The issue's labels still list the label and the events say it was
-    /// taken off since: the earlier application grants nothing.
-    #[test]
-    fn an_application_taken_off_since_stands_for_nobody() {
-        let ev = [
-            event("labeled", "alice", Some(T)),
-            event("unlabeled", "alice", Some(L)),
-        ];
-        assert_eq!(label_actor(&ev, "tehas:ready").0, "alice");
-        assert_eq!(who(&ev), none());
-        let by_other = [
-            event("labeled", "alice", Some(T)),
-            event("unlabeled", "mallory", Some(L)),
-        ];
-        assert_eq!(who(&by_other), none());
-    }
-
-    #[test]
-    fn an_application_stands_when_nothing_took_it_off() {
-        let once = [event("labeled", "alice", Some(T))];
-        assert_eq!(who(&once), ("alice".into(), T.into()));
-        let bare = [event("labeled", "alice", None)];
-        assert_eq!(who(&bare), ("alice".into(), String::new()));
-        assert_eq!(who(&[]), none());
-        let again = [
-            event("labeled", "mallory", Some(T)),
-            event("unlabeled", "alice", Some(T)),
-            event("labeled", "alice", Some(L)),
-        ];
-        assert_eq!(who(&again), ("alice".into(), L.into()));
-    }
-
-    /// The order is `label_state`'s: of two events in one second the removal
-    /// is last, and an event with no stamp is older than any.
-    #[test]
-    fn ties_and_missing_stamps_are_read_as_label_state_reads_them() {
-        let same = [
-            event("unlabeled", "alice", Some(T)),
-            event("labeled", "alice", Some(T)),
-        ];
-        assert_eq!(who(&same), none());
-        let unstamped_removal = [
-            event("labeled", "alice", Some(T)),
-            event("unlabeled", "mallory", None),
-        ];
-        assert_eq!(who(&unstamped_removal), ("alice".into(), T.into()));
-        let unstamped_application = [
-            event("unlabeled", "alice", Some(T)),
-            event("labeled", "alice", None),
-        ];
-        assert_eq!(who(&unstamped_application), none());
-        let two = [
-            event("labeled", "alice", Some(T)),
-            event("labeled", "bob", Some(T)),
-        ];
-        assert_eq!(who(&two), label_actor(&two, "tehas:ready"));
-        assert_eq!(who(&two).0, "bob");
-    }
-
-    /// #2605: tehas's own removal leaves the application standing; anyone
-    /// else's ends it, as `standing_actor` reads it.
-    #[test]
-    fn past_the_bot_only_the_factorys_removal_is_passed_over() {
-        let past = |ev: &[Event]| standing_past_bot(ev, "tehas:ready", "tehas-bot");
-        let by_bot = [
-            event("labeled", "alice", Some(T)),
-            event("unlabeled", "tehas-bot[bot]", Some(L)),
-        ];
-        assert_eq!(past(&by_bot), ("alice".into(), T.into()));
-        assert_eq!(who(&by_bot), none());
-        for by in ["alice", "mallory", ""] {
-            let ev = [
-                event("labeled", "alice", Some(T)),
-                event("unlabeled", "tehas-bot", Some(T)),
-                event("unlabeled", by, Some(L)),
-            ];
-            assert_eq!(past(&ev), none(), "{by}");
-        }
-        // With no bot named, no removal is passed over.
-        assert_eq!(standing_past_bot(&by_bot, "tehas:ready", ""), none());
-        assert_eq!(past(&[]), none());
-    }
-
-    #[test]
-    fn another_label_does_not_take_this_one_off() {
-        let mut other = event("unlabeled", "mallory", Some(L));
-        other.label = "tehas:blocked".into();
-        let ev = [event("labeled", "alice", Some(T)), other];
-        assert_eq!(who(&ev), ("alice".into(), T.into()));
     }
 }
 

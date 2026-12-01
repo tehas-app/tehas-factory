@@ -286,6 +286,77 @@ fn a_restart_whose_label_a_person_took_off_already_is_not_tried_again() {
     lacks(&r.out, "could not be taken off");
 }
 
+/// N4: from the unit, the attention label comes off only on a start whose
+/// decision saw it on a list read whole and answered it, as its approval
+/// says. One found only at the cycle's start refuses the start: no label
+/// comes off and nothing runs.
+#[test]
+fn a_hold_the_starts_decision_did_not_see_refuses_the_start() {
+    let mut w = World::new("start-attention-unseen");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    w.approve("alice", "approved", 1_760_000_000, &[]);
+    needs_attention(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "is on it, and the decision that started it did not see it there",
+    );
+    assert_eq!(deletes(&w), 0);
+    assert_eq!(work_calls(&w), "");
+
+    let mut w = World::new("start-attention-seen");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    let input = w.fx.join("attention.json");
+    fs::write(&input, r#"{"attention":true}"#).unwrap();
+    w.approve(
+        "alice",
+        "approved",
+        1_760_000_000,
+        &["--input-file", &input.display().to_string()],
+    );
+    needs_attention(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(work_calls(&w), "7 --restart");
+    assert_eq!(deletes(&w), 1);
+}
+
+/// The check covers new starts only. The park retries read the hold on
+/// purpose when they decide to start, and the outage retry and the refresh
+/// continue a cycle that was already granted: each kind passes with no
+/// attention mark on its approval, starts with --restart and takes the
+/// label off. A refresh row carries its pr and head, as approval-record
+/// requires of that kind.
+#[test]
+fn each_park_retry_passes_the_attention_check() {
+    let refresh: &[&str] = &[
+        "--refresh-pr",
+        "40",
+        "--refresh-head",
+        "0123456789abcdef0123456789abcdef01234567",
+    ];
+    for (how, tag, extra) in [
+        ("answer", "answer", &[][..]),
+        ("reply", "reply", &[][..]),
+        ("outage-retry", "outage", ROOT),
+        ("refresh", "refresh", refresh),
+    ] {
+        let mut w = World::new(&format!("start-attention-{tag}"));
+        w.env("TEHAS_CYCLE_FROM", "unit");
+        // A derived row rests on the person's approval of a start before it.
+        if matches!(how, "outage-retry" | "refresh") {
+            started_on(&mut w, "alice", "approved");
+        }
+        w.approve("alice", how, 1_760_000_000, extra);
+        needs_attention(&w);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{how}: {}", r.out);
+        assert_eq!(work_calls(&w), "7 --restart", "{how}");
+        assert_eq!(deletes(&w), 1, "{how}");
+    }
+}
+
 #[test]
 fn a_start_of_an_issue_without_needs_human_attention_takes_no_label_off() {
     let w = World::new("start-no-label");
@@ -417,6 +488,132 @@ fn from_the_unit_no_approval_waiting_starts_nothing_exit_77_before_any_label_com
     assert_eq!(w.run7().rc, 77);
     nothing_ran(&w);
     assert_eq!(cycle(&w, "7")["attempt"], 1);
+}
+
+/// H2: a person's approval starts a cycle only while its account stands on
+/// the list now, and the supervisor is where that is read: a row the poll
+/// took up before the list changed refuses the start. The host's own row
+/// names no account and needs no list.
+#[test]
+fn a_start_from_the_unit_refuses_an_approval_by_an_account_off_the_list() {
+    let mut w = World::new("start-off-list");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    w.approve("mallory", "approved", 1_760_000_000, &[]);
+    let r = w.run7();
+    assert_eq!(r.rc, 77, "{:?}", r.out);
+    has(
+        &r.out,
+        "refuse #7: the approval on record is by mallory, not on the list of accounts that may label",
+    );
+    nothing_ran(&w);
+    assert_eq!(cycle(&w, "7"), Value::Null);
+    // The host's own row is its kind, not an account's: the same start runs.
+    w.approve("host", "host", 1_760_000_060, &[]);
+    assert_eq!(w.run7().rc, 0);
+    assert_eq!(cycle(&w, "7")["attempt"], 1);
+}
+
+/// The arguments that point an outage retry at the root [`started_on`]
+/// records: the approval of the first start of #7.
+const ROOT: &[&str] = &["--rests-issue-at", "1700000000"];
+
+/// #7 started once on `by`'s approval of `how`, and that cycle ended: the
+/// root a millwright, refresh or retry row rests on.
+fn started_on(w: &mut World, by: &str, how: &str) {
+    w.t_ended(by, how, &[]);
+}
+
+/// The rows a person gave that are not label approvals are checked against
+/// the list as the approved row is: an answer or a reply by an account off
+/// the list starts nothing, and by an account on it starts.
+#[test]
+fn a_start_from_the_unit_refuses_an_answer_or_a_reply_by_an_account_off_the_list() {
+    for how in ["answer", "reply"] {
+        let mut w = World::new(&format!("start-off-list-{how}"));
+        w.env("TEHAS_CYCLE_FROM", "unit");
+        w.approve("mallory", how, 1_760_000_000, &[]);
+        let r = w.run7();
+        assert_eq!(r.rc, 77, "{how}: {}", r.out);
+        has(
+            &r.out,
+            "refuse #7: the approval on record is by mallory, not on the list of accounts that may label",
+        );
+        nothing_ran(&w);
+        assert_eq!(cycle(&w, "7"), Value::Null, "{how}");
+        w.approve("alice", how, 1_760_000_060, &[]);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{how}: {}", r.out);
+        assert_eq!(cycle(&w, "7")["attempt"], 1, "{how}");
+    }
+}
+
+/// The derived rows of a millwright, a refresh and an outage retry name no
+/// person of their own: the root they rest on is what must stand on the list
+/// now. A root by an account that has left the list starts nothing; a root
+/// by an account on it, or the host's own root, starts.
+#[test]
+fn a_start_from_the_unit_refuses_a_derived_row_whose_root_is_off_the_list() {
+    let refresh: &[&str] = &[
+        "--refresh-pr",
+        "40",
+        "--refresh-head",
+        "0123456789abcdef0123456789abcdef01234567",
+    ];
+    for (by, how, extra) in [
+        ("alice", "outage-retry", ROOT),
+        ("tehas-bot", "millwright", &[][..]),
+        ("alice", "refresh", refresh),
+    ] {
+        let mut w = World::new(&format!("start-root-off-{how}"));
+        w.env("TEHAS_CYCLE_FROM", "unit");
+        started_on(&mut w, "mallory", "approved");
+        w.approve(by, how, 1_760_000_000, extra);
+        let r = w.run7();
+        assert_eq!(r.rc, 77, "{how}: {}", r.out);
+        has(
+            &r.out,
+            "refuse #7: the approval on record rests on one by mallory, not on the list of accounts that may label",
+        );
+        nothing_ran(&w);
+        assert_eq!(cycle(&w, "7")["attempt"], 1, "{how}");
+
+        for (root_by, root_how) in [("alice", "approved"), ("host", "host")] {
+            let mut w = World::new(&format!("start-root-{root_how}-{how}"));
+            w.env("TEHAS_CYCLE_FROM", "unit");
+            started_on(&mut w, root_by, root_how);
+            w.approve(by, how, 1_760_000_000, extra);
+            let r = w.run7();
+            assert_eq!(r.rc, 0, "{how} on {root_how}: {}", r.out);
+            assert_eq!(cycle(&w, "7")["attempt"], 2, "{how} on {root_how}");
+        }
+    }
+}
+
+/// A derived row with no root on record rests on nothing a person gave: it
+/// starts nothing.
+#[test]
+fn a_start_from_the_unit_refuses_a_derived_row_with_no_root() {
+    let mut w = World::new("start-no-root");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    w.approve(
+        "alice",
+        "refresh",
+        1_760_000_000,
+        &[
+            "--refresh-pr",
+            "40",
+            "--refresh-head",
+            "0123456789abcdef0123456789abcdef01234567",
+        ],
+    );
+    let r = w.run7();
+    assert_eq!(r.rc, 77, "{}", r.out);
+    has(
+        &r.out,
+        "refuse #7: the approval on record rests on no approval of a person",
+    );
+    nothing_ran(&w);
+    assert_eq!(cycle(&w, "7"), Value::Null);
 }
 
 #[test]

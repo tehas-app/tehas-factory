@@ -417,6 +417,7 @@ fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll()
 fn a_closed_issue_marked_as_running_with_no_cycle_loses_the_mark_and_is_not_parked() {
     let w = World::new("st-marked-closed");
     w.fx("marked.json", r#"[{"number":9,"state":"CLOSED"}]"#);
+    w.closed_marked_running(9);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -473,7 +474,7 @@ fn an_approval_starts_one_cycle_a_second_poll_on_the_same_label_event_starts_not
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "skip #7: its approval of 2026-10-01T00:00:00Z started a cycle already",
+        &format!("skip #7: {READY_MARK} grants nothing: a start used the application up"),
     );
     assert_eq!(w.started(), "");
     lacks(&w.gh(), "--add-label tehas:running");

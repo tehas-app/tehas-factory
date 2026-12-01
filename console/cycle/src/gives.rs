@@ -620,7 +620,7 @@ pub fn record_approves(record: &str) -> bool {
     let by = record_value(Path::new(record))
         .and_then(|r| r.get("by").and_then(|b| b.as_str().map(String::from)))
         .unwrap_or_default();
-    allowed(&by) || (millwright_is(&by) && millwright_base(record).is_some())
+    allowed(&by) || (millwright_is(&by) && millwright_base(record))
 }
 
 /// Whether <login> is one of TEHAS_ALLOWED_LABELERS.
@@ -645,41 +645,52 @@ fn shaped(v: &Value, key: &str, ok: impl Fn(&str) -> bool) -> bool {
         .is_some_and(|s| !s.is_empty() && ok(s))
 }
 
-/// The person's approval a record rests on, {at, by, how, body_sha256}: the
-/// record's own when a person gave it, its rests_on when the millwright or a
-/// refresh did. None for a missing record, a link, a shape it does not know, or
-/// an account that is not allowed now. The host's approval (#1967) names no
-/// account to allow: its kind is what makes it a base.
-fn millwright_base(record: &str) -> Option<Value> {
-    if !is_record(record) {
-        return None;
-    }
-    base(
-        &record_value(Path::new(record))?,
-        &env("TEHAS_ALLOWED_LABELERS"),
-    )
+/// The row a start rests on: `row` itself when a person or the host gave
+/// it, `rests_on` when the millwright, a refresh or a retry did. A derived
+/// row is no base of its own. None for a kind that is no base, or a derived
+/// row with no root.
+pub(crate) fn root<'a>(row: &'a Value, rests_on: &'a Value) -> Option<&'a Value> {
+    let how = row.get("how").and_then(Value::as_str);
+    let derived = matches!(how, Some("millwright" | "refresh" | "outage-retry"));
+    let root = if derived { rests_on } else { row };
+    shaped(root, "how", |s| {
+        matches!(s, "approved" | "host" | "answer" | "reply")
+    })
+    .then_some(root)
 }
 
+/// Whether the account `by` of a [`root`] of kind `how` stands on the list
+/// `allowed` now. The host's approval (#1967) names no account to allow: its
+/// kind is what makes it stand.
+pub(crate) fn stands(how: &str, by: &str, allowed: &str) -> bool {
+    how == "host" || events::allowed_in(allowed, by)
+}
+
+/// Whether a record rests on a person's approval [`base`] takes.
+fn millwright_base(record: &str) -> bool {
+    is_record(record)
+        && record_value(Path::new(record))
+            .and_then(|r| base(&r, &env("TEHAS_ALLOWED_LABELERS")))
+            .is_some()
+}
+
+/// The person's approval a record rests on, {at, by, how, body_sha256}: its
+/// [`root`]. None for a missing record, a link, a shape it does not know, a
+/// row with no proof, or an account that does not stand on the list now
+/// ([`stands`]).
 fn base(r: &Value, allowed: &str) -> Option<Value> {
-    let how = r.get("how").and_then(Value::as_str);
-    let base = if matches!(how, Some("millwright" | "refresh")) {
-        r.get("rests_on")?
-    } else {
-        r
-    };
+    let base = root(r, r.get("rests_on").unwrap_or(&Value::Null))?;
     let ok = shaped(base, "at", |s| {
         s.bytes()
             .all(|b| b.is_ascii_digit() || b"T:.Z-".contains(&b))
     }) && shaped(base, "by", |s| {
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) && shaped(base, "how", |s| {
-        matches!(s, "approved" | "outage-retry" | "host" | "answer" | "reply")
-    }) && shaped(base, "body_sha256", |s| {
-        s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    });
-    let by = base.get("by").and_then(Value::as_str)?;
-    let host = base.get("how").and_then(Value::as_str) == Some("host");
-    (ok && (host || events::allowed_in(allowed, by))).then(|| {
+    }) && shaped(base, "proof", |s| tehas_core::approval::proven(Some(s)))
+        && shaped(base, "body_sha256", |s| {
+            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    let word = |k: &str| base.get(k).and_then(Value::as_str).unwrap_or_default();
+    (ok && stands(word("how"), word("by"), allowed)).then(|| {
         let field = |k: &str| base.get(k).cloned().unwrap_or(Value::Null);
         json!({"at": field("at"), "by": field("by"), "how": field("how"),
             "body_sha256": field("body_sha256")})
@@ -912,7 +923,7 @@ mod tests {
 
     fn person(by: &str) -> Value {
         json!({"at": "2026-10-01T00:00:00Z", "by": by, "how": "approved",
-            "body_sha256": "a".repeat(64), "links": []})
+            "body_sha256": "a".repeat(64), "links": [], "proof": "event"})
     }
 
     #[test]
@@ -960,6 +971,44 @@ mod tests {
         let mut short = person("alice");
         short["body_sha256"] = json!("abc");
         assert!(base(&short, "alice").is_none());
+    }
+
+    /// Design step 5: a row of no proof is no base, a retry row is no base
+    /// of its own, and the root it rests on must hold proof and stand.
+    #[test]
+    fn a_base_holds_proof_and_a_retry_row_reads_its_root() {
+        // The row of a store of before the proof, or of a claim of no event.
+        let mut none = person("alice");
+        none.as_object_mut().unwrap().remove("proof");
+        assert!(base(&none, "alice").is_none());
+        // The proof of a person's comment is 7b's, not yet given.
+        let mut said = person("alice");
+        said["proof"] = json!("comment");
+        assert!(base(&said, "alice").is_none());
+        // A retry row is no base of its own, with a root or without one.
+        let mut retry = person("alice");
+        retry["how"] = json!("outage-retry");
+        assert!(base(&retry, "alice").is_none());
+        retry["rests_on"] = person("alice");
+        assert_eq!(base(&retry, "alice").unwrap()["how"], "approved");
+        // The root must hold proof and stand on the list.
+        let mut off = person("alice");
+        off["how"] = json!("outage-retry");
+        off["rests_on"] = person("mallory");
+        assert!(base(&off, "alice").is_none());
+        let mut unproven = person("alice");
+        unproven["how"] = json!("outage-retry");
+        unproven["rests_on"] = {
+            let mut r = person("alice");
+            r.as_object_mut().unwrap().remove("proof");
+            r
+        };
+        assert!(base(&unproven, "alice").is_none());
+        // The host's own row names no account to allow.
+        let mut host = person("host");
+        host["how"] = json!("host");
+        host["proof"] = json!("host");
+        assert_eq!(base(&host, "").unwrap()["how"], "host");
     }
 
     /// A scratch directory of its own, with no program in it: a home with no

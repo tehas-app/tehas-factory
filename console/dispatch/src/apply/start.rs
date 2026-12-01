@@ -20,6 +20,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
 use tehas_core::issue_pull::names_change;
@@ -179,6 +180,21 @@ enum Then {
     /// The store cannot be used: no issue after this one starts.
     Unusable,
 }
+
+/// The proof a person's label start is recorded with: the label event, its
+/// label and the label's id, and how far the start uses up the issue's
+/// applications.
+#[derive(Debug, PartialEq, Eq)]
+struct Claim {
+    label: GrantLabel,
+    event_id: String,
+    label_id: String,
+    through: Option<i64>,
+}
+
+/// What a start's action names of its credit: the query, its issue and the
+/// event the decision read.
+type Named<'a> = (Option<&'a str>, Option<u64>, Option<&'a str>);
 
 /// An id as a store argument: a number or a string, as jq -r prints it.
 fn id(v: Option<&Value>) -> String {
@@ -646,6 +662,10 @@ impl Writer {
             Ok((at, pending)) => (at, pending),
             Err((w, line)) => {
                 return match w.as_str() {
+                    "refused" => {
+                        log.push(format!("skip #{n}: {line}, so nothing starts"));
+                        Then::Skipped
+                    }
                     "used" => {
                         let at = text(a, "at");
                         let at = if at.is_empty() { "now" } else { at };
@@ -808,7 +828,7 @@ impl Writer {
         };
         // A unit that comes up after this finds its approval gone and runs
         // nothing; when the approval stays on record, the unit is stopped.
-        if !self.restore(n, recorded, log) && !self.unit_stop(n) {
+        if !self.restore(n, recorded, true, log) && !self.unit_stop(n) {
             log.push(format!(
                 "WARN: could not stop tehas-cycle@{n}.service: a late start may still use its approval"
             ));
@@ -834,6 +854,47 @@ impl Writer {
         Then::Failed
     }
 
+    /// The proof of a person's label start, from this poll's credits and
+    /// never from the action: the action names only which credit it rests
+    /// on, and the event it was decided on. Err with why when the credits
+    /// give none, or another event.
+    fn claimed(&self, n: u64, named: &Named<'_>) -> Result<Claim, String> {
+        let Some(credits) = self.credits.as_ref() else {
+            return Err("this poll read no credit of an approval".to_string());
+        };
+        let (kind, on, decided) = *named;
+        let credit = match (kind, on) {
+            (Some("start"), Some(i)) if i == n => credits.start_credit(n),
+            (Some("plan"), Some(i)) if i == n => credits.last_application(n, GrantLabel::Plan),
+            (Some("parent"), Some(p)) if p != n => credits.standing_past_bot(p, GrantLabel::Ready),
+            _ => return Err("its start names no credit of an approval".to_string()),
+        };
+        let c = match credit {
+            Credit::Credited(c) => c,
+            Credit::Not(why) => {
+                return Err(format!(
+                    "its approval is not credited now: {}",
+                    crate::decide::refusal_words(why)
+                ))
+            }
+        };
+        if decided != Some(c.event_id()) {
+            return Err(
+                "the label event credited now is not the one its start was decided on".to_string(),
+            );
+        }
+        let through = credits.used_through(n);
+        if through.is_none() && on == Some(n) {
+            return Err("its label history gives no mark of what the start uses up".to_string());
+        }
+        Ok(Claim {
+            label: c.label(),
+            event_id: c.event_id().to_string(),
+            label_id: c.label_id().to_string(),
+            through,
+        })
+    }
+
     /// approved_record: the approval on record with its inputs. Its time and
     /// the act its record would raise, once the start takes the issue, or
     /// the store's word and line; an empty word is a read that failed.
@@ -852,10 +913,62 @@ impl Writer {
         }
         let given = text(a, "given").to_string();
         let given_at = text(a, "at").to_string();
+        let refused = |why: String| ("refused".to_string(), why);
+        let claim = match given.as_str() {
+            "approved" => {
+                let named = (
+                    a.pointer("/credit/kind").and_then(Value::as_str),
+                    a.pointer("/credit/issue").and_then(Value::as_u64),
+                    a.pointer("/credit/event_id").and_then(Value::as_str),
+                );
+                Some(self.claimed(n, &named).map_err(refused)?)
+            }
+            _ => None,
+        };
+        // The retry of a parked cycle rests on the root its cycle started
+        // from: that row is read again from the store, never taken from the
+        // action. The store copies its proof, event id and label id and
+        // refuses a root of no proof; the row must be the parked cycle's own.
+        let rests = if given == "outage-retry" {
+            let attempt = a.get("rests_attempt").and_then(Value::as_u64);
+            let v = self
+                .calls
+                .store(&Verb::ApprovalCurrent { issue: n })
+                .map_err(|f| {
+                    refused(format!(
+                        "the approval it would rest on could not be read ({})",
+                        word(&f)
+                    ))
+                })?;
+            let cur = v.get("current").filter(|c| c.is_object()).ok_or_else(|| {
+                refused("there is no approval of the parked cycle to rest on".to_string())
+            })?;
+            if cur.get("used_by").and_then(Value::as_u64) != attempt {
+                return Err(refused(
+                    "the approval on record is not the one the parked cycle ran on".to_string(),
+                ));
+            }
+            let root = match v.get("rests_on") {
+                Some(r) if r.is_object() => r.clone(),
+                _ => cur.clone(),
+            };
+            let root_at = root
+                .get("at")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| refused("the row it would rest on names no time".to_string()))?;
+            Some(root_at.to_string())
+        } else {
+            None
+        };
         let mut input = Map::new();
         input.insert("links".into(), a.get("links").cloned().unwrap_or(json!([])));
         if let Some(v) = a.get("driver") {
             input.insert("driver".into(), v.clone());
+        }
+        // The decision saw the attention label on a list read whole, and
+        // this approval answers it: the cycle may take it off (N4).
+        if a.get("attention") == Some(&json!(true)) {
+            input.insert("attention".into(), json!(true));
         }
         let mut retry = Value::Null;
         let alone = issue_alone(a, log, n);
@@ -912,17 +1025,24 @@ impl Writer {
             _ => from_iso(&given_at),
         }
         .filter(|t| (1..100_000_000_000).contains(t));
+        // A label start keeps the label event's own time: one that cannot be
+        // read is no time to record, and now() would be no approval's.
+        if claim.is_some() && label_at.is_none() {
+            return Err(refused(format!(
+                "the time of its approval cannot be read ({})",
+                if given_at.is_empty() {
+                    "none"
+                } else {
+                    given_at.as_str()
+                }
+            )));
+        }
         let at = label_at.unwrap_or_else(tehas_core::time::now);
         let Some(file) = self.input_file(&Value::Object(input).to_string()) else {
             return Err(none());
         };
         let f = file.to_string_lossy().into_owned();
-        let label = (given == "approved").then(|| {
-            a.get("approved_label")
-                .and_then(Value::as_str)
-                .unwrap_or("tehas:ready")
-                .to_string()
-        });
+        let label = claim.as_ref().map(|c| c.label.name().to_string());
         let title_sha = a
             .get("title_sha256")
             .and_then(Value::as_str)
@@ -957,6 +1077,16 @@ impl Writer {
             comment_id,
             refresh_pr,
             refresh_head,
+            event: claim
+                .as_ref()
+                .map(|c| (c.event_id.clone(), c.label_id.clone())),
+            consumed_through: claim
+                .as_ref()
+                .and_then(|c| c.through)
+                .map(|t| t.to_string()),
+            // Every start's sum is of the text as the site holds it.
+            raw_form: true,
+            rests_issue_at: rests,
         });
         let _ = std::fs::remove_file(&file);
         match r {
@@ -1322,7 +1452,7 @@ impl Writer {
             ));
             return;
         }
-        self.restore(n, recorded, log);
+        self.restore(n, recorded, false, log);
     }
 
     /// The claim's running mark, as a write of the tickets port. A 1.x
@@ -1419,13 +1549,19 @@ impl Writer {
         settle::read(write, h, since, bound) == Some(Found::Landed)
     }
 
-    /// restore_record: the approval this poll recorded, off the record again.
-    fn restore(&mut self, n: u64, at: i64, log: &mut Vec<String>) -> bool {
+    /// restore_record: the approval this poll recorded, off the record
+    /// again. After a unit that did not come up `keep_mark` is true: the row
+    /// of the issue's newest consumed mark stays out of reach, so a failed
+    /// unmark of the label cannot start again on one approval. A start that
+    /// gave up before its unit keeps nothing: its label is recorded again by
+    /// the next poll.
+    fn restore(&mut self, n: u64, at: i64, keep_mark: bool, log: &mut Vec<String>) -> bool {
         match self.store_try(
             3,
             &Verb::ApprovalUndo {
                 issue: n,
                 at: at.to_string(),
+                keep_mark,
             },
         ) {
             Ok(_) => true,

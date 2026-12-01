@@ -18,7 +18,12 @@ pub mod snapshot;
 pub mod starts;
 pub mod text;
 
-pub use decide::{decide, Decision};
+/// Who credits each approval of a test's snapshot, shared with the fixtures.
+#[cfg(test)]
+#[path = "../tests/common/credits.rs"]
+mod case_credits;
+
+pub use decide::{decide, decide_held, Decision};
 pub use settings::Settings;
 pub use snapshot::Snapshot;
 pub use tehas_core::slice;

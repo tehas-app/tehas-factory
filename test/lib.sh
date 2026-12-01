@@ -50,8 +50,6 @@
 #   t_row VERB ARGS... -- JQ         a read verb of the real store against the
 #                                    home of t_store_home, and jq -r JQ of its
 #                                    answer
-#   t_at EPOCH VERB ARGS...          the real store at that time, against that
-#                                    home (TEHAS_STORE_TEST_NOW)
 #   t_store_answers ARGS RC LINE [TIMES]
 #                                    the store of a run answers a call of ARGS
 #                                    with RC and LINE for its first TIMES calls,
@@ -66,26 +64,12 @@
 #   t_started HOME N [ARGS...]       a cycle start of issue N on record, made
 #                                    under the issue's lock as the cycle makes
 #                                    it; TEHAS_STORE_TEST_NOW sets its time
-#   t_ended HOME N BY [HOW] [ARGS...]
-#                                    a cycle of issue N on record that has
-#                                    ended (cycle-end ARGS, status failed
-#                                    unless given), started on BY's approval
-#                                    of HOW [approved], or by hand when BY is -
 #   t_record HOME N JSON             on a fresh store, the approval JSON
 #                                    describes in the shape the record file had
 #                                    (approval-view's), used by a start of
 #                                    issue N: with the person's approval it rests
 #                                    on, and the millwright's and the refreshes'
 #                                    starts it counts, as ended starts before it
-#   t_history_end HOME N END [FIELDS]
-#                                    one end of a cycle of issue N on the store
-#                                    at END (epoch seconds), with FIELDS in the
-#                                    shape the line of history had before the
-#                                    store (started [a minute before], rc,
-#                                    status, step, cap, park_reason,
-#                                    failure_kind, failure_cause, provider,
-#                                    parked, pr as an address, by and how; by
-#                                    hand without by)
 #   t_live HOME N RUNNING STATUS STEP [STARTED [UPDATED]]
 #                                    a cycle of issue N as the live view shows
 #                                    it: started by hand STARTED seconds ago
@@ -93,10 +77,6 @@
 #                                    [5 running, else 180] with STEP, and,
 #                                    when RUNNING is false, its end then with
 #                                    STATUS
-#   t_park HOME N REASON [QID|-] [ARGS...]
-#                                    the cycle of issue N on record parked on
-#                                    REASON (park ARGS), with the park question
-#                                    QID on record when one is given
 #   t_plan HOME N JSON               on a fresh session of issue N, the planning
 #                                    session JSON describes in the shape its
 #                                    record file had (plan-view): made
@@ -124,7 +104,7 @@
 #                                    it; a failure when the case made none
 #   t_after                          a command run as each case ends, by
 #                                    t_case and t_done
-#   slice_state / slice_child / slice_id   a scratch cgroup tree for the slice probe
+#   slice_state / slice_id             a scratch cgroup tree for the slice probe
 #   t_done                           print the tally, exit 1 if anything failed
 #
 # A run of t_run finds docker, gh, systemctl, curl and ssh in $T/deny, after the
@@ -988,11 +968,6 @@ t_row() {
   }
   jq -r "$2" <<<"$t_got"
 }
-# t_at <epoch> <verb> <args...>: the store with its clock at <epoch>, which a
-# debug build takes from TEHAS_STORE_TEST_NOW.
-t_at() {
-  TEHAS_HOME=$t_store_at TEHAS_STORE_TEST_NOW=$1 "$T_STORE" "${@:2}"
-}
 t_q() { printf %q "$1"; }
 # t_store_answers <args> <rc> <line> [<times>]: the store of a run answers a
 # call whose arguments are <args>, or begin with <args> and a space, with <rc>,
@@ -1012,6 +987,7 @@ t_approve() { # <home> <issue> <by> <how> [<at>] [<approval-record args>...]
   if [ "$#" -ge 5 ]; then shift 5; else shift "$#"; fi
   t_args=(approval-record "$t_n" --at "$t_when" --by "$t_by" --how "$t_how")
   case $t_how in approved | millwright) t_args+=(--label tehas:ready) ;; esac
+  [ "$t_how" != approved ] || case " $* " in *" --event-id "*) ;; *) t_args+=(--event-id LE_12 --label-id LA_12) ;; esac
   case " $* " in *" --body-sha "*) ;; *) t_args+=(--body-sha "$T_WSUM") ;; esac
   TEHAS_HOME=$t_home "$T_STORE" "${t_args[@]}" "$@" >/dev/null ||
     t_bad "t_approve: the store refused ${t_args[*]} $*"
@@ -1022,20 +998,6 @@ t_started() { # <home> <issue> [<cycle-start args>...]
   mkdir -p "$t_home/state/cycles"
   TEHAS_HOME=$t_home flock -w 5 "$t_home/state/cycles/$t_n.lock" "$T_STORE" cycle-start "$t_n" "$@" >/dev/null ||
     t_bad "t_started: the store refused cycle-start $t_n $*"
-}
-t_ended() { # <home> <issue> <by|-> [<how>] [<cycle-end args>...]
-  local t_home=$1 t_n=$2 t_by=$3 t_how=${4:-approved} t_a
-  if [ "$#" -ge 4 ]; then shift 4; else shift "$#"; fi
-  t_a=$(TEHAS_HOME=$t_home "$T_STORE" cycle-show "$t_n" | jq '.cycle.attempt // 0')
-  if [ "$t_by" = - ]; then
-    t_started "$t_home" "$t_n" --by-hand
-  else
-    t_approve "$t_home" "$t_n" "$t_by" "$t_how" $((1700000000 + t_a))
-    t_started "$t_home" "$t_n"
-  fi
-  case " $* " in *" --status "*) ;; *) set -- --status failed "$@" ;; esac
-  TEHAS_HOME=$t_home flock -w 5 "$t_home/state/cycles/$t_n.lock" "$T_STORE" cycle-end "$t_n" --attempt $((t_a + 1)) "$@" >/dev/null ||
-    t_bad "t_ended: the store refused cycle-end $t_n $*"
 }
 
 t_live() { # <home> <issue> <running> <status> <step> [<started ago>] [<updated ago>]
@@ -1085,49 +1047,14 @@ t_record() { # <home> <issue> <JSON>
     + (if $how == "refresh" then {refresh_of: (.refresh_of // null)} else {} end)' <<<"$t_j" >"$t_in"
   t_args=(approval-record "$t_n" --at "$t_at" --by "$(jq -r .by <<<"$t_j")" --how "$t_how"
     --body-sha "$(jq -r .body_sha256 <<<"$t_j")" --input-file "$t_in")
-  case $t_how in approved | millwright) t_args+=(--label tehas:ready) ;; esac
+  case $t_how in approved) t_args+=(--label tehas:ready --event-id LE_12 --label-id LA_12) ;; millwright) t_args+=(--label tehas:ready) ;; esac
   t_k=$(jq -r '.title_sha256 // ""' <<<"$t_j")
   [ -z "$t_k" ] || t_args+=(--title-sha "$t_k")
-  [ "$t_how" != refresh ] ||
-    t_args+=(--refresh-pr "$(jq -r '.refresh_of.pr // 50' <<<"$t_j")" --refresh-head "$(jq -r '.refresh_of.head_sha // ("a" * 40)' <<<"$t_j")")
+  [ "$t_how" != refresh ] || t_args+=(--refresh-pr "$(jq -r '.refresh_of.pr // 50' <<<"$t_j")" --refresh-head "$(jq -r '.refresh_of.head_sha // ("a" * 40)' <<<"$t_j")")
   TEHAS_HOME=$t_home "$T_STORE" "${t_args[@]}" >/dev/null || t_bad "t_record: the store refused ${t_args[*]}"
   t_started "$t_home" "$t_n"
 }
 
-t_history_end() { # <home> <issue> <epoch of the end> [<fields>]
-  local home=$1 n=$2 e=$3 x=${4:-'{}'} started a
-  local -a t_end=()
-  started=$(jq -r --argjson e "$e" '.started // ($e - 60)' <<<"$x")
-  a=$(TEHAS_HOME=$home "$T_STORE" cycle-show "$n" | jq '.cycle.attempt // 0')
-  if [ "$(jq -r '.by // ""' <<<"$x")" != "" ]; then
-    t_approve "$home" "$n" "$(jq -r .by <<<"$x")" "$(jq -r '.how // "approved"' <<<"$x")" $((started - 1 - a))
-    TEHAS_STORE_TEST_NOW=$started t_started "$home" "$n"
-  else
-    TEHAS_STORE_TEST_NOW=$started t_started "$home" "$n" --by-hand
-  fi
-  mapfile -t t_end < <(jq -r '
-    (if .lost == true then "--lost" else ("--status", (.status // "unknown")) end),
-    (if .rc != null then ("--rc", (.rc | tostring)) else empty end),
-    (if .step != null then ("--step", .step) else empty end),
-    (if .cap != null then ("--cap", .cap) else empty end),
-    (if .park_reason != null then ("--park-reason", .park_reason) else empty end),
-    (if .failure_kind != null then ("--failure-kind", .failure_kind) else empty end),
-    (if .failure_cause != null then ("--failure-cause", .failure_cause) else empty end),
-    (if .provider == true then "--provider" else empty end),
-    (if .parked == true then "--parked" else empty end), (if .signalled == true then "--signalled" else empty end),
-    (if .pr != null then ("--pr", (.pr | sub(".*/"; ""))) else empty end)' <<<"$x")
-  TEHAS_HOME=$home TEHAS_STORE_TEST_NOW=$e flock -w 5 "$home/state/cycles/$n.$(jq -r 'if .lost then "free" else "lock" end' <<<"$x")" "$T_STORE" cycle-end "$n" \
-    --attempt $((a + 1)) "${t_end[@]}" >/dev/null || t_bad "t_history_end: the store refused the end of #$n"
-}
-t_park() { # <home> <issue> <reason> [<question id>|-] [<park args>...]
-  local t_home=$1 t_n=$2 t_why=$3 t_q=${4:--} t_a
-  if [ "$#" -ge 4 ]; then shift 4; else shift "$#"; fi
-  t_a=$(TEHAS_HOME=$t_home "$T_STORE" cycle-show "$t_n" | jq '.cycle.attempt // 0')
-  TEHAS_HOME=$t_home "$T_STORE" park "$t_n" --attempt "$t_a" --reason "$t_why" "$@" >/dev/null ||
-    t_bad "t_park: the store refused park $t_n --attempt $t_a --reason $t_why $*"
-  [ "$t_q" = - ] || TEHAS_HOME=$t_home "$T_STORE" question-asked "$t_n" --id "$t_q" --kind park >/dev/null ||
-    t_bad "t_park: the store refused the question $t_q of #$t_n"
-}
 
 t_plan() { # <home> <issue> <JSON>
   local t_home=$1 t_n=$2 t_j=$3 t_turns t_t t_s t_at t_by t_brief=$T/plan-brief.md
@@ -1239,14 +1166,6 @@ t_no_old_state() { # <home>
 #       Start again: remove the tree, then write cgroup.controllers with cpu,
 #       memory and pids, and tehas.slice/memory.pressure with the two averages
 #       (some defaults to 0.00). The slice has no child afterwards.
-#   slice_child <id> <anon> <slab_reclaimable> <low> [<oom_kill>]
-#       One container in the slice, the directory tehas.slice/docker-<id>.scope
-#       with memory.stat, memory.low and memory.events. <id> is the container's
-#       id as a cid file holds it, 64 hex characters. <low> is the floor, a
-#       number or "max". <oom_kill> defaults to 0. In memory.stat, kernel is
-#       <slab_reclaimable> plus $SLICE_KERNEL, file is $SLICE_FILE and shmem is
-#       $SLICE_SHMEM; each of the three defaults to 0. Calling it again for the
-#       same id writes the files again.
 #   slice_id <hex digit>
 #       Print a container id: that digit 64 times.
 T_CGROUP=$T/cgroup
@@ -1256,14 +1175,6 @@ slice_state() {
   echo "cpuset cpu io memory hugetlb pids rdma misc" >"$T_CGROUP/cgroup.controllers"
   printf '%s\n' "some avg10=0.00 avg60=${2:-0.00} avg300=0.00 total=0" \
     "full avg10=0.00 avg60=$1 avg300=0.00 total=0" >"$T_CGROUP/tehas.slice/memory.pressure"
-}
-slice_child() {
-  local dir=$T_CGROUP/tehas.slice/docker-$1.scope
-  mkdir -p "$dir"
-  printf '%s\n' "anon $2" "file ${SLICE_FILE:-0}" "kernel $(($3 + ${SLICE_KERNEL:-0}))" "kernel_stack 0" \
-    "shmem ${SLICE_SHMEM:-0}" "slab_reclaimable $3" "slab_unreclaimable 0" >"$dir/memory.stat"
-  printf '%s\n' "$4" >"$dir/memory.low"
-  printf '%s\n' "low 0" "high 0" "max 0" "oom 0" "oom_kill ${5:-0}" "oom_group_kill 0" >"$dir/memory.events"
 }
 slice_id() { printf "$1%.0s" {1..64}; echo; }
 

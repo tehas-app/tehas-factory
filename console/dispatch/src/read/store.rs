@@ -371,6 +371,17 @@ pub fn order(calls: &mut Calls) -> Value {
     }
 }
 
+/// approval-consumed: how far a start used up each issue's applications,
+/// None when the store could not answer it or answered something else.
+pub fn consumed(calls: &mut Calls) -> Option<BTreeMap<u64, i64>> {
+    let v = calls.store(&Verb::ApprovalConsumed).ok()?;
+    v.get("consumed")?
+        .as_array()?
+        .iter()
+        .map(|m| Some((m.get("issue")?.as_u64()?, m.get("through")?.as_i64()?)))
+        .collect()
+}
+
 /// approval-hosts: the host's approvals that wait for a start, or
 /// `{"failed": true}`.
 pub fn hosts(calls: &mut Calls) -> Value {
@@ -442,10 +453,12 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
         if p.is_null() {
             return Some(Value::Null);
         }
-        Some(
-            json!({"at": iso(p.get("at")?.as_u64()?), "by": get(p, "by"), "how": get(p, "how"),
-            "body_sha256": get(p, "body_sha256")}),
-        )
+        let mut o = json!({"at": iso(p.get("at")?.as_u64()?), "by": get(p, "by"), "how": get(p, "how"),
+            "body_sha256": get(p, "body_sha256")});
+        if let Some(t) = p.get("proof").filter(|t| !t.is_null()) {
+            o["proof"] = t.clone();
+        }
+        Some(o)
     };
     let input = c.get("input").cloned().unwrap_or(json!({}));
     let base = person(&get(v, "rests_on"))?;
@@ -456,6 +469,12 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
         .to_string();
     let mut out = json!({"at": iso(c.get("at")?.as_u64()?), "by": get(c, "by"), "how": how,
         "body_sha256": get(c, "body_sha256"), "links": input.get("links").cloned().unwrap_or(json!([]))});
+    if let Some(t) = c.get("proof").filter(|t| !t.is_null()) {
+        out["proof"] = t.clone();
+    }
+    if let Some(t) = c.get("used_by").filter(|t| !t.is_null()) {
+        out["used_by"] = t.clone();
+    }
     if let Some(t) = c.get("title_sha256").filter(|t| !t.is_null()) {
         out["title_sha256"] = t.clone();
     }
@@ -469,7 +488,7 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     {
         out["retry_context"] = input["retry_context"].clone();
     }
-    if how == tehas_core::grammar::MILLWRIGHT {
+    if how == tehas_core::grammar::MILLWRIGHT || how == "outage-retry" {
         out["rests_on"] = base.clone();
     }
     if how == "refresh" {
@@ -843,6 +862,10 @@ printf 'store %s %s\\n' \"$*\" \"$(cat \"$0.request\")\" >>\"$0.calls\"\nexec {b
             "tehas:ready",
             "--body-sha",
             &body,
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
         ]);
         run(&["cycle-start", &s]);
         run(&["cycle-end", &s, "--attempt", "1", "--status", "failed"]);
