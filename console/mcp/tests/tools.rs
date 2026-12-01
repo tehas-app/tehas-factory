@@ -1313,7 +1313,7 @@ fn wire(live: &Path, name: &str, args: Value) -> String {
 fn odd_rows() -> Value {
     json!([
         {"issue": 7, "status": "bogus", "step": "develop", "startedAt": 1.5, "time": 2.0},
-        {"issue": 8, "step": "verify", "running": false, "updatedAt": "2026-10-20T07:29:01Z"},
+        {"issue": 8, "step": "verify", "running": false},
         {"issue": 9, "status": 3, "running": true},
         "no row",
         {"issue": 10, "status": null, "step": null},
@@ -1337,9 +1337,9 @@ fn odd_live() -> TestDir {
         {"number": 8},
         {"number": 9, "title": 5, "url": "https://github.com/example/demo/issues/9"},
         {"number": 10, "title": "a\u{7}b\u{202e}c\u{2066}d\te"},
-        {"number": 11, "title": null, "closedAt": 1.0},
+        {"number": 11, "title": null, "url": 1.0},
         "no row",
-        {"number": 12, "title": long, "updatedAt": "2026-10-20T06:23:35Z", "body": "SECRET"},
+        {"number": 12, "title": long, "body": "SECRET"},
         {"title": true},
     ]);
     st["running"] = json!("no list");
@@ -1351,7 +1351,7 @@ fn odd_live() -> TestDir {
         d.join("running.json"),
         json!({"cycles": [
             {"issue": 7, "running": true, "status": "bogus", "step": "develop",
-             "statusText": "t", "startedAt": 1.5, "updatedAt": 2.0, "console": "console-7.txt"},
+             "statusText": "t", "startedAt": 1.5, "console": "console-7.txt"},
             {"issue": 8, "running": false, "step": "verify", "startedAt": 10},
             {"issue": 9, "status": 5, "step": null},
             {"issue": 10, "status": "merged", "statusText": null},
@@ -1381,10 +1381,10 @@ fn the_typed_rows_keep_the_bytes_of_odd_shapes() {
     ];
     let want: [&str; 10] = [
         r#"{"api":1,"cycles":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"running":false,"step":"verify"},{"issue":9,"running":true,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}],"demand":{"oldest":"2026-10-20T01:38:49Z","time":"2026-10-20T08:46:07Z","waiting":2},"generatedAt":"2026-10-20T08:46:04Z","held":[{"clear":"edit the body, or reply to the park comment with the word of one of its retries","issue":21,"text":"its last cycle parked on `gate` and the body has not changed since","why":"parked"}],"hold":{"text":"holding: 5 cycles are running (limit 5)","why":"count"},"hostMessages":{"list":[{"at":"2026-10-20T08:00:00Z","id":"move","level":"warn","link":"https://example.com/move","text":"The factory moves at 18:00."}]},"limit":{"state":"none"},"manager":{"name":"industry","version":"v0.9.0"},"output":"Working on #7.","paused":false,"planning":1,"platform":{"behind":0,"commit":"9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9","fetchedAt":"2026-10-20T08:36:59Z","upstream":"origin/main"},"queue":{"building":1,"inLine":2,"review":1,"stopped":1,"time":"2026-10-20T08:46:04Z"},"repo":"example/demo","rukas":{"behind":false,"clone":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","follow":"release:0","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","imageVersion":"v0.14.54","instanceLayer":"sha256:2","layer":"sha256:1","layerMoved":true,"target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","targetVersion":"v0.14.54"},"stale":true,"status":"pass","time":"2026-01-01T00:00:00Z"}"#,
-        r#"{"api":1,"endings":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop"},{"issue":8,"step":"verify","updatedAt":"2026-10-20T07:29:01Z"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed"},{"issue":-12,"status":"unknown"}],"failed":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}]}"#,
-        r#"{"api":1,"awaiting":[],"generatedAt":"2026-10-20T08:46:04Z","planning":{"count":1,"issues":[6]},"queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"closedAt":1.0,"number":11},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé","updatedAt":"2026-10-20T06:23:35Z"},{}]}"#,
-        r#"{"api":1,"generatedAt":"2026-10-20T08:46:04Z","queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"closedAt":1.0,"number":11},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé","updatedAt":"2026-10-20T06:23:35Z"},{}]}"#,
-        r#"{"api":1,"console":"line one of the console\nline two: ünïcödé ✓\nlast line\n","issue":7,"startedAt":1.5,"status":"unknown","statusText":"t","step":"develop","updatedAt":2.0}"#,
+        r#"{"api":1,"endings":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop"},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed"},{"issue":-12,"status":"unknown"}],"failed":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}]}"#,
+        r#"{"api":1,"awaiting":[],"generatedAt":"2026-10-20T08:46:04Z","planning":{"count":1,"issues":[6]},"queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,
+        r#"{"api":1,"generatedAt":"2026-10-20T08:46:04Z","queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,
+        r#"{"api":1,"console":"line one of the console\nline two: ünïcödé ✓\nlast line\n","issue":7,"startedAt":1.5,"status":"unknown","statusText":"t","step":"develop"}"#,
         r#"{"api":1,"issue":8,"startedAt":10,"step":"verify"}"#,
         r#"{"api":1,"issue":9,"status":5}"#,
         r#"{"api":1,"issue":10,"status":"merged"}"#,
