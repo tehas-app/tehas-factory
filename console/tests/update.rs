@@ -1446,13 +1446,13 @@ fn pending_runs_with_no_checkout_and_no_current_and_calls_no_git() {
     let h = host("pending-no-git", 0, "");
     fs::remove_dir_all(&h.checkout).unwrap();
     h.stub(
-        "git",
+        GIT_BIN,
         "echo \"git: a --pending run must not call this\" >&2; exit 128",
     );
     h.record(&["docs --force-recreate", "sandbox"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(h.calls("git"), "");
+    assert_eq!(h.calls(GIT_BIN), "");
     has(&r.out, "sandbox: building the image");
     has(&r.out, "docs: updating the container");
     assert_eq!(h.owed_steps(), "");
@@ -1461,7 +1461,7 @@ fn pending_runs_with_no_checkout_and_no_current_and_calls_no_git() {
 #[test]
 fn pending_runs_no_install_sh_and_reads_no_release() {
     let h = host("pending-no-install", 0, "echo \"install.sh ran\"");
-    h.stub("git", "");
+    h.stub(GIT_BIN, "");
     h.record(&["sandbox"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
