@@ -422,6 +422,10 @@ fn said_names_what_was_given_and_what_was_left_out() {
     );
     let none = json!({"images": [], "leftOut": []});
     assert_eq!(said_of_doc(none).unwrap(), None);
+    // A field of another shape prints as the interpolation printed it.
+    let odd = json!({"images": [], "files": [{"link": {"b": [1, "x"], "a": null}, "file": 7.5,
+        "sha256": true, "source": "comment:9:2"}], "leftOut": [{"link": "M", "reason": ["r"]}]});
+    assert_eq!(said_of_doc(odd).unwrap().unwrap(), "Tehas fetched 1 file from the issue and its comments for this cycle and lists them in its manifest. The pi-rukas in the sandbox image does not read them yet: its agents are not shown them.\n\n- {\"a\":null,\"b\":[1,\"x\"]} (comment 9:2): 7.5, sha256 true\n\nLeft out:\n- M: [\"r\"]");
 }
 
 #[test]

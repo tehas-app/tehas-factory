@@ -848,6 +848,33 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     assert_eq!(m["leftOut"][0]["source"], "body");
 }
 
+/// What the children answered of each link and of each entry of an archive,
+/// as the manifest holds it, byte for byte.
+#[test]
+fn the_answers_of_sniff_and_unpack_give_this_manifest_byte_for_byte() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    let zip = file(1, "a.zip");
+    let mut net = Fake::default();
+    net.bytes.insert(
+        zip.clone(),
+        zip_of(&[
+            ("a.png", PNG),
+            ("notes.md", b"hello"),
+            ("run.exe", b"x"),
+            ("x.svg", b"<svg/>"),
+            ("inner.zip", &zip_of(&[("b.md", b"b")])),
+        ]),
+    );
+    net.bytes.insert(file(2, "c.txt"), b"text".to_vec());
+    net.bytes.insert(file(3, "d.png"), [PNG, b"d"].concat());
+    let body = format!("{zip} {} {}", file(2, "c.txt"), file(3, "d.png"));
+    let data = json!({"author_association": "OWNER", "body": body}).to_string();
+    issue(&run_of(&dir, &data, ""), &net).unwrap();
+    let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
+    assert_eq!(text, "{\n  \"version\": 1,\n  \"images\": [\n    {\n      \"file\": \"image-1.png\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"type\": \"image/png\",\n      \"bytes\": 15,\n      \"sha256\": \"b47b2ab453968cbd0c5244b3ac63140adc8c2019c5e4a1bfffe401e46835469f\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"a.png\"\n    },\n    {\n      \"file\": \"image-2.png\",\n      \"link\": \"https://github.com/user-attachments/files/3/d.png\",\n      \"type\": \"image/png\",\n      \"bytes\": 16,\n      \"sha256\": \"1cd5a4d41baa4d463dcc3ea8934362f0630d1a5d47c9c7129b582f2524e665d9\",\n      \"source\": \"body\"\n    }\n  ],\n  \"files\": [\n    {\n      \"file\": \"file-1.md\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"name\": \"notes.md\",\n      \"type\": \"text/markdown\",\n      \"bytes\": 5,\n      \"sha256\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"notes.md\"\n    },\n    {\n      \"file\": \"file-2.txt\",\n      \"link\": \"https://github.com/user-attachments/files/2/c.txt\",\n      \"name\": \"c.txt\",\n      \"type\": \"text/plain\",\n      \"bytes\": 4,\n      \"sha256\": \"982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1\",\n      \"source\": \"body\"\n    }\n  ],\n  \"leftOut\": [\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"run.exe\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file.\",\n      \"source\": \"body\",\n      \"path\": \"x.svg\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"inner.zip\"\n    }\n  ],\n  \"linksUnavailable\": null,\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n");
+}
+
 #[test]
 fn a_text_with_no_link_says_so_and_one_with_links_lists_each() {
     let (_scratch, base) = scratch();

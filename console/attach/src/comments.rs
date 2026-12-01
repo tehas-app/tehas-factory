@@ -315,6 +315,7 @@ mod tests {
         );
         assert_eq!((b.count, b.dropped, b.bytes), (4, 0, b.text.len()));
         assert_eq!(b.sha256.len(), 64);
+        assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"alice\",\"id\":123,\"source\":\"issue-comment\",\"text\":\"one\",\"url\":\"https://github.com/acme/widget/issues/42#issuecomment-123\"},{\"at\":\"2026-11-03T09:01:00Z\",\"by\":\"alice\",\"id\":124,\"pr\":57,\"source\":\"pr-comment\",\"text\":\"talk\\nmore\",\"url\":\"https://github.com/acme/widget/issues/42#issuecomment-124\"},{\"at\":\"2026-11-03T09:02:00Z\",\"by\":\"alice\",\"id\":125,\"pr\":57,\"source\":\"review\",\"text\":\"rev\",\"url\":\"https://github.com/acme/widget/issues/42#issuecomment-125\"},{\"at\":\"2026-11-03T09:03:00Z\",\"by\":\"alice\",\"id\":126,\"line\":88,\"path\":\"src/x.rs\",\"pr\":57,\"source\":\"review-comment\",\"text\":\"line\",\"url\":\"https://github.com/acme/widget/issues/42#issuecomment-126\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
     }
 
     #[test]
@@ -348,6 +349,7 @@ mod tests {
         let v: Value = serde_json::from_str(&b.text).unwrap();
         assert_eq!(v["items"][0]["source"], "refresh");
         assert_eq!(v["items"][0]["text"], "Merge it.");
+        assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"tehas\",\"id\":0,\"source\":\"refresh\",\"text\":\"Merge it.\",\"url\":\"https://github.com/acme/widget/issues/42\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
         assert_eq!(of("approved", json!([task])), None);
     }
 
@@ -392,6 +394,7 @@ mod tests {
             json!({"source": "issue-comment", "id": 7, "by": "alice", "at": "2026-11-03T09:00:00Z",
                 "url": tehas_core::forge::issue_comment_url("acme/widget", 7), "text": "x"})
         );
+        assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"alice\",\"id\":7,\"source\":\"issue-comment\",\"text\":\"x\",\"url\":\"https://api.github.com/repos/acme/widget/issues/comments/7\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
     }
 
     #[test]
@@ -417,6 +420,15 @@ mod tests {
         assert_eq!(v["dropped"], b.dropped);
         assert_eq!(got.last().unwrap()["id"], 39);
         assert_eq!(got[0]["id"], b.dropped);
+        assert_eq!(
+            (b.bytes, b.count, b.dropped, b.sha256.as_str()),
+            (
+                65286,
+                8,
+                32,
+                "44ec9e4b0af2e09b618f211ead31d65f446cd11bbd2233efea28e3a76553382c"
+            )
+        );
     }
 
     #[test]
