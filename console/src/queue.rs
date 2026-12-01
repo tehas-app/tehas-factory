@@ -707,10 +707,37 @@ fn record(analytics: &Analytics, changes: &[Change]) {
     }
 }
 
-/// What one read-only start left: the record file's own text. Its fields
-/// are the cycle's, so the snapshot passes them on unchanged and nothing
-/// here reads them.
-struct StartRecord(String);
+/// What one read-only start left: the record as `read_only::results`
+/// answered it, the fields of the start's file with the workspace and
+/// change that `results` adds. Its fields are the cycle's, so the snapshot
+/// passes them on unchanged and nothing here reads them.
+struct StartRecord {
+    text: String,
+}
+
+impl<'de> serde::de::Deserialize<'de> for StartRecord {
+    /// A record is made only by reading a read answer back: raw text is no
+    /// way in, so no hand can extend the list of starts. The text is the
+    /// answer's object as it prints, as the plain string the record was
+    /// before carried it.
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<StartRecord, D::Error> {
+        match <serde_json::Value as serde::de::Deserialize>::deserialize(d)? {
+            serde_json::Value::Object(map) => Ok(StartRecord {
+                text: serde_json::Value::Object(map).to_string(),
+            }),
+            _ => Err(serde::de::Error::custom("a read-only start is an object")),
+        }
+    }
+}
+
+/// The starts of a read-only instance, whole or none: every answer is read
+/// back as a record, and an answer that is no record leaves no list at all,
+/// as the read that predates this type left it when a record said nothing
+/// it could read. The list reads back through the record type, so raw text
+/// is no way in.
+fn start_records<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<Vec<StartRecord>, D::Error> {
+    <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
+}
 
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
 /// with what each of its starts left: `readOnly: {on, starts}`. An instance
@@ -721,7 +748,7 @@ fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
     };
     let joined = starts
         .iter()
-        .map(|r| r.0.as_str())
+        .map(|r| r.text.as_str())
         .collect::<Vec<_>>()
         .join(",");
     let starts = J::parse(&format!("[{joined}]")).unwrap_or(J::Arr(vec![]));
@@ -1010,10 +1037,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = carried(snapshot, &previous, &said);
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-        tehas_core::read_only::results(home, &work)
-            .into_iter()
-            .map(|r| StartRecord(r.to_string()))
-            .collect()
+        start_records(serde_json::Value::Array(tehas_core::read_only::results(
+            home, &work,
+        )))
+        .unwrap_or_default()
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1174,11 +1201,11 @@ mod tests {
     fn a_read_only_snapshot_says_so_with_its_starts_and_another_has_no_key() {
         let s = obj(vec![("paused", J::Bool(false))]);
         assert_eq!(with_read_only(s.clone(), None), s);
-        let start = StartRecord(
-            r#"{"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
-            "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}"#
-                .to_string(),
-        );
+        let start = serde_json::from_value::<StartRecord>(serde_json::json!(
+            {"issue": 7, "how": "cycle", "at": "2026-11-06T10:00:00Z",
+             "change": {"title": "Fix", "branch": "feature/issue-7", "body": "b"}}
+        ))
+        .unwrap();
         let r = with_read_only(s, Some(vec![start]));
         assert_eq!(r.at(&["readOnly", "on"]), &J::Bool(true));
         assert_eq!(
@@ -1195,13 +1222,45 @@ mod tests {
         let s = obj(vec![]);
         let r = with_read_only(
             s,
-            Some(vec![StartRecord(
-                r#"{"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}"#.to_string(),
-            )]),
+            Some(vec![serde_json::from_value::<StartRecord>(
+                serde_json::json!(
+                    {"issue": 7, "weird": {"a": [1, 2]}, "é": "down"}
+                ),
+            )
+            .unwrap()]),
         );
         let w = &r.get("readOnly").get("starts").items()[0];
         assert_eq!(w.at(&["weird", "a"]).items().len(), 2);
         assert_eq!(w.at(&["é"]).as_str(), Some("down"));
+    }
+
+    #[test]
+    fn a_start_record_is_only_an_answer_read_back() {
+        // Raw text is no way in: what is no object is no record.
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!("[]")).is_err());
+        assert!(serde_json::from_value::<StartRecord>(serde_json::json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn a_malformed_answer_leaves_no_list_of_starts() {
+        // As the read that predates this type left it: an answer no record
+        // can be made from leaves no list of starts, not one record less.
+        let good = serde_json::json!({"issue": 7});
+        assert_eq!(
+            start_records(serde_json::json!([good.clone()]))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            start_records(serde_json::json!([good.clone(), good.clone()]))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(start_records(serde_json::json!([good.clone(), serde_json::json!("[]")])).is_err());
+        assert!(start_records(serde_json::json!([[1, 2]])).is_err());
+        assert!(start_records(serde_json::json!([])).unwrap().is_empty());
     }
 
     const NOW: i64 = 1_790_000_000;

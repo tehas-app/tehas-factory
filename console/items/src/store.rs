@@ -189,6 +189,11 @@ fn stamp_of(hash: u64, len: usize, domain: &str, design: &str, zips: Option<&str
 /// None when the item cannot be built at all.
 fn take(store: &Store, dir: &Path, link: &str, held: &mut Held) -> Option<()> {
     let mut name = clean_name(link);
+    // As in take_zip: the link rule's word is final, whoever made the list.
+    if !is_link(link) {
+        held.skip(&name, NOT_ALLOWED);
+        return Some(());
+    }
     let named = is_named(link);
     let mut kind = "";
     if named {

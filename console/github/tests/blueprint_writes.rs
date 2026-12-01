@@ -1,7 +1,8 @@
 //! The blueprints port's writes as the adapter answers them: `open`,
 //! `edit`, `comment` and `edit_comment`, over samples of GitHub's answers in
 //! `tests/samples/blueprint-writes/` (hand-made from GitHub's documented
-//! shapes, no secret and no private name). A failure sample is gh's error
+//! shapes, no secret and no private name), and over one live recording
+//! replayed from `tests/recorded/`. A failure sample is gh's error
 //! stream, given to the adapter as `Bounded` would give it. No test calls
 //! GitHub.
 
@@ -52,14 +53,23 @@ struct Call {
 
 type Calls = Arc<Mutex<Vec<Call>>>;
 
+/// Where the question of the repository's name finds its answer: nowhere, a
+/// fixed text as GitHub answers it for the fixture project, or a live
+/// recording read at the moment it is asked.
+enum Name {
+    None,
+    Text(&'static str),
+    File(PathBuf),
+}
+
 /// Answers each call from the list in turn and writes every call down. A
-/// call past the list fails. With a `site`, the question of the
-/// repository's name is answered from it, as GitHub answers it for the
-/// fixture project, and the list is kept for the other calls.
+/// call past the list fails. The question of the repository's name, and
+/// only that and only of a call that gives no standard input, is answered
+/// from the name source instead, whatever it holds.
 struct Script {
     answers: VecDeque<Result<String, String>>,
     calls: Calls,
-    site: Option<&'static str>,
+    name: Name,
 }
 
 impl Script {
@@ -68,8 +78,15 @@ impl Script {
             args: args.iter().map(|a| a.to_string()).collect(),
             input: input.map(str::to_string),
         });
-        if let Some(site) = self.site.filter(|_| input.is_none() && is_name(args)) {
-            return Ok(site.to_string());
+        if input.is_none() && is_name(args) {
+            match &self.name {
+                Name::Text(here) => return Ok(here.to_string()),
+                Name::File(live) => {
+                    return std::fs::read_to_string(live)
+                        .map_err(|e| format!("{}: {e}", live.display()));
+                }
+                Name::None => {}
+            }
         }
         self.answers
             .pop_front()
@@ -103,21 +120,21 @@ impl GhRunner for Script {
 const BOT_ID: u64 = 100001;
 
 fn adapter(answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
-    script_of(Some(HERE), answers)
+    script_of(Name::Text(HERE), answers)
 }
 
 /// The adapter over a script that answers every call from the list, the
 /// question of the name too.
 fn scripted(answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
-    script_of(None, answers)
+    script_of(Name::None, answers)
 }
 
-fn script_of(site: Option<&'static str>, answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
+fn script_of(name: Name, answers: Vec<Result<String, String>>) -> (GitHub, Calls) {
     let calls = Calls::default();
     let script = Script {
         answers: answers.into(),
         calls: Arc::clone(&calls),
-        site,
+        name,
     };
     let gh = GitHub::new(PROJECT, Box::new(script)).on_clock(now);
     (gh, calls)
@@ -130,7 +147,7 @@ fn adapter_ours(answers: Vec<Result<String, String>>) -> (Box<dyn BlueprintWrite
     let script = Script {
         answers: answers.into(),
         calls: Arc::clone(&calls),
-        site: Some(HERE),
+        name: Name::Text(HERE),
     };
     (ours(Box::new(script), Some(BOT_ID)), calls)
 }
@@ -344,7 +361,7 @@ fn a_renamed_project_still_gets_its_comment_by_its_repository_id() {
         ]
         .into(),
         calls: Arc::clone(&calls),
-        site: None,
+        name: Name::None,
     };
     let mut gh = GitHub::new("acme/widget-before", Box::new(script)).on_clock(now);
     let got = gh.comment(no(7), "b", &[]).unwrap();
@@ -649,7 +666,7 @@ fn a_repository_that_is_no_owner_and_name_gets_no_write() {
         let script = Script {
             answers: VecDeque::new(),
             calls: Arc::clone(&calls),
-            site: Some(HERE),
+            name: Name::Text(HERE),
         };
         let mut gh = GitHub::new(repo, Box::new(script));
         let invalid = Err(Outcome::Refused(Refusal::Invalid));
@@ -1798,7 +1815,7 @@ fn a_handle_that_knows_no_bot_id_edits_no_comment() {
     let script = || Script {
         answers: vec![Ok(read.clone()), Ok(read.clone())].into(),
         calls: Arc::clone(&calls),
-        site: Some(HERE),
+        name: Name::Text(HERE),
     };
     let mut site_without = ours(Box::new(script()), None);
     let mut bare = GitHub::new(PROJECT, Box::new(script())).on_clock(now);
@@ -1949,7 +1966,7 @@ fn the_operators_handle_edits_not_even_the_bots_comment() {
     let script = Script {
         answers: vec![Ok(read.clone()), Ok(read.clone())].into(),
         calls: Arc::clone(&calls),
-        site: Some(HERE),
+        name: Name::Text(HERE),
     };
     let mut h = handle_as(
         &tehas_ports::Actor::Operator,
@@ -2008,44 +2025,6 @@ const LIVE_NAME_QUESTION: [&str; 8] = [
     "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
 ];
 
-/// The script of these tests, answering the question of the name by
-/// reading the recording at the moment it is asked, and every other call
-/// from the list in turn.
-struct Recorded {
-    answers: VecDeque<Result<String, String>>,
-    calls: Calls,
-    live: PathBuf,
-}
-
-impl Recorded {
-    fn note(&mut self, args: &[&str], input: Option<&str>) {
-        self.calls.lock().unwrap().push(Call {
-            args: args.iter().map(|a| a.to_string()).collect(),
-            input: input.map(str::to_string),
-        });
-    }
-}
-
-impl GhRunner for Recorded {
-    fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        self.note(args, None);
-        if is_name(args) {
-            return std::fs::read_to_string(&self.live)
-                .map_err(|e| format!("{}: {e}", self.live.display()));
-        }
-        self.answers
-            .pop_front()
-            .unwrap_or_else(|| Err("no answer".into()))
-    }
-
-    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
-        self.note(args, Some(input));
-        self.answers
-            .pop_front()
-            .unwrap_or_else(|| Err("no answer".into()))
-    }
-}
-
 /// The name a write confirms against is GitHub's own answer, recorded live
 /// on 2026-11-28 (`tests/recorded/repository/here/live.source.md`): the
 /// writes port's `open` reaches `confirm_here` and `ask_name`, the question
@@ -2064,10 +2043,10 @@ fn the_repositories_name_answer_is_recorded_live() {
 
     let created = sample("issue-created.json").replace("acme/widget", LIVE_REPO);
     let calls = Calls::default();
-    let runner = Mutex::new(Some(Box::new(Recorded {
+    let runner = Mutex::new(Some(Box::new(Script {
         answers: vec![Ok(created)].into(),
         calls: Arc::clone(&calls),
-        live,
+        name: Name::File(live),
     }) as Box<dyn GhRunner>));
     // The handle comes from the site, as a factory's write handle does.
     let make: tehas_github::MakeRunner = Arc::new(move |_: &tehas_ports::Actor| {
@@ -2099,6 +2078,46 @@ fn the_repositories_name_answer_is_recorded_live() {
         calls[1].args,
         args(&["api", "-X", "POST", path.as_str(), "--input", "-"])
     );
+}
+
+/// The one runner answers the question of the name from either source, and
+/// only of a call that gives no standard input: with input the same
+/// name-shaped call is no question and comes from the list.
+#[test]
+fn the_name_answer_comes_from_its_source_only_of_a_call_without_input() {
+    let live =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/repository/here/live.json");
+    let raw = std::fs::read_to_string(&live).unwrap();
+    let mut file = Script {
+        answers: vec![Ok("from the list".to_string())].into(),
+        calls: Calls::default(),
+        name: Name::File(live),
+    };
+    assert_eq!(file.run(&LIVE_NAME_QUESTION).unwrap(), raw);
+    assert_eq!(
+        file.run_input(&LIVE_NAME_QUESTION, "b").unwrap(),
+        "from the list"
+    );
+    let calls = file.calls.lock().unwrap();
+    assert_eq!(calls[0].input, None);
+    assert_eq!(calls[1].input.as_deref(), Some("b"));
+    drop(calls);
+    let mut text = Script {
+        answers: vec![Ok("from the list".to_string())].into(),
+        calls: Calls::default(),
+        name: Name::Text(HERE),
+    };
+    assert_eq!(text.run(&LIVE_NAME_QUESTION).unwrap(), HERE);
+    assert_eq!(
+        text.run_input(&LIVE_NAME_QUESTION, "b").unwrap(),
+        "from the list"
+    );
+    let mut mute = Script {
+        answers: vec![Ok("from the list".to_string())].into(),
+        calls: Calls::default(),
+        name: Name::None,
+    };
+    assert_eq!(mute.run(&LIVE_NAME_QUESTION).unwrap(), "from the list");
 }
 
 /// An id unlike the one the handle read earlier refuses the comment.

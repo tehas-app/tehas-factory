@@ -726,7 +726,7 @@ pub fn question_sum(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::rows::{marker, opener};
+    use crate::text::tables::{marker, opener};
     use serde_json::json;
 
     /// The question's marker as host/markers.tsv writes it.
