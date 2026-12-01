@@ -19,6 +19,10 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// a stub of each first on PATH that records the call and fails.
 pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 
+/// The name of the systemctl program the tests stub and read the calls of.
+/// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
+pub const SYSTEMCTL_BIN: &str = "systemctl";
+
 /// The outside programs a test stubs to fail and record, to show that a
 /// command that must reach nothing called none of them.
 pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];

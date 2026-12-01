@@ -173,7 +173,7 @@ fn the_snapshot_reads_the_live_files_and_asks_systemd_nothing_else() {
     files0(&w);
     let r = top(&w, "--json");
     assert_eq!(r.rc, 0, "{}", r.out);
-    let calls = w.calls("systemctl");
+    let calls = w.calls(SYSTEMCTL_BIN);
     has(
         &calls,
         "list-units --all --full --plain --no-legend tehas-*",

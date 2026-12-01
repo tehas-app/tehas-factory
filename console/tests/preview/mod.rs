@@ -49,7 +49,7 @@ const PULL: &str = r#"
 /// as the shell's are.
 pub fn host(name: &str) -> World {
     let w = World::new(&format!("preview-{name}"));
-    for name in ["curl", "systemctl"] {
+    for name in ["curl", SYSTEMCTL_BIN] {
         fs::remove_file(w.t().join("bin").join(name)).unwrap();
     }
     w.gh_stub(GH);

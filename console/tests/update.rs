@@ -325,7 +325,7 @@ fn an_up_to_date_checkout_fetches_installs_and_runs_no_follow_up() {
     assert_eq!(h.calls("install"), "install ");
     assert_eq!(h.calls("build"), "");
     assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -352,13 +352,13 @@ fn tehas_poll_secs_writes_the_timers_drop_in_once_and_the_default_removes_it() {
             .count(),
         3
     );
-    assert_eq!(h.calls("systemctl"), restart);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), restart);
     assert_eq!(h.owed_steps(), "");
     h.clear_calls();
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "polls every");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
     h.instance();
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -367,7 +367,7 @@ fn tehas_poll_secs_writes_the_timers_drop_in_once_and_the_default_removes_it() {
         "update: tehas-dispatch.timer polls every 120 s again",
     );
     assert!(!dropin.exists());
-    assert_eq!(h.calls("systemctl"), restart);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), restart);
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn a_tehas_poll_secs_out_of_bounds_stops_the_update_before_the_drop_in() {
         "TEHAS_POLL_SECS is not valid: expected a whole number of seconds from 30 to 3600",
     );
     assert!(!dropin.exists());
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -410,7 +410,7 @@ fn a_second_update_while_one_runs_exits_1_and_calls_nothing() {
     assert_eq!(h.calls("install"), "");
     assert_eq!(h.calls("build"), "");
     assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -546,7 +546,7 @@ fn install_sh_is_the_only_child_given_the_locks_descriptor() {
 fn a_child_the_update_starts_and_that_outlives_it_does_not_keep_the_lock() {
     let h = host("outlives", 0, "echo \"next: units tehas-dispatch.timer\"");
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then echo active; fi
 sleep 30 >/dev/null 2>&1 &
 echo $! >>"$T/calls/sleepers""#,
@@ -584,7 +584,10 @@ fn the_console_install_sh_installed_finishes_the_update_that_installed_it() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "finished by the console installed");
     lacks(&r.out, "finished by the console before");
-    has(&h.calls("systemctl"), "--user restart tehas-dispatch.timer");
+    has(
+        &h.calls(SYSTEMCTL_BIN),
+        "--user restart tehas-dispatch.timer",
+    );
     assert_eq!(h.owed_steps(), "");
 }
 
@@ -614,7 +617,10 @@ fn a_console_that_cannot_finish_an_update_leaves_it_to_the_one_install_sh_kept()
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "finished by the console before");
     lacks(&r.out, "finished by the console installed");
-    has(&h.calls("systemctl"), "--user restart tehas-dispatch.timer");
+    has(
+        &h.calls(SYSTEMCTL_BIN),
+        "--user restart tehas-dispatch.timer",
+    );
 }
 
 #[test]
@@ -705,11 +711,11 @@ compose -f {th}/edge/router.compose.yaml up -d --force-recreate"
         .map(|u| format!("--user is-active {u}\n"))
         .collect();
     let systemctl = format!("--user daemon-reload\n{active}--user restart {UNITS}");
-    assert_eq!(h.calls("systemctl"), systemctl);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), systemctl);
     // Every call outside the command went through a timeout, install.sh included.
     let sys: Vec<String> = systemctl
         .lines()
-        .map(|l| format!("systemctl {l}"))
+        .map(|l| format!("{SYSTEMCTL_BIN} {l}"))
         .collect();
     let dock: Vec<String> = docker.lines().map(|l| format!("docker {l}")).collect();
     assert_eq!(
@@ -730,7 +736,7 @@ fn a_container_that_is_not_running_is_left_alone_a_unit_that_is_not_active_too()
     h.platform(1, &h.ask_all());
     h.docker_up_docs();
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in *.timer ) echo active ;; * ) echo inactive; exit 3 ;; esac
 fi"#,
@@ -753,7 +759,7 @@ ps --quiet --filter label=com.docker.compose.project=tehas-edge"
         .map(|u| format!("--user is-active {u}\n"))
         .collect();
     assert_eq!(
-        h.calls("systemctl"),
+        h.calls(SYSTEMCTL_BIN),
         format!("--user daemon-reload\n{active}--user restart tehas-dispatch.timer tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer")
     );
     assert_eq!(h.owed_steps(), "");
@@ -765,7 +771,7 @@ fn every_state_of_systemds_active_family_restarts_the_unit() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in
     tehas-dispatch.timer) echo activating ;;
@@ -786,7 +792,7 @@ fn a_unit_systemd_does_not_know_is_an_answer_and_leaves_that_unit_alone() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in tehas-dispatch.timer ) echo unknown; exit 3 ;; * ) echo active ;; esac
 fi"#,
@@ -830,7 +836,7 @@ fn a_systemd_query_that_fails_stops_the_update_before_any_other_step() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi"#,
     );
     let r = h.update(&[]);
@@ -865,7 +871,7 @@ fn a_systemctl_that_prints_an_error_and_exits_0_is_not_read_as_active() {
     lacks(&r.out, "systemd: restarted");
     lacks(&r.out, "none of them runs on this host");
     assert_eq!(
-        h.calls("systemctl"),
+        h.calls(SYSTEMCTL_BIN),
         "--user daemon-reload\n--user is-active tehas-dispatch.timer"
     );
 }
@@ -975,7 +981,7 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
 fn changed_unit_files_are_not_reported_as_applied_when_systemd_did_not_reload() {
     let h = real("reload");
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = daemon-reload ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi
 if [ "$2" = is-active ]; then echo active; fi"#,
     );
@@ -1501,7 +1507,7 @@ fn pending_with_an_empty_record_says_nothing_is_owed() {
     has(&r.out, "update: nothing is owed");
     assert_eq!(h.calls("build"), "");
     assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
     assert_eq!(h.calls("install"), "");
 }
 

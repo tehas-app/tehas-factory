@@ -44,7 +44,7 @@ impl Ev {
     fn new(name: &str) -> Ev {
         let w = World::new(&format!("events-{name}"));
         w.gh_stub(GH);
-        w.stub("systemctl", "");
+        w.stub(SYSTEMCTL_BIN, "");
         let ev = Ev {
             w,
             now: tehas_core::time::now(),

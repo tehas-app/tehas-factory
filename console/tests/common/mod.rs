@@ -74,9 +74,29 @@ esac"####;
 /// The harness owns the name; a case says `DOCKER_BIN`.
 pub const DOCKER_BIN: &str = "docker";
 
+/// The calls of the tickets port, in the words the forge puts in them
+/// (console/ops/src/tidy.rs). The harness owns the words; a stub case and
+/// an assertion of a recorded call say `GH_ISSUE_LIST` and the like, so a
+/// verb renamed in the forge breaks the cases that pin it and a test file
+/// does not re-spell them.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const GH_ISSUE_LIST: &str = "issue list";
+#[allow(dead_code)] // each test file uses a part of this module
+pub const GH_ISSUE_EDIT: &str = "issue edit";
+#[allow(dead_code)] // each test file uses a part of this module
+pub const GH_API_GRAPHQL: &str = "api graphql";
+
+/// The marker files that make the closer read fail or hang, named by what
+/// they do. The harness owns the names: the stub and a case that plants one
+/// read these, so a marker name is not re-spelt in a test file.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
+#[allow(dead_code)] // each test file uses a part of this module
+pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
+
 /// The name of the systemctl program the tests stub and read the calls of.
-/// The harness owns the name; a case says `SYSTEMCTL_BIN`.
-pub const SYSTEMCTL_BIN: &str = "systemctl";
+/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
+pub use tehas_core::testing::SYSTEMCTL_BIN;
 
 /// The name of the git program the tests run directly and stub.
 /// Owned by `tehas_core::testing`; a case says `GIT_BIN`.
@@ -1264,6 +1284,28 @@ pub fn closed_page(nodes: &[String]) -> String {
     include_str!("../fixtures/closed-page.json")
         .trim_end()
         .replace("@NODES@", &nodes.join(","))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One closed issue's node of the closer read's answer, from
+/// `tests/fixtures/closer-node.json`: GitHub's answer to the adapter's
+/// question of what closed the issue. The closer is the only part a case
+/// chooses.
+pub fn closer_node(n: u64, closer: &str) -> String {
+    include_str!("../fixtures/closer-node.json")
+        .trim_end()
+        .replace("@N@", &n.to_string())
+        .replace("@CLOSER@", closer)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A pull request of this project as a closer, from
+/// `tests/fixtures/closer-pull.json`, merged when `merged`.
+pub fn closer_pull(pr: u64, merged: bool) -> String {
+    include_str!("../fixtures/closer-pull.json")
+        .trim_end()
+        .replace("@PR@", &pr.to_string())
+        .replace("@MERGED@", &merged.to_string())
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

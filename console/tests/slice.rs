@@ -52,7 +52,7 @@ fn slice_dir(w: &World) -> PathBuf {
 /// What systemctl show answers.
 fn systemd(w: &World, file: &str, state: &str, max: &str) {
     w.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         &format!("printf '%s\\n' 'MemoryMax={max}' 'ActiveState={state}' 'FragmentPath={file}'"),
     );
 }
@@ -180,7 +180,7 @@ fn ok_passes_with_a_file_a_limit_systemd_on_v2_and_the_controllers_in_one_call_e
     let w = host();
     assert_eq!(ok(&w), usable(5120));
     assert_eq!(
-        w.calls("systemctl").trim_end(),
+        w.calls(SYSTEMCTL_BIN).trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
     assert_eq!(
@@ -229,7 +229,7 @@ fn a_slice_with_no_memory_limit_is_refused() {
     );
     // An answer without MemoryMax is no memory limit.
     good(&w);
-    w.stub("systemctl", &format!("echo FragmentPath={FILE}"));
+    w.stub(SYSTEMCTL_BIN, &format!("echo FragmentPath={FILE}"));
     let out = ok(&w);
     has(&out, "rc=1 ");
     has(&out, "why=[tehas.slice has no memory limit");
@@ -253,17 +253,17 @@ fn a_driver_or_a_cgroup_version_other_than_systemd_on_v2_is_refused_and_named() 
 fn a_systemctl_that_fails_or_prints_nothing_or_is_silent_is_no_answer() {
     let w = host();
     w.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         &format!("echo FragmentPath={FILE}; echo MemoryMax={MAX}; exit 1"),
     );
     assert_eq!(ok(&w), unusable("systemctl gave no answer"));
 
     good(&w);
-    w.stub("systemctl", "");
+    w.stub(SYSTEMCTL_BIN, "");
     has(&ok(&w), "why=[systemctl gave no answer]");
 
     good(&w);
-    w.stub("systemctl", "sleep 20");
+    w.stub(SYSTEMCTL_BIN, "sleep 20");
     w.env("TEHAS_SLICE_WAIT", "1");
     let started = Instant::now();
     let out = ok(&w);
@@ -374,7 +374,7 @@ fn limits_fills_the_fourteen_words_with_a_quarter_of_the_max_in_one_call_each() 
         sh(&w, LIMITS),
         "--cgroup-parent tehas.slice --memory 5120m --memory-swap 5120m --memory-reservation 2g --cpus 7.00 --pids-limit 2048 --cpu-shares 1024 --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --security-opt no-new-privileges:true --tmpfs /tmp:rw,exec,nosuid,nodev,size=2560m,mode=1777 rc=0"
     );
-    assert_eq!((calls(&w, "systemctl"), calls(&w, "docker")), (1, 1));
+    assert_eq!((calls(&w, SYSTEMCTL_BIN), calls(&w, "docker")), (1, 1));
     // Its words start with the command.
     systemd(&w, "", "inactive", &MAX.to_string());
     let out = sh(&w, LIMITS);
@@ -821,7 +821,7 @@ fn room_makes_no_call_and_writes_nothing() {
     let before = (tree(&cgroup(&w)), tree(&home));
     room(&w, "1");
     assert_eq!((tree(&cgroup(&w)), tree(&home)), before);
-    assert_eq!((calls(&w, "systemctl"), calls(&w, "docker")), (1, 1));
+    assert_eq!((calls(&w, SYSTEMCTL_BIN), calls(&w, "docker")), (1, 1));
 }
 
 #[test]

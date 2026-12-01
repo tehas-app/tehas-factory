@@ -402,7 +402,7 @@ impl Dev {
             "{\"retry\":{\"provider\":{\"timeoutMs\":600000,\"maxRetries\":8,\"maxRetryDelayMs\":60000}}}\n",
         );
         w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
-        w.stub("systemctl", r#"cat "$T/slice.show""#);
+        w.stub(SYSTEMCTL_BIN, r#"cat "$T/slice.show""#);
         // Each host call goes through `timeout` as `[-k <secs>] <wait>
         // <program> <words>`, the wait counted on the real clock. Here the
         // words run with no bound of their own: a starved runner cannot
@@ -898,7 +898,7 @@ fn the_session_gets_the_slice_a_cycles_limits_and_no_privileges() {
 fn the_slice_is_read_once_and_the_session_is_told_its_room() {
     let (d, r) = Dev::first("room");
     assert_eq!(
-        d.w.calls("systemctl").trim_end(),
+        d.w.calls(SYSTEMCTL_BIN).trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
     // The call went through a `timeout` with the default bound: the command
@@ -1314,7 +1314,7 @@ fn an_answer_that_comes_late_is_still_the_answer() {
     // given, and the session starts on its answer.
     let d = Dev::new("late");
     d.w.env("TEHAS_SLICE_WAIT", "1");
-    d.w.stub("systemctl", "sleep 2\ncat \"$T/slice.show\"");
+    d.w.stub(SYSTEMCTL_BIN, "sleep 2\ncat \"$T/slice.show\"");
     let r = d.dev(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
