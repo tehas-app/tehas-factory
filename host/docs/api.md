@@ -259,7 +259,7 @@ tehas status --json
 | `capacity.maxCycles` | `TEHAS_MAX_CYCLES` as the last poll read it: the most cycles running at once. [`tehas config set`](#tehas-config) changes it |
 | `capacity.sliceContainers` | `TEHAS_SLICE_CONTAINERS` as the last poll read it: the containers the slice's memory is shared out to |
 | `capacity.ceilingBytes` | One container's memory ceiling in bytes, the slice's memory over `capacity.sliceContainers` in whole MiB, as the last poll worked it out; `null` when the slice could not be used |
-| `capacity` | The counts the last poll ran under, so a program that changed them can see them taken. `null` when no poll said them in the last ten minutes, as while the factory is paused, and from a release before them. The feature `config-set` of [`tehas api`](#tehas-api) says a factory has the field |
+| `capacity` | The counts the last poll ran under, so a program that changed them can see them taken. `null` when no poll said them in the last ten minutes, and from a release before them. A paused poll says nothing, so for the first ten minutes of a pause it holds the counts of the last poll before it, as `room` does, and then `null`. The feature `config-set` of [`tehas api`](#tehas-api) says a factory has the field |
 | `versions` | The platform and the pi-rukas this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform` and `checks.rukas`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
 | `versions.platform` | The tehas release: `release`, `commit`, `latest` and `behind` |
 | `versions.platform.release` | The release the host runs, such as `v0.25.0` or a prerelease such as `v1.0.0-alpha.1`; `null` on a host that runs a checkout, or with no platform reading |
@@ -363,7 +363,8 @@ file and taken by [`tehas setup`](/tools-setup). Unlike
 a file of its own, this changes the setting itself, and can raise it.
 
 - **Every check before the one write.** Each value is checked by its rule,
-  the file as it will be is loaded in memory, so a setting that refuses
+  and the file as it will be is written to a check copy next to it,
+  sourced by bash and then removed, so a setting that refuses
   another, such as `TEHAS_WORKSTREAMS` above 1 with `TEHAS_MAX_CYCLES` above
   1, refuses the change, and the reserve must fit under the new container
   ceiling. A line that sets one of the two names must be a plain
@@ -398,9 +399,9 @@ container ceiling 12288 MiB, was 24576 MiB, for each container started from now
 A program that renders instance.env for the factory writes its own counts
 at its next push, over what this command set.
 
-Exit 0 written; 1 the file could not be read or written; 64 a bad argument
-or a name it does not set; 75 nothing written, try again later; 78 a setting
-refused it, nothing written. The feature `config-set` of
+Exit 0 written, or already so and nothing written; 1 the file could not be
+read or written; 64 a bad argument or a name it does not set; 75 nothing
+written, try again later; 78 a setting refused it, nothing written. The feature `config-set` of
 [`tehas api`](#tehas-api) says a factory has the command.
 
 ## tehas order

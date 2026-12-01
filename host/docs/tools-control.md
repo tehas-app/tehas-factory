@@ -95,7 +95,9 @@ the link with a file. A refusal is 78. When every check passes, it rewrites thos
 every other line as it was, puts the file in place whole at mode 600, and
 asks for a poll. The next poll takes the counts, and `capacity` in
 `tehas status --json` shows them. Nothing is stopped: a lower count only
-holds new starts.
+holds new starts. When the instance directory is a git checkout, `git
+status` there shows `instance.env` changed after a write, until the change
+is committed.
 
 Each container's ceiling is the slice's memory over
 `TEHAS_SLICE_CONTAINERS`. A running cycle sizes its next container with the
