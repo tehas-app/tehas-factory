@@ -61,7 +61,8 @@ shares its line with another command, or holds a redirection such as `<` or
 set on more than one line, even inside an `if` or inside the quoted value
 of another setting; you edit the file and run `tehas setup`. A file that
 holds a here-doc (a `<<` that is not `<<<`, on any line that is not a
-comment) or any line that ends in a backslash is 78 too: edit it by hand.
+comment), any line that ends in a backslash, or a line that is not a
+comment and ends in `&&`, `||` or `|` is 78 too: edit it by hand.
 
 These checks read lines, not shell. The command then runs the file's shell:
 it sources the file as it is, and the file as it will be once, from a copy

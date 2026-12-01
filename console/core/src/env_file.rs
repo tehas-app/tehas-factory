@@ -93,9 +93,10 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 /// larger shell construct: inside an `if`, a quote, a here-doc or a line
 /// that runs on. `tehas config set` checks for some of that before it
 /// writes: a name assigned on exactly one [`plain`] line or none, no
-/// here-doc and no line that runs on ([`runs_on`]), and a source of the new
-/// text, run once in its own environment, that gives the values asked for
-/// and every other exported name the value the old file gave it. Those
+/// here-doc and no line that runs on (one that ends in a backslash, `&&`,
+/// `||` or `|`: [`runs_on`]), and a source of the new text, run once in its
+/// own environment, that gives the values asked for and every other
+/// exported name the value the old file gave it. Those
 /// checks do not prove the meaning kept; such a file is not supported.
 pub fn with_line(text: &str, name: &str, line: &str) -> String {
     let prefix = format!("{name}=");
@@ -149,14 +150,18 @@ pub fn plain(text: &str, name: &str) -> bool {
 }
 
 /// Whether `text` holds a here-doc, a `<<` that is not `<<<` on any line
-/// that is not a comment, or a line that ends in a backslash. Either can make
-/// a line [`with_line`] rewrites part of a larger construct: the body or the
-/// end of a here-doc, or the tail of the line before. Read as bytes, not as
-/// shell: a `<<` in a quote counts too.
+/// that is not a comment, a line that ends in a backslash, or a line that is
+/// not a comment and ends in `&&`, `||` or `|`, blanks taken off. Each can
+/// make a line [`with_line`] rewrites part of a larger construct: the body or
+/// the end of a here-doc, or the tail of the line before. Read as bytes, not
+/// as shell: a `<<` in a quote counts too, and so does a trailing `|` after a
+/// `#` in the line.
 pub fn runs_on(text: &str) -> bool {
     text.lines().any(|l| {
+        let comment = l.trim_start().starts_with('#');
         l.ends_with('\\')
-            || (!l.trim_start().starts_with('#')
+            || (!comment && ["&&", "|"].iter().any(|op| l.trim_end().ends_with(op)))
+            || (!comment
                 && l.match_indices("<<")
                     .any(|(i, _)| !l[i + 2..].starts_with('<') && !l[..i].ends_with('<')))
     })
@@ -264,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_on_finds_a_here_doc_or_a_trailing_backslash() {
+    fn runs_on_finds_a_here_doc_a_trailing_backslash_or_a_trailing_operator() {
         for bad in [
             "cat <<EOF\nA=1\nEOF\n",
             "A=1\n: <<-'X'\nX\n",
@@ -272,6 +277,9 @@ mod tests {
             "B=1 \\\nA=2\n",
             "# a comment ends \\\n",
             "B=1\\",
+            "[[ -e / ]] &&\nA=2\n",
+            "true ||  \nA=2\n",
+            "echo x |\t\nA=2\n",
         ] {
             assert!(runs_on(bad), "{bad:?}");
         }
@@ -280,6 +288,8 @@ mod tests {
             "A=1\n# cat <<EOF\n  # <<x\n",
             "read -r B <<< \"x\"\nA=1\n",
             "B='a \\ b'\n",
+            "# a || b &&\n  # x |\nA=1\n",
+            "B='a | b'\n",
             "if [ -r \"$HOME/p.env\" ]; then\n  . \"$HOME/p.env\"\nfi\nA=1\n",
         ] {
             assert!(!runs_on(good), "{good:?}");

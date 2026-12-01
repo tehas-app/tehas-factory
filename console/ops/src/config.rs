@@ -18,8 +18,9 @@
 //!    backslash, an open quote or a second command on the line is refused,
 //!    not read. A name set on more than one such line is 78, because the
 //!    rewrite would take the later lines out. A file that holds a here-doc
-//!    (a `<<` that is not `<<<` outside a comment line) or any line that
-//!    ends in a backslash is 78 ([`env_file::runs_on`]). These checks read
+//!    (a `<<` that is not `<<<` outside a comment line), any line that
+//!    ends in a backslash, or a line outside a comment that ends in `&&`,
+//!    `||` or `|` is 78 ([`env_file::runs_on`]). These checks read
 //!    lines, not shell: they do not see a block around the counted line or a
 //!    quote of another name it sits in. A file whose shell uses a counted
 //!    line inside a larger construct is not supported, and these checks and
@@ -803,6 +804,14 @@ mod tests {
                 "TEHAS_MAX_CYCLES=2\n",
                 "[[ -e /nonexistent ]] && \\\nTEHAS_MAX_CYCLES=2\n",
             ),
+            // A guard ending in && runs on into the counted line.
+            ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                "[[ -e / ]] &&\nTEHAS_MAX_CYCLES=2\n",
+            ),
+            // So do || and a pipe.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "false ||\nTEHAS_MAX_CYCLES=2\n"),
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "true |\nTEHAS_MAX_CYCLES=2\n"),
             // A backslash on a line the command does not count.
             format!("{ENV}TEHAS_DISK_WAIT=2\\\n0\n"),
         ] {
