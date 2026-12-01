@@ -1,1 +1,0 @@
-{"api": 1, "kind": "pull", "number": 8, "title": "Cache the gate", "state": "merged", "updatedAt": "2026-11-03T00:00:00Z", "author": "bot", "labels": [], "mergeCommit": "abc123", "closes": [5], "body": "Closes #5", "commentsTotal": 0, "comments": []}
