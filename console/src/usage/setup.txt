@@ -22,13 +22,13 @@ Asks for what it is not given, when there is a terminal to ask on:
                              offers more than one and there is no terminal
   --model-key-file <file>|-  the endpoint's key, if it takes one
   --provider <name>          the provider's name in models.json (main)
-  --control-issue <n>        the control issue; without it one is made
   --no-build                 leave out the sandbox image and the gates
   --force                    replace a setting that is there and differs
 
---labellers, --token-file and --app-installation are unknown options, each
-named: --labellers is now --labelers; the factory acts as a GitHub App; the
-installation is looked up.
+--labellers, --token-file, --app-installation and --control-issue are unknown
+options, each named: --labellers is now --labelers; the factory acts as a
+GitHub App; the installation is looked up; pause is the host flag alone and
+setup makes no control issue.
 
 Then, in this order, stopping at the first step that fails:
   1. checks the endpoint offers the model. With --new-app it makes the app:
@@ -40,7 +40,7 @@ Then, in this order, stopping at the first step that fails:
      minutes for the app to be installed. It checks the app is installed on
      the repository and may write its contents, issues and pull requests,
      names any other repository the instance names that the app does not
-     reach, and makes the control issue
+     reach.
   2. writes ~/.config/tehas (or the directory instance-dir names):
      instance.env with the required settings and TEHAS_GITHUB_APP_ID,
      models.json, the app's key in ~/.config/tehas/github-app.pem, the
