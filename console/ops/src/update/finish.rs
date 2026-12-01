@@ -696,6 +696,13 @@ pub fn main(given: &[String]) -> u8 {
         built: false,
     };
     if plan.mode == Mode::Pending {
+        // --pending runs the follow-ups without install.sh, and the carry
+        // of the old control issue belongs to the script: it had to have
+        // its one before a follow-up may restart a unit.
+        if let Some(words) = super::carry::pending_gate(&host.home) {
+            tell(&words);
+            return 69;
+        }
         let lines: String = plan
             .leftover
             .iter()

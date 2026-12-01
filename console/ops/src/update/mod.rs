@@ -59,8 +59,10 @@
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
 //! for, see src/update/wait.rs. `files` makes install.sh's copies, see
-//! src/update/files.rs. `carry` is install.sh's one call of the pause carry
-//! before any unit starts, see src/update/carry.rs. Whether the app's cycle token can push, which a real
+//! src/update/files.rs. `carry` is install.sh's one call of the pause carry,
+//! under the dispatcher's hold before the first copy of a program, see
+//! src/update/carry.rs; `finish` holds back a `--pending` run whose carry
+//! has not had its one. Whether the app's cycle token can push, which a real
 //! run and the --check report both prove, is src/update/push.rs.
 //!
 //! Every program is spawned by name from PATH, so a host's own tool, or a

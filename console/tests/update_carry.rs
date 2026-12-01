@@ -2,8 +2,11 @@
 //! own door: `console update carry`, the one call install.sh makes before
 //! any unit starts, reads the issue once and marks the read done, carrying
 //! a live pause to the host flag and saying so when it finds one, and
-//! `tehas resume` lifts a carried pause. An issue which cannot be read
-//! stops the run with 69, writing nothing. install.sh runs the console of
+//! `tehas resume` lifts a carried pause. A read which fails fails closed:
+//! the host pause flag of `tehas update` is written and the run stops
+//! with 69 without the marker, so the next run reads again; an issue
+//! which is not there, and a setting which names no issue, are marked
+//! and passed over. install.sh runs the console of
 //! the tree it installs, so this file runs the same verb the script does;
 //! where the script must stop on a failed carry, its own words and its
 //! exit are of the shell (test/install_first_test.sh). The deciding rules
@@ -224,21 +227,35 @@ fn a_host_with_nothing_to_carry_is_marked_and_never_read_again() {
 }
 
 #[test]
-fn an_unreadable_digest_stops_the_carry_with_69_and_reads_again() {
-    // No answer, no start: with no flag and no marker written the run
-    // ends with 69, so install.sh stops before any unit starts, and the
-    // once was never spent: the next run reads again.
+fn an_unreadable_digest_holds_the_host_until_the_read_is_had_again() {
+    // No answer: the carry fails closed. The flag of `tehas update` is
+    // written, mode 0600, and the run ends with 69 with no marker:
+    // install.sh stops before any program is copied, and the once was
+    // never spent. When the answer can be had, the retry lifts the hold
+    // and spends the once.
     let h = host("no-digest");
     fs::write(h.join("digest.json"), digest(true)).unwrap();
     h.gh(&body(false, false));
     let r = carry(&h);
     assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
-    assert!(!flag(&h).exists());
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    has(&flag_field(&h, "reason"), "could not be read");
+    assert_eq!(
+        fs::metadata(flag(&h)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(!marker(&h).exists());
     assert_eq!(digest_calls(&h), 1);
+    // The next run reads again: the hold comes off when the answer says
+    // nothing pauses, and the marker of the once goes on.
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
     let r = carry(&h);
-    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
     assert_eq!(digest_calls(&h), 2, "calls:\n{}", calls(&h));
 }
 
@@ -250,16 +267,23 @@ fn an_unreadable_event_list_stops_the_carry_with_69() {
     let r = carry(&h);
     assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
-    assert!(!flag(&h).exists());
+    // Fail closed: the hold of `tehas update` stands until a read is had,
+    // and the once is not spent.
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(
+        fs::metadata(flag(&h)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(!marker(&h).exists());
     assert_eq!(digest_calls(&h), 1);
     assert_eq!(events_calls(&h), 1);
 }
 
 #[test]
-fn an_instance_without_the_line_reads_nothing() {
+fn an_instance_without_the_line_reads_nothing_and_is_marked() {
     // The load refuses a run whose instance sets no control issue; the
-    // carry needs no load and reads nothing of itself.
+    // carry needs no load, reads nothing of itself, and marks the once:
+    // a name no file sets can hold no mark.
     let mut h = Host::new("no-line");
     let lines: Vec<&str> = MINIMAL
         .iter()
@@ -276,13 +300,16 @@ fn an_instance_without_the_line_reads_nothing() {
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&calls(&h), "issues/");
     assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
     lacks(&r.out, "carried");
 }
 
 #[test]
-fn a_host_that_names_no_repository_stops_like_a_read_which_failed() {
-    // No repository to ask: no answer, and the run stops the same way a
-    // read which cannot be answered does, with nothing written.
+fn a_host_that_names_no_repository_fails_closed_like_a_read_which_failed() {
+    // No repository to ask: the console can make no handle. This is the
+    // transient family (the operator fixes the settings), so it fails
+    // closed like a read which cannot be answered: the hold is written,
+    // no marker, 69.
     let h = host("no-repo");
     fs::write(h.join("digest.json"), digest(true)).unwrap();
     h.gh(&body(true, false));
@@ -293,7 +320,7 @@ fn a_host_that_names_no_repository_stops_like_a_read_which_failed() {
     ));
     assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
-    assert!(!flag(&h).exists());
+    assert_eq!(flag_field(&h, "by"), "tehas update");
     assert!(!marker(&h).exists());
     lacks(&calls(&h), "issues/");
 }
@@ -309,8 +336,11 @@ fn a_flag_already_there_holds_every_start_and_is_not_read_again() {
     h.gh(&body(true, false));
     let r = carry(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Neither read nor write: the person's flag stands as it was.
+    // Neither read nor write: the person's flag stands as it was. The
+    // once goes on with it, so a later resume is not undone by a stale
+    // label carried from an old read.
     assert_eq!(fs::read(flag(&h)).unwrap(), held);
+    assert!(marker(&h).exists());
     lacks(&calls(&h), "issues/7");
     lacks(&r.out, "carried");
 }
@@ -359,7 +389,11 @@ fn after_a_resume_the_next_carry_reads_nothing_and_carries_no_again() {
 }
 
 #[test]
-fn a_setting_of_no_number_stops_the_carry_like_a_read_which_failed() {
+fn a_setting_of_no_number_is_marked_and_passed_over() {
+    // A value of no number names no issue to read: it can hold no mark,
+    // as good as no setting. End to end: the value is judged without
+    // asking, the once is marked, the update goes on, and GitHub is
+    // never called.
     let mut h = Host::new("not-a-number");
     h.instance_with(&[
         "TEHAS_GITHUB_APP_ID=1",
@@ -377,12 +411,9 @@ fn a_setting_of_no_number_stops_the_carry_like_a_read_which_failed() {
          exec '{}' update carry",
         h.console().display()
     ));
-    assert_eq!(r.rc, 69, "{}", r.out);
-    // End to end: the value is judged without asking, and the run stops
-    // before any unit, with nothing written and no call of GitHub.
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert!(!flag(&h).exists());
-    assert!(!marker(&h).exists());
-    has(&r.out, "could not be read");
+    assert!(marker(&h).exists());
     lacks(&calls(&h), "issues/");
 }
 
@@ -467,27 +498,40 @@ fn an_install_which_stopped_at_69_finishes_with_no_unit_restarted() {
 }
 
 #[test]
-fn install_script_runs_the_carry_before_any_unit_and_stops_on_it() {
-    // The script is the carry's owner and its guard: it asks the newly
-    // installed console before the first install enables a unit, and a
-    // non-zero answer ends the script before enable, before the record of
-    // steps the follow-ups read, so finish runs no follow-up.
+fn install_script_runs_the_carry_under_the_hold_before_the_first_program() {
+    // The script is the carry's owner and its guard: under the
+    // dispatcher's hold it asks the newly built console before the first
+    // copy of a program, so a failed carry leaves the old programs and
+    // the old dispatcher, which honours the labels, in place.
     let script = include_str!("../../install.sh");
     let carry = script
         .find("\"$loaded_console\" update carry")
         .expect("install.sh runs the carry on the loaded console");
-    // Every call of the two unit starters comes after it: the definitions
-    // of the functions stand earlier, so the bare call lines are judged.
-    for starter in ["\nfirst_install\n", "\nreset_failed_units\n"] {
-        assert!(script.contains(starter), "no call of {starter}");
+    // The dispatcher is held before the read: nothing of the factory
+    // starts while the carry asks.
+    let hold = script
+        .find("\n  dispatch_hold\n")
+        .expect("install.sh holds the dispatcher before the carry");
+    assert!(hold < carry, "the carry comes before the dispatch hold");
+    // Every copy of a program, and every call of the two unit starters,
+    // comes after it: the definitions of the functions stand earlier, so
+    // the bare call lines are judged.
+    for later in [
+        r##"copy_files <<<"${program_puts[$i]}""##,
+        "\nfirst_install\n",
+        "\nreset_failed_units\n",
+    ] {
+        assert!(script.contains(later), "no call of {later}");
         assert!(
-            script.match_indices(starter).all(|(at, _)| carry < at),
-            "a call of {starter} comes before the carry"
+            script.match_indices(later).all(|(at, _)| carry < at),
+            "a call of {later} comes before the carry"
         );
     }
-    // A failed carry ends the script, and with it the run: no unit was
-    // enabled and the follow-ups are not owed their answer yet.
+    // A failed carry ends the script, and with it the run: nothing was
+    // copied, no unit was enabled, and the follow-ups are not owed their
+    // answer yet.
     assert!(script.contains("exit \"$carry_rc\""));
+    assert!(script.contains("nothing was installed, no unit is started"));
     // --check answers before the carry, and --pending runs no install.sh:
     // neither reads the issue, as the carry's own cases here prove.
     assert!(script.find(r#"if [ "$check" = 1 ]; then"#).unwrap() < carry);

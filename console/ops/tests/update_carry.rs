@@ -79,17 +79,29 @@ fn of_two_events_in_one_second_the_application_is_read_last() {
 }
 
 #[test]
-fn an_answer_which_cannot_be_read_is_no_answer() {
-    // Both reads answer Read, the digest's and the events': the carry has
-    // then no word to carry, stops the run with 69 and asks again on the
-    // next run, as the e2e file proves.
+fn an_answer_which_cannot_be_read_fails_closed() {
+    // Both reads answer Unreadable, the digest's and the events': the
+    // carry has then no word to carry, writes its fail-closed flag and
+    // stops the run with 69 without the marker, asking again on the next
+    // run, as the e2e file proves.
     let w = control(&[]);
     let labels = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Several), Fault::Timeout);
-    assert_eq!(decided_on(&labels), Some(Why::Read));
+    assert_eq!(decided_on(&labels), Some(Why::Unreadable));
     let events = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::History), Fault::Timeout);
-    assert_eq!(decided_on(&events), Some(Why::Read));
-    // An issue which is not there is a read which failed too.
-    assert_eq!(decided(&World::new()), Some(Why::Read));
+    assert_eq!(decided_on(&events), Some(Why::Unreadable));
+}
+
+#[test]
+fn an_issue_which_is_not_there_holds_no_mark() {
+    // The site has no such issue, and a number of no issue names nothing
+    // to read: neither can hold a mark, so the carry marks the read and
+    // the update goes on (a deleted issue never blocks updates).
+    assert_eq!(decided(&World::new()), Some(Why::Missing));
+    let w = control(&[]);
+    let mut t = FakeSite::new(&w)
+        .tickets(&Actor::Operator, Caller::new("update"))
+        .unwrap();
+    assert_eq!(decide(&mut *t, 0, &|_who| false), Some(Why::Missing));
 }
 
 #[test]
