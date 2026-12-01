@@ -146,21 +146,31 @@ wait "$s""#
         r.out
     );
     // One try of each call after a stop, by count: apply.rs,
-    // `after_a_stop_each_write_is_one_try`. Its four calls are the list of
-    // pull requests, the repository's name, the label taken off (one that
-    // may have been posted was started), and the issue read: once before
-    // the runner, then by at most three reads after the stop.
+    // `after_a_stop_each_write_is_one_try`. Before the runner the start
+    // reads the issue twice, the second time with the ticket's question.
+    // The stop's four calls are the list of pull requests, then the
+    // repository's name, the label taken off (one that may have been posted
+    // was started) and at most three issue reads. Every call is counted.
     // Under load a call whose second is up before gh starts is not made.
     let gh = w.gh();
-    let n = |part: &str| count_having(&gh, part);
+    let calls: Vec<&str> = gh.lines().collect();
+    let issue = "api repos/acme/widget/issues/7";
+    let ticket = "subIssues(first: 100";
+    assert_eq!(count_having(&gh, PRS_ASKED), 1, "{gh}");
+    let at = calls.iter().position(|l| l.contains(PRS_ASKED)).unwrap();
+    let (start, stop) = (&calls[..at], &calls[at + 1..]);
+    assert!(
+        start.len() == 3 && start[..2] == [issue; 2] && start[2].contains(ticket),
+        "{gh}"
+    );
+    let n = |part: &str| stop.iter().filter(|l| l.contains(part)).count();
     let name = n("name: $name) { databaseId nameWithOwner } }");
     let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
-    let issue = "api repos/acme/widget/issues/7";
-    let read = gh.lines().filter(|l| *l == issue).count();
-    assert_eq!(n(PRS_ASKED), 1);
+    let read = stop.iter().filter(|l| **l == issue).count();
+    assert_eq!(n(ticket), 0, "{gh}");
     assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
-    assert!(name <= 1 && (1..=4).contains(&read), "{gh}");
-    assert_eq!(gh.lines().count(), 1 + name + unlabel + read, "{gh}");
+    assert!(name <= 1 && read <= 3, "{gh}");
+    assert_eq!(stop.len(), name + unlabel + read, "{gh}");
 }
 
 #[test]
