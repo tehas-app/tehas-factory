@@ -11,7 +11,7 @@ real_console
 t_case "labels that cannot be made leave the first install owed, and the next run does it"
 fresh
 instance
-t_stub gh '[ "$1" != label ] || exit 1'
+t_stub gh 'case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) [ "$1" != label ] || exit 1 ;; esac'
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "later: ./install.sh again   (the first install's labels or units are not done: tehas labels failed)"
@@ -45,13 +45,13 @@ t_case "a first install with an app and no GH_TOKEN records the ids through the 
 # without GH_TOKEN, exit 4) has only the token made from the app's key (#1714).
 fresh
 instance TEHAS_GITHUB_APP_ID=5452597
-always=("${T_ENV_ALWAYS[@]}")
-T_ENV_ALWAYS=()
+always=("${T_ENV_ALWAYS[@]}"); T_ENV_ALWAYS=()
 for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
 mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/github-app.pem"
 t_stub openssl '[ "$1" != dgst ] || { cat >/dev/null; printf signature; }'
 t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"ghs_minted\",\"expires_at\":\"%s\"}" "$(date -u -d "+1 hour" +%FT%TZ)" ;; */installation*) printf "{\"id\":174742089}" ;; */app*) printf "{\"slug\":\"tehas-app-bot\"}" ;; esac'
-t_stub gh '[ -n "${GH_TOKEN:-}" ] || { case "$*" in *"parent {"*|*"/events"*|*"issues/"*[0-9]) exit 0 ;; *) echo "gh: not logged in" >&2; exit 4 ;; esac; }
+# The carry runs before the app mints its token: this stub answers its reads as test/lib.sh answers them.
+t_stub gh '[ -n "${GH_TOKEN:-}" ] || { case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) echo "gh: not logged in" >&2; exit 4 ;; esac; }
 [ "$1 $2" != "api users/alice" ] || printf "%s\n" "$GH_TOKEN" >"$T/gh-token"'
 rm -f "$T/gh-token"
 t_run "$install"
