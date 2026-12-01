@@ -352,10 +352,12 @@ impl Load {
             let refs: Vec<&str> = a.iter().map(String::as_str).collect();
             self.asks.fetch_add(1, Ordering::SeqCst);
             // Taken in the parent: its elapsed covers spawn and startup as
-            // well as the call, so it is a lower bound on what the child
-            // itself waited. The wait lines of the answer (met_lock) carry
-            // the truth of the child's own waiting; this only rejects the
-            // busy that came in milliseconds.
+            // well as the call, so it is an upper bound on what the child
+            // itself waited: on a starved runner a late spawn can carry a
+            // short wait past this check. The wait lines of the answer
+            // (met_lock) carry the truth of the child's own waiting; this
+            // only rejects the busy that came in milliseconds, and
+            // BUSY_ROOM bounds the notes that pass.
             let began = Instant::now();
             let asked = run(&self.home, &refs);
             let asked_waits = met_lock(&asked);
