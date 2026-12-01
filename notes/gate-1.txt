@@ -1,39 +1,59 @@
-head 6af162d8057dc9d8120872af3ed492f982f997f8
-waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
-waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
+head 6a58a33a27eb551ba1f5e1869612d62bc2084589
 slot-exit=0
-warning: unused import: `tehas_core::testing::GIT_BIN`
-   --> tests/common/mod.rs:103:9
-    |
-103 | pub use tehas_core::testing::GIT_BIN;
-    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    |
-    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+error[E0432]: unresolved import `common::GIT_BIN`
+  --> tests/console_run.rs:10:49
+   |
+10 | use common::{built, has, lacks, root, run, Run, GIT_BIN, MINIMAL};
+   |                                                 ^^^^^^^ no `GIT_BIN` in `common`
 
-no-run-exit=0
-waiting for a build slot: 5 builds host-wide, 0 held for serial chains, 2 of this group's 2
-waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `console` (test "console_run") due to 1 previous error
+warning: unused dependency `tehas-mcp`
+  --> analytics/Cargo.toml:25:1
+   |
+25 | tehas-mcp = { path = "../mcp" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tehas-mcp`
+help: to still use for development builds, move to `dev-dependencies`
+no-run-exit=101
 slot-2-exit=0
 skip  the names in platform files (no names list)
 ok    the bash under its ceiling (scripts/bash-lines.max)
 ok    the shell of test/ under its ceiling (scripts/test-lines.max)
 ok    shellcheck and the shell tests
-ok    the workspace's tests (9051 passed, 6 ignored, 270 test binaries)
+FAIL  the workspace's tests
+      error[E0432]: unresolved import `common::GIT_BIN`
+        --> tests/console_run.rs:10:49
+         |
+      10 | use common::{built, has, lacks, root, run, Run, GIT_BIN, MINIMAL};
+         |                                                 ^^^^^^^ no `GIT_BIN` in `common`
+      
+      For more information about this error, try `rustc --explain E0432`.
+      error: could not compile `console` (test "console_run") due to 1 previous error
+      warning: unused dependency `tehas-mcp`
+        --> analytics/Cargo.toml:25:1
+         |
+      25 | tehas-mcp = { path = "../mcp" }
+         | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+         |
+         = note: `cargo::unused_dependencies` is set to `warn` by default
+      help: consider removing the dependency on `tehas-mcp`
+      help: to still use for development builds, move to `dev-dependencies`
 ok    nothing left in the TMPDIR of cargo test
 ok    the front page's tests
 ok    the workspace's format
 FAIL  the workspace's lints
-      error: unused import: `tehas_core::testing::GIT_BIN`
-         --> tests/common/mod.rs:103:9
-          |
-      103 | pub use tehas_core::testing::GIT_BIN;
-          |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-          |
-          = note: `-D unused-imports` implied by `-D warnings`
-          = help: to override `-D warnings` add `#[allow(unused_imports)]`
+      error[E0432]: unresolved import `common::GIT_BIN`
+        --> tests/console_run.rs:10:49
+         |
+      10 | use common::{built, has, lacks, root, run, Run, GIT_BIN, MINIMAL};
+         |                                                 ^^^^^^^ no `GIT_BIN` in `common`
       
-      error: could not compile `console` (test "host_message") due to 1 previous error
-log: /tmp/tehas-verify/plain-20261201T030958Z-1819683.log
+      For more information about this error, try `rustc --explain E0432`.
+      error: could not compile `console` (test "console_run") due to 1 previous error
+log: /tmp/tehas-verify/plain-20261201T031216Z-2463035.log
 verify-exit=1
 ## Architecture test
 

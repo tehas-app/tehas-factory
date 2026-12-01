@@ -2,18 +2,24 @@
 
 `GIT_BIN` joins `DENIED` and `UNREACHED` in `console/core/src/testing.rs`
 as the one owner of the git program name for the tests; `UNREACHED` names
-it there too. The rider harness (`console/tests/common/mod.rs`) and the
-update harness (`console/tests/update/mod.rs`) re-export it, as they do
-`SYSTEMCTL_BIN` since #3743. The cycle, mcp and dispatch test crates import
-it directly, because their commons are held (the commons of
+it there too. The update harness (`console/tests/update/mod.rs`) re-exports
+it, as it now does `SYSTEMCTL_BIN` since #3743. The console test cases and
+the cycle, mcp and dispatch test crates import it from the owner directly.
+The rider harness (`console/tests/common/mod.rs`) holds no re-export:
+clippy compiles each of the package's test binaries separately under
+`-D warnings`, and a re-export that only some binaries use is an unused
+import in the rest (it passed for `SYSTEMCTL_BIN` only because the
+harness's own `STUBS` table names it). Importing the owner from the cases
+keeps the same one-owner rule, and is what the cycle, mcp and dispatch
+tests already do, their commons being held (the commons of
 `console/cycle/tests` and `console/dispatch/tests` are on the private-set
 hold list; the cycle's own `work` and `index` harness modules import it).
 
 45 places folded: `Command::new("git")` sites, the name args of `stub` and
 `calls`, `which` sites and one path join, across `console/tests` (api,
 export, history, dev, status_platform, status_health, preview_network,
-store_paths, repo_name, console_run, update, update_push, clean, preview,
-update), `console/cycle/tests` (finish, internals, work_host,
+store_paths, repo_name, console_run, update, update_push, clean, preview),
+`console/cycle/tests` (finish, internals, work_host,
 work_refresh_judge, work, index), `console/mcp/tests` (git, serve) and
 `console/dispatch/tests` (dispatch_guard).
 

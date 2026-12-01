@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{built, has, lacks, root, run, Run, GIT_BIN, MINIMAL};
+use common::{built, has, lacks, root, run, Run, MINIMAL};
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
