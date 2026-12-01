@@ -8,7 +8,8 @@
     "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The App's install needs Contents write on the product repository."
   ],
   "paused": {
-    "local": false
+    "local": false,
+    "label": false
   },
   "pushFault": {
     "at": "2026-10-17T13:50:00Z",

@@ -84,7 +84,10 @@ fn shape(out: &str) {
                 .as_array()
                 .is_some_and(|a| a.iter().all(Value::is_string)),
         ),
-        ("paused", v["paused"]["local"].is_boolean()),
+        (
+            "paused",
+            v["paused"]["local"].is_boolean() && v["paused"]["label"].is_boolean(),
+        ),
         ("limit", v["limit"]["state"].is_string()),
         (
             "running",
@@ -238,7 +241,7 @@ fn status_json_a_fresh_idle_factory_one_object_of_the_promised_shape() {
             &v,
             &["state", "stale", "reasons", "paused", "limit", "running", "demand", "hold"]
         ),
-        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false},"limit":{"state":"none"},"running":[],"demand":{"waiting":0},"hold":null})
+        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false,"label":false},"limit":{"state":"none"},"running":[],"demand":{"waiting":0},"hold":null})
     );
     assert!(v["age"].as_f64().unwrap() < 60.0, "{v}");
 }
@@ -439,7 +442,7 @@ fn status_json_a_paused_factory_by_the_flag_is_held_by_the_pause() {
     let v = json_of(&r);
     assert_eq!(
         json!([v["state"], v["paused"], v["hold"]["why"]]),
-        json!(["warn", {"local":true}, "pause"])
+        json!(["warn", {"local":true,"label":false}, "pause"])
     );
     has(v["hold"]["text"].as_str().unwrap(), "waiting for the gate");
     lacks(&r.out, "boss");

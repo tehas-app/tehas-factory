@@ -946,7 +946,15 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("stale", J::Bool(stale)),
         ("state", status.clone()),
         ("reasons", J::Arr(reasons)),
-        ("paused", obj(vec![("local", J::Bool(!flag.is_null()))])),
+        (
+            "paused",
+            obj(vec![
+                ("local", J::Bool(!flag.is_null())),
+                // A public 2.x name, always false from 2.0 on: kept for the
+                // 2.x promise and removed in 3.0. Read `local`.
+                ("label", J::Bool(false)),
+            ]),
+        ),
         // The fault of a sandbox that cannot push, as health read it off the
         // host's file: the panel asks the same question of it as of `limit`.
         ("pushFault", checks.get("pushFault").clone()),
@@ -1332,7 +1340,7 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
         );
     }
 

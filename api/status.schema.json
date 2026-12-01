@@ -15,10 +15,11 @@
     "reasons": {"type": "array", "items": {"type": "string"}},
     "paused": {
       "type": "object",
-      "required": ["local"],
+      "required": ["local", "label"],
       "additionalProperties": false,
       "properties": {
-        "local": {"type": "boolean"}
+        "local": {"type": "boolean"},
+        "label": {"type": "boolean"}
       }
     },
     "readOnly": {"const": true},

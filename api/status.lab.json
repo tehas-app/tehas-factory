@@ -8,7 +8,8 @@
     "A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No release reads it."
   ],
   "paused": {
-    "local": false
+    "local": false,
+    "label": false
   },
   "limit": {
     "state": "none"

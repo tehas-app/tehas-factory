@@ -8,7 +8,8 @@
     "The factory is paused."
   ],
   "paused": {
-    "local": true
+    "local": true,
+    "label": false
   },
   "limit": {
     "state": "ok",

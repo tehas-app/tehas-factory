@@ -493,6 +493,7 @@ field status.order.reason
 field status.order.state
 field status.order.until
 field status.paused
+field status.paused.label
 field status.paused.local
 field status.planning
 field status.planning[].issue

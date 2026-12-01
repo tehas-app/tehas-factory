@@ -248,10 +248,9 @@ fn the_manual_names_every_field_of_the_schema() {
 fn the_check_finds_a_field_missing_a_field_of_the_wrong_type_and_a_field_it_does_not_know() {
     let out = check(&bad(
         "busy",
-        r#"del(.paused.local) | .paused.label = false | .age = "40" | .room.later = 1"#,
+        r#"del(.paused.label) | .age = "40" | .room.later = 1"#,
     ));
-    has(&out, ".paused: local is missing");
-    has(&out, ".paused.label: not in the schema");
+    has(&out, ".paused: label is missing");
     has(&out, ".age: string, not integer");
     has(&out, ".room.later: not in the schema");
 }
