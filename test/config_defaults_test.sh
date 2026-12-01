@@ -225,11 +225,7 @@ t_stub nproc 'echo 12'
 # awk keeps an empty field in place, where read would close the gap of tabs.
 cp -R "$T_ROOT/instances/tehas-tehas" "$T/worked"
 awk -F'\t' '$1 == "setting" && $3 != "" { print $2, $3 }' "$T_ROOT/api/renames-1.0.tsv" |
-  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done
-# The copy stands for an updated instance whose retired line a person has
-# taken out, as the changelog's adopter action says; a kept line would
-# only add its load warning.
-sed -i '/^TEHAS_CONTROL_ISSUE=/d' "$T/worked/instance.env"
+  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i '/^TEHAS_CONTROL_ISSUE=/d' "$T/worked/instance.env"
 TEHAS_INSTANCE_DIR=$T/worked
 mkdir -p "$T/home/.config/tehas"
 echo TEHAS_GITHUB_APP_ID=1 >"$T/home/.config/tehas/private.env"
