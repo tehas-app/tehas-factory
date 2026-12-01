@@ -316,7 +316,8 @@ pub(crate) mod fake {
     }
 
     /// A mark's label as `host/labels.tsv` names it, a project's own mark
-    /// by its name.
+    /// by its name, and the one word the 2.0 port freeze keeps its name
+    /// though the table made the label no more.
     pub(crate) fn label(m: &Mark) -> String {
         let word = match m {
             Mark::Act(a) => format!("Act::{a:?}"),
@@ -326,6 +327,9 @@ pub(crate) mod fake {
             Mark::Project(name) => return name.as_str().to_string(),
             _ => return String::new(),
         };
+        if word == "Act::Pause" {
+            return "tehas:pause".to_string();
+        }
         label_of_word(&word).unwrap_or_default()
     }
 
