@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::{Live, State};
+use tehas_core::testing::GIT_BIN;
 
 /// tehasbot status, then tehas status with `words`, joined by `sep`.
 fn then_summary(w: &World, sep: &str, words: &str) -> Run {
@@ -789,7 +790,7 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
         ),
     );
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             r#"case "$1" in
   ls-remote) printf '%s\trefs/tags/v0.14.54\n%s\trefs/tags/v0.14.55\n' {b} {c} ;;
