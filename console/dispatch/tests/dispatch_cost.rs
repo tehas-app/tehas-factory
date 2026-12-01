@@ -53,11 +53,7 @@ fn log(w: &World) -> PathBuf {
 }
 
 fn paused(w: &World) {
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
-    w.fx(
-        "events-1.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:pause"},"actor":{"login":"alice"}}]"#,
-    );
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
 }
 
 #[test]
@@ -132,11 +128,12 @@ fn a_branch_check_costs_an_idle_poll_one_call() {
     assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
 }
 
-/// An idle poll makes six gh calls (was 8). The control issue is on the
-/// open issues' page, and its labels and events are read from there: the
-/// control ticket is not read again whole, by REST or by GraphQL.
+/// An idle poll makes six gh calls (was 8 while the control issue was read
+/// whole beside the page, and was 6 after it came from the page alone).
+/// Nothing of the old control issue is read now: not whole by REST, not by
+/// GraphQL, not on the page.
 #[test]
-fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
+fn an_idle_poll_reads_nothing_of_the_control_issue() {
     let w = World::new("cost");
     w.ready(&[]);
     let r = w.poll();
@@ -147,6 +144,7 @@ fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
         !gh.lines().any(|l| l == "api repos/acme/widget/issues/1"),
         "{gh}"
     );
+    lacks(&gh, "issues/1");
     lacks(&gh, "-F number=1 ");
     assert_eq!(gh_calls(&w), 6, "{gh}");
 }

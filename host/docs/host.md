@@ -137,7 +137,7 @@ those directories is touched, and nothing outside `~/tehas`: not
 `state`, `logs`, `dev`, `repos`, `preview` or `items`. One line per removal and
 a closing line with the bytes freed go to `~/tehas/logs/clean.log`; `tehasbot
 clean --dry-run` logs what it would remove and removes nothing. The cleaner starts
-no work, so the pause label does not hold it.
+no work, so the pause flag does not hold it.
 
 In the example the platform and the product are the same repository. They are
 still two clones. A merged pull request changes the running factory only when a
