@@ -4,7 +4,7 @@
 //! cycle left on this host.
 
 use super::known::{change_ended, Known, Reason};
-use super::{has, or_unknown, Action, LabelChange, Poll, QuietDue, Step};
+use super::{has, issue_unread, or_unknown, Action, LabelChange, Poll, QuietDue, Step};
 #[cfg(test)]
 use crate::snapshot::own_branch;
 use crate::snapshot::{BotPr, Cycle, Labels, Marked, Work};
@@ -230,10 +230,7 @@ impl Poll<'_> {
             // A read of the issue the snapshot holds and could not use, with
             // nothing read of it this poll, ends the poll.
             if known == Known::Missing && self.s.issues.get(&n).is_some_and(|i| i.work.is_none()) {
-                return Err(self.fail(
-                    format!("ERROR: whether the issue #{n} is closed could not be read"),
-                    1,
-                ));
+                return Err(self.fail(issue_unread(n, "to see whether its cycle is done"), 1));
             }
             let (why, text) = if let Known::Closed(r) = known {
                 (Reason::IssueClosed(r), "its issue is closed".to_string())
@@ -324,7 +321,7 @@ impl Poll<'_> {
                 continue;
             }
             let Some(work) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-                return Err(self.fail(format!("ERROR: the issue #{n} could not be read"), 1));
+                return Err(self.fail(issue_unread(n, "before it is parked"), 1));
             };
             let labels = match &work {
                 Work::Unreadable => None,

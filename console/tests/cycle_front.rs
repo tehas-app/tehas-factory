@@ -18,18 +18,27 @@ fn cycle_binary() -> PathBuf {
     built("tehas-cycle", &BUILT)
 }
 
+/// Issue `@N@` as GitHub's REST read answers it, and what a ticket read asks
+/// beside it: the cycle's own fixtures.
+const ISSUE: &str = include_str!("../cycle/tests/fixtures/templates/issue-rest.json");
+const BESIDE: &str = include_str!("../cycle/tests/fixtures/templates/ticket-beside.json");
+
 /// A host with the store, tehas-cycle beside the console, the launcher of
 /// tehasbot's cycle verb beside them, and the test seams: a work command of its own,
 /// no status and no console to run, and no wait between retries. The
 /// sandbox image has no label: no commit of it is on record.
 fn host(name: &str) -> World {
     let w = World::new(&format!("cycle-front-{name}"));
-    // An open issue, and nothing else of GitHub.
-    w.gh_stub(
+    // An open issue, as GitHub's REST read answers it, with nothing beside
+    // it for the read of its labels, and nothing else of GitHub.
+    let issue = ISSUE.trim_end().replace("@N@", "7");
+    let beside = BESIDE.trim_end().replace("@N@", "7");
+    w.gh_stub(&format!(
         r#"case "$*" in
-  "api repos/acme/widget/issues/7") echo '{"number":7,"state":"open"}' ;;
-esac"#,
-    );
+  "api repos/acme/widget/issues/7") echo '{issue}' ;;
+  *"subIssues(first: 100"*) echo '{beside}' ;;
+esac"#
+    ));
     w.stub("fake-work", "");
     w.stub("fake-status", "");
     // lib beside the home, the way a host's tree has it (t_lib_link).

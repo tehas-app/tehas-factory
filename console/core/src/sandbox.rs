@@ -1961,12 +1961,12 @@ mod tests {
     }
 
     fn host(max: &str) -> slice::Reading {
-        let mut show = serde_json::Map::new();
-        show.insert("FragmentPath".into(), "/etc/tehas.slice".into());
-        show.insert("ActiveState".into(), "active".into());
-        show.insert("MemoryMax".into(), max.into());
         slice::Reading {
-            show: Some(show),
+            show: Some(slice::Show {
+                fragment_path: "/etc/tehas.slice".into(),
+                active_state: "active".into(),
+                memory_max: max.into(),
+            }),
             docker: Some("systemd 2".into()),
             controllers: Some("cpu memory pids".into()),
             cpus: Some("16".into()),

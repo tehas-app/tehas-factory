@@ -262,6 +262,7 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         &approvers,
         &label,
         Some(&Default::default()),
+        None,
     );
 
     let mut f = Fake::default();

@@ -320,6 +320,8 @@ impl World for Curl<'_> {
                 "3",
                 "-A",
                 "tehas-pins",
+                "-w",
+                crate::curl::LIMIT_OUT,
                 "-K",
                 "-",
                 url,

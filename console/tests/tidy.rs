@@ -174,19 +174,20 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
 /// each. A named issue with no file closes the call: the stub answers
 /// nothing about an issue the caller named, and a caller that reads no
 /// answer adds no label, so a case would pass for the wrong reason. A marker
-/// file makes a call fail or hang.
+/// file makes a call fail or hang; a hang that runs to its end leaves its
+/// own marker, so a case reads that the wait cut it.
 fn tidy_gh() -> String {
     format!(
         r#"case "$*" in
   "{list} "*)
     [ ! -e "$T/fx/search-fails" ] || exit 1
-    [ ! -e "$T/fx/search-hangs" ] || exec sleep 20
+    [ ! -e "$T/fx/search-hangs" ] || {{ sleep 20; : >"$T/{SEARCH_ENDED}"; exit 1; }}
     cat "$T/fx/closed.json" ;;
   "{edit} "*)
     [ "$3" != "$(cat "$T/fx/edit-fails-on" 2>/dev/null)" ] || exit 1 ;;
   "{GH_API_GRAPHQL} "*)
     [ ! -e "$T/{FX_CLOSER_FAILS}" ] || exit 1
-    [ ! -e "$T/{FX_CLOSER_HANGS}" ] || exec sleep 20
+    [ ! -e "$T/{FX_CLOSER_HANGS}" ] || {{ sleep 20; : >"$T/{READ_ENDED}"; exit 1; }}
     query=""
     for a in "$@"; do case $a in query=*) query=${{a#query=}} ;; esac; done
     nodes=""
@@ -203,6 +204,17 @@ esac"#,
         edit = GH_ISSUE_EDIT,
     )
 }
+
+/// The markers a hanging search and a hanging closer read leave when their
+/// 20 s sleep ends: a call the wait cut never leaves one.
+const SEARCH_ENDED: &str = "fx/search-hang-ended";
+const READ_ENDED: &str = "fx/closer-hang-ended";
+
+/// The tidy wait of the hang cases, and their ceiling: each cut costs the
+/// wait and the 1 s grace, well under the stubs' 20 s hang, and a normal
+/// call on a loaded runner fits in the wait.
+const HANG_WAIT: &str = "TEHAS_TIDY_WAIT=3";
+const HANG_CEILING: Duration = Duration::from_secs(12);
 
 /// A host with the minimal instance and the home's shim, the poll's own
 /// store, and gh answering as `tidy_gh` does.
@@ -713,13 +725,17 @@ fn an_answer_that_cannot_be_read_is_logged_exit_1() {
 fn a_search_that_hangs_is_cut_off_at_the_tidy_wait() {
     let w = poll_host("search-hangs");
     w.fx("fx/search-hangs", "");
-    w.set_env(&["TEHAS_TIDY_WAIT=1"]);
+    w.set_env(&[HANG_WAIT]);
     let start = Instant::now();
     let r = tidy(&w, "");
     rc(&r, 1);
     assert!(
-        start.elapsed() < Duration::from_secs(10),
+        start.elapsed() < HANG_CEILING,
         "the wait did not cut the search off"
+    );
+    assert!(
+        !w.t().join(SEARCH_ENDED).exists(),
+        "the search ran to its end"
     );
     has(
         &r.out,
@@ -825,16 +841,17 @@ fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_go
         "fx/closed.json",
         &closed_answer(&[closed_row(42, Some("CLOSED"), &[question()])]),
     );
-    w.set_env(&["TEHAS_TIDY_WAIT=1"]);
+    w.set_env(&[HANG_WAIT]);
     let start = Instant::now();
     let r = tidy(&w, "");
     rc(&r, 0);
-    // One issue, one read, one second: the bound is the wait, not a loose
-    // ceiling.
+    // One issue, one read cut at the wait: the ceiling is under the hang,
+    // and the marker the hang leaves at its end is not there.
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < HANG_CEILING,
         "the wait did not cut the read off"
     );
+    assert!(!w.t().join(READ_ENDED).exists(), "the read ran to its end");
     assert_eq!(
         edits(&w),
         format!(

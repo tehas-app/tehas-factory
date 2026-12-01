@@ -20,6 +20,7 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::events;
 use tehas_core::home::{Home, State};
+use tehas_ports::{Blueprint, Got};
 
 /// Why nothing can be checked without the program.
 const NO_ATTACH: &str =
@@ -209,8 +210,16 @@ fn array_or_none<'a>(v: &'a Value, key: &str) -> Option<&'a [Value]> {
 
 /// With no program: <dir> with a manifest that gives nothing, when there is
 /// nothing to give. A record's links and the words of a retry are what a start
-/// with one is given, else the links of the issue's text.
-fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(), String> {
+/// with one is given, else the links of the issue's text. With no answer kept,
+/// the issue is read through `read`, and its text as the site holds it is
+/// what is scanned for links.
+fn gives_nothing(
+    issue: u64,
+    dir: &Path,
+    record: &str,
+    data: &str,
+    read: &mut dyn FnMut() -> Got<Blueprint>,
+) -> Result<(), String> {
     let approval = if !record.is_empty() {
         let r = record_value(Path::new(record)).ok_or(NO_ATTACH)?;
         let mut given = 0;
@@ -224,25 +233,17 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
         json!({"at": field("at"), "by": field("by"), "how": field("how")}).to_string()
     } else {
         let unread = "the issue could not be read for its images";
-        let read;
-        let data = if data.is_empty() {
-            let repo = env("TEHAS_REPO");
-            let args = ["api".to_string(), format!("repos/{repo}/issues/{issue}")];
-            let out = call::run("gh", &args, call::GH_BOUND);
-            if !out.ok() {
+        let text = if data.is_empty() {
+            read().map_err(|_| unread)?.raw.unwrap_or_default()
+        } else {
+            let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
+            let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
+            if !v.is_object() || !body_ok {
                 return Err(unread.to_string());
             }
-            read = out.out;
-            read.as_str()
-        } else {
-            data
+            data.to_string()
         };
-        let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
-        let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
-        if !v.is_object() || !body_ok {
-            return Err(unread.to_string());
-        }
-        if may_link(data) {
+        if may_link(&text) {
             return Err(NO_ATTACH.to_string());
         }
         "null".to_string()
@@ -262,7 +263,8 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
 /// nothing may start. `approved` says an allowed account approved the text
 /// with its label: the images are then taken whoever opened the issue. With
 /// the dispatcher's approval record the links are the record's. `data` is the
-/// answer the start already read for the issue, so it is not read again.
+/// answer the start already read for the issue, so it is not read again;
+/// with none and no program, the issue is read through `read`.
 pub fn issue_images(
     home: &Path,
     issue: u64,
@@ -270,9 +272,10 @@ pub fn issue_images(
     approved: &str,
     record: &str,
     data: &str,
+    read: &mut dyn FnMut() -> Got<Blueprint>,
 ) -> Result<(), String> {
     let Some(bin) = attach(home) else {
-        return gives_nothing(issue, dir, record, data);
+        return gives_nothing(issue, dir, record, data, read);
     };
     let (issue_str, repo, dir_str) = (issue.to_string(), env("TEHAS_REPO"), dir.to_string_lossy());
     let args: Vec<&str> = [
@@ -666,29 +669,39 @@ pub(crate) fn stands(how: &str, by: &str, allowed: &str) -> bool {
     how == "host" || events::allowed_in(allowed, by)
 }
 
-/// Whether a record rests on a person's approval [`base`] takes.
+/// Whether a record rests on a person's approval [`base`] takes. A row
+/// whose proof is the word `comment` stands as a base only while the
+/// instance has comment approval on.
 fn millwright_base(record: &str) -> bool {
     is_record(record)
         && record_value(Path::new(record))
-            .and_then(|r| base(&r, &env("TEHAS_ALLOWED_LABELERS")))
+            .and_then(|r| {
+                base(
+                    &r,
+                    &env("TEHAS_ALLOWED_LABELERS"),
+                    tehas_core::settings::rules::switch(&env("TEHAS_COMMENT_APPROVAL"))
+                        .unwrap_or(false),
+                )
+            })
             .is_some()
 }
 
 /// The person's approval a record rests on, {at, by, how, body_sha256}: its
 /// [`root`]. None for a missing record, a link, a shape it does not know, a
-/// row with no proof, or an account that does not stand on the list now
-/// ([`stands`]).
-fn base(r: &Value, allowed: &str) -> Option<Value> {
+/// row with no proof, a comment row while comment approval is off, or an
+/// account that does not stand on the list now ([`stands`]).
+fn base(r: &Value, allowed: &str, comment_approval: bool) -> Option<Value> {
     let base = root(r, r.get("rests_on").unwrap_or(&Value::Null))?;
     let ok = shaped(base, "at", |s| {
         s.bytes()
             .all(|b| b.is_ascii_digit() || b"T:.Z-".contains(&b))
     }) && shaped(base, "by", |s| {
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) && shaped(base, "proof", |s| tehas_core::approval::proven(Some(s)))
-        && shaped(base, "body_sha256", |s| {
-            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
+    }) && shaped(base, "proof", |s| {
+        tehas_core::approval::base_proven(Some(s), comment_approval)
+    }) && shaped(base, "body_sha256", |s| {
+        s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
     let word = |k: &str| base.get(k).and_then(Value::as_str).unwrap_or_default();
     (ok && stands(word("how"), word("by"), allowed)).then(|| {
         let field = |k: &str| base.get(k).cloned().unwrap_or(Value::Null);
@@ -701,6 +714,7 @@ fn base(r: &Value, allowed: &str) -> Option<Value> {
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+    use tehas_ports::{BlueprintNo, Depth};
 
     #[test]
     fn only_a_versioned_issue_comments_entry_is_the_polyfill() {
@@ -934,7 +948,7 @@ mod tests {
             "body_sha256": "a".repeat(64), "refreshes": 1, "rests_on": person("alice")});
         for mut shape in [person("alice"), millwright, refresh] {
             shape["driver"] = json!("lean");
-            let got = base(&shape, "alice bob").expect("an approval");
+            let got = base(&shape, "alice bob", true).expect("an approval");
             assert_eq!(got["by"], "alice");
             assert_eq!(got["how"], "approved");
         }
@@ -948,29 +962,35 @@ mod tests {
         let millwright = json!({"at": "2026-10-02T00:00:00Z", "by": "tehas-millwright", "how": "millwright",
             "body_sha256": "a".repeat(64), "rests_on": host.clone()});
         for shape in [host, millwright] {
-            let got = base(&shape, "alice").expect("an approval");
+            let got = base(&shape, "alice", true).expect("an approval");
             assert_eq!(got["how"], "host");
         }
-        assert!(base(&person("host"), "alice").is_none());
+        assert!(base(&person("host"), "alice", true).is_none());
     }
 
     #[test]
     fn an_approval_that_is_not_one_is_refused() {
-        assert!(base(&person("alice"), "bob").is_none());
-        assert!(base(&person("alice\n"), "alice").is_none());
-        assert!(base(&person("al ice"), "al ice").is_none());
-        assert!(base(&json!({"how": "millwright", "rests_on": null}), "alice").is_none());
+        assert!(base(&person("alice"), "bob", true).is_none());
+        assert!(base(&person("alice\n"), "alice", true).is_none());
+        assert!(base(&person("al ice"), "al ice", true).is_none());
+        assert!(base(
+            &json!({"how": "millwright", "rests_on": null}),
+            "alice",
+            true
+        )
+        .is_none());
         assert!(base(
             &json!({"how": "fixer", "rests_on": person("alice")}),
-            "alice"
+            "alice",
+            true,
         )
         .is_none());
         let mut odd = person("alice");
         odd["how"] = json!("millwright-tick");
-        assert!(base(&odd, "alice").is_none());
+        assert!(base(&odd, "alice", true).is_none());
         let mut short = person("alice");
         short["body_sha256"] = json!("abc");
-        assert!(base(&short, "alice").is_none());
+        assert!(base(&short, "alice", true).is_none());
     }
 
     /// Design step 5: a row of no proof is no base, a retry row is no base
@@ -980,22 +1000,18 @@ mod tests {
         // The row of a store of before the proof, or of a claim of no event.
         let mut none = person("alice");
         none.as_object_mut().unwrap().remove("proof");
-        assert!(base(&none, "alice").is_none());
-        // The proof of a person's comment is 7b's, not yet given.
-        let mut said = person("alice");
-        said["proof"] = json!("comment");
-        assert!(base(&said, "alice").is_none());
+        assert!(base(&none, "alice", true).is_none());
         // A retry row is no base of its own, with a root or without one.
         let mut retry = person("alice");
         retry["how"] = json!("outage-retry");
-        assert!(base(&retry, "alice").is_none());
+        assert!(base(&retry, "alice", true).is_none());
         retry["rests_on"] = person("alice");
-        assert_eq!(base(&retry, "alice").unwrap()["how"], "approved");
+        assert_eq!(base(&retry, "alice", true).unwrap()["how"], "approved");
         // The root must hold proof and stand on the list.
         let mut off = person("alice");
         off["how"] = json!("outage-retry");
         off["rests_on"] = person("mallory");
-        assert!(base(&off, "alice").is_none());
+        assert!(base(&off, "alice", true).is_none());
         let mut unproven = person("alice");
         unproven["how"] = json!("outage-retry");
         unproven["rests_on"] = {
@@ -1003,12 +1019,30 @@ mod tests {
             r.as_object_mut().unwrap().remove("proof");
             r
         };
-        assert!(base(&unproven, "alice").is_none());
+        assert!(base(&unproven, "alice", true).is_none());
         // The host's own row names no account to allow.
         let mut host = person("host");
         host["how"] = json!("host");
         host["proof"] = json!("host");
-        assert_eq!(base(&host, "").unwrap()["how"], "host");
+        assert_eq!(base(&host, "", true).unwrap()["how"], "host");
+    }
+
+    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
+    /// base of its own.
+    #[test]
+    fn a_comment_row_is_a_base_with_comment_approval_on() {
+        let mut said = person("alice");
+        said["proof"] = json!("comment");
+        assert!(base(&said, "alice", true).is_some());
+    }
+
+    /// With the setting off a comment row is still no base, exactly
+    /// as before comment approval.
+    #[test]
+    fn a_comment_row_is_no_base_with_comment_approval_off() {
+        let mut said = person("alice");
+        said["proof"] = json!("comment");
+        assert!(base(&said, "alice", false).is_none());
     }
 
     /// A scratch directory of its own, with no program in it: a home with no
@@ -1028,7 +1062,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("old.png"), "x").unwrap();
         let body = r#"{"body":"No link here, and https://github.com/acme/widget/pull/3 is no attachment"}"#;
-        assert_eq!(issue_images(&d, 7, &dir, "approved", "", body), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", "", body, &mut unasked),
+            Ok(())
+        );
         let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -1055,7 +1092,7 @@ mod tests {
         ] {
             let body = json!({"body": format!("See {link}")}).to_string();
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", "", &body),
+                issue_images(&d, 7, &dir, "approved", "", &body, &mut unasked),
                 Err(NO_ATTACH.to_string()),
                 "{link}"
             );
@@ -1070,7 +1107,7 @@ mod tests {
         let dir = d.join("images");
         for data in ["[1]", "nonsense", r#"{"body":7}"#] {
             assert_eq!(
-                gives_nothing(7, &dir, "", data),
+                gives_nothing(7, &dir, "", data, &mut unasked),
                 Err("the issue could not be read for its images".to_string()),
                 "{data}"
             );
@@ -1087,13 +1124,24 @@ mod tests {
             "body_sha256": "a".repeat(64), "links": ["https://github.com/user-attachments/assets/1111"]});
         fs::write(&record, r.to_string()).unwrap();
         assert_eq!(
-            issue_images(&d, 7, &dir, "approved", &path, r#"{"body":"no link"}"#),
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                &path,
+                r#"{"body":"no link"}"#,
+                &mut unasked
+            ),
             Err(NO_ATTACH.to_string())
         );
         r["links"] = json!([]);
         fs::write(&record, r.to_string()).unwrap();
         let linked = r#"{"body":"https://github.com/user-attachments/files/9/any.zip"}"#;
-        assert_eq!(issue_images(&d, 7, &dir, "approved", &path, linked), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            Ok(())
+        );
         assert_eq!(
             manifest(&dir)["approval"],
             json!({"at": "2026-10-14T00:00:00Z", "by": "alice", "how": "approved"})
@@ -1102,7 +1150,10 @@ mod tests {
         let mut e = r.clone();
         e["comment_links"] = json!([{"link": "L"}]);
         fs::write(&record, e.to_string()).unwrap();
-        assert_eq!(issue_images(&d, 7, &dir, "approved", &path, linked), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            Ok(())
+        );
         // The words of a retry, or a record of another shape.
         for edit in [
             json!({"retry_context": [{"source": "refresh", "text": "t"}]}),
@@ -1114,11 +1165,81 @@ mod tests {
             }
             fs::write(&record, e.to_string()).unwrap();
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", &path, "{}"),
+                issue_images(&d, 7, &dir, "approved", &path, "{}", &mut unasked),
                 Err(NO_ATTACH.to_string()),
                 "{edit}"
             );
         }
+    }
+
+    /// The read of a start that was given the issue's answer: never asked.
+    fn unasked() -> Got<Blueprint> {
+        panic!("the issue was read again")
+    }
+
+    /// #7 on the ports' fake, `text` its body.
+    fn site_with(text: &str) -> tehas_ports::fake::World {
+        tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("A link https://github.com/user-attachments/assets/1")
+                .text(text)
+        })
+    }
+
+    /// #7 read through the blueprints port of `site`.
+    fn read_of(site: &impl tehas_ports::Site) -> impl FnMut() -> Got<Blueprint> + '_ {
+        use tehas_ports::{Actor, Caller, Scope};
+        let mut h = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("work"))
+            .unwrap();
+        move || h.blueprint(BlueprintNo::new(7).unwrap(), Depth::Cut { notes: 0 })
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_the_port_read_of_an_unlinked_body_gives_the_empty_manifest() {
+        let d = scratch("port-nothing");
+        let dir = d.join("images");
+        let w = site_with("No link here.");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        assert_eq!(gives_nothing(7, &dir, "", "", &mut read_of(&site)), Ok(()));
+        let nothing = attach::manifest::nothing("7", "null", false);
+        assert_eq!(
+            fs::read_to_string(dir.join("manifest.json")).unwrap(),
+            nothing
+        );
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_a_linked_body_gives_no_attach() {
+        let d = scratch("port-linked");
+        let dir = d.join("images");
+        let w = site_with("See https://github.com/user-attachments/files/2/a.md");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        assert_eq!(
+            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            Err(NO_ATTACH.to_string())
+        );
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_an_unread_issue_gives_the_unread_words() {
+        use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+        let d = scratch("port-unread");
+        let dir = d.join("images");
+        let w = site_with("No link here.");
+        for fault in [Fault::Timeout, Fault::Malformed] {
+            let site =
+                Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
+            assert_eq!(
+                gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+                Err("the issue could not be read for its images".to_string())
+            );
+        }
+        let none = tehas_ports::fake::World::new();
+        let site = FakeSite::new(&none);
+        assert_eq!(
+            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            Err("the issue could not be read for its images".to_string())
+        );
     }
 
     #[test]
@@ -1126,7 +1247,7 @@ mod tests {
         let d = scratch("changed");
         let dir = d.join("images");
         let kept = d.join("kept.json");
-        gives_nothing(7, &dir, "", "{}").unwrap();
+        gives_nothing(7, &dir, "", "{}", &mut unasked).unwrap();
         fs::write(&kept, r#"{"images":[{"link":"L","sha256":"aa"}]}"#).unwrap();
         // Nothing given has no bytes to hold to the kept manifest.
         assert_eq!(changed(&d, &kept, &dir), Ok(()));

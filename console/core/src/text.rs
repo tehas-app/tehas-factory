@@ -119,6 +119,17 @@ pub(crate) mod tables {
             .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
     }
 
+    /// The close text of the row of `kind`, a block's.
+    pub(crate) fn close(kind: &str) -> &'static str {
+        TABLE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .find(|l| l.split('\t').next() == Some(kind))
+            .and_then(|l| l.split('\t').nth(2))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| panic!("no block row {kind} in host/markers.tsv"))
+    }
+
     /// The fields the row of `kind` marks optional: each clause of its
     /// fields column names its field first, a `?` after the name.
     fn optional(kind: &str) -> Vec<&'static str> {

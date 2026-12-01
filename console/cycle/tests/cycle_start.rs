@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, World};
+use common::{count_lines, has, issue_answer, lacks, World};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::path::Path;
@@ -92,7 +92,10 @@ fn deletes(w: &World) -> usize {
 fn needs_attention(w: &World) {
     w.fx(
         "issue-7.json",
-        r#"{"number":7,"state":"open","labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}]}"#,
+        &issue_answer(
+            7,
+            r#"{"labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}]}"#,
+        ),
     );
 }
 
@@ -101,12 +104,9 @@ fn needs_attention(w: &World) {
 // starts.
 #[test]
 fn a_closed_issue_is_asked_for_and_refused_no_cycle_no_label_no_comment() {
-    for answer in [
-        r#"{"number":7,"state":"closed"}"#,
-        r#"{"number":7,"state":"CLOSED"}"#,
-    ] {
+    {
         let w = World::new("start-closed");
-        w.fx("issue-7.json", answer);
+        w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
         let r = w.run7();
         assert_eq!(r.rc, 65);
         has(&r.out, "refuse #7: the issue is closed");
@@ -138,7 +138,7 @@ fn a_closed_issue_is_asked_for_and_refused_no_cycle_no_label_no_comment() {
 fn a_refused_start_whose_end_the_store_will_not_take_is_an_error_and_the_next_start_replaces_its_row(
 ) {
     let w = World::new("start-refused-end");
-    w.fx("issue-7.json", r#"{"number":7,"state":"closed"}"#);
+    w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
     w.store_answers("cycle-end", 1, "store: busy #7: the database is locked", 0);
     let r = w.run7();
     assert_eq!(r.rc, 65);
@@ -158,12 +158,10 @@ fn a_refused_start_whose_end_the_store_will_not_take_is_an_error_and_the_next_st
 
 #[test]
 fn the_number_of_a_pull_request_is_refused_open_merged_or_closed() {
-    for answer in [
-        r#"{"number":9,"state":"open","pull_request":{"url":"u"}}"#,
-        r#"{"number":9,"state":"closed","pull_request":{"url":"u"}}"#,
-    ] {
+    for state in ["open", "closed"] {
         let w = World::new("start-pr");
-        w.fx("issue-9.json", answer);
+        let pull = format!(r#"{{"state":"{state}","pull_request":{{"url":"u"}}}}"#);
+        w.fx("issue-9.json", &issue_answer(9, &pull));
         let r = w.cycle(&["9"]);
         assert_eq!(r.rc, 65);
         has(
@@ -199,7 +197,7 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: exit 1)",
+        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: the site failed; it may have been sent)",
     );
     lacks(&r.out, "could not be read");
     let asks = |gh: &str| {
@@ -223,7 +221,8 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 0);
     let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
     let start = w.gh().lines().take(before).collect::<Vec<_>>().join("\n");
-    assert_eq!(asks(&start), 3);
+    // Three asks of what the number is, then the one read of its labels.
+    assert_eq!(asks(&start), 4);
     assert_eq!(work_calls(&w), "7");
     lacks(&r.out, "refuse #7");
 }
@@ -258,7 +257,13 @@ fn a_cycle_restarts_only_an_issue_that_carries_needs_human_attention() {
     w.run7();
     assert_eq!(work_calls(&w), "7 --restart");
     assert_eq!(deletes(&w), 1);
-    assert_eq!(w.gh().lines().nth(1).unwrap(), DELETE);
+    // Taken off right after the reads of what the number is and of its
+    // labels: the issue's read, then the ticket's, REST and its question.
+    let gh = w.gh();
+    let calls: Vec<&str> = gh.lines().collect();
+    assert_eq!(calls[..2], ["api repos/acme/widget/issues/7"; 2]);
+    assert!(calls[2].contains("subIssues(first: 100"), "{gh}");
+    assert_eq!(calls[3], DELETE);
 }
 
 #[test]
@@ -475,10 +480,14 @@ fn from_the_unit_no_approval_waiting_starts_nothing_exit_77_before_any_label_com
     w.env("TEHAS_CYCLE_FROM", "unit");
     let r = w.run7();
     assert_eq!(r.rc, 77);
+    // With no unused row on record the supervisor checked no account, so it
+    // does not ask the store to start: a row recorded after its read would
+    // start with no check that its account may approve now.
     has(
         &r.out,
-        "refuse #7: the state store refused the start: store: unapproved #7",
+        "refuse #7: there is no approval on record to start on",
     );
+    assert_eq!(starts(&w), 0);
     nothing_ran(&w);
     assert_eq!(cycle(&w, "7"), Value::Null);
     // A used approval is no approval for a second start (A3).
@@ -511,6 +520,55 @@ fn a_start_from_the_unit_refuses_an_approval_by_an_account_off_the_list() {
     w.approve("host", "host", 1_760_000_060, &[]);
     assert_eq!(w.run7().rc, 0);
     assert_eq!(cycle(&w, "7")["attempt"], 1);
+}
+
+/// A row whose proof is an approval comment, recorded by the poll while
+/// comment approval was on.
+fn comment_row(w: &World) {
+    w.approve(
+        "alice",
+        "approved",
+        1_760_000_000,
+        &[
+            "--event-id",
+            "C_12345",
+            "--label-id",
+            "LA_7",
+            "--proof",
+            "comment",
+        ],
+    );
+}
+
+/// A comment row starts a cycle while the instance has comment approval on.
+#[test]
+fn a_start_from_the_unit_takes_a_comment_row_with_comment_approval_on() {
+    let mut w = World::new("start-comment-on");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    w.env("TEHAS_COMMENT_APPROVAL", "on");
+    comment_row(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{:?}", r.out);
+    assert_eq!(work_calls(&w), "7");
+    assert_eq!(cycle(&w, "7")["started_by"], "alice");
+}
+
+/// A comment row recorded while comment approval was on starts nothing once
+/// it is off: the supervisor reads the setting as the unit holds it now.
+#[test]
+fn a_start_from_the_unit_refuses_a_comment_row_with_comment_approval_off() {
+    let mut w = World::new("start-comment-off");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    comment_row(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 77, "{:?}", r.out);
+    has(
+        &r.out,
+        "refuse #7: the approval on record is a comment, and comment approval is off",
+    );
+    nothing_ran(&w);
+    assert_eq!(cycle(&w, "7"), Value::Null);
+    assert_eq!(starts(&w), 0);
 }
 
 /// The arguments that point an outage retry at the root [`started_on`]

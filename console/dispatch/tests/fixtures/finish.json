@@ -510,7 +510,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: whether the issue #9 is closed could not be read"
+     "ERROR: the issue #9 could not be read to see whether its cycle is done"
     ],
     "log_lacks": [
      "stop #9"

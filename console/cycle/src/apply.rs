@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
-use tehas_core::call::{run_full, store_try, GH_BOUND, GRACE};
+use tehas_core::call::{store_try, GH_BOUND, GRACE};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -32,9 +32,6 @@ use tehas_ports::{
 
 /// The comment a park posts when its question's label could not be added.
 pub const BOXES: &str = "A reply to the choices above does nothing: the label `tehas:question` could not be added (run `tehas labels` on the host). To retry, apply `tehas:ready`.";
-
-/// The read of a develop timeout's issue and the write of its note.
-const NOTE_BOUND: Duration = Duration::from_secs(30);
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -82,42 +79,18 @@ fn stop_wait() -> u64 {
     }
 }
 
-/// GitHub asked with gh, and the code host through its port, with the
-/// report's tries.
+/// The report's questions of the issue and its branch, asked through the
+/// ports with the report's tries.
 struct Tried<'a> {
-    repo: String,
     issue: u64,
     gh: Gh,
     /// The handle the branch's changes are read through: None when the
     /// wiring made none, and the list is then unread.
     code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
-}
-
-impl Tried<'_> {
-    fn call(&self, args: &[String], bound: Duration, grace: Duration) -> Option<Value> {
-        let r = run_full("gh", args, None, bound, grace, &[]);
-        r.ok().then(|| serde_json::from_str(&r.out).ok()).flatten()
-    }
-
-    fn tried(&self, args: &[String], fit: fn(&Value) -> bool) -> Option<Value> {
-        for t in 1..=self.gh.tries {
-            let got = self.call(args, self.gh.bound, self.gh.grace).filter(fit);
-            if got.is_some() {
-                return got;
-            }
-            if t < self.gh.tries {
-                std::thread::sleep(self.gh.retry_wait);
-            }
-        }
-        None
-    }
-
-    fn issue_args(&self) -> Vec<String> {
-        vec![
-            "api".into(),
-            format!("repos/{}/issues/{}", self.repo, self.issue),
-        ]
-    }
+    /// The handles the issue's marks and its text are read through: None
+    /// when the wiring made none, and the issue is then unread.
+    tickets: Option<&'a mut dyn tehas_ports::Tickets>,
+    blueprints: Option<&'a mut dyn tehas_ports::Blueprints>,
 }
 
 /// What the post of a park question came to.
@@ -196,16 +169,30 @@ impl Ask for Tried<'_> {
         None
     }
 
+    /// The issue's marks, with the report's tries: a read that fails each
+    /// time is no answer.
     fn attention(&mut self) -> Option<bool> {
-        let v = self.tried(&self.issue_args(), Value::is_object)?;
-        Some(v.get("labels").and_then(Value::as_array).is_some_and(|l| {
-            l.iter()
-                .any(|x| x.get("name").and_then(Value::as_str) == Some("needs-human-attention"))
-        }))
+        let key = TicketKey::Number(std::num::NonZeroU64::new(self.issue)?);
+        let h = self.tickets.as_deref_mut()?;
+        for t in 1..=self.gh.tries {
+            match h.ticket(&key, Depth::Cut { notes: 0 }, None) {
+                Ok(ticket) => {
+                    let marks = &ticket.digest.marks;
+                    return Some(marks.contains(&Mark::State(State::NeedsPerson)));
+                }
+                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
+    /// The issue's text as the site holds it, one read.
     fn issue(&mut self) -> Option<Value> {
-        self.call(&self.issue_args(), NOTE_BOUND, GRACE)
+        let no = tehas_ports::BlueprintNo::new(self.issue)?;
+        let b = self.blueprints.as_deref_mut()?;
+        let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
+        Some(serde_json::json!({ "body": read.raw }))
     }
 }
 
@@ -759,40 +746,6 @@ fn change_no(pr: &str) -> Option<ChangeNo> {
     ChangeNo::new(n.parse().ok()?)
 }
 
-/// The driver word of an approval row: the store writes a row with its inputs
-/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
-/// `approval_json`), and `approval-view` writes one with the word on its own.
-fn driver_of(a: &Value) -> Option<&str> {
-    a.get("driver")
-        .and_then(Value::as_str)
-        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
-}
-
-/// Whether the cycle's approval bound the lean driver: the store keeps the
-/// driver with the approval's inputs, and writes it only for lean, so a record
-/// with none anywhere is classic. The copy of the driver's record is kept for a
-/// lean run alone.
-///
-/// The facts hold the raw answer of `approval-current`, which names the two
-/// rows of the issue's latest start: `approval`, an unused one, and `current`,
-/// the one a run took. Either may be the row that bound the driver, so both are
-/// read. The `view` shape is that of `approval-view`, `{at, how, driver}`, which
-/// a reader of the published approval holds instead. An answer that is none of
-/// these - null, or one that holds the store's error - is classic: the cycle
-/// keeps no record rather than guessing at one.
-fn approved_lean(facts: &Value) -> bool {
-    let approval = facts.get("approval");
-    [
-        approval,
-        approval.and_then(|a| a.get("approval")),
-        approval.and_then(|a| a.get("current")),
-        approval.and_then(|a| a.get("view")),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|a| driver_of(a) == Some("lean"))
-}
-
 /// The driver's record of a lean run, copied out of its workspace beside the
 /// cycle's other notes, before anything of the workspace is removed. The copy is
 /// made by the one rule the protocol's files have: the file is a plain file of
@@ -1118,13 +1071,13 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     let issue = s.issue;
     let workdir = host::workdir(s);
     let now = s.now.unwrap_or_else(tehas_core::time::now);
-    let facts_json = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
+    let facts = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
     // The driver's record goes with the run before the workspace is cleared of
     // what only its container wrote: the record is the only account of the
     // driver's own steps, and nothing else reads it later.
-    keep_lean_state(home, &workdir, issue, approved_lean(&facts_json));
+    keep_lean_state(home, &workdir, issue, facts.approved_lean());
     clear_workspace(&workdir);
-    let facts = match Facts::from_json(&facts_json) {
+    let facts = match facts.checked() {
         Ok(f) => f,
         Err(e) => {
             log(&format!("ERROR: the end of #{issue} cannot be read: {e}"));
@@ -1140,14 +1093,20 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     // changes through the code host's. With none, the list is unread, and
     // nothing is written below.
     let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
+    let (code_host, tickets, blueprints) = match ports.as_mut() {
+        Ok(p) => (
+            Some(p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
+            Some(p.tickets.as_mut() as &mut dyn tehas_ports::Tickets),
+            Some(p.blueprints.as_mut() as &mut dyn tehas_ports::Blueprints),
+        ),
+        Err(_) => (None, None, None),
+    };
     let mut ask = Tried {
-        repo: facts.repo.clone(),
         issue,
         gh,
-        code_host: ports
-            .as_mut()
-            .ok()
-            .map(|p| p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
+        code_host,
+        tickets,
+        blueprints,
     };
     let mut r = report(&facts, &mut ask);
     clear_notes(home, issue);
@@ -1204,7 +1163,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::{approved_lean, carries_handoff, pull_number};
+    use super::{carries_handoff, pull_number};
     use serde_json::json;
 
     #[test]
@@ -1259,10 +1218,11 @@ mod tests {
         };
         let by = Actor::Ours(Scope::Full);
         let tried = |h| Tried {
-            repo: "acme/widget".into(),
             issue: 7,
             gh,
             code_host: Some(h),
+            tickets: None,
+            blueprints: None,
         };
         let mut h = FakeSite::new(&w)
             .code_host(&by, Caller::new("test"))
@@ -1297,49 +1257,53 @@ mod tests {
         assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
     }
 
+    /// The report reads the issue through the ports: its marks for the
+    /// attention label, with the report's tries, and its text as the site
+    /// holds it for a develop timeout's note, once.
     #[test]
-    fn the_approval_of_the_start_says_whether_the_run_went_lean() {
-        // The raw answer of `approval-current`: the row of the latest start
-        // under `current`, its inputs under `input`, the driver only for lean.
-        let current = |driver: Option<&str>| {
-            let input = match driver {
-                Some(d) => json!({"driver": d}),
-                None => json!({}),
+    fn the_issue_is_read_through_the_ports_for_its_marks_and_its_text() {
+        use super::{Gh, Tried};
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, State};
+        let gh = Gh {
+            tries: 3,
+            retry_wait: Duration::ZERO,
+            bound: Duration::from_secs(5),
+            grace: Duration::ZERO,
+        };
+        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<serde_json::Value>) {
+            let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+            let mut t = site.tickets(&by, c).unwrap();
+            let mut b = site.blueprints(&by, c).unwrap();
+            let mut tried = Tried {
+                issue: 7,
+                gh,
+                code_host: None,
+                tickets: Some(t.as_mut()),
+                blueprints: Some(b.as_mut()),
             };
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "current": {"at": "900", "how": "approved", "input": input}
-            }})
-        };
-        assert!(approved_lean(&current(Some("lean"))));
-        assert!(!approved_lean(&current(Some("classic"))));
-        assert!(!approved_lean(&current(None)));
-        // An approval taken by a run: the same row under `approval`, which is
-        // what the facts hold when the start's row is still unused.
-        let unused = |driver: &str| {
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "approval": {"at": "900", "how": "approved", "input": {"driver": driver}}
-            }})
-        };
-        assert!(approved_lean(&unused("lean")));
-        assert!(!approved_lean(&unused("classic")));
-        // The approval-view's shape, which holds the word on its own.
-        assert!(approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved", "driver": "lean"}}})
-        ));
-        assert!(!approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved"}}})
-        ));
-        // No answer at all, or one of the store's errors, is classic: no record
-        // is kept on a guess.
-        assert!(!approved_lean(&json!({})));
-        assert!(!approved_lean(&json!({"approval": null})));
-        assert!(!approved_lean(&json!({"approval": {"error": "store"}})));
-        // A word of another type, or of another shape, is no driver.
-        assert!(!approved_lean(
-            &json!({"approval": {"input": {"driver": true}}})
-        ));
+            (tried.attention(), tried.issue())
+        }
+        let held = World::new().ticket(7, |t| {
+            t.text("Fix it.").mark(Mark::State(State::NeedsPerson))
+        });
+        let site = FakeSite::new(&held);
+        assert_eq!(
+            of(&site, gh),
+            (Some(true), Some(json!({"body": "Fix it."})))
+        );
+        let plain = World::new().ticket(7, |t| t.text("Fix it."));
+        assert_eq!(of(&FakeSite::new(&plain), gh).0, Some(false));
+        let down =
+            Faulty::new(FakeSite::new(&plain)).on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout);
+        assert_eq!(of(&down, gh).0, None);
+        assert_eq!(
+            down.requests(),
+            4,
+            "three tries of the marks and one of the text"
+        );
     }
 }
 
