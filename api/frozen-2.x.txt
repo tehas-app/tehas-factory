@@ -1,0 +1,1 @@
+label tehas:pause	the control issue's pause label: tehas labels makes it no more and it does nothing from 2.0; the name goes in 3.0
