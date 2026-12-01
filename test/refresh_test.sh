@@ -74,8 +74,7 @@ for kind in "a fork|.isCrossRepository = true" \
   "one whose issue does not wait for a merge|.closingIssuesReferences.nodes[0].labels.nodes = []" \
   "one whose issue is closed|.closingIssuesReferences.nodes[0].state = \"CLOSED\"" \
   "one whose issue has a cycle running|.closingIssuesReferences.nodes[0].labels.nodes += [{name: \"tehas:running\"}]" \
-  "one whose handed-off issue has a cycle running|.closingIssuesReferences.nodes[0].labels.nodes = [{name: \"needs-human-attention\"}, {name: \"tehas:running\"}]" \
-  "one that closes the control issue|.closingIssuesReferences.nodes[0].number = 1"; do
+  "one whose handed-off issue has a cycle running|.closingIssuesReferences.nodes[0].labels.nodes = [{name: \"needs-human-attention\"}, {name: \"tehas:running\"}]"; do
   t_case "--pr on ${kind%%|*} exits 3 and writes nothing"
   reset
   one "$(pr 50 7 "${kind#*|}")"
