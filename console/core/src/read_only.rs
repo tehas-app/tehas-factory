@@ -249,6 +249,7 @@ mod tests {
         let e = recorded_checked(&h).unwrap_err();
         assert_ne!(e.kind(), io::ErrorKind::NotFound, "{e}");
         assert_eq!(recorded(&h), Vec::<u64>::new());
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
