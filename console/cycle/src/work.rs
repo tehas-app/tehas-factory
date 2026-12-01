@@ -881,10 +881,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         eprintln!("tehas work: TEHAS_WORK_TIMEOUT and TEHAS_WORK_STALL are not whole seconds, not starting a cycle");
         return 78;
     };
-    let rc = github_token(&console);
-    if rc != 0 {
-        return rc;
-    }
     let made = fs::create_dir_all(home.join("logs"))
         .and_then(|()| fs::create_dir_all(Home::new(home).cycles_dir()));
     if made.is_err() {
@@ -932,6 +928,10 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         Default::default()
     };
+    let rc = github_token(&console);
+    if rc != 0 {
+        return rc;
+    }
 
     // The images' directory, given to the container when the instance gives
     // images.
