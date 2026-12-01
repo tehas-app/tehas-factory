@@ -490,6 +490,11 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertIn("scripts/check-repo-settings.py", GATE)
         self.assertIn("scripts/check_repo_settings_test.py", GATE)
 
+    def test_the_merge_train_files_are_gate_paths(self):
+        for path in [".github/merge-train.json", ".github/workflows/merge-train.yml",
+                     "scripts/merge-train.py", "scripts/merge_train_test.py"]:
+            self.assertIn(path, GATE)
+
     def test_the_workflow_keeps_no_credentials_in_the_checkout(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, ".github", "workflows", "repo-settings.yml"), encoding="utf-8") as f:

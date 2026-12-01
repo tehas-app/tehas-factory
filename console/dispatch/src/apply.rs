@@ -28,8 +28,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 use tehas_core::call;
+use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
 use tehas_core::journal::{Journal, Journaled, Wrote};
+use tehas_core::verb::{End, Verb};
 use tehas_ports::{Body, ChangeNo, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Write};
 
 /// The calls of one poll's writes.
@@ -104,6 +106,13 @@ pub struct Writer {
     /// The account a claim assigns: `Wiring::assignee` resolved. None
     /// assigns nobody.
     pub assignee: Option<tehas_ports::AccountId>,
+    /// Who credits each approval, as this poll judged it: a person's label
+    /// start takes its proof from here. None claims no label start.
+    pub credits: Option<tehas_core::credit::Credits>,
+    /// The issues a label change of this poll was shown to take the ready
+    /// label off: a refused plan's start record goes only after that
+    /// (ruling-38).
+    pub ready_off: Vec<u64>,
 }
 
 /// What the program's wiring gives a poll: its handles, and the word of a
@@ -111,7 +120,16 @@ pub struct Writer {
 #[derive(Clone)]
 pub struct Wiring {
     pub handles: HandlesOf,
+    /// The board the snapshot reads the blockers' states through, made as
+    /// the handles are.
+    pub board: BoardOf,
     pub mark_of: MarkOf,
+    /// A mark as the label word it is spelled by, from the program's wiring:
+    /// the queue's mapping names the marks of the open work with it.
+    pub mark_name: MarkName,
+    /// A marker as the site writes it, from the program's wiring: the
+    /// comment's mapping names its markers with it.
+    pub marker_text: MarkerText,
     /// `TEHAS_ASSIGNEE`'s account, resolved once by the program's wiring
     /// through the site's identity: None with no such setting, Err with
     /// why when it could not be resolved, and the claim then goes without
@@ -123,6 +141,14 @@ pub struct Wiring {
 /// other. A word it does not know is refused at the send, never sent as a
 /// raw label.
 pub type MarkOf = fn(&str) -> Option<tehas_ports::Mark>;
+
+/// The wiring's word for a mark as the site spells its label. The queue's
+/// mapping renders marks back to the words the snapshot names them by.
+pub type MarkName = fn(&tehas_ports::Mark) -> String;
+
+/// The wiring's word for a marker as the site writes it. The comment
+/// mapping renders our markers back onto a comment's body with it.
+pub type MarkerText = fn(&tehas_ports::Marker) -> String;
 
 pub use tehas_core::journal::Handles;
 
@@ -140,6 +166,17 @@ pub type HandlesOf = fn(
     bound: Duration,
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Handles>;
+
+/// The wiring's board of repository `repo`, made and counted as
+/// [`HandlesOf`] makes the handles.
+pub type BoardOf = fn(
+    home: &Path,
+    repo: &str,
+    gh: &str,
+    token: Option<&str>,
+    bound: Duration,
+    calls: Arc<AtomicU64>,
+) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>;
 
 /// What the settle's read found of an open write that this poll may decide
 /// to make again.
@@ -228,9 +265,35 @@ impl Writer {
                 .take_while(|a| a.get("start").is_some())
                 .count();
             if run > 0 {
-                let starts = &actions[i..i + run];
+                // A planned start is asked again at the edge, as the claim is:
+                // the record beside the issue must still name the application
+                // its start was kept on. One that names none, or another,
+                // drops its record and starts nothing.
+                let mut starts: Vec<Value> = Vec::with_capacity(run);
+                for a in &actions[i..i + run] {
+                    if a.get("verb").and_then(Value::as_str) == Some("planned") {
+                        let n = a.get("start").and_then(Value::as_u64);
+                        let event = a.pointer("/credit/event_id").and_then(Value::as_str);
+                        if !n
+                            .zip(event)
+                            .is_some_and(|(n, e)| self.planned_start_stands(n, e))
+                        {
+                            if let Some(n) = n {
+                                self.plan_start_drop(n);
+                                out.log.push(format!(
+                                    "skip #{n}: the plan's start names no application that stands: nothing starts and its record comes off"
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+                    starts.push(a.clone());
+                }
                 i += run;
-                if let Some(rc) = self.starts(starts, &mut out.log, &mut out.printed) {
+                if starts.is_empty() {
+                    continue;
+                }
+                if let Some(rc) = self.starts(&starts, &mut out.log, &mut out.printed) {
                     out.exit = Some(rc);
                     self.said_unposted(&mut out);
                     return out;
@@ -361,15 +424,57 @@ impl Writer {
                 log,
             );
         } else if let Some(name) = a.get("reap").and_then(Value::as_str) {
-            self.reap(name, text(a, "why"), log);
+            // A container is removed only while no cycle holds the lock of
+            // its issue; one that names no lock is refused, and the poll
+            // ends.
+            match a.get("lock").and_then(Value::as_u64) {
+                Some(n) => self.reap_free(n, name, text(a, "why"), log),
+                None => {
+                    log.push(format!(
+                        "ERROR: the removal of the container {name} names no lock to find free, so it was kept"
+                    ));
+                    self.ended = Some(1);
+                }
+            }
         } else if let Some(n) = a.get("quiet").and_then(Value::as_u64) {
             if let stop::Then::End = self.quiet(n, a, log) {
                 self.ended = Some(78);
             }
         } else if let Some(n) = a.get("stop_done").and_then(Value::as_u64) {
-            self.stop_done(n, a, log);
+            // A stop rests on the reason this poll read for it, carried
+            // beside it: the issue's own read, closed, or the bot's pull
+            // request that ended. One with none is refused, and the poll ends.
+            let proven = match a.pointer("/reason/kind").and_then(Value::as_str) {
+                Some("closed") => a.pointer("/reason/issue").and_then(Value::as_u64) == Some(n),
+                Some("merged" | "pr-closed") => {
+                    a.pointer("/reason/url").is_some_and(Value::is_string)
+                }
+                _ => false,
+            };
+            if proven {
+                self.stop_done(n, a, log);
+            } else {
+                log.push(format!(
+                    "ERROR: the stop of #{n} carries no reason this poll read, so nothing is stopped"
+                ));
+                self.ended = Some(1);
+            }
         } else if let Some(n) = a.get("sweep").and_then(Value::as_u64) {
-            self.sweep(n, a, log);
+            // A sweep rests on the issue read this poll: closed, or open and
+            // unused for days. One with no such reason is refused, and the
+            // poll ends.
+            let kind = a.pointer("/reason/kind").and_then(Value::as_str);
+            let of_it = a.pointer("/reason/issue").and_then(Value::as_u64) == Some(n);
+            match kind {
+                Some("closed") if of_it => self.sweep(n, a, true, log),
+                Some("aged") if of_it => self.sweep(n, a, false, log),
+                _ => {
+                    log.push(format!(
+                        "ERROR: the sweep of #{n} carries no reason this poll read, so nothing of it is removed"
+                    ));
+                    self.ended = Some(1);
+                }
+            }
         } else if let Some(n) = a.get("plan_collect").and_then(Value::as_u64) {
             self.plan_collect_action(n, log);
         } else if let Some(n) = a.get("plan_post").and_then(Value::as_u64) {
@@ -379,11 +484,42 @@ impl Writer {
             // it whole, which is what the keep waiting for it is for.
             self.plan_post(n, log);
         } else if let Some(n) = a.get("plan_close").and_then(Value::as_u64) {
-            if self.plan_close(n, log) {
-                self.plans_ended.push(n);
+            // A session is closed on the reason this poll read: its issue
+            // closed, read again here, or its question mark taken off. One
+            // with no such reason is refused, and the poll ends.
+            let of_it = a.pointer("/reason/issue").and_then(Value::as_u64) == Some(n);
+            let due = match a.pointer("/reason/kind").and_then(Value::as_str) {
+                Some("closed") if of_it => {
+                    Some(self.closed_still(n, "its planning session stays open", log))
+                }
+                Some("question-off") if of_it => Some(true),
+                _ => None,
+            };
+            match due {
+                Some(true) => {
+                    if self.plan_close(n, log) {
+                        self.plans_ended.push(n);
+                    }
+                }
+                Some(false) => {}
+                None => {
+                    log.push(format!(
+                        "ERROR: the close of the planning session of #{n} carries no reason this poll read, so it stays open"
+                    ));
+                    self.ended = Some(1);
+                }
             }
         } else if let Some(n) = a.get("plan_start_drop").and_then(Value::as_u64) {
-            self.plan_start_drop(n);
+            // A refused plan's record follows its label off: kept until
+            // GitHub has shown the ready label off, no other rule takes it.
+            if self.ready_off.contains(&n) {
+                self.plan_start_drop(n);
+            } else {
+                log.push(format!(
+                    "WARN: #{n}: the record of its plan's start is kept until {} is shown off",
+                    crate::decide::READY
+                ));
+            }
         } else if let Some(n) = a.get("units").and_then(Value::as_u64) {
             if !self.units(n, log) {
                 self.ended = Some(1);
@@ -472,7 +608,7 @@ impl Writer {
         };
         let calls = &mut self.calls;
         let sent = journal.send_on(
-            &mut |a: &[&str]| calls.store(a),
+            &mut |a: &[&str]| calls.store_words(a),
             Some(n),
             write,
             &mut *ports.writes,
@@ -521,6 +657,32 @@ impl Writer {
 
     /// reap: a container no cycle holds, removed; said only when docker
     /// named one it removed.
+    /// `reap`, under the lock of issue `n`: a cycle that holds it now keeps
+    /// its container.
+    fn reap_free(&mut self, n: u64, name: &str, why: &str, log: &mut Vec<String>) {
+        let lock = Home::new(&self.home).cycle_note(n, Note::Lock);
+        // No lock file: no cycle ever took it.
+        let file = match std::fs::OpenOptions::new().append(true).open(&lock) {
+            Ok(f) => Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                log.push(format!(
+                    "WARN: could not look at the lock of #{n} ({e}), so the container {name} was kept"
+                ));
+                return;
+            }
+        };
+        if let Some(f) = &file {
+            if f.try_lock().is_err() {
+                log.push(format!(
+                    "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
+                ));
+                return;
+            }
+        }
+        self.reap(name, why, log);
+    }
+
     fn reap(&mut self, name: &str, why: &str, log: &mut Vec<String>) {
         let r = run(
             &self.docker,
@@ -534,9 +696,9 @@ impl Writer {
 
     /// tehas_store_try: asked again, a second apart, only when the store
     /// answered 1 busy or timeout.
-    pub fn store_try(&mut self, tries: u32, args: &[&str]) -> Result<Value, Value> {
+    pub fn store_try(&mut self, tries: u32, call: &Verb) -> Result<Value, Value> {
         let wait = self.store_retry;
-        call::store_try(tries, wait, || self.calls.store(args))
+        call::store_try(tries, wait, || self.calls.store(call))
     }
 
     /// A write GitHub may have taken: it is read before it is sent again.
@@ -630,33 +792,41 @@ impl Writer {
         // A change that rests on a label read again now: gone, the change is
         // not made; a read that fails ends the poll.
         if let Some(want) = a.get("reread").and_then(Value::as_str) {
-            let repo = self.repo.clone();
-            let path = format!("repos/{repo}/issues/{n}");
-            let labels = match self.calls.gh(&["api", &path]) {
-                Ok(v) => v
-                    .get("labels")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .filter(|_| v.is_object()),
-                Err(_) => {
-                    log.push(format!("ERROR: gh api {path} failed"));
-                    self.ended = Some(1);
+            // The label read again on the tickets port, as a mark: the
+            // change rests on it, and a mark the wiring does not know is
+            // not on the ticket.
+            let mark = match (self.mark_of)(want) {
+                Some(m) => m,
+                None => {
+                    log.push(format!(
+                        "skip #{n}: {want} is gone from it since the list was read"
+                    ));
                     return;
                 }
             };
-            let Some(labels) = labels else {
+            let Some(key) = ticket(n) else {
                 log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
                 self.ended = Some(1);
                 return;
             };
-            if !labels
-                .iter()
-                .any(|l| l.get("name").and_then(Value::as_str) == Some(want))
-            {
-                log.push(format!(
-                    "skip #{n}: {want} is gone from it since the list was read"
-                ));
+            let Some(h) = self.ports.as_mut() else {
+                log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
+                self.ended = Some(1);
                 return;
+            };
+            match h.tickets.several(std::slice::from_ref(&key)).pop() {
+                Some((_, Ok(d))) if d.marks.contains(&mark) => {}
+                Some((_, Ok(_))) => {
+                    log.push(format!(
+                        "skip #{n}: {want} is gone from it since the list was read"
+                    ));
+                    return;
+                }
+                _ => {
+                    log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
+                    self.ended = Some(1);
+                    return;
+                }
             }
         }
         if let Some(line) = a.get("first").and_then(Value::as_str) {
@@ -703,6 +873,9 @@ impl Writer {
                 }
             }
         }
+        if off.iter().any(|l| l == crate::decide::READY) {
+            self.ready_off.push(n);
+        }
         if let Some(line) = a.get("log").and_then(Value::as_str) {
             log.push(line.to_string());
         }
@@ -717,14 +890,11 @@ impl Writer {
             let by = text(q, "by").to_string();
             let last = self.store_try(
                 3,
-                &[
-                    "question-answered",
-                    &n.to_string(),
-                    "--id",
-                    id.as_deref().unwrap_or(""),
-                    "--by",
-                    &by,
-                ],
+                &Verb::QuestionAnswered {
+                    issue: n,
+                    id: id.unwrap_or_default(),
+                    by,
+                },
             );
             if let Err(f) = last {
                 log.push(format!(
@@ -786,13 +956,19 @@ impl Writer {
     /// running, and one heard from just now is not lost yet; nothing is said
     /// of either.
     fn lost(&mut self, n: u64, attempt: u64, log: &mut Vec<String>) {
-        let (issue, attempt) = (n.to_string(), attempt.to_string());
-        match self.store_try(3, &["cycle-end", &issue, "--attempt", &attempt, "--lost"]) {
+        match self.store_try(
+            3,
+            &Verb::CycleEnd {
+                issue: n,
+                attempt: attempt.to_string(),
+                end: End::Lost,
+            },
+        ) {
             Ok(v) => {
                 log.push(format!(
                     "lost #{n}: attempt {attempt} died without a word and no cycle holds its lock; ended as lost"
                 ));
-                self.raise_lost(n, attempt.parse().unwrap_or(0), &v.to_string(), log);
+                self.raise_lost(n, attempt, &v.to_string(), log);
             }
             Err(f) if matches!(word(&f).as_str(), "running" | "attempt" | "heard") => {}
             Err(f) => log.push(format!(
@@ -812,7 +988,13 @@ impl Writer {
         fail: &str,
         log: &mut Vec<String>,
     ) {
-        match self.store_try(3, &["answer-drop", &n.to_string(), "--id", id]) {
+        match self.store_try(
+            3,
+            &Verb::AnswerDrop {
+                issue: n,
+                id: id.to_string(),
+            },
+        ) {
             Ok(_) => {
                 if let Some(say) = say {
                     self.say(n, say, log);
@@ -884,12 +1066,15 @@ impl Writer {
     /// nothing asked again. A store that cannot say leaves the row as it
     /// was, and the next poll tries again.
     fn adopt(&mut self, n: u64, id: &str, posted: &str, sum: Option<&str>, log: &mut Vec<String>) {
-        let issue = n.to_string();
-        let mut args = vec!["question-adopt", &issue, "--id", id, "--posted-sha", posted];
-        if let Some(sum) = sum {
-            args.extend(["--body-sha", sum]);
-        }
-        match self.store_try(3, &args) {
+        match self.store_try(
+            3,
+            &Verb::QuestionAdopt {
+                issue: n,
+                id: id.to_string(),
+                posted_sha: posted.to_string(),
+                body_sha: sum.map(str::to_string),
+            },
+        ) {
             Ok(v) if v.get("adopted") != Some(&Value::Bool(true)) => {}
             Ok(v) if v.get("summed") == Some(&Value::Bool(true)) => log.push(format!(
                 "INFO: the question of #{n} (comment {id}) had its sum of before 2.0, of the comment with its markers; it is kept, summed now by its visible text, and not asked again"
@@ -917,12 +1102,16 @@ impl Writer {
                 log.push(format!("WARN: the question of #{n} could not be asked again; the next poll tries again"));
                 return;
             };
-            let (id, issue) = (id.to_string(), n.to_string());
-            let mut args = vec!["question-asked", &issue, "--id", &id, "--kind", r.kind];
-            if !r.offers.is_empty() {
-                args.extend(["--offers", r.offers]);
-            }
-            match self.store_try(3, &args) {
+            let id = id.to_string();
+            match self.store_try(
+                3,
+                &Verb::QuestionReasked {
+                    issue: n,
+                    id: id.clone(),
+                    kind: r.kind.to_string(),
+                    offers: (!r.offers.is_empty()).then(|| r.offers.to_string()),
+                },
+            ) {
                 Ok(v) => self.raise_asked(n, &v.to_string(), log),
                 Err(f) => {
                     log.push(format!(
@@ -936,10 +1125,12 @@ impl Writer {
         }
         // Off the record first: a step after it that fails is not repeated
         // by the next poll, which no longer finds the old question marked.
-        let issue = n.to_string();
         if let Err(f) = self.store_try(
             3,
-            &["question-answered", &issue, "--id", r.old, "--withdraw"],
+            &Verb::QuestionWithdrawn {
+                issue: n,
+                id: r.old.to_string(),
+            },
         ) {
             log.push(format!(
                 "WARN: the old question of #{n} could not be taken off the record ({})",
@@ -1046,7 +1237,24 @@ impl Writer {
         let args = ["api", "-X", "DELETE", &path].map(str::to_string);
         let wrote = match self.looked_1x(pr, "change-unmark", &args, None) {
             Some(wrote) => wrote,
-            None => self.send(pr, &Write::UnmarkChange { no, mark }),
+            // The pull request read again first: the mark comes off one
+            // that still carries it, and nothing is written to one that
+            // does not, or that could not be read.
+            None => match self.change_marked(no, &mark) {
+                Some(true) => self.send(pr, &Write::UnmarkChange { no, mark }),
+                Some(false) => {
+                    log.push(format!(
+                        "skip pull request #{pr}: {word} is gone from it since the list was read"
+                    ));
+                    return;
+                }
+                None => {
+                    log.push(format!(
+                        "WARN: pull request #{pr} could not be read before {word} came off it, so nothing was written; the next poll tries again"
+                    ));
+                    return;
+                }
+            },
         };
         let worked = match wrote {
             Wrote::Done(_) => true,
@@ -1069,6 +1277,20 @@ impl Writer {
         }
     }
 
+    /// Whether pull request `no` carries `mark` now, as the code host
+    /// answers; None when it gave no answer.
+    fn change_marked(&mut self, no: ChangeNo, mark: &tehas_ports::Mark) -> Option<bool> {
+        let h = self.ports.as_mut()?;
+        let filter = tehas_ports::ChangeFilter {
+            states: tehas_ports::ChangeStates::All,
+            numbers: vec![no],
+            ..Default::default()
+        };
+        let got = h.code_host.changes(&filter, tehas_ports::ALL_MAX).ok()?;
+        let d = got.into_items().into_iter().find(|d| d.no == no)?;
+        Some(d.marks.contains(mark))
+    }
+
     /// The record that this hold of a refresh was said, made only after a
     /// comment that worked: a hold nobody was told about has not told.
     fn record_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
@@ -1083,7 +1305,7 @@ impl Writer {
 
     /// The park's tell, made only after a comment that worked.
     fn record_told(&mut self, n: u64, log: &mut Vec<String>) {
-        if let Err(f) = self.calls.store(&["park-told", &n.to_string()]) {
+        if let Err(f) = self.calls.store(&Verb::ParkTold { issue: n }) {
             log.push(format!(
                 "WARN: could not record the hold on the park of #{n} ({})",
                 word(&f)
@@ -1099,14 +1321,11 @@ impl Writer {
             Some(v) => v.to_string(),
             None => String::new(),
         };
-        match self.calls.store(&[
-            "plan-note",
-            &n.to_string(),
-            "--kind",
-            text(a, "kind"),
-            "--id",
-            &id,
-        ]) {
+        match self.calls.store(&Verb::PlanNote {
+            issue: n,
+            kind: text(a, "kind").to_string(),
+            id,
+        }) {
             Ok(v) => {
                 if v.get("said") == Some(&json!(true)) {
                     // Deliberate: the store's record comes first here, so a

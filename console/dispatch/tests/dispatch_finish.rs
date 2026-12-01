@@ -258,24 +258,49 @@ fn with_one_cycle_running_and_five_waiting_one_poll_starts_three() {
 
 /// The bot's own pull request of an issue in a state, opened at a time.
 fn bot_pr(w: &World, n: u64, state: &str, at: &str) {
-    w.fx_json(
-        "prlist.json",
-        &json!([{"url": "https://github.com/acme/widget/pull/90", "state": state,
-            "body": format!("Fixes #{n}"), "headRefName": format!("feature/issue-{n}-x"),
-            "createdAt": at}]),
-    );
+    own_prs(w, "pulls.json", &[(90, n, state, at)]);
 }
+
+/// Pull requests of the bot's, each `(no, n, state, at)`: from issue `n`'s
+/// own branch, in a state, opened and last updated at a time, written to
+/// `file` as the code host's list gives them, in the order given.
+fn own_prs(w: &World, file: &str, prs: &[(u64, u64, &str, &str)]) {
+    let all: Vec<_> = prs
+        .iter()
+        .map(|&(no, n, state, at)| {
+            let mut p = json!({"number": no, "state": state, "body": format!("Fixes #{n}"),
+                "headRefName": format!("feature/issue-{n}-x"), "createdAt": at, "updatedAt": at,
+                "author": {"login": "tehas-bot[bot]", "databaseId": 903}});
+            match state {
+                "MERGED" => p["mergedAt"] = json!(at),
+                "CLOSED" => p["closedAt"] = json!(at),
+                _ => {}
+            }
+            p
+        })
+        .collect();
+    w.fx_json(file, &json!(all));
+}
+
+/// A running cycle of #9: its lock held, its start on record by hand, and
+/// the stop it would be given recorded.
+fn running_9(w: &World) {
+    w.stub("fake-stop", "");
+    w.env("TEHAS_CYCLE_STOP_CMD", "fake-stop");
+    w.ready(&[7]);
+    w.hold(9);
+    let r = w.store(&["cycle-start", "9", "--by-hand"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
+/// The file of the list the poll read before the code host did, by gh
+/// with `--limit`: what a case writes there is all that read saw.
+const CUT_LIST: &str = "prlist.json";
 
 #[test]
 fn an_open_pull_request_one_of_an_earlier_cycle_or_one_of_another_issue_stops_nothing() {
     let w = world();
-    w.stub("fake-stop", "");
-    w.env("TEHAS_CYCLE_STOP_CMD", "fake-stop");
-    w.ready(&[7]);
-    // A running cycle: its lock held, its start on record by hand.
-    w.hold(9);
-    let r = w.store(&["cycle-start", "9", "--by-hand"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
+    running_9(&w);
     for (n, state, at) in [
         (9, "OPEN", "2099-01-01T00:00:00Z"),
         (9, "MERGED", "2000-01-01T00:00:00Z"),
@@ -288,10 +313,46 @@ fn an_open_pull_request_one_of_an_earlier_cycle_or_one_of_another_issue_stops_no
     w.poll();
     assert_eq!(w.calls("fake-stop"), "");
     assert_eq!(w.calls("fake-start"), "");
-    has(
-        &w.gh(),
-        "pr list --repo acme/widget --author tehas-bot[bot] --state all",
-    );
+    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    lacks(&w.gh(), "pr list --repo acme/widget --author");
+}
+
+#[test]
+fn a_merged_pull_request_of_the_cycle_read_through_the_code_host_stops_it() {
+    let w = world();
+    running_9(&w);
+    bot_pr(&w, 9, "MERGED", "2099-01-01T00:00:00Z");
+    let r = w.poll();
+    has(&r.out, "stop #9: its pull request");
+    has(&w.calls("fake-stop"), "9");
+}
+
+#[test]
+fn an_older_merged_pull_request_does_not_stop_a_cycle_whose_newer_one_is_open() {
+    let w = world();
+    running_9(&w);
+    let older = (90, 9, "MERGED", "2099-01-01T00:00:00Z");
+    let newer = (91, 9, "OPEN", "2099-02-01T00:00:00Z");
+    // The whole list, newest updated first, as the code host pages it.
+    own_prs(&w, "pulls.json", &[newer, older]);
+    own_prs(&w, CUT_LIST, &[older]);
+    let r = w.poll();
+    lacks(&r.out, "stop #9");
+    assert_eq!(w.calls("fake-stop"), "");
+}
+
+#[test]
+fn a_list_that_could_not_be_read_whole_stops_no_cycle_for_its_pull_request() {
+    let w = world();
+    running_9(&w);
+    let merged = (90, 9, "MERGED", "2099-01-01T00:00:00Z");
+    own_prs(&w, "pulls.json", &[merged]);
+    own_prs(&w, CUT_LIST, &[merged]);
+    w.touch("pulls-fails");
+    let r = w.poll();
+    lacks(&r.out, "stop #9");
+    has(&r.out, "the bot's pull requests could not be read");
+    assert_eq!(w.calls("fake-stop"), "");
 }
 
 #[test]

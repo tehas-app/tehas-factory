@@ -32,12 +32,19 @@ tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
 of the fixed list, and goes on the host's record of failed GitHub calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
-with what was read: when the list of issues failed, the lists of work
+with what was read: when the list of issues, or the read of the issues closed
+in the last ten days, failed, the lists of work
 (`running`, `queued`, `awaiting`, `stopped`, `planned`, `planning`) and
 `queueAt`, the time they were read, are the file's of the run before; when the
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
-`WARN status: the shipped issues closed since <time> were not read: <why>`. When the read of the control issue's
+`WARN status: the shipped issues closed since <time> were not read: <why>`.
+A read of the issues closed in the last ten days that was cut (more than a
+thousand, or an issue with more than twenty closing pull requests) or does not
+read keeps nothing, as it would fail the same way on every run: the lists are
+this run's, the run records no closed events, and the line
+`WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
+goes on no record of failed calls. When the read of the control issue's
 labels failed, its events say whether `tehas:pause` is on: it is when the last
 event of the label applied it. When that read failed too, `pause.label` and
 `pause.lifted` are the file's of the run before, and `paused` follows them.
@@ -234,9 +241,13 @@ error`, `GitHub refused the call`, `GitHub did not answer in time`, `GitHub
 could not be reached`, `GitHub's answer could not be read`, or `a call to
 GitHub failed`. The log line of the poll and of the tidy's search still
 names gh's words; a read through the tickets port, such as status's read of the
-shipped issues and the tidy's read of what closed its issues, names the port's
-outcome, and its kind here is read from those words: `GitHub did not answer in
-time` for a timeout, `a call to GitHub failed` for the rest. A read cleared by its retry is not on it. `checks.cycles` has the
+shipped issues and of the issues in work, names the port's
+outcome, and its kind here is named from that answer: a spent budget is
+`GitHub's rate limit was reached`, a timeout `GitHub did not answer in time`,
+and so for the six lines above: `a call to GitHub failed` is the classifier's
+own line, which no answer gives. The tidy's search is the reader left: its
+kind is still read out of the logged words, `a call to GitHub failed` for the
+words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
 issue, status, step and times of every running cycle; `checks.cycle` is the
 first of them, or the cycle that finished last when none is running.
 `checks.plans` has the issue, the turn, `startedAt` and `state` of every
@@ -300,11 +311,19 @@ was read or the instance directory is not known. Health itself runs no docker
 and builds nothing: it reads the file. A value that could not be read is `null` and
 decides nothing. `checks.rukas` is `null` on a host with no pi-rukas.
 
-`checks.manager` is `{version}` of the program that manages this factory,
-from `TEHAS_MANAGER_VERSION` in `~/.config/tehas/env`, which that program
-writes. A factory that runs on its own has no `checks.manager`, and its status is
-decided as before. A value that is not `vX.Y.Z`, with an optional `-<suffix>`
-of letters, digits and dots, is left out the same way, and nothing fails.
+`checks.manager` is `{version, name}` of the program that manages this
+factory, from `TEHAS_MANAGER_VERSION` and `TEHAS_MANAGER_NAME` in
+`~/.config/tehas/env`, which that program writes. `name` is what that
+program calls itself, such as `industry`; it is left out when no name was
+written, or when the name is not letters, digits, `-`, `_` and `.`, at
+most 40 bytes. A factory that runs on its own has no `checks.manager`,
+and its status is decided as before. A value that is not `vX.Y.Z`, with
+an optional `-<suffix>` of letters, digits and dots, is left out the
+same way, and nothing fails. The front page shows `name version`, and
+falls back to the word `manager` when no name is written. A name this shape
+refuses is quiet in health and said in one other place: `tehas update --check`
+prints a `Manager: NOT SHOWN` line naming `TEHAS_MANAGER_NAME` when the
+setting holds such a name.
 
 `checks.testFeatures` is `{read, features, lab}`, there only while
 `TEHAS_TEST_FEATURES` is set in the environment health runs in or this is a

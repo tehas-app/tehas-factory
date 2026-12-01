@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, GIT_BIN};
 
 /// A tree as install.sh leaves it, a scratch home and the stubs. The
 /// instance names no GitHub App of its own (the shell's T_APP_WORLD=0): the
@@ -513,7 +513,7 @@ fn the_poll_is_given_what_a_shells_load_exports_no_more_and_no_fewer() {
             "refs/remotes/origin/main",
         ],
     ] {
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(&checkout)
             .args(args)

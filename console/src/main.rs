@@ -401,8 +401,14 @@ fn complain(message: &str) {
 /// here, and its own code and tests know the port alone.
 mod wiring {
     use std::time::Duration;
-    use tehas_core::forge::Bounded;
+    use tehas_core::forge::{Bounded, Retried};
     use tehas_ports::{Mark, MarkName, TicketWrites};
+
+    /// The host's own gh, named once in the adapter. A module of this
+    /// program asks wiring for it and never spells the word.
+    pub(crate) fn host_gh() -> &'static str {
+        tehas_github::host_gh()
+    }
 
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`.
@@ -417,6 +423,23 @@ mod wiring {
         repo: &str,
         runner: Box<dyn tehas_core::forge::GhRunner>,
     ) -> Box<dyn tehas_ports::Tickets> {
+        Box::new(tehas_github::GitHub::new(repo, runner))
+    }
+
+    /// A tickets handle on `repo` for the reads a person waits on, asking
+    /// the site through `program`, each call tried again on a bad minute
+    /// from one shared budget. A write is never asked twice: a command that
+    /// writes takes the plain handle.
+    pub(crate) fn tickets_retried(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> Box<dyn tehas_ports::Tickets> {
+        let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
+            inner: Bounded::new(program, bound),
+            budget: tehas_core::retry::Budget::new(),
+            sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
+        });
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
@@ -478,7 +501,7 @@ mod wiring {
     /// for a bound and never names it.
     fn gh_make(bound: Duration) -> tehas_github::MakeRunner {
         std::sync::Arc::new(move |_| {
-            Ok(Box::new(Bounded::new("gh", bound)) as Box<dyn tehas_core::forge::GhRunner>)
+            Ok(Box::new(Bounded::new(host_gh(), bound)) as Box<dyn tehas_core::forge::GhRunner>)
         })
     }
 
@@ -648,6 +671,12 @@ mod wiring {
             .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
     }
 
+    /// A mark as the adapter spells it, for a command that writes its label
+    /// itself: the tidy's search and edit.
+    pub(crate) fn mark_name(mark: &Mark) -> String {
+        tehas_github::table::mark_name(mark)
+    }
+
     /// The mark a label name given on a command line is: one of tehas's
     /// words, or a project's own mark. None for a name no mark can have.
     pub(crate) fn mark_of(label: &str) -> Option<Mark> {
@@ -772,7 +801,7 @@ fn main() -> ExitCode {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(front::main(&given));
     }
-    if words.first().is_some_and(|w| w == "gh") {
+    if words.first().is_some_and(|w| w == tehas_github::host_gh()) {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(tehas_github::gh_shim::main(&given));
     }
@@ -809,7 +838,14 @@ fn main() -> ExitCode {
             Some("state") => return ExitCode::from(state::main(&given[1..])),
             Some("status") => return ExitCode::from(status::main(&given[1..])),
             Some("shipped") => return ExitCode::from(shipped::main(&given[1..])),
-            Some("tidy") => return ExitCode::from(tidy::main(&given[1..], &wiring::tickets_over)),
+            Some("tidy") => {
+                return ExitCode::from(tidy::main(
+                    &given[1..],
+                    &wiring::tickets_over,
+                    &wiring::mark_name,
+                    wiring::host_gh(),
+                ))
+            }
             Some("pins") => {
                 return ExitCode::from(pins::main(&given[1..], &wiring::anon_code_host))
             }

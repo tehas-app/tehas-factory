@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, through, twin, write_methods, World};
+use common::{count_lines, has, lacks, through, twin, write_methods, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -191,10 +191,7 @@ fn a_cycle_that_ends_with_a_pull_request_waits_for_a_human_and_is_reported_on_it
     let gh = w.gh();
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
     has(&said, "change 9 comment: ");
-    has(
-        &gh,
-        "pr list --repo acme/widget --head feature/x --author tehas-bot[bot]",
-    );
+    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
     has(&said, "No token usage was recorded for this cycle.");
 }
 
@@ -430,9 +427,11 @@ fn the_token_usage_per_role_is_posted_on_the_pull_request_with_the_results_total
     has(&said, "| **total, all dispatches** | 3 | 4 | 35 | 11 | 1 |");
 }
 
-/// A refresh's approval record, as the dispatcher writes it before the start.
+/// A refresh's approval record, as the dispatcher writes it before the start:
+/// it rests on the approval of an earlier start.
 fn refresh_started(w: &mut World) {
     w.env("TEHAS_CYCLE_FROM", "unit");
+    w.t_ended("alice", "approved", &[]);
     let head = "a".repeat(40);
     w.approve(
         "alice",
@@ -474,7 +473,8 @@ fn a_refresh_takes_tehas_refreshing_off_its_pull_request_when_it_ends() {
         } else {
             has(&said, "mark State(NeedsPerson)");
         }
-        assert_eq!(w.history0()["how"], "refresh", "{outcome}");
+        let rows = w.row(&["history-show", "7"])["rows"].clone();
+        assert_eq!(rows[1]["how"], "refresh", "{outcome}");
     }
 }
 
@@ -486,8 +486,12 @@ fn a_refresh_that_pushed_to_an_older_open_pull_request_awaits_its_merge() {
     let (_, r, said) = twin("ho-refresh-older", |w| {
         refresh_started(w);
         w.ended("handoff", "commit-pr", "feature/issue-7-x", "");
-        let prs = json!([{"url": PR9, "state": "OPEN", "body": "Fixes #7",
-            "headRefName": "feature/issue-7-x", "isDraft": false, "createdAt": "2020-01-01T00:00:00Z"}]);
+        let prs = serde_json::from_str::<Value>(
+            &include_str!("fixtures/templates/refresh-older-pr.json")
+                .trim_end()
+                .replace("@URL@", &format!("\"{PR9}\"")),
+        )
+        .unwrap();
         w.fx("pr.json", &prs.to_string());
     });
     assert_eq!(r.rc, 0);

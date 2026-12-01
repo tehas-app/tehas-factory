@@ -3,6 +3,8 @@
 //! off, and what it does not answer yet. Each case runs the adapter against
 //! a runner that answers from fixtures and writes down every call.
 
+mod killed;
+
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -303,6 +305,60 @@ fn a_partial_parents_answer_fails_only_the_tickets_it_leaves_unanswered() {
     assert_eq!(got[0].1.as_ref().unwrap().parent, Some(Ref::Here(key(3))));
     assert_eq!(got[1].1, Err(Outcome::NotFound));
     assert_eq!(got[2].1, Err(Outcome::Unread(Unread::Malformed)));
+}
+
+/// The same answer from a call killed after gh printed it is no answer:
+/// every ticket of the question fails, none takes its parent from it.
+#[test]
+fn a_partial_parents_answer_of_a_killed_call_answers_no_ticket() {
+    let partial = r#"{"data":{"repository":{"databaseId":7001,
+"n7":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}},
+"n8":null}},
+"errors":[{"type":"NOT_FOUND","path":["repository","n8"],"message":"Could not resolve to an Issue with the number of 8."}]}"#;
+    let asked = Asked::default();
+    let runner = Exits {
+        answers: vec![
+            Ok(rest(7)),
+            Ok(rest(8)),
+            Err((": gh exited 1".to_string(), Some(partial.to_string()))),
+        ],
+        asked: Arc::clone(&asked),
+    };
+    let killed = killed::killed(Box::new(runner), |args| args.get(1) == Some(&"graphql"));
+    let mut gh = GitHub::new("acme/widget", Box::new(killed));
+    let got = gh.several(&[key(7), key(8)]);
+    assert_eq!(asked.lock().unwrap().len(), 3);
+    let failed = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    assert_eq!(got[0].1.as_ref().map(|_| ()), Err(&failed));
+    assert_eq!(got[1].1.as_ref().map(|_| ()), Err(&failed));
+}
+
+/// A killed call teaches the handle no repository id: a write after it
+/// learns the id from the question of the name, and is sent.
+#[test]
+fn a_killed_call_teaches_the_handle_no_repository_id() {
+    let other_id = PARENT.replace("7001", "7002");
+    let asked = Asked::default();
+    let stub = Stub {
+        answers: [ISSUE, &other_id, HERE, ""]
+            .into_iter()
+            .map(|a| Ok(a.to_string()))
+            .collect(),
+        asked: Arc::clone(&asked),
+        site: None,
+    };
+    let killed = killed::killed(Box::new(stub), |args| {
+        args.last().is_some_and(|q| q.contains(" parent "))
+    });
+    let mut gh = GitHub::new("acme/widget", Box::new(killed));
+    assert!(gh.several(&[key(7)]).remove(0).1.is_err());
+    assert_eq!(gh.mark(&key(7), &Mark::Act(Act::Pause)), Ok(()));
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(is_name_question(&asked[2]));
 }
 
 /// The parents of exactly a hundred tickets are one question.
@@ -719,16 +775,6 @@ fn a_mark_goes_on_and_comes_off_as_its_label() {
     assert_eq!(
         gh.mark(&key(7), &Mark::Unknown),
         Err(Outcome::Refused(Refusal::Invalid))
-    );
-    assert!(asked.lock().unwrap().is_empty());
-}
-
-#[test]
-fn what_no_caller_asks_yet_is_unsupported_before_any_request() {
-    let (mut gh, asked) = adapter(vec![]);
-    assert_eq!(
-        gh.count(&tehas_ports::Filter::default()),
-        Err(Outcome::Refused(Refusal::Unsupported))
     );
     assert!(asked.lock().unwrap().is_empty());
 }

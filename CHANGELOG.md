@@ -17,6 +17,71 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
+## v2.0.0-beta.3 (2026-12-01)
+
+The third beta of tehas 2.0. Approvals carry proof, the poll holds what it cannot read, and GitHub failures say what happened. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+Approvals and starts:
+
+- Refreshes, retries, refines, automatic finishes and unit starts accept only an approval that holds proof, by an account that may still label.
+- A start records its label event, so a label applied before it starts nothing again.
+- A plan with no open points starts only on a credited planning label.
+- A start on an issue with `needs-human-attention` refuses until the issue is answered and approved again.
+- `console label allowed` reads the issue's timeline, as the poll does, and answers 2 when it cannot judge.
+
+The poll:
+
+- An issue the poll could not read, or that is missing from a list, is never taken as closed.
+- When the poll's decision fails, only stops and removals apply.
+- The poll no longer writes label pins.
+
+Asking GitHub:
+
+- A 403 rate limit reads as a spent budget (#3398).
+- A failed write that names a rate limit is read before it is sent again (#3583).
+- Commands stop with exit 78 when `shim/gh` cannot be run (#3694).
+- The poll reads the queue through the ports. A poll with no work now makes 8 GitHub calls, where it made 1.
+
+What tehas says:
+
+- Decide, tidy and status failures say what went wrong (#3526, #3638).
+- The front page names the managing program (#3656).
+
+Running and building:
+
+- `tehas update` holds when its hold file cannot be read.
+- A comment a retry recorded before 0.25.0 reaches the cycle again (#3570).
+- The workspace asks for Rust 1.100. The Pi tree takes cross-spawn 7.1.0 for a published advisory.
+- More shell tests are now Rust tests: plan turns, the product check and init, and the settings rules.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An issue whose edit history cannot be read can still fail the whole poll during an outage retry or a refine (#3786).
+
+### Adopter action
+
+1. Run `tehas update`. It migrates the state store from schema 33 to 35 and keeps a copy of the old store in `~/tehas/state/backup/`.
+2. Check that `tehas state check --json` prints `schema` 35.
+3. Approve again each issue you want worked. An older approval holds no proof and starts nothing. A cycle it started gets no refresh, outage retry, refine or automatic finish. `tehas start` by hand is exempt.
+4. Run `bootstrap.sh user` as the tehas user. Until then `tehas update --check` says Dependencies: NOT OK.
+5. If the log says there are no label pins, or that a label has no pin, run `tehas labels`.
+6. A host that shares its GitHub rate limit with other tools should expect 8 reads for each idle poll, not 1. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
+
+Also:
+
+- With default settings, an epic grant through the millwright needs `TEHAS_MILLWRIGHT_APP` in `instance.env`.
+- If `~/tehas/shim/gh` cannot be run, rerun `install.sh`.
+- To clear what a deleted or moved issue left on the host, run `tehas stop <issue>`.
+- A host built without `bootstrap.sh` needs Rust 1.100.
+- A managing program may set `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
+
+Stay on a 1.4.x release until 2.0.0.
+
 ## v2.0.0-beta.2 (2026-11-29)
 
 The second beta of tehas 2.0. The theme of this step is the GitHub
@@ -276,6 +341,7 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - A plan written onto its issue, and the "Replaces #n" line on a filed issue, keep the issue's tehas markers where they stand. 1.x replaced the whole body and lost them (#3223).
 - A bot app named bare in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller: the list takes logins, and a bare name is a person's or an organisation's. The only bot that counts is the millwright (#3204).
 - A GitHub rate limit that gh or GraphQL reports with no reset time now holds that budget out for a minute. Before, the factory could ask again at once and be refused again. A reset time or `retry-after` GitHub gives holds a budget at most an hour, and one already past holds the minute (#3378).
+- With `TEHAS_BRANCH_CHECK` set, an idle poll reads the branch's check in one GitHub call again: one GraphQL question for the branch's head, its check runs, their workflow runs and the commit's statuses (was four calls). Where GitHub cannot answer it whole, or refuses part of it, the poll reads them one by one as before, and says the same lines.
 - A write of the GitHub adapter confirms the repository it is about to
   change: one that is not this project's gets no pull request, status,
   comment, label or issue edit, and the write is refused as unread with
@@ -296,12 +362,115 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
   `pins: cannot read <repo>: <what the code host answered>` in place of
   the old curl words.
 - The tidy reads what closed its issues through the tickets port, by the rule `tehasbot status` uses. When that read fails, the line still starts `WARN: tidy: the read of what closed these issues failed:`, and the reason after it is the port's, in tehas's words, not gh's. A pull request of another repository no longer earns `tehas:shipped` from the tidy, as it no longer does from `tehasbot status`.
+- The poll reads the issue queue through the forge ports instead of writing
+  GitHub's queries itself. Nothing it decides changes. The queue's one large
+  page is read as four smaller reads, so a poll's count of GitHub calls
+  rises a little (an idle poll: 1 call before, 8 now) and its cost line
+  counts them the same as before.
 - The anonymous read of the release project keeps a journal line for
   what it sees of GitHub: when a read finds the site failing or its
   budget spent, one plain line says so on the command's error output,
   which the unit's journal keeps; a change told by one process is not
   told again by the next. When the ledger cannot be read or written the
   line says that too, once per process.
+- A poll's queue read is tried once more when GitHub answers a bare 403, the one retry the queue lost when the read moved onto the ports; a 403 that names its permission (`Forbidden`) is still a refusal and is not tried again.
+- A GitHub rate limit that gh reports as a 403, with the status first or the
+  words on another line, or in capitals, now reads as a spent budget, not as a
+  missing permission. Which writes the host's gh shim sends again is
+  unchanged (#3398).
+- A pull request comment that a comments retry recorded before 0.25.0 is handed to the cycle again, as an issue comment with its link; the runner had dropped it (#3570).
+- A GitHub write that failed with a 5xx, a time-out or a reset, and whose
+  error also names a rate limit, is kept as `unknown` and read before it is
+  sent again. It no longer reads as a spent budget, which could send a
+  comment or a label a second time (#3583).
+- When the poll's tidy of closed issues cannot read what closed them, the failure that `tehas status` shows now names its kind, the same words as the status's fault list. The WARN line in the log is unchanged (#3638).
+- The front page names the managing program what it calls itself: the
+  health file's `checks.manager` can carry `name`, read from the new
+  host setting `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`, which the
+  managing program writes beside `TEHAS_MANAGER_VERSION`, and the
+  versions line shows for example `industry v1.0.2`. A manager that has
+  not written the key still shows as `manager` (#3656).
+- When the workspace's tests fail, `scripts/verify.sh` now prints cargo's per-test blocks and the failures list, capped at 200 lines, before the step line: the names of the failing tests are in the terminal output, not only in the log (#3665).
+- When the gate's TMPDIR leak check fails, it now also prints the tree of each leftover directory (to depth three), so the surviving `TestDir` names say which test left the root (#3682).
+- A command that asks GitHub now stops with exit 78 and names the shim when
+  `TEHAS_HOME` is set but the instance's `shim/gh` cannot be run. It no
+  longer falls back to the `gh` on `PATH`, which reached GitHub past the
+  bot's token and the write log, unmeasured and exit 0 (#3694).
+- The dispatcher's decide failures say what tehas was doing instead of
+  quoting the gh command.
+- When the status snapshot cannot read its issues from GitHub, the host's
+  record of failed calls now holds the kind the answer named instead of a
+  kind read back out of the logged words. Five lines can now show where
+  the reads of the status queue before showed `GitHub did not answer in
+  time` for a timeout and `a call to GitHub failed` for the rest: a spent
+  budget shows `GitHub's rate limit was reached`, an unreachable site
+  `GitHub could not be reached`, a server failure `GitHub failed with a
+  server error`, a refusal `GitHub refused the call`, and an answer that
+  does not read `GitHub's answer could not be read`. A timeout keeps the
+  line it had. The tidy's search keeps classifying from its logged words
+  as before.
+- The plain dashboard's empty queue line tells a person to run
+  `tehas start <issue>` instead of naming a label to apply.
+- A use of an approval now rests on a row that holds proof. A refresh, the
+  retry of a cycle a provider outage parked, a refine, the millwright's
+  finish, the poll's automatic finish and a cycle's start from the unit
+  accept only an approval whose row holds the proof of its event or the
+  host's own, and whose account stands on the list of accounts that may
+  label at that moment.
+- A retry or a refine of a parked cycle rests on the approval its own
+  cycle started from, not on a newer one: the store copies the root's
+  proof to the retry row, a retry row is no base of its own, and a row of
+  no proof starts nothing. An approval recorded without the claim's event
+  is no longer a base a cycle starts from: the issue waits for a person,
+  and is told so once.
+- A plan a turn drafted with no open points now starts only on a credited
+  application of the planning label that its record of the start names. The
+  record beside the issue holds the label event it rests on, the poll asks
+  that credit again before a retry writes, and the dispatcher's start reads
+  it back: a kept start whose application no longer stands is dropped and
+  the session asks instead. The plan is also refused when the issue's
+  labels could not be read whole, so the label that vetoes the write
+  cannot hide from a cut read.
+- `console label allowed` asks who applied a label the same way the poll
+  does: from the issue's events on the timeline, whose events carry their
+  ids, judged against the pinned labels. A read of the label events that
+  names no ids grants nothing, and a label that is not pinned, or events,
+  repository labels or pins that cannot be read, answers 2 rather than a
+  refusal.
+- The poll no longer writes label pins. A label with no pin in state/labels
+  grants nothing, and with no pins at all the log says to run tehas labels.
+- An issue the poll could not read, or that is missing from every list it
+  read, is never taken as closed. Its cycle is not stopped, what it left is
+  kept, and its planning session stays open. The poll says once why an issue
+  it could not read is held, and decides the rest.
+- An issue whose body edit history or edit record could not be read is held
+  the same way, and the other issues start. A failure of the whole question
+  of several issues still ends the poll.
+- What a deleted issue, or one moved to another repository, left on the host
+  stays until a person removes it with `tehas stop <issue>`. The poll never
+  reads such an issue again, so it holds what it left without a log line.
+- A planning session whose issue never carried `tehas:question` is ended by a
+  person, by closing the issue.
+- When the poll's decision ends in an error, only what ends work for a reason
+  read that poll is applied: stops, removals of what a cycle left, closes of
+  planning sessions and removals of containers no cycle holds. Nothing starts,
+  no label changes and no comment is posted.
+- The dispatcher's rules read an issue's text as GitHub holds it, and a start records the sum of that text with its form. An issue whose text the poll could not read waits, logged as `wait #N: its text could not be read`.
+- The state store moves to schema 34 (`tehas update` migrates it): `approvals.body_form` says what an approval's sum sums. Every row of before has none, and a start after the update writes `raw`, the sum of the text as GitHub holds it.
+- The state store moves to schema 35 (`tehas update` migrates it). A start on a label records the label event, the label and how far it used up the issue's label applications. A label applied at or before that time starts nothing again, even when a failed write left it on the issue or a cycle never ran.
+- A start on `tehas:blocked` is recorded as `tehas:blocked`, not as `tehas:ready`.
+- What a start uses up covers every granting label, `tehas:lean` and `tehas:classic` alike: after a start, a label applied before it starts nothing again, in the lean default and in classic mode.
+- A start whose label event or time cannot be read again at the claim starts nothing.
+- A cycle takes `needs-human-attention` off when the start answered it: the poll saw the label on a whole label list, or the start is an answer, a reply, an outage retry, or made by hand. Any other start that finds the label refuses to start, the log says why, and the label waits for an answer and a new approval.
+- `tehas update` now holds when its hold file `state/update-hold` cannot be
+  read. Before, only a missing file meant no hold and a file that was there
+  but unreadable, such as a dangling link or one below a plain file, let a
+  plain update run when a person meant to hold it. A file that is there is a
+  hold whatever its text; only its absence lets the update through.
+- The Rust workspace now asks for a 1.100 toolchain, the version `bootstrap.sh` already installs.
+- The pinned Pi npm tree no longer ships cross-spawn 7.0.6, which
+  carries a published advisory with a critical score (GHSA-ghv9-86vm-4v8m,
+  fixed upstream in 7.1.0). Its lockfile now fixes cross-spawn 7.1.0.
 
 ### Adopter action
 
@@ -393,6 +562,29 @@ installs any v1.4 release first, and this one after: the store refuses an
 older database and installs nothing.
 
 A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS` to approve makes it the millwright or takes it off the list. If `tehas update` stops because a bare pair holds another id and that pair was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+A host that ran with a missing or unrunnable `~/tehas/shim/gh` under
+`TEHAS_HOME` must repair the shim before commands that ask GitHub work
+again: rerun `install.sh`, which writes it. Commands that ask GitHub now
+stop instead of using the `gh` on `PATH`.
+
+An approval given before this update holds no proof. It starts no new
+cycle, and a cycle it started gets no refresh, outage retry, refine or
+automatic finish: each stops and waits for a person. Approve again each
+issue you want worked. A start by hand with `tehas start` is exempt.
+
+If the log says there are no label pins, or that a label has no pin, run
+tehas labels.
+
+With the default settings, an epic grant through the millwright needs its own app (`TEHAS_MILLWRIGHT_APP`), because the bot's own ready never grants epic parts.
+
+A host built by hand, without bootstrap.sh, needs Rust 1.100 or newer; a bootstrapped host has nothing to do.
+
+After updating, run `bootstrap.sh user` as the tehas user. The update
+prints `later: <checkout>/bootstrap.sh user` because versions.env
+changed with the lockfile: that run moves the installed pi tree to the
+new one. Until it runs, `tehas update --check` says Dependencies: NOT
+OK.
 
 ## v1.4.1 (2026-11-23)
 

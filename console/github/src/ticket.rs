@@ -7,6 +7,8 @@
 //! question about one issue that fails that way is settled by the issue's
 //! REST read: not there, or a pull request, is `NotFound`.
 
+use std::num::NonZeroU32;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
@@ -15,9 +17,9 @@ use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    Filter, Got, Happened, HappenedKind, Item, ItemName, Outcome, Part, ProjectName, Ref, Refusal,
-    Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent, TicketKey, TicketState,
-    Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part,
+    ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent,
+    TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -53,13 +55,20 @@ const EVENTS: [(HappenedKind, &str, &str, &str); 14] = [
         HappenedKind::Marked,
         "LABELED_EVENT",
         "LabeledEvent",
-        "label { name }",
+        // The label's id beside its name: a mark renamed keeps its old id,
+        // and a caller that pins a mark reads the event's id against the pin.
+        // The event's own id before it. The label events' REST read
+        // (`mark_events`) gives its node id, the same text where GitHub
+        // gives the current form of id, as recorded on tehas-app
+        // (`tests/recorded/issue-2824`). An older repository's legacy ids
+        // may differ between the two reads.
+        "id label { id name }",
     ),
     (
         HappenedKind::Unmarked,
         "UNLABELED_EVENT",
         "UnlabeledEvent",
-        "label { name }",
+        "id label { id name }",
     ),
     (
         HappenedKind::Assigned,
@@ -294,6 +303,9 @@ impl Who {
 #[derive(Deserialize)]
 pub(crate) struct Name {
     pub(crate) name: String,
+    /// The site's id of the named thing, when the question asked it.
+    #[serde(default)]
+    pub(crate) id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -326,7 +338,7 @@ pub(crate) struct Named {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Info {
-    has_next_page: Option<bool>,
+    pub(crate) has_next_page: Option<bool>,
     end_cursor: Option<String>,
     pub(crate) has_previous_page: Option<bool>,
     start_cursor: Option<String>,
@@ -345,6 +357,8 @@ pub(crate) struct Page<T> {
 pub(crate) struct Event {
     #[serde(rename = "__typename")]
     pub(crate) is: String,
+    /// The event's own id, where the question asked it.
+    id: Option<String>,
     pub(crate) created_at: Option<String>,
     pub(crate) actor: Option<Who>,
     pub(crate) label: Option<Name>,
@@ -569,7 +583,9 @@ impl GitHub {
             Some(w) => self.pages(issue, None, w, Some(first), false)?,
         };
 
-        let read = markers::read(rest.body.as_deref().unwrap_or_default(), key.same_item());
+        // `present` refused an answer with no body: None is its null.
+        let raw = rest.body.unwrap_or_default();
+        let read = markers::read(&raw, key.same_item());
         let text = match depth {
             Depth::Cut { .. } => read.text.chars().take(CUT_TEXT).collect(),
             _ => read.text,
@@ -577,6 +593,7 @@ impl GitHub {
         let closed = rest.closed_at.as_deref().map(time).transpose()?;
         let mut ticket = Ticket::new(digest);
         ticket.text = text;
+        ticket.raw = Some(raw);
         ticket.closed = closed;
         ticket.closer = closer;
         ticket.parts = parts;
@@ -717,7 +734,7 @@ impl GitHub {
         loop {
             let out = self
                 .ask("the list of issues", &question, None, cursor.as_deref())
-                .map_err(|e| self.outcome(&e))?;
+                .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
             for node in page.nodes {
@@ -725,21 +742,7 @@ impl GitHub {
                 if all.iter().any(|d| d.key == digest.key) {
                     return Err(INCONSISTENT);
                 }
-                let takes = filter
-                    .open
-                    .is_none_or(|o| o == (digest.state == TicketState::Open))
-                    && filter.carrying.iter().all(|m| digest.marks.contains(m))
-                    && (filter.carrying_any.is_empty()
-                        || filter.carrying_any.iter().any(|m| digest.marks.contains(m)))
-                    && filter
-                        .kind
-                        .as_ref()
-                        .is_none_or(|k| digest.kind.as_ref() == Some(k))
-                    && filter
-                        .target
-                        .as_ref()
-                        .is_none_or(|t| digest.target.as_ref().is_some_and(|d| d.id == *t));
-                if takes {
+                if filter_takes(filter, &digest) {
                     all.push(digest);
                 }
             }
@@ -757,6 +760,119 @@ impl GitHub {
         });
         Ok(Whole::new(all))
     }
+
+    /// The newest `first` tickets the filter takes, newest `updated`
+    /// first: `Tickets::recent`. The state, the marks and the order are
+    /// the search's own, asked in the one question; `more` when GitHub
+    /// says a ticket waits past what the question took. The answer is
+    /// never `Unread(Cut)`: the newest `first` is all the caller asked.
+    pub(crate) fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        let q = format!("{} sort:updated-desc", search_words(self, filter)?);
+        let out = self.search("the recent issues", &q, first.get())?;
+        let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        let mut took = Took::default();
+        for node in page.nodes {
+            let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+            if filter_takes(filter, &digest) {
+                took.items.push(digest);
+            }
+        }
+        took.more = page
+            .page_info
+            .and_then(|i| i.has_next_page)
+            .unwrap_or(false);
+        Ok(took)
+    }
+
+    /// How many tickets the filter takes, as the site counts them:
+    /// `Tickets::count`. The search's figure, so it keeps rising past any
+    /// list's bound. A kind or a target is a filter the search cannot
+    /// express: `Refused(Unsupported)`.
+    pub(crate) fn count(&mut self, filter: &Filter) -> Got<u64> {
+        let q = search_words(self, filter)?;
+        let out = self.search("the count of issues", &q, 0)?;
+        let held: Count = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        Ok(held.issue_count)
+    }
+
+    /// The one search question of the two reads: the first `first` hits
+    /// of the search `query` holds; `0` asks the whole figure alone.
+    fn search(&mut self, call: &str, query: &str, first: u32) -> Got<String> {
+        let q = format!("q={query}");
+        let question = format!("query={}", search_question(first));
+        self.call(call, &["api", "graphql", "-f", &q, "-f", &question])
+            .map_err(|e| self.outcome_queue_read(&e))
+    }
+}
+
+/// Does the filter take this digest? The page is the site's, so every
+/// item of it is held to the caller's filter again.
+fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
+    filter
+        .open
+        .is_none_or(|o| o == (digest.state == TicketState::Open))
+        && filter.carrying.iter().all(|m| digest.marks.contains(m))
+        && (filter.carrying_any.is_empty()
+            || filter.carrying_any.iter().any(|m| digest.marks.contains(m)))
+        && filter
+            .kind
+            .as_ref()
+            .is_none_or(|k| digest.kind.as_ref() == Some(k))
+        && filter
+            .target
+            .as_ref()
+            .is_none_or(|t| digest.target.as_ref().is_some_and(|d| d.id == *t))
+}
+
+/// The site's search words a filter is: this project's issues, open or
+/// closed when the filter says, every `carrying` mark as a word a hit
+/// must hold and the `carrying_any` marks as one word any of which
+/// matches. A kind or a target is no search word: `Refused(Unsupported)`,
+/// as `Tickets::count` promises.
+fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
+    if filter.kind.is_some() || filter.target.is_some() {
+        return Err(Outcome::Refused(Refusal::Unsupported));
+    }
+    let invalid = Outcome::Refused(Refusal::Invalid);
+    let named = |m: &Mark| -> Got<String> {
+        let word = table::label(m).ok_or_else(|| invalid.clone())?;
+        serde_json::to_string(&word).map_err(|_| invalid.clone())
+    };
+    let mut q = format!("repo:{} is:issue", gh.repo);
+    match filter.open {
+        Some(true) => q.push_str(" is:open"),
+        Some(false) => q.push_str(" is:closed"),
+        None => {}
+    }
+    for m in &filter.carrying {
+        q.push_str(&format!(" label:{}", named(m)?));
+    }
+    if !filter.carrying_any.is_empty() {
+        let names: Got<Vec<String>> = filter.carrying_any.iter().map(named).collect();
+        q.push_str(&format!(" label:{}", names?.join(",")));
+    }
+    Ok(q)
+}
+
+/// The search question: `first` hits of the search `$q` holds, each read
+/// by [`GitHub::digest_from`]; `first: 0` asks the figure alone.
+fn search_question(first: u32) -> String {
+    if first == 0 {
+        "query($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }".to_string()
+    } else {
+        format!(
+            "query($q: String!) {{ search(type: ISSUE, query: $q, first: {first}) \
+             {{ pageInfo {{ hasNextPage }} nodes {{ ... on Issue {{ {} }} }} }} }}",
+            digest_fields()
+        )
+    }
+}
+
+/// The figure of a count answer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Count {
+    issue_count: u64,
 }
 
 impl GitHub {
@@ -863,10 +979,7 @@ impl GitHub {
                 if kinds.is_some_and(|ks| !ks.contains(&what.kind())) {
                     continue;
                 }
-                let mut event = TicketEvent::new(what);
-                event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
-                event.at = e.created_at.as_deref().map(time).transpose()?;
-                read.push(event);
+                read.push(self.ticket_event(&e, what)?);
             }
             let next = pages.next(page.page_info)?;
             match window {
@@ -899,6 +1012,18 @@ impl GitHub {
         }
         order(&mut all);
         take(all, window)
+    }
+
+    /// A page's event as the ticket event `what` names: its account, its
+    /// time, its label's id and its own, each where the page gave it.
+    pub(crate) fn ticket_event(&self, e: &Event, what: Happened) -> Got<TicketEvent> {
+        let mut event = TicketEvent::new(what);
+        event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
+        event.at = e.created_at.as_deref().map(time).transpose()?;
+        event.mark_id = e.label.as_ref().and_then(|l| l.id.clone()).map(MarkId::new);
+        // An empty id is no id: a proof needs one.
+        event.event_id = e.id.clone().filter(|i| !i.is_empty()).map(EventId::new);
+        Ok(event)
     }
 
     /// What one event of GitHub's is in the ports' words. None for a label

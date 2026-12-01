@@ -1,0 +1,9 @@
+{
+  "branch": "refactor/coding-standard-v2",
+  "label": "merge-train: go",
+  "allowed": [
+    {"login": "janit", "id": 198965}
+  ],
+  "expect": ["verify", "names", "architecture", "zizmor", "repo-settings"],
+  "may_skip": []
+}

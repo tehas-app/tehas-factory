@@ -283,7 +283,10 @@ once and its claims go without an assignee. Unset, nobody is assigned.
 `tehas:ready` from an allowed labeller starts a fresh cycle whatever else the
 issue carries. tehas's labels of the earlier outcome go when the cycle starts.
 `needs-human-attention` stays until the cycle runs: the cycle starts with
-`--restart`, and pi-rukas takes the label off as it begins. The dashboard
+`--restart`, and pi-rukas takes the label off as it begins. A fresh start
+whose poll did not see the label on a list read whole refuses instead:
+nothing runs, the log says why, and the label waits for an answer and a new
+approval. The dashboard
 counts an issue with `tehas:running` as running, whatever else it carries. On
 an issue whose cycle is still running, the label waits: a fresh cycle starts
 when that one has ended. Remove the label before then to withdraw it.
@@ -849,7 +852,10 @@ factory is waiting on and names the label.
 The next cycle starts in a fresh workspace, with `--restart` when the issue
 carries `needs-human-attention`. That flag is the answer the label asks for:
 pi-rukas lets the cycle past its check of the label, and the cycle takes the
-label off on the host before its runner starts. Branches and
+label off on the host before its runner starts. The answer, the reply and
+the outage retry pass the check because each read the label on purpose when
+it decided to start. Any other start that did not see it there, other than
+one made by hand, refuses with a log line and the label stays. Branches and
 commits the earlier attempt pushed are kept on GitHub. What it left only on the
 host, such as commits on worktrees that were never pushed, is moved to
 `~/tehas/work/tehas-<issue>.before-retry` and stays there until the retry it
@@ -857,16 +863,23 @@ was kept for ends, whatever its end: merged, handed off or parked. Only the late
 attempt is kept: a second retry replaces it, unless the attempt before cloned
 no workspace, which leaves the older copy beside the new one. Recover what you
 need from a stopped cycle before you retry twice. Nothing is kept for ever: the
-dispatcher's poll removes an issue's kept workspaces at once when the issue is
-closed, since a closed issue never resumes, and otherwise once no cycle has run
-on it for `TEHAS_WORKSPACE_KEEP_DAYS` days (7 by default), three issues a poll
-at most, and logs each removal. With them go
+dispatcher's poll removes an issue's kept workspaces at once when the issue's
+own read that poll says it is closed, since a closed issue never resumes, but
+never in the poll that stops its cycle. Otherwise they go once the issue was
+read open and no cycle has run on it for `TEHAS_WORKSPACE_KEEP_DAYS` days (7 by
+default), three issues a poll at most, and each removal is logged. An issue the
+poll could not read, or did not read, is never taken as closed: what it left
+stays, however old. An issue the poll could not read is held, and that poll's
+log says why it holds it: `skip #N: it could not be read this poll (...)`. An
+issue that was deleted, or moved to another repository, cannot be read again,
+so what it left stays until a person removes it with `tehas stop <issue>`.
+With them go
 what the cycle left outside its workspace: the agents' transcripts in
 `~/.pi/agent/ensemble-runs/issue-<issue>`, the console
 `~/tehas/live/console-<issue>.txt`, and the transcripts of the issue's planning
 session, `~/.pi/agent/ensemble-runs/plan-<issue>`. An issue whose workspace is
 already gone loses those three on their own, on the same rule: the issue's lock
-free and none of them touched for that many days, or the issue closed. The lock has to be a lock file: as
+free and none of them touched for that many days, or the issue read closed. The lock has to be a lock file: as
 with `tehas stop`, one that is a link or a directory says nothing about the
 issue, and the poll removes nothing of it and says so. An issue the poll cannot
 date is kept too, as `tehasbot clean` keeps what it cannot date, and is tried
@@ -977,10 +990,15 @@ no ask:
   with `<!-- tehas:finish issue=<n> result=stopped by=poll -->`, and the cycle
   waits for an ask with `tehas:finish`. The reply points to [Finishing a
   stopped cycle](#finishing-a-stopped-cycle) for the ask's marked comment.
+- The tries stop too when the approval the cycle rests on holds no proof, or
+  is by an account that no longer may label: the log says `auto-finish #<n>:
+  stopped: the approval its cycle rests on has no proof, or is by an account
+  that no longer may label`. The issue is told once, as with the other stops.
 - An issue that carries `tehas:finish` is the ask's: the ask runs its finish
-  and removes the record, so the finish runs once. A running issue waits. An
-  issue that is closed, carries `tehas:ready`, `tehas:running` or
-  `tehas:awaiting-merge`, or no longer carries `needs-human-attention`, has its
+  and removes the record, so the finish runs once. A running issue waits, and
+  so does one whose own read does not show `needs-human-attention`: a label
+  missing from a read is not taken as removed. An issue that is closed, or
+  carries `tehas:ready`, `tehas:running` or `tehas:awaiting-merge`, has its
   record removed and nothing runs.
 
 Nothing else is finished on its own: a request's own 4xx, a handoff comment
@@ -1169,7 +1187,11 @@ when you answer `End this planning session`, when an answer arrives after
 `TEHAS_PLAN_MAX_TURNS` turns (20 unless the instance says otherwise) have
 run, or when the issue is closed or loses `tehas:question`. The first two
 remove the factory's labels from the issue, `needs-human-attention` included,
-and say so in one comment. To plan again, apply `tehas:plan` again.
+and say so in one comment. To plan again, apply `tehas:plan` again. A session
+ends on a lost label only when the issue's own history says `tehas:question`
+came off. A session whose issue never carried `tehas:question` is not ended by
+tehas: a person ends it by closing the issue. One whose issue the poll could
+not read stays open until a later poll reads it.
 
 If a turn does not finish, for example because the host restarted, the bot says
 so in a comment that names the log, and the issue gets `needs-human-attention`
@@ -1195,7 +1217,11 @@ not installed, so an empty one is not a poll that exits 0, and either way
 `tehasbot dispatch` stops with exit 78. The poll checks the model keys before it
 acts. `tehas help dispatch` is the whole of the rules. A poll
 is, in order: the lock, the
-snapshot of the queue (one GraphQL query in pages of 25;
+snapshot of the queue (the open issues read on the board in pages of 25,
+beside the closed issues that still carry the running mark, the repository's
+marks and, when asked, the issue types on the tickets, and the open pull
+requests on the code host, and the repository's own name with one call of
+`gh` so a rename is noticed;
 GitHub can answer a large page with an issue's
 label events left out or cut short, so an issue whose labels and timeline
 disagree (one it carries whose newest event in the timeline is not an
@@ -1231,7 +1257,9 @@ is the text it wrote: a title the plan kept, or a body that says
 minute (a 5xx, a bare 403, or its bound) is tried once more after a short
 wait, at most six times a poll; `tehasbot status` and `console tidy run` follow the
 same rule for their reads. A read that still failed is a line that names gh's
-error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`).
+error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`),
+the words of a limit before any status, wherever gh printed them. A 5xx, a
+time-out or a reset beats the limit's words, because a write may have been taken.
 It goes on `~/tehas/state/github-failures` as a fixed line in tehas's words
 for its kind (`GitHub failed with a server error`), the record of the last ten
 minutes that health counts: three or more warn, and `tehas status` prints a
@@ -1575,8 +1603,11 @@ exits 78.
   is refreshed first`. It takes seconds to minutes. Its end starts the poll
   that starts the cycles. Planning turns are not held by it.
 - A slot is never kept by work that is done. Each poll stops a running
-  cycle whose issue is closed, or whose pull request, opened by the bot since
-  the cycle began, is merged or closed. It is stopped as stopping its unit
+  cycle whose issue its own read that poll says is closed, or whose pull
+  request, opened by the bot since the cycle began, is merged or closed. The poll reads the bot's pull
+  requests whole for this, and the newest of the issue's own branch decides;
+  when they cannot be read whole, no cycle is stopped for its pull request
+  that poll, and the log says so. It is stopped as stopping its unit
   does: the container goes, the lock is released and `tehas:running` comes
   off. The log says `stop #N: <reason>`. A merged one is reported as merged,
   one whose issue was closed only loses `tehas:running`, and one whose pull
@@ -1585,10 +1616,16 @@ exits 78.
   its comment names the workspace it left (`~/tehas/work/tehas-<issue>`) when
   there is one, and says the cycle left none when there is not. tehas removes a
   workspace only when the cycle ends with its change merged, or hands off with
-  its pull request open for a human to merge. A poll that cannot read the
-  issue or the pull requests ends there: it stops nothing, starts no cycle and
-  sweeps no kept workspace, so a cycle is never given up on a guess and holds
-  its slot until a later poll can ask. The slot is filled on the same poll.
+  its pull request open for a human to merge. An issue missing from every list
+  the poll read is never taken as closed. An issue the poll cannot read is
+  held: nothing of it is started, stopped, removed, finished or written to,
+  the log says `skip #N: it could not be read this poll (...)` once, and the
+  poll decides the rest. So a cycle is never given up on a guess and holds its
+  slot until a later poll can read its issue. When the decision itself ends in
+  an error, the poll applies only what ends work for a reason it read that
+  poll: the stops, the removals of what a cycle left, the closes of planning
+  sessions and the removals of containers no cycle holds. Nothing starts, no
+  label changes and no comment is posted. The slot is filled on the same poll.
   And a cycle that ends starts a poll at once
   (`tehas-dispatch.service`), so its slot does not wait for the timer. If a
   poll is running then, systemd takes that start as the running poll, which
@@ -1621,8 +1658,11 @@ exits 78.
 
 - No new cycle while the branch is red, when the instance sets
   `TEHAS_BRANCH_CHECK`: each poll asks GitHub for that check on the head
-  commit of the branch work lands on, in four reads: the branch's head, its
-  check runs, the workflow runs they belong to and the commit's statuses
+  commit of the branch work lands on, in one GraphQL question: the branch's
+  head, its check runs, the workflow runs they belong to and the commit's
+  statuses. Where GitHub cannot answer it whole, or refuses part of it, the
+  poll reads them one by one, in up to four reads more: up to five calls.
+  An App without `actions: read` pays the five on every poll
   ([the permission to read the checks](/github-app#the-permission-to-read-the-checks)).
   When it failed, timed out or could not start, the poll starts no cycle, no
   retry and no refresh, and says `holding: main is red at <sha>`, with the

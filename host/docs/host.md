@@ -736,6 +736,8 @@ git reset --hard <commit>
 `git checkout <tag>` does not do: `tehas update` refuses a detached checkout.
 While `~/tehas/state/update-hold` exists, `tehas update` exits 1 naming the
 file and changes nothing, and `tehas update --check` says the hold is there.
+A hold file that cannot be read holds the update just the same: only the
+file's absence lets an update through.
 `tehas update --pending` runs with the hold there and from a detached checkout,
 because it moves nothing: the `next:` lines `install.sh` printed are its, not
 steps you have to work through yourself. Run by hand, they are:
@@ -801,7 +803,7 @@ JSON answer:
   store at an older version is brought forward one step at a time, each step
   a transaction of its own, and the install keeps the database as it was under
   the name of the version it came with, such as `tehas-23-<time>.db`, beside
-  the copy the answer names, `tehas-33-<time>.db`. A run that stopped between
+  the copy the answer names, `tehas-35-<time>.db`. A run that stopped between
   two steps leaves the store at the last one with its rows; the next install
   goes on from there.
 - The oldest store it brings forward is the one v1.3.0 and later wrote,
@@ -1213,7 +1215,7 @@ same, so that the directory a tool writes the most into is the bounded one;
 the rest of the writable layer stays unbounded. The process table is bounded by
 `--pids-limit`, in the table above.
 
-`console/cycle/tests/work_container.rs`, `test/plan_test.sh` and `test/dev_test.sh` pin each of
+`console/cycle/tests/work_container.rs`, `test/plan_test.sh` and `console/tests/dev.rs` pin each of
 these words on the `docker run` line of their own container, and
 `console/cycle/tests/work_caps.rs` pins the function that prints them. Whether a whole
 cycle still builds, tests and drives a headless browser with them is not yet
@@ -2192,7 +2194,7 @@ for it with these differences:
 | Where its build output goes | `~/tehas/dev/<name>.state/target`, mounted read-write and named by `CARGO_TARGET_DIR`. A session's build output is kept with its clone, and the cleaner takes it only low on disk and untouched for `TEHAS_CLEAN_AFTER` hours - of a clone no session holds, never anything else under `<name>.state`; [tehas dev](/tools-dev#tehas-dev) says who clears it by hand |
 | What the host runs from the clone | Nothing. The host runs git there once, to make it, and never again                                           |
 
-`test/dev_test.sh` pins the session's `docker run` the same way. Both commands
+`console/tests/dev.rs` pins the session's `docker run` the same way. Both commands
 take the mounts and variables from `console/core/src/sandbox.rs`, so they cannot differ by
 accident.
 

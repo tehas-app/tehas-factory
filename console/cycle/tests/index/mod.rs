@@ -18,7 +18,7 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, GIT_BIN};
 
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
@@ -519,7 +519,7 @@ impl Host {
     // --- The product ---------------------------------------------------------
 
     fn git_cmd(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        let mut c = Command::new(GIT_BIN);
         c.arg("-C")
             .arg(dir)
             .args(args)

@@ -12,6 +12,7 @@ use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
 use tehas_core::units;
+use tehas_core::verb::Verb;
 
 /// What a stop does next.
 pub(super) enum Then {
@@ -45,14 +46,10 @@ impl Writer {
         let heard: u64 = said_for.parse().unwrap_or(0);
         let why = quiet_why(n, heard);
         let unit = units::cycle(n);
-        let note = match self.calls.store(&[
-            "cycle-note",
-            &n.to_string(),
-            "--kind",
-            "quiet",
-            "--said-for",
-            &said_for,
-        ]) {
+        let note = match self.calls.store(&Verb::CycleNote {
+            issue: n,
+            said_for: said_for.clone(),
+        }) {
             Ok(v) => v,
             Err(f) => {
                 if let Then::End = Self::usable(&f, log) {
@@ -86,12 +83,10 @@ impl Writer {
             Due::Again => log.push(format!("WARN: {why}: the poll asks {unit} to stop again")),
             Due::Line => {
                 log.push(format!("WARN: {why}: the poll asked {QUIET_ASKS} times to stop {unit} and asks no more: it needs a person, who can stop it with systemctl --user stop {unit}"));
-                let mut args = vec!["cycle-stop-asked".to_string(), n.to_string()];
-                if times != QUIET_ASKS {
-                    args.push("--said-only".into());
-                }
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                if let Err(f) = self.calls.store(&refs) {
+                if let Err(f) = self.calls.store(&Verb::CycleStopAsked {
+                    issue: n,
+                    said_only: times != QUIET_ASKS,
+                }) {
                     if let Then::End = Self::usable(&f, log) {
                         return Then::End;
                     }
@@ -103,7 +98,10 @@ impl Writer {
                 return Then::Go;
             }
         }
-        if let Err(f) = self.calls.store(&["cycle-stop-asked", &n.to_string()]) {
+        if let Err(f) = self.calls.store(&Verb::CycleStopAsked {
+            issue: n,
+            said_only: false,
+        }) {
             if let Then::End = Self::usable(&f, log) {
                 return Then::End;
             }
@@ -143,12 +141,14 @@ impl Writer {
         Then::Go
     }
 
-    /// A cycle whose work is done: told why in <issue>.done, stopped, and
-    /// waited for until it lets its lock go.
+    /// A cycle whose work is done: told why in <issue>.done, the word of the
+    /// reason this poll read, stopped, and waited for until it lets its lock
+    /// go.
     pub(super) fn stop_done(&mut self, n: u64, a: &Value, log: &mut Vec<String>) {
         self.changed = true;
         let done = Home::new(&self.home).cycle_note(n, Note::Done);
-        if std::fs::write(&done, format!("{}\n", text(a, "why"))).is_err() {
+        let why = a.pointer("/reason/kind").and_then(Value::as_str);
+        if std::fs::write(&done, format!("{}\n", why.unwrap_or_default())).is_err() {
             log.push(format!("WARN: could not write the reason for #{n}"));
         }
         let unit = units::cycle(n);
@@ -198,8 +198,27 @@ impl Writer {
     }
 
     /// sweep_workspaces for one issue the decision found unused: its names
-    /// removed under its lock, the first that cannot be ending it.
-    pub(super) fn sweep(&mut self, n: u64, a: &Value, log: &mut Vec<String>) {
+    /// removed under its lock, the first that cannot be ending it. A sweep
+    /// for a closed issue reads the issue again first: open now, or not
+    /// read, nothing is removed.
+    pub(super) fn sweep(&mut self, n: u64, a: &Value, closed: bool, log: &mut Vec<String>) {
+        if closed {
+            match self.issue_state(n) {
+                Some(tehas_ports::TicketState::Closed(_)) => {}
+                Some(tehas_ports::TicketState::Open) => {
+                    log.push(format!(
+                        "skip #{n}: its issue reads open now, so nothing of it was removed"
+                    ));
+                    return;
+                }
+                None => {
+                    log.push(format!(
+                        "WARN: the state of #{n} could not be read before its sweep, so nothing of it was removed; the next poll tries again"
+                    ));
+                    return;
+                }
+            }
+        }
         let lock = Home::new(&self.home).cycle_note(n, Note::Lock);
         let taken = std::fs::OpenOptions::new()
             .create(true)

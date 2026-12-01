@@ -120,7 +120,8 @@ fn spec_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
 
 fn spec_paths_of(name: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    spec_paths(&mcp::tools::spec_of(name).unwrap(), "", &mut out);
+    let spec = serde_json::to_value(mcp::tools::spec_of(name).unwrap()).unwrap();
+    spec_paths(&spec, "", &mut out);
     // call_held adds it to every answer, so it is not in any tool's spec.
     out.insert("api".into());
     out
@@ -441,6 +442,7 @@ fn status_names_the_pi_rukas_the_image_runs_and_the_manager() {
     assert_eq!(out["rukas"]["instanceLayer"], "sha256:2");
     assert_eq!(out["rukas"]["layerMoved"], true);
     assert_eq!(out["manager"]["version"], "v0.9.0");
+    assert_eq!(out["manager"]["name"], "industry");
     // A factory with neither has neither.
     let dir = copy("no-rukas");
     let file = dir.join("health.json");
@@ -801,6 +803,7 @@ fn every_key_is_listed() {
                 "hostMessages.unreadable",
                 "manager",
                 "manager.version",
+                "manager.name",
                 "hold",
                 "hold.why",
                 "hold.text",

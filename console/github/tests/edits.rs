@@ -13,15 +13,17 @@
 //! (`tests/synthetic/README.md`).
 
 mod answers;
+mod killed;
 
 use serde_json::{json, Value};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
-    At, BlueprintNo, Blueprints, Bound, CommentId, Edit, Got, Marker, Outcome, Passing, Pool, Sent,
-    Unread, Whole, ALL_MAX,
+    At, BlueprintNo, Blueprints, Bound, CommentId, Edit, Got, KeyText, Marker, Outcome, Passing,
+    Pool, Refusal, Sent, TicketKey, Tickets, Unread, Whole, Window, ALL_MAX,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -387,6 +389,26 @@ fn several_bodies_are_one_question_each_number_once() {
     assert_eq!(q[0].matches(": issue(number: 7)").count(), 1);
 }
 
+/// The same question killed after gh printed its answer is no answer:
+/// each item fails with the call's outcome, none takes its part of it.
+#[test]
+fn several_bodies_of_a_killed_call_answer_no_item() {
+    let replay = Replay {
+        project: PROJECT.to_string(),
+        state: "site".to_string(),
+        asked: Asked::default(),
+    };
+    let killed = killed::killed(Box::new(replay), |args| args.get(1) == Some(&"graphql"));
+    let mut gh = GitHub::new(PROJECT, Box::new(killed)).on_clock(replay_now);
+    let failed = Err(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    });
+    for (n, got) in gh.body_edits_of(&[bp(7), bp(8), bp(9999)], ALL_MAX) {
+        assert_eq!(got, failed, "#{n:?}");
+    }
+}
+
 #[test]
 fn twenty_items_a_question() {
     let (mut gh, asked) = adapter("site");
@@ -578,6 +600,25 @@ fn a_failed_question_fails_each_of_its_items() {
     }
 }
 
+#[test]
+fn a_failed_question_fails_the_bodies_read_together_whole() {
+    for state in ["error-no-path", "unresolved", "garbled", "server-error"] {
+        let (mut gh, _) = adapter(state);
+        let of = gh.body_edits_of(&[bp(7), bp(8)], ALL_MAX);
+        let (mut gh, _) = adapter(state);
+        let together = gh.body_edits_together(&[bp(7), bp(8)], ALL_MAX);
+        assert_eq!(together, Err(of[0].1.clone().unwrap_err()), "{state}");
+    }
+    // An item's own failure is that item's, the others read beside it.
+    for state in ["item-error", "deleted-version", "null-issue", "too-many"] {
+        let (mut gh, _) = adapter(state);
+        let of = gh.body_edits_of(&[bp(7), bp(9)], ALL_MAX);
+        let (mut gh, _) = adapter(state);
+        let together = gh.body_edits_together(&[bp(7), bp(9)], ALL_MAX);
+        assert_eq!(together, Ok(of), "{state}");
+    }
+}
+
 /// Live (`edits/live/`): GitHub answers a deleted issue and a number that
 /// never was with a null item and a `NOT_FOUND` at it, beside gh's
 /// failure, so each is `NotFound` and the kept issue stands. A deleted
@@ -637,4 +678,66 @@ fn the_edits_are_read_by_the_one_reader_of_several() {
         gh.comment_edits_of(&[cid(EDITED)], ALL_MAX)[0].1,
         inconsistent()
     );
+}
+
+/// `Tickets::notes` of a number answers the issue's comments: an issue and
+/// its blueprint are the one item here, so the notes read the same pages
+/// `Blueprints::comments` reads, and `note_edits` is the one-comment read
+/// `comment_edits` is.
+#[test]
+fn notes_are_the_issue_comments_and_note_edits_the_comment_history() {
+    let (mut gh, asked) = adapter("site");
+    let key = TicketKey::Number(7.try_into().unwrap());
+    let notes = gh.notes(&key, Window::Whole(ALL_MAX)).unwrap();
+    let mut other = adapter("site").0;
+    let comments = other.comments(bp(7), ALL_MAX).unwrap();
+    assert_eq!(notes.items.len(), 2, "{notes:?}");
+    assert_eq!(notes.items, comments.items());
+    let mine = gh.note_edits(&cid(EDITED), ALL_MAX).unwrap();
+    let theirs = other.comment_edits(&cid(EDITED), ALL_MAX).unwrap();
+    assert_eq!(
+        mine.items()
+            .iter()
+            .map(|e| e.after.clone())
+            .collect::<Vec<_>>(),
+        ["Which page?", "Which page, the settings or the help?"]
+    );
+    assert_eq!(mine.items(), theirs.items());
+    // The notes' own question carries its markers apart, as the comment
+    // read gives them.
+    assert!(
+        notes
+            .items
+            .iter()
+            .any(|c| !c.markers.is_empty() && !c.body.as_str().contains("<!--")),
+        "the markers stand apart from the body: {:?}",
+        notes.items
+    );
+    // The notes of a `Window::Last` hold the newest alone, oldest first.
+    let last = gh
+        .notes(&key, Window::Last(NonZeroU32::new(1).unwrap()))
+        .unwrap();
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].id, comments.items()[1].id);
+    let _ = asked;
+}
+
+/// A key no number and an id no REST id are refused without a request:
+/// the notes of a keyed ticket, and the history of an id GitHub could not
+/// find by REST.
+#[test]
+fn notes_answer_only_a_number_and_note_edits_only_a_plain_id() {
+    let (mut gh, asked) = adapter("site");
+    let key = TicketKey::Key(KeyText::new("ABC-1").unwrap());
+    assert_eq!(
+        gh.notes(&key, Window::Whole(ALL_MAX)),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    assert_eq!(
+        gh.note_edits(&CommentId::new("no-such-comment"), ALL_MAX)
+            .map(drop),
+        Err(Outcome::NotFound)
+    );
+    assert!(questions(&asked).is_empty(), "{:?}", questions(&asked));
+    assert_eq!(rest_reads(&asked), 0);
 }

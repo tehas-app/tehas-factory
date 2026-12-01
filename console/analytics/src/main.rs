@@ -390,7 +390,7 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
         _ => None,
     };
     let file = db::path(home);
-    let (conn, moved) = db::open(&file, now).map_err(|e| (70, e))?;
+    let (conn, moved) = db::open(home, now).map_err(|e| (70, e))?;
     if let Some(to) = moved {
         eprintln!(
             "analytics: {} was not a database of schema {}; it was moved to {} and a new one made",

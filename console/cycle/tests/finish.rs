@@ -13,9 +13,10 @@ use common::{has, write_methods, World};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_core::testing::GIT_BIN;
 
 fn git(args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .args(["-c", "user.email=tehas@invalid", "-c", "user.name=tehas"])
         .args(args)
         .stdin(Stdio::null())

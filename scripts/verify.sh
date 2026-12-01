@@ -50,8 +50,9 @@
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
-# names it on its last line, "log: <path>": a failure's lines show only the
-# tail of a step.
+# names it on its last line, "log: <path>": a failure's lines show the tail of
+# a step, and a failing run of the workspace's tests its per-test blocks and
+# failures list as well, capped at 200 lines.
 #
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
@@ -239,7 +240,7 @@ fi
 cargo_pid="" cargo_tmp=$tmp/cargo-tmp
 if has cargo && [ "$cargo_wanted" = 1 ]; then
   mkdir -p "$cargo_tmp"
-  TMPDIR=$cargo_tmp cargo test --locked --quiet "${tested[@]}" >"$tmp/cargo" 2>&1 &
+  TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
   cargo_pid=$!
 fi
 
@@ -274,10 +275,22 @@ elif [ -n "$cargo_pid" ]; then
     echo 'cargo test exited 0 and printed no "test result:" line: no test ran' >>"$tmp/cargo"
     rc=1
   fi
+  # A failing run prints cargo's own words, the per-test blocks and the
+  # failures list, before the step line: report's tail alone cuts them off.
+  [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
+    head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
-  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left" 2>&1
+  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
+  cp "$tmp/left.top" "$tmp/left"
   rc=0
-  [ ! -s "$tmp/left" ] || rc=1
+  if [ -s "$tmp/left.top" ]; then
+    rc=1
+    # The TestDir names under a leftover root name the test that left it
+    # (issue 3682). Dump the tree so the log says who made the root.
+    while IFS= read -r dir; do
+      find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
+    done <"$tmp/left.top"
+  fi
   report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left"
 else
   echo "FAIL  $cargo_step (cargo is not installed)"

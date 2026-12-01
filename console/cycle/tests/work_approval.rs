@@ -11,10 +11,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::Home;
+use tehas_core::testing::install_gh_shim;
 use work::{has, lacks, World, A, GIF, JPG, PNG, WANT};
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    install_gh_shim(&w.home).unwrap();
     w.stub_github();
     w
 }
@@ -275,9 +277,9 @@ fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_bef
     let w = world("issue-pr");
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
-    let v = json!({"number": 7, "state": "open", "title": "A pull request", "body": "Words only.",
-        "author_association": "NONE",
-        "pull_request": {"url": "https://api.github.com/repos/acme/widget/pulls/7"}});
+    let v =
+        serde_json::from_str::<Value>(include_str!("fixtures/templates/issue-pr.json").trim_end())
+            .unwrap();
     w.fx("issue.json", format!("{v}\n"));
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);

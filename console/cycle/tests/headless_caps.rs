@@ -7,7 +7,7 @@ use headless::*;
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::copy_exe;
+use tehas_core::testing::{copy_exe, PIRUKAS_JSON};
 
 /// The result schema tehas-cycle takes.
 const RESULT: u64 = 5;
@@ -84,7 +84,7 @@ fn the_result_schema_the_bash_reads_is_the_one_tehascycle_takes() {
         "/contracts/resultSchema/version",
         Some(&RESULT.to_string()),
     );
-    assert_eq!(unsupported(&answer, "--json", "", "").out, "");
+    assert_eq!(unsupported(&answer, PIRUKAS_JSON, "", "").out, "");
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_runner_on_result_schema_3_is_refused_for_that_alone() {
 #[test]
 fn a_roles_model_and_provider_are_inputs_of_their_family() {
     let names = "PI_ENSEMBLE_MODEL_DEVELOPER PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST";
-    assert_eq!(unsupported(&scaps(), "--json", names, "").out, "");
+    assert_eq!(unsupported(&scaps(), PIRUKAS_JSON, names, "").out, "");
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_name_the_build_does_not_read_one_it_sets_on_its_own_children_and_one_of_its
 ) {
     let names = "PI_ENSEMBLE_NOT_A_LEVER PI_ENSEMBLE_SUBAGENT_MODE PI_ENSEMBLE_NO_SSH";
     assert_eq!(
-        unsupported(&scaps(), "--json", names, "").out,
+        unsupported(&scaps(), PIRUKAS_JSON, names, "").out,
         "the input PI_ENSEMBLE_NOT_A_LEVER
 the input PI_ENSEMBLE_SUBAGENT_MODE
 the input PI_ENSEMBLE_NO_SSH"
@@ -175,11 +175,11 @@ fn what_is_said_of_the_answer_is_plain_characters() {
 #[test]
 fn a_family_that_lists_its_members_takes_only_those() {
     let names = "PI_ENSEMBLE_MODEL_DEVELOPER PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST PI_ENSEMBLE_MODEL_LENS_SECURITY PI_ENSEMBLE_TOKEN_BUDGET_OPS";
-    assert_eq!(unsupported(&scaps(), "--json", names, "").out, "");
+    assert_eq!(unsupported(&scaps(), PIRUKAS_JSON, names, "").out, "");
     let names =
         "PI_ENSEMBLE_MODEL_REVIEWER PI_ENSEMBLE_MODEL_LENS_STYLE PI_ENSEMBLE_MODEL_DEVELOPERX";
     assert_eq!(
-        unsupported(&scaps(), "--json", names, "").out,
+        unsupported(&scaps(), PIRUKAS_JSON, names, "").out,
         "the input PI_ENSEMBLE_MODEL_REVIEWER
 the input PI_ENSEMBLE_MODEL_LENS_STYLE
 the input PI_ENSEMBLE_MODEL_DEVELOPERX"
@@ -189,7 +189,7 @@ the input PI_ENSEMBLE_MODEL_DEVELOPERX"
     let at = input_at(&s, "PI_ENSEMBLE_MODEL_<ROLE>");
     let answer = edit(&s, &format!("{at}/members"), None);
     assert_eq!(
-        unsupported(&answer, "--json", "PI_ENSEMBLE_MODEL_REVIEWER", "").out,
+        unsupported(&answer, PIRUKAS_JSON, "PI_ENSEMBLE_MODEL_REVIEWER", "").out,
         ""
     );
 }
@@ -294,19 +294,19 @@ fn a_name_that_is_no_feature_name_is_off_with_status_1_and_names_no_file() {
 fn the_features_this_command_relies_on_are_checked_and_only_those_asked_for() {
     let asked = "handoffChannel cycleDeadline restartClearsAttention";
     let s = scaps();
-    assert_eq!(unsupported(&s, "--json", "", asked).out, "");
+    assert_eq!(unsupported(&s, PIRUKAS_JSON, "", asked).out, "");
     let mut answer = edit(&s, "/features/handoffChannel", None);
     answer = edit(&answer, "/features/cycleDeadline", Some(r#""yes""#));
     assert_eq!(
-        unsupported(&answer, "--json", "", asked).out,
+        unsupported(&answer, PIRUKAS_JSON, "", asked).out,
         "the feature handoffChannel
 the feature cycleDeadline"
     );
     let none = edit(&s, "/features", None);
-    assert_eq!(unsupported(&none, "--json", "", "").out, "");
+    assert_eq!(unsupported(&none, PIRUKAS_JSON, "", "").out, "");
     let list = edit(&s, "/features", Some("[1]"));
     assert_eq!(
-        unsupported(&list, "--json", "", "handoffChannel").out,
+        unsupported(&list, PIRUKAS_JSON, "", "handoffChannel").out,
         "the feature handoffChannel"
     );
 }

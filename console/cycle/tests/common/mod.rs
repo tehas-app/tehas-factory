@@ -65,6 +65,30 @@ countdown() {
   echo $((left - 1)) >"$T/fx/$1"
   exit 1
 }
+# pulls: the bot's pull requests on a branch, as the code host's list asks
+# them, one page: pr.json is the whole list. pr.txt is the address of one
+# pull request of the bot on the branch asked for, in the state pr-state
+# says [OPEN], whose body is pr-body [Fixes #7], a draft when pr-draft is
+# there, created now. pr-fails-times counts down. Each is answered as
+# GitHub's GraphQL gives it, the bot the viewer; a pull request with no
+# branch is on the one asked, and one with no time of its own an old one.
+pulls() {
+  local head list state
+  countdown pr-fails-times
+  head=$(printf "%s\n" "$@" | sed -n "s/^head=//p")
+  if [ -e "$T/fx/pr.json" ]; then list=$(cat "$T/fx/pr.json")
+  elif [ -e "$T/fx/pr.txt" ]; then
+    state="$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)"
+    list=$(jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
+      --arg state "$state" \
+      --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
+      --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
+      "[{url: \$url, state: \$state, body: \$body, headRefName: \$head, isDraft: \$draft, createdAt: \$created}]")
+  else list="[]"; fi
+  jq -n --argjson prs "$list" --arg head "$head" --arg repo acme/widget -f "$T/pulls.jq"
+  exit 0
+}
 # taken <fixture>: when it is there, the body of this call is a comment of the
 # issue now, as GitHub keeps one it answered 5xx for.
 taken() {
@@ -100,23 +124,6 @@ case "$1 $2" in
     else
       exit 1
     fi ;;
-  "pr list")
-    countdown pr-fails-times
-    # pr.json is the whole answer. pr.txt is the address of one pull request
-    # of the bot on the branch asked for, in the state pr-state says [OPEN],
-    # whose body is pr-body [Fixes #7], a draft when pr-draft is there, created
-    # now.
-    if [ -e "$T/fx/pr.json" ]; then cat "$T/fx/pr.json"
-    elif [ -e "$T/fx/pr.txt" ]; then
-      head=$(printf "%s\n" "$@" | sed -n "/^--head$/{n;p;}")
-      state="$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)"
-      jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
-        --arg state "$state" \
-        --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
-        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
-        "[{url: \$url, state: \$state, body: \$body, headRefName: \$head, isDraft: \$draft, createdAt: \$created}]"
-    else echo "[]"; fi ;;
   "issue edit")
     countdown edit-fails-times
     # An edit whose arguments hold the text of edit-fails-on fails.
@@ -149,15 +156,32 @@ case "$1 $2" in
     [ ! -e "$T/fx/issue-fails" ] || exit 1
     if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else echo "{\"number\":$n,\"state\":\"open\"}"; fi ;;
   # Any other api call carries its question as a word starting query=: the
-  # one question of a change's numbers, which answers the site's time of a
-  # merge. The cases answer it on the ports' fake instead (R7), so the stub
-  # fails it here and the raise falls back to the line's end.
+  # list of the bot's pull requests on a branch, which `pulls` answers, and
+  # the one question of a change's numbers, which answers the site's time of
+  # a merge. The cases answer that on the ports' fake instead (R7), so the
+  # stub fails it here and the raise falls back to the line's end.
   "api "*)
+    case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
     for a in "$@"; do
       case "$a" in query=*) exit 1 ;; esac
     done ;;
 esac
 "##;
+
+/// What a call of the code host's list of the bot's pull requests on a
+/// branch holds, the branch next.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const PRS_ASKED: &str = "-f owner=acme -f name=widget -f head=";
+
+/// How many lines of `text` hold `part`.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn count_having(text: &str, part: &str) -> usize {
+    text.lines().filter(|l| l.contains(part)).count()
+}
+
+/// The jq program the stub gh answers the code host's list of the bot's
+/// pull requests on a branch with.
+const PULLS: &str = include_str!("../fixtures/pulls.jq");
 
 /// The stub tehas work. A result and a progress the case wrote are put where
 /// tehas work leaves them, and so is the note of a container that never
@@ -359,6 +383,7 @@ impl World {
             ticket_markers: std::cell::RefCell::new(vec![]),
         };
         w.stub("gh", GH);
+        fs::write(w.t.join("pulls.jq"), PULLS).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
             "docker",
@@ -814,6 +839,7 @@ impl World {
                 ids,
             }),
             code_host: fake.code_host(&by, c).unwrap(),
+            board: fake.board(&by, c).unwrap(),
         };
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
@@ -957,8 +983,11 @@ impl World {
         assert!(out.status.success(), "store {args:?}: {out:?}");
     }
 
-    /// An approval on record, as the dispatcher records one.
+    /// An approval on record, as the dispatcher records one: a person's row
+    /// carries the proof the claim gives it, and a retry row names the proven
+    /// root it rests on, as the claim reads it off the parked cycle's start.
     pub fn approve(&self, by: &str, how: &str, at: u64, extra: &[&str]) {
+        let root = at.saturating_sub(60).to_string();
         let at = at.to_string();
         let mut a = vec![
             "approval-record",
@@ -976,6 +1005,13 @@ impl World {
         let sum = wsum();
         if !extra.contains(&"--body-sha") {
             a.extend(["--body-sha", &sum]);
+        }
+        if how == "approved" && !extra.contains(&"--event-id") {
+            a.extend(["--event-id", "LE_7", "--label-id", "LA_7"]);
+        }
+        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+            self.approve(by, "approved", root.parse().unwrap_or(0), &[]);
+            a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
         self.store_ok(&a);

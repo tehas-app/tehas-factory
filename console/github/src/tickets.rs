@@ -9,9 +9,10 @@ use crate::ticket::INCONSISTENT;
 use crate::{gh, table, ForgeError, GitHub};
 use serde_json::Value;
 use tehas_ports::{
-    Account, AccountId, AccountKind, At, CloseReason, Got, Happened, HappenedKind, Kind, Login,
-    Mark, MarkName, Outcome, Passing, Pool, Realm, Refusal, Revision, Sent, TargetId, TargetName,
-    TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Window,
+    Account, AccountId, AccountKind, At, CloseReason, EventId, Got, Happened, HappenedKind, Kind,
+    Login, Mark, MarkId, MarkName, Outcome, Passing, Pool, Realm, Refusal, Revision, Sent,
+    TargetId, TargetName, TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink,
+    Window,
 };
 
 impl GitHub {
@@ -112,15 +113,20 @@ impl GitHub {
         let out = self.event_pages(issue).map_err(|e| self.outcome(&e))?;
         let mut read =
             gh::parse_with_facts(&out).map_err(|_| Outcome::Unread(Unread::Malformed))?;
-        read.retain(|(e, _)| e.event == "labeled" || e.event == "unlabeled");
-        read.sort_by(|a, b| gh::event_order(&&a.0, &&b.0));
-        let labels: Vec<String> = read.iter().map(|(e, _)| e.label.clone()).collect();
+        read.retain(|r| r.event.event == "labeled" || r.event.event == "unlabeled");
+        read.sort_by(|a, b| gh::event_order(&&a.event, &&b.event));
+        let labels: Vec<String> = read.iter().map(|r| r.event.label.clone()).collect();
         let marks = self.read_marks(&labels);
         let mut items = Vec::new();
-        for ((e, facts), mark) in read.into_iter().zip(marks) {
+        for (r, mark) in read.into_iter().zip(marks) {
             let Some(mark) = mark else {
                 continue;
             };
+            let gh::Read {
+                event: e,
+                facts,
+                node_id,
+            } = r;
             let what = if e.event == "labeled" {
                 Happened::Marked(mark)
             } else {
@@ -138,6 +144,8 @@ impl GitHub {
             let mut event = TicketEvent::new(what);
             event.by = account(&e.actor, &facts, self.bot.as_ref());
             event.at = at;
+            event.mark_id = e.label_id.map(MarkId::new);
+            event.event_id = node_id.filter(|i| !i.is_empty()).map(EventId::new);
             items.push(event);
         }
         Ok(items)
@@ -170,12 +178,36 @@ impl GitHub {
             .collect()
     }
 
+    /// Whether the label is a mark of `not_read`: a mark of the page read
+    /// that owes no events, so its page vouches without it and nothing is
+    /// read apart for it.
+    pub(crate) fn is_not_read(&mut self, label: &str, not_read: &[Mark]) -> bool {
+        !not_read.is_empty()
+            && self
+                .read_marks(&[label.to_string()])
+                .first()
+                .and_then(Option::as_ref)
+                .is_some_and(|mark| not_read.contains(mark))
+    }
+
     /// The named outcome of a call that failed, read from the runner's
     /// reason. gh's reason holds no time a spent budget resets at, so
     /// `Spent` holds for the floor past now, by the adapter's clock, as a
     /// GraphQL `RATE_LIMITED` does (`rate`).
     pub(crate) fn outcome(&self, e: &ForgeError) -> Outcome {
         outcome(e, (self.now)())
+    }
+
+    /// `GitHub::outcome` for a read the poll's queue asks again on a bad
+    /// minute: the bare 403 is not a refusal there. The rule of
+    /// `core/src/retry.rs` owed every 403 that said no limit a process (its
+    /// `Unknown403`), and the queue read keeps that: a 403 that names no
+    /// permission is the site's own failure, and one carrying a
+    /// `retry-after` says to come back later, a timeout. A 403 that names
+    /// its permission (`Forbidden`) stays `Forbidden`, and the queue read
+    /// retries no refusal.
+    pub(crate) fn outcome_queue_read(&self, e: &ForgeError) -> Outcome {
+        outcome_queue_read(e, (self.now)())
     }
 }
 
@@ -360,6 +392,21 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         why,
         sent: Sent::Maybe,
     };
+    // A time-out: gh's words, `Bounded` outliving its bound, or the relay's
+    // runner stopping gh at its bound.
+    let timed_out = why.contains("timed out")
+        || why.contains("timeout")
+        || why.contains("bound")
+        || e.why.starts_with("gh exited 124");
+    // Both runners' digests put a limit's words before any 4xx status, and a
+    // sign the call may have been sent before the limit's words: the relay's
+    // runner says its own time-out before them too.
+    if tehas_core::forge::limit_said(why).is_some()
+        && tehas_core::forge::unsure_said(why).is_none()
+        && !timed_out
+    {
+        return rate::spent(Pool::Calls, now, None);
+    }
     let status = why.match_indices("HTTP ").find_map(|(i, _)| {
         why.get(i + 5..i + 8)
             .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
@@ -372,14 +419,7 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
         // GitHub refusing the input: nothing was made.
         Some("422") => Outcome::Refused(Refusal::Invalid),
         Some(s) if s.starts_with('5') => maybe(Passing::Server),
-        _ if why.contains("rate limit") => rate::spent(Pool::Calls, now, None),
-        _ if why.contains("timed out")
-            || why.contains("timeout")
-            || why.contains("bound")
-            || e.why.starts_with("gh exited 124") =>
-        {
-            maybe(Passing::Timeout)
-        }
+        _ if timed_out => maybe(Passing::Timeout),
         _ if why.contains("connection refused") || why.contains("no such host") => {
             Outcome::Unavailable {
                 why: Passing::Unreachable,
@@ -394,6 +434,23 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
             sent: Sent::No,
         },
         _ => maybe(Passing::Server),
+    }
+}
+
+/// [`GitHub::outcome_queue_read`] at the time `now`. Only the `Forbidden`
+/// of a 403 changes: every other outcome reads as `outcome` reads it.
+fn outcome_queue_read(e: &ForgeError, now: i64) -> Outcome {
+    let low = e.why.to_ascii_lowercase();
+    match outcome(e, now) {
+        Outcome::Forbidden if !low.contains("forbidden") => Outcome::Unavailable {
+            why: if low.contains("retry-after") {
+                Passing::Timeout
+            } else {
+                Passing::Server
+            },
+            sent: Sent::Maybe,
+        },
+        o => o,
     }
 }
 
@@ -428,6 +485,35 @@ mod tests {
         }
     }
 
+    /// The relay's runner keeps gh's case in its digest.
+    #[test]
+    fn a_limit_in_capitals_is_spent() {
+        let spent = Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(60),
+        };
+        for why in [
+            "gh exited 1: Rate Limit",
+            "gh exited 1: Secondary Rate Limit",
+        ] {
+            assert_eq!(of(why), spent, "{why}");
+        }
+        assert_eq!(of(": HTTP 403"), Outcome::Forbidden);
+    }
+
+    /// The relay's runner stopping gh at its bound may have let the write
+    /// through, whatever gh had printed of a limit by then.
+    #[test]
+    fn a_gh_stopped_at_its_bound_with_a_limit_said_may_have_been_sent() {
+        assert_eq!(
+            of("gh exited 124: Rate Limit"),
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            }
+        );
+    }
+
     #[test]
     fn a_401_is_still_signed_out() {
         assert_eq!(of(": HTTP 401"), Outcome::SignedOut);
@@ -443,5 +529,40 @@ mod tests {
         for why in [": gh exited 1", "gh exited 1", ": gh exited 40"] {
             assert_eq!(of(why), maybe, "{why}");
         }
+    }
+
+    #[test]
+    fn the_queue_reads_a_bare_403_as_the_bad_minute() {
+        let q = |why: &str| outcome_queue_read(&ForgeError::new("gh api", why), 0);
+        let bad_minute = |why| Outcome::Unavailable {
+            why,
+            sent: Sent::Maybe,
+        };
+        // The 403 that names no permission is the site's own failure, and
+        // the one carried by a limit header a bad minute too: the queue
+        // read asks each of them once more.
+        for why in [
+            ": HTTP 403",
+            "gh exited 1: HTTP 403: try again later",
+            ": HTTP 403: x-ratelimit-remaining: 0",
+        ] {
+            assert_eq!(q(why), bad_minute(Passing::Server), "{why}");
+        }
+        // `retry-after` says to come back later: a timeout's own word.
+        assert_eq!(
+            q(": HTTP 403: hold on, retry-after: 2"),
+            bad_minute(Passing::Timeout)
+        );
+        // The 403 that names its permission is a refusal, header or none.
+        for why in [
+            ": HTTP 403: Forbidden",
+            ": HTTP 403: retry-after: 2, Forbidden",
+        ] {
+            assert_eq!(q(why), Outcome::Forbidden, "{why}");
+        }
+        // Nothing else moves: the rest reads as `outcome` reads it.
+        assert_eq!(q(": HTTP 502"), bad_minute(Passing::Server));
+        assert_eq!(q(": HTTP 404"), Outcome::NotFound);
+        assert_eq!(q(": HTTP 401"), Outcome::SignedOut);
     }
 }

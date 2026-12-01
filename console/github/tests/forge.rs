@@ -394,6 +394,23 @@ fn the_labels_of_an_issue_come_from_its_rest_read() {
     assert_eq!(f.labels(7).unwrap_err().call, "the issue");
 }
 
+/// GitHub lets an issue carry at most 100 labels, and the REST issue's
+/// `labels` array is not paged: one read gives them all.
+#[test]
+fn an_issue_with_a_hundred_labels_reads_whole_in_one_call() {
+    let names: Vec<String> = (0..100).map(|i| format!("label-{i:03}")).collect();
+    let answer = serde_json::json!({
+        "number": 7,
+        "labels": names.iter().map(|n| serde_json::json!({"name": n})).collect::<Vec<_>>(),
+    });
+    let (mut f, asked) = forge(vec![Ok(answer.to_string())]);
+    assert_eq!(f.labels(7).unwrap(), names);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [["api".to_string(), "repos/acme/widget/issues/7".to_string()]]
+    );
+}
+
 #[test]
 fn an_answer_that_is_no_answer_is_an_error_and_not_no_labels() {
     // The empty list means "this issue carries no label": an answer that
@@ -712,6 +729,7 @@ fn the_order_of_one_second_is_the_rule_once() {
     let made = |kind: &str| gh::Event {
         event: kind.to_string(),
         label: APPROVAL_LABEL.to_string(),
+        label_id: None,
         actor: "a".to_string(),
         at: at.map(str::to_string),
     };
@@ -723,6 +741,7 @@ fn the_order_of_one_second_is_the_rule_once() {
     let ghost = gh::Event {
         event: "labeled".to_string(),
         label: APPROVAL_LABEL.to_string(),
+        label_id: None,
         actor: "a".to_string(),
         at: None,
     };

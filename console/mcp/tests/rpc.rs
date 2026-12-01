@@ -138,6 +138,93 @@ fn not_json_rpc_is_invalid_request() {
     }
 }
 
+// Each member of the frame is read for what it is, and a member of another
+// kind is what it would be absent: the answer is the protocol's, never a
+// reader's. The status, then the reply's error code and id, or 202 for a
+// notification.
+#[test]
+fn the_frame_is_read_member_by_member() {
+    let auth = format!("Bearer {K1}");
+    let h = [
+        ("Authorization", auth.as_str()),
+        ("MCP-Protocol-Version", "2025-11-25"),
+    ];
+    let cases: [(&str, u16, Option<i64>, Value); 12] = [
+        ("nope", 400, Some(-32700), json!(null)),
+        ("5", 400, Some(-32600), json!(null)),
+        ("[1]", 400, Some(-32600), json!(null)),
+        (
+            r#"{"jsonrpc":"2.0","id":7,"method":5}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        (
+            r#"{"jsonrpc":2,"id":7,"method":"ping"}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        (
+            r#"{"jsonrpc":"1.0","id":7,"method":"ping"}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        // A null id is an id: the request is answered, not taken as a notification.
+        (
+            r#"{"jsonrpc":"2.0","id":null,"method":"nothing"}"#,
+            404,
+            Some(-32601),
+            json!(null),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"ping"}"#,
+            202,
+            None,
+            json!(null),
+        ),
+        // Params of another kind are no params.
+        (
+            r#"{"jsonrpc":"2.0","id":"a","method":"ping","params":[1]}"#,
+            200,
+            None,
+            json!("a"),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"a","method":"ping","params":null}"#,
+            200,
+            None,
+            json!("a"),
+        ),
+        // A version in _meta that is not text is none: the request is legacy.
+        (
+            r#"{"jsonrpc":"2.0","id":"b","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":5}}}"#,
+            200,
+            None,
+            json!("b"),
+        ),
+        // Of a key given twice, the last counts, as a JSON object holds it.
+        (
+            r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+            200,
+            None,
+            json!(2),
+        ),
+    ];
+    for (body, status, code, id) in cases {
+        let r = send("POST", &h, body.as_bytes());
+        assert_eq!(r.status, status, "{body}");
+        if status == 202 {
+            assert!(r.body.is_empty(), "{body}");
+            continue;
+        }
+        let v = json_of(&r);
+        assert_eq!(v["id"], id, "{body}");
+        assert_eq!(v["error"]["code"].as_i64(), code, "{body}");
+    }
+}
+
 // The id is text, a number or null, as JSON-RPC 2.0 has it. An object, a list,
 // true or false is no id: the request is an Invalid Request, answered with
 // the null id, as one whose id cannot be read.
