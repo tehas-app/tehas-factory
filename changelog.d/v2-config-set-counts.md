@@ -1,6 +1,6 @@
 ### Changes
 
-- `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory. It checks every value, the settings as they will be and the slice's room before it writes, keeps every other line of `instance.env`, and asks for a poll. A raise of `TEHAS_SLICE_CONTAINERS` waits until no cycle runs. Nothing running is stopped.
+- `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory. It checks every value, the settings as they will be and the slice's room before it writes, keeps every other line of `instance.env`, and asks for a poll. A raise of `TEHAS_SLICE_CONTAINERS` waits until no cycle runs. Nothing running is stopped. It writes plain lines only: when `instance.env` sets a count on more than one line or inside a larger command, it refuses and writes nothing, and you edit the file by hand.
 - `tehas status --json` has `capacity`: the counts the last poll ran under and one container's memory ceiling. `tehas status` shows them on a `counts` line, and `tehas api` lists the feature `config-set`.
 
 ### Adopter action
