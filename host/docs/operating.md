@@ -2321,16 +2321,21 @@ An update is a person's choice: nothing updates tehas on its own. Run
 the `Adopter action` of each release between, do what they ask, then run
 `tehas update`. `tehas update --to <version>` goes back (see
 [Rolling back tehas](/host#rolling-back-tehas)). While the instance still
-sets `TEHAS_CONTROL_ISSUE`, install.sh reads that issue before any unit
-starts, and only when the host flag and the marker of an earlier read are
-both absent: if the pause mark is on it, or its last pause event left it
+sets `TEHAS_CONTROL_ISSUE`, install.sh reads that issue under the
+dispatcher's hold, before the first copy of a program of the new release,
+and only when the host flag and the marker of an earlier read are both
+absent: if the pause mark is on it, or its last pause event left it
 paused, install.sh carries the pause to `state/pause.json` with by
 `tehas update` and says so; the marker makes the read a once-per-host act,
 whether or not a pause was found, and `tehas resume` lifts a carried pause.
-An issue it cannot read, and a flag or a marker it cannot write, stop
-install.sh with 69 before a unit starts or restarts, writing nothing: the
-units in place are the old ones and keep holding what they hold, and the
-next run reads again. An update does not wait for
+An issue that is not there, and a setting that names no issue, can hold no
+mark: the read is marked and the update goes on. A read that fails stops
+install.sh with 69 before any program is copied and writes the host pause
+flag first (fail closed), so the old programs and the old dispatcher keep
+running and no new cycle starts: fix the network or the token, or drop
+`TEHAS_CONTROL_ISSUE` from `instance.env` (the setting is retired in
+2.0), and update again; run `tehas status` after updating, and `tehas
+resume` after checking when the host should work. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).
