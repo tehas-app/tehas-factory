@@ -630,6 +630,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         driver: None,
         console: String::new(),
         writes,
+        handles,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
