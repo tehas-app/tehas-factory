@@ -79,8 +79,11 @@ pub const DOCKER_BIN: &str = "docker";
 /// an assertion of a recorded call say `GH_ISSUE_LIST` and the like, so a
 /// verb renamed in the forge breaks the cases that pin it and a test file
 /// does not re-spell them.
+#[allow(dead_code)] // each test file uses a part of this module
 pub const GH_ISSUE_LIST: &str = "issue list";
+#[allow(dead_code)] // each test file uses a part of this module
 pub const GH_ISSUE_EDIT: &str = "issue edit";
+#[allow(dead_code)] // each test file uses a part of this module
 pub const GH_API_GRAPHQL: &str = "api graphql";
 
 /// The other stubs, by name: what each does after it records its call.
