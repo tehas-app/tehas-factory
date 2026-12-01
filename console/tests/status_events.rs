@@ -64,8 +64,9 @@ impl Ev {
     }
 
     /// The closed tickets the port's read answers: the events' candidates
-    /// and the shipped ones, one page in both files the built-in gh reads,
-    /// so the two reads see the same bytes as the one file they shared.
+    /// and the shipped ones. The run's one read takes closed.json; the
+    /// shipped issues' own read, made when that one fails, takes
+    /// shipped.json, so both hold the same page.
     fn done(&self, list: &[String]) {
         let page = closed_page(list);
         self.w.fx("shipped.json", &page);
@@ -305,8 +306,9 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     e.open(&[e.issue(3, "tehas:ready")]);
     e.w.status();
     e.open(&[e.issue(3, "tehas:awaiting-merge")]);
-    // Both reads take the errors page: the events' one from closed.json and
-    // the shipped one from shipped.json, as before.
+    // Both reads take the errors page: the run's one from closed.json, and
+    // the shipped issues' own read, since that one did not read, from
+    // shipped.json.
     let errors = r#"{"errors": [{"message": "rate limited"}]}"#;
     e.w.fx("shipped.json", errors);
     e.w.fx("closed.json", errors);
@@ -328,9 +330,9 @@ fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on
     e.w.status();
     e.open(&[]);
     e.done(&[e.closed(3, READY, 120)]);
-    // The built-in fails the events' read (the first of the two, after the
-    // queue read set the events-next marker) while the file stands. The
-    // shipped read of the same run goes on to shipped.json, as before.
+    // The built-in fails the run's closed read (after the queue read set
+    // the events-next marker) while the file stands. The shipped issues'
+    // own read of the same run goes on to shipped.json.
     e.w.touch("closed-down");
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
