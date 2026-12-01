@@ -1337,7 +1337,7 @@ fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{read, world};
+    use super::{read, world, WORLD_LOCAL, WORLD_SCHEME};
     use super::{Adapter, Body, Kind, Manifest, Module, Open, Runtime, V1};
     use crate::plugin::schema::{api, fits};
     use serde_json::{json, Map, Value};
