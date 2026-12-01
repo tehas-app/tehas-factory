@@ -9,6 +9,10 @@
 //! that waits on more than the page holds. The laws of lists and of one item
 //! failing alone are held over the same answers.
 
+mod killed;
+mod raw_body;
+
+use raw_body::{marked, with_body};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -544,6 +548,95 @@ fn strs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
+/// Answers the first page of open work with `page`, and any other call as
+/// `rest` does.
+struct Page {
+    page: String,
+    rest: Replay,
+}
+
+impl GhRunner for Page {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
+        match recording(args).as_str() {
+            "work-first" => Ok(self.page.clone()),
+            _ => self.rest.answer(args),
+        }
+    }
+}
+
+/// What the open work makes of each body of #3: a text is read and kept
+/// whole, for the ticket and its blueprint. None, a null and one that is
+/// not text each fail #3 alone. The page is the queue's with that body
+/// changed: this tests our reader, not what GitHub sends.
+#[test]
+fn the_open_work_of_each_kind_of_body() {
+    let at =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/work/queue/work-first.json");
+    let queue = std::fs::read_to_string(at).unwrap();
+    let nodes = "/data/repository/issues/nodes";
+    let page: serde_json::Value = serde_json::from_str(&queue).unwrap();
+    let all = page.pointer(nodes).unwrap().as_array().unwrap();
+    let of = |n: u64| all.iter().position(|i| i["number"] == n).unwrap();
+    let three = format!("{nodes}/{}", of(3));
+    let seven = all[of(7)]["body"].as_str().map(str::to_string);
+    let read = |body: Option<&str>| {
+        let page = with_body(&queue, &three, body);
+        let make: MakeRunner = Arc::new(move |_: &Actor| {
+            Ok(Box::new(Page {
+                page: page.clone(),
+                rest: Replay {
+                    state: "queue".into(),
+                    asked: Asked::default(),
+                },
+            }) as Box<dyn GhRunner>)
+        });
+        GitHubSite::new(PROJECT, "tehas-bot[bot]", Some(900), make)
+            .on_clock(replay_now)
+            .board(&Actor::Ours(Scope::Full), CALLER)
+            .unwrap()
+            .open_work(&bare(), bound(50))
+            .unwrap()
+    };
+    let refused = [None, Some("null"), Some("7")].map(|body| {
+        let work = read(body);
+        (
+            item(&work, 3).as_ref().err().cloned(),
+            item(&work, 7).is_ok(),
+        )
+    });
+    let alone = (Some(Outcome::Unread(Unread::Malformed)), true);
+    assert_eq!(refused, [alone.clone(), alone.clone(), alone]);
+    let marked = marked();
+    let json = serde_json::to_string(&marked).unwrap();
+    let [text, empty] = [read(Some(&json)), read(Some("\"\""))];
+    let [three, none, beside] = [ok(&text, 3), ok(&empty, 3), ok(&text, 7)];
+    let shown = tehas_github::markers::read(&marked, key(3).same_item()).text;
+    assert!(shown.chars().count() > 200 && !shown.contains("<!--"));
+    let cut: String = shown.chars().take(200).collect();
+    assert_eq!(
+        [three, none].map(|i| [&*i.ticket.text, &*i.blueprints[0].body]),
+        [[&*cut, &*shown], ["", ""]]
+    );
+    assert_eq!(
+        [&three.ticket.markers, &three.blueprints[0].markers],
+        [&[Marker::HoldCleared], &[Marker::HoldCleared]]
+    );
+    let raws = |i: &WorkItem| [i.ticket.raw.clone(), i.blueprints[0].raw.clone()];
+    let [marked, empty] = [Some(marked), Some(String::new())];
+    assert_eq!(
+        [raws(three), raws(none), raws(beside)],
+        [
+            [marked.clone(), marked],
+            [empty.clone(), empty],
+            [seven.clone(), seven]
+        ]
+    );
+}
+
 #[test]
 fn a_kind_read_again_is_what_tickets_history_answers() {
     let (mut b, _) = board("queue");
@@ -781,6 +874,34 @@ fn an_error_under_one_issue_fails_that_item_alone() {
     );
 }
 
+/// A page whose call was killed after gh printed it is no page, its
+/// errors under issues among it: the read fails with the call's outcome.
+#[test]
+fn a_page_of_a_killed_call_is_no_page() {
+    let asked = Asked::default();
+    let kept = Arc::clone(&asked);
+    let make: MakeRunner = Arc::new(move |_: &Actor| {
+        let replay = Replay {
+            state: "item-error".to_string(),
+            asked: Arc::clone(&kept),
+        };
+        Ok(Box::new(killed::killed(Box::new(replay), |args| {
+            field(args, "query").is_some_and(|q| q.contains("issues(states: [OPEN]"))
+        })) as Box<dyn GhRunner>)
+    });
+    let mut b = GitHubSite::new(PROJECT, "tehas-bot[bot]", Some(900), make)
+        .on_clock(replay_now)
+        .board(&Actor::Ours(Scope::Full), CALLER)
+        .unwrap();
+    assert_eq!(
+        b.open_work(&bare(), bound(50)).map(|_| ()),
+        Err(Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        })
+    );
+}
+
 #[test]
 fn a_count_that_moves_between_pages_reads_the_pages_once_more() {
     let (mut b, asked) = board("count-settles");
@@ -841,4 +962,55 @@ fn a_closing_change_past_its_bound_of_marks_cuts_its_item() {
     let work = work.unwrap();
     assert_eq!(item(&work, 7), &Err(Outcome::Unread(Unread::Cut)));
     assert!(item(&work, 3).is_ok());
+}
+
+/// The open work takes each label event's own id from the page, as
+/// `Tickets::history` does. The page is the queue's with an id given to
+/// each label event of #7: this tests our reader, not what GitHub sends.
+#[test]
+fn a_mark_event_read_from_the_page_carries_its_own_id() {
+    let at =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/work/queue/work-first.json");
+    let mut page: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+    let issues = page
+        .pointer_mut("/data/repository/issues/nodes")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    let seven = issues.iter_mut().find(|i| i["number"] == 7).unwrap();
+    let mut given = Vec::new();
+    for e in seven["events"]["nodes"].as_array_mut().unwrap() {
+        if e["__typename"] == "LabeledEvent" || e["__typename"] == "UnlabeledEvent" {
+            let id = format!("LE_seven_{}", given.len());
+            e["id"] = id.clone().into();
+            given.push(Some(tehas_ports::EventId::new(id)));
+        }
+    }
+    assert_eq!(given.len(), 2);
+    let page = page.to_string();
+    let make: MakeRunner = Arc::new(move |_: &Actor| {
+        Ok(Box::new(Page {
+            page: page.clone(),
+            rest: Replay {
+                state: "queue".into(),
+                asked: Asked::default(),
+            },
+        }) as Box<dyn GhRunner>)
+    });
+    let work = GitHubSite::new(PROJECT, "tehas-bot[bot]", Some(900), make)
+        .on_clock(replay_now)
+        .board(&Actor::Ours(Scope::Full), CALLER)
+        .unwrap()
+        .open_work(&queue_ask(), bound(50))
+        .unwrap();
+    let ids: Vec<_> = ok(&work, 7)
+        .ticket
+        .history
+        .items
+        .iter()
+        .filter(|e| matches!(e.what, Happened::Marked(_) | Happened::Unmarked(_)))
+        .map(|e| e.event_id.clone())
+        .collect();
+    assert_eq!(ids, given);
 }

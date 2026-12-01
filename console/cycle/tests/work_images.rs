@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use tehas_core::testing::install_gh_shim;
 use work::{
-    count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
-    RUNNER, WANT, WEBP,
+    count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
+    GIF, JPG, PNG, RUNNER, WANT, WEBP,
 };
 
 fn world(name: &str) -> World {
@@ -400,10 +400,7 @@ fn an_outsiders_issue_that_an_allowed_account_labelled_is_given_its_images() {
         format!("[[\"{A}/1111\"],[]]")
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
-    has(
-        &w.gh(),
-        "api repos/acme/widget/issues/7/events?per_page=100 --paginate",
-    );
+    has(&w.gh(), &timeline_call());
 }
 
 #[test]

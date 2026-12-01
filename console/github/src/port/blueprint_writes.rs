@@ -355,7 +355,10 @@ fn unmarked(texts: &[&str]) -> Did {
 pub(super) struct Issue {
     pub(super) no: BlueprintNo,
     pub(super) title: String,
+    /// Empty for a null body or an answer without one.
     pub(super) body: String,
+    /// The answer has a body, null or not.
+    pub(super) body_given: bool,
     pub(super) link: WebLink,
 }
 
@@ -375,6 +378,7 @@ pub(super) fn read_issue(out: &str, repo: Named) -> Got<Issue> {
         .get("html_url")
         .and_then(Value::as_str)
         .ok_or(malformed.clone())?;
+    let body_given = v.get("body").is_some();
     let body = match v.get("body") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -396,6 +400,7 @@ pub(super) fn read_issue(out: &str, repo: Named) -> Got<Issue> {
         no,
         title,
         body,
+        body_given,
         link,
     })
 }

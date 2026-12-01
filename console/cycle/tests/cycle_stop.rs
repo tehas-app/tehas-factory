@@ -3,7 +3,10 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, through, twin, twins, write_methods, Run, World};
+use common::{
+    count_having, count_lines, has, lacks, through, twin, twins, write_methods, Run, World,
+    PRS_ASKED,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Command;
@@ -135,7 +138,7 @@ wait "$s""#
     // One try of each write after a stop: apply.rs,
     // `after_a_stop_each_write_is_one_try`.
     let gh = w.gh();
-    assert_eq!(count_lines(&gh, "pr list "), 1);
+    assert_eq!(count_having(&gh, PRS_ASKED), 1);
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that failed, or one GitHub may have
     // taken that no read could settle (the read hangs too): under load either.
@@ -229,7 +232,9 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
     });
     assert_eq!(r.rc, 0);
     let gh = w.gh();
-    has(&gh, "pr list --repo acme/widget --head feature/x --author tehas-bot[bot] --state all --json url,state,body,headRefName,isDraft,createdAt");
+    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
+    has(&gh, "viewer { databaseId }");
+    has(&gh, "states: [OPEN, CLOSED, MERGED]");
     has(&said, "Tehas cycle stopped with pull request #67 open (draft): status `running`, last step `commit-pr`");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     lacks(&said, "without a pull request");
@@ -369,7 +374,7 @@ fn a_list_of_pull_requests_that_github_refuses_once_is_asked_for_again() {
         handed_off(w);
         w.fx("pr-fails-times", "1\n");
     });
-    assert_eq!(count_lines(&w.gh(), "pr list "), 2);
+    assert_eq!(count_having(&w.gh(), PRS_ASKED), 2);
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
 }
 
@@ -391,7 +396,7 @@ fn after_three_refusals_the_cycle_is_parked_as_one_whose_pull_request_could_not_
     twin.fx("pr-fails-times", "3\n");
     let said = twin.report_said();
     let gh = w.gh();
-    assert_eq!(count_lines(&gh, "pr list "), 3);
+    assert_eq!(count_having(&gh, PRS_ASKED), 3);
     has(
         &r.out,
         "WARN: the pull requests of feature/x could not be read",

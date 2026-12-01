@@ -14,6 +14,8 @@
 mod common;
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
+#[path = "plan/mod.rs"]
+mod plan_world;
 
 use common::*;
 use docker_args::*;
@@ -22,10 +24,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+use tehas_core::home::State;
 use tehas_core::testing::PIRUKAS_JSON;
 
 /// The runner the turn starts in its container.
-const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
+const RUNNER: &str = plan_world::RUNNER;
 
 /// The variables a work cycle's container gets, by name: a turn is given
 /// exactly these, and its own two more where it has images or an issue.
@@ -52,26 +55,27 @@ const CYCLE_VARS: &[&str] = &[
     "PI_ENSEMBLE_WORKSPACE_ROOT",
 ];
 
-/// The docker of a plan case: `info` answers the host's Docker, the
-/// capabilities question reads the fixture, and a recorded call is numbered
-/// into `calls/docker.args.<n>` with the token it was given beside it. The
-/// runner's answer of a plan run reads the workspace before it exits with
-/// `fx/doc.rc`, and sources `fx/keeps` and `fx/live` as the runner's own
-/// side effects. The script is a file beside the other fixtures, read at
-/// run time: its words are a shell's, and the file holds no command the
-/// test itself runs.
-const DOCKER: &str = include_str!("fixtures/plan-docker.sh");
-
-/// The answers of the gh of the image cases: the issue's text, and the label
-/// events that say who applied the planning label. Each reads a fixture the
-/// case writes, and a comment is kept beside the record for the cases that
-/// read what the turn said on the issue.
-const ATTACH_GH: &str = r#"printf "%s\n" "$*" >>"$T/calls/gh.args"
+/// The answers of the gh of the image cases: the issue's text, and the two
+/// judged reads that say who applied the planning label, whose answers the
+/// case writes. A comment is kept beside the record for the cases that read
+/// what the turn said on the issue.
+fn attach_gh() -> String {
+    String::from(
+        r##"printf "%s\n" "$*" >>"$T/calls/gh.args"
 case "$1 $2" in
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "api repos/acme/widget/issues/7/events?per_page=100") cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
   "issue comment") printf "%s\n" "$*" >>"$T/calls/gh.comments" ;;
-esac"#;
+  ""##,
+    ) + GH_API_GRAPHQL
+        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
+esac"##
+}
+
+fn write(p: impl AsRef<Path>, text: &str) {
+    let p = p.as_ref();
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
 
 /// The curl of the image cases: a fetch of an address the case placed in
 /// `$T/fx/net` copies it to the `-o` file and names its type; any other
@@ -91,12 +95,6 @@ printf "%s\n" "$url" >>"$T/calls/curl.urls"
 [ -f "$T/fx/net/$key" ] || exit 22
 cp "$T/fx/net/$key" "$out"
 printf application/octet-stream"#;
-
-/// The runner's answer of a turn that asked one question, as pi-rukas
-/// numbers them. The exit status it answers with is 11.
-const ASKED: &str = r#"{"subcommand":"plan","mode":"turn","exitCode":11,"status":"question","session":{"id":"abc-123","turn":1},
-  "text":"The plan needs answers before it can be drafted (1 question).",
-  "questions":[{"id":"q1","question":"Which store, SQLite or files?","options":[],"resolution":"SQLite"}]}"#;
 
 /// What the image says about its own pi-rukas, as host/sandbox/build.sh
 /// writes it: a 40-byte commit and whether it reads images.
@@ -167,35 +165,11 @@ fn work_caps() -> String {
     .to_string()
 }
 
+use plan_world::{image, names, quote, sorted};
+
 fn id(flag: &str) -> String {
     let out = Command::new("id").arg(flag).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-/// The image a turn runs.
-fn image() -> String {
-    format!("tehas/pi-rukas:uid{}", id("-u"))
-}
-
-/// A word as bash reads it back, in single quotes.
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
-fn sorted(mut v: Vec<String>) -> Vec<String> {
-    v.sort();
-    v
-}
-
-/// The names in `dir`, sorted, none when there is no `dir`.
-fn names(dir: &Path) -> Vec<String> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return vec![];
-    };
-    sorted(
-        rd.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect(),
-    )
 }
 
 /// An executable placed at `dst` by symlink, its directories made first.
@@ -363,72 +337,13 @@ struct Plan {
 impl Plan {
     fn new(name: &str) -> Plan {
         static CYCLE: Once = Once::new();
-        static ATTACH: Once = Once::new();
         let w = World::new(&format!("plan-{name}"));
-        // Where a case reaches no GitHub, gh is not a stub, so a call to it
-        // fails the case. The image cases stub it themselves.
-        fs::remove_file(w.t().join("bin/gh")).unwrap();
-        tehas_core::testing::install_gh_shim(&w.home).unwrap();
-        w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();
-        let upstream = t.join("git/acme/widget");
-        let checkout = w.home.join("repos/widget");
-        fs::create_dir_all(&upstream).unwrap();
-        git(&upstream, &["init", "-q", "-b", "main"]);
-        git(
-            &upstream,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "first",
-            ],
-        );
-        // One case runs tehas work, which parks a product with no gate. The
-        // gate is read at the clone's commit, so it is committed here.
-        let gate = upstream.join(".pi/verify-cmd");
-        fs::create_dir_all(gate.parent().unwrap()).unwrap();
-        fs::write(&gate, "scripts/verify.sh\n").unwrap();
-        git(&upstream, &["add", "-f", "--", ".pi/verify-cmd"]);
-        git(
-            &upstream,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-q",
-                "-m",
-                "gate",
-            ],
-        );
-        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
-        git(
-            &t,
-            &[
-                "clone",
-                "-q",
-                &upstream.to_string_lossy(),
-                &checkout.to_string_lossy(),
-            ],
-        );
-        git(
-            &checkout,
-            &[
-                "fetch",
-                "-q",
-                &upstream.to_string_lossy(),
-                "+refs/heads/main:refs/remotes/origin/main",
-            ],
-        );
-        git(&checkout, &["checkout", "-q", "main"]);
-        w.stub(DOCKER_BIN, DOCKER);
+        // The product, the stubs and the container: one host world shared
+        // with the turns suite (console/tests/plan/mod.rs).
+        let (_upstream, checkout) = plan_world::host_git(&w);
+        plan_world::host_stubs(&w);
+        w.stub(DOCKER_BIN, &plan_world::docker_script());
         // The command beside the console, as a host has it: the turn is the
         // console's (console/src/plan.rs), with tehas-cycle beside it.
         std::os::unix::fs::symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
@@ -437,18 +352,6 @@ impl Plan {
             t.join("tree/libexec/tehas-cycle"),
         )
         .unwrap();
-        link_exe(built("attach", &ATTACH), w.home.join("libexec/attach")).unwrap();
-        w.fx(
-            "home/.gitconfig",
-            "[user]\n\tname = Test Bot\n\temail = bot@example.com\n",
-        );
-        // Pi's settings as install.sh leaves them on a host.
-        w.fx(
-            "home/.pi/agent/settings.json",
-            "{\"retry\":{\"provider\":{\"timeoutMs\":600000,\"maxRetries\":8,\"maxRetryDelayMs\":60000}}}\n",
-        );
-        w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
-        w.stub(SYSTEMCTL_BIN, r#"cat "$T/slice.show""#);
         // The command looks at the container once a second. Here it looks
         // every 0.05s: a sleep that returned at once would spin until the
         // stubbed run ends.
@@ -509,10 +412,7 @@ exit $?"#,
         }
         let _ = fs::remove_dir_all(self.t().join("keep"));
         self.asked();
-        self.w.fx(
-            "caps.json",
-            "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n",
-        );
+        plan_world::caps_plan(&self.w);
         self.slice_good();
         self.brief("# Faster search\n\nMake it fast.\n");
     }
@@ -525,58 +425,24 @@ exit $?"#,
     /// The approved text as a turn is given it: the brief, then the issue
     /// brief of the checkout.
     fn with_brief(&self) -> String {
-        let mut s = fs::read_to_string(self.t().join("brief.md")).unwrap();
-        s.push_str("\n\n---\n\n");
-        s.push_str(&fs::read_to_string(root().join("lib/issue-brief.md")).unwrap());
-        s
+        plan_world::brief_and_issue(&fs::read_to_string(self.t().join("brief.md")).unwrap())
     }
 
     /// The runner answers one question, and exits 11.
     fn asked(&self) {
-        self.w.fx("fx/doc.json", &format!("{ASKED}\n"));
-        self.w.fx("fx/doc.rc", "11\n");
+        plan_world::asked(&self.w);
     }
 
     /// What the runner keeps of the session in the clone's git directory, as
     /// it would leave it.
     fn runner_keeps(&self, record: &str) {
-        self.w.fx(
-            "fx/keeps",
-            &format!(
-                "mkdir -p \"$ws/.git/pi-plan-sessions/abc-123\"\nprintf '%s\\n' '{record}' >\"$ws/.git/pi-plan-sessions/abc-123/session.json\"\n"
-            ),
-        );
+        plan_world::runner_keeps(&self.w, record);
     }
 
     /// A host with the root step done: an 8 GiB slice (a 2048m container
     /// ceiling), Docker on systemd and cgroup v2, and nothing in the slice.
     fn slice_good(&self) {
-        self.w.fx(
-            "slice.show",
-            "FragmentPath=/etc/systemd/system/tehas.slice\nActiveState=active\nMemoryMax=8589934592\n",
-        );
-        self.w.fx("docker.info", "systemd 2\n");
-        self.slice_state("0.00");
-    }
-
-    /// The cgroup tree, started again: the controllers, and the slice's
-    /// pressure with `full` as its avg60.
-    fn slice_state(&self, full: &str) {
-        let _ = fs::remove_dir_all(self.t().join("cgroup"));
-        let write = |p: PathBuf, text: &str| {
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, text).unwrap();
-        };
-        write(
-            self.t().join("cgroup/cgroup.controllers"),
-            "cpuset cpu io memory hugetlb pids rdma misc\n",
-        );
-        write(
-            self.t().join("cgroup/tehas.slice/memory.pressure"),
-            &format!(
-                "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60={full} avg300=0.00 total=0\n"
-            ),
-        );
+        plan_world::slice_good(&self.w);
     }
 
     /// tehas plan with these words, as a host runs it. No program the gate
@@ -644,30 +510,17 @@ exit $?"#,
     /// runner, in order: the turn's own line, or the work container's once
     /// the calls of the turn are forgotten.
     fn turn_args(&self) -> Vec<String> {
-        for n in 1.. {
-            let p = self.t().join(format!("calls/docker.args.{n}"));
-            let Ok(text) = fs::read_to_string(p) else {
-                return vec![];
-            };
-            let words: Vec<String> = text.lines().map(String::from).collect();
-            if words.iter().any(|w| w == RUNNER) {
-                return words;
-            }
-        }
-        unreachable!()
+        plan_world::turn_args(&self.w)
     }
 
     /// How many containers were recorded.
     fn containers(&self) -> usize {
-        names(&self.t().join("calls"))
-            .into_iter()
-            .filter(|n| n.starts_with("docker.args."))
-            .count()
+        plan_world::containers(&self.w)
     }
 
     /// The values that follow a flag, e.g. every -v or every -e.
     fn after(&self, flag: &str) -> Vec<String> {
-        security_of(&self.turn_args(), flag)
+        plan_world::after(&self.w, flag)
     }
 
     /// The words of the runner's line, from the image on, each word with its
@@ -712,7 +565,7 @@ exit $?"#,
 
     /// How many times this exact word stands in the turn's arguments.
     fn exactly(&self, word: &str) -> usize {
-        self.turn_args().iter().filter(|a| *a == word).count()
+        plan_world::exactly(&self.w, word)
     }
 
     /// The documented options of a turn's container, as every suite of a
@@ -737,11 +590,11 @@ exit $?"#,
         }
     }
 
-    /// The host an issue's images are read on: the stub gh answers the two
-    /// reads of issue 7, the stub curl serves `$T/fx/net`, and the real
-    /// attachment checker stands in the home.
+    /// The host an issue's images are read on: the stub gh answers the issue
+    /// and the two judged reads, the stub curl serves `$T/fx/net`, and the
+    /// real attachment checker stands in the home.
     fn attach_on(&self) {
-        self.w.gh_stub(ATTACH_GH);
+        self.w.gh_stub(&attach_gh());
         self.w.stub("curl", CURL_NET);
     }
 
@@ -762,30 +615,68 @@ exit $?"#,
         self.w.fx("fx/issue.json", &format!("{v}\n"));
     }
 
-    /// The label `word` on issue 7 was applied by `who`.
+    /// The label `word` on issue 7 was applied by `who`: one judged label
+    /// event carrying the site's ids, the actor's databaseId the login's
+    /// test id, beside the marks that hold the label and its pinned id.
     fn labelled_by(&self, word: &str, who: &str) {
-        let v = json!([{
-            "event": "labeled",
-            "label": {"name": label_of(word)},
-            "actor": {"login": who},
-            "created_at": "2026-10-11T00:00:00Z",
-        }]);
-        self.w.fx("fx/events.json", &format!("{v}\n"));
+        let (label_id, label) = match word {
+            "Act::Plan" => ("LA_plan", label_of("Act::Plan")),
+            "Act::Refine" => ("LA_refine", label_of("Act::Refine")),
+            _ => panic!("no judged label event for {word}"),
+        };
+        self.w.fx(
+            "fx/timeline.json",
+            &format!(
+                "{}\n",
+                timeline_answer(&[labelled_event(
+                    who,
+                    json!(uid(who)),
+                    label_id,
+                    &label,
+                    "2026-10-11T00:00:00Z",
+                )])
+            ),
+        );
+        self.w.fx("fx/marks.json", &marks_answer(label_id, &label));
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
-    /// image that reads them, and the instance that asks for images and names
-    /// a directory of its own.
+    /// image that reads them, the pins that pin the two labels the cases
+    /// apply, and the instance that asks for images and names a directory of
+    /// its own. The judged reads answer empty until `labelled_by` fills the
+    /// timeline of the case.
     fn images_on(&self) {
         self.attach_on();
         self.plan_reset();
         let _ = fs::remove_dir_all(self.t().join("fx/net"));
-        let _ = fs::remove_file(self.t().join("fx/events.json"));
+        write(
+            self.w.at().state(State::LabelPins),
+            &format!(
+                "{}\tLA_plan\n{}\tLA_refine\n",
+                label_of("Act::Plan"),
+                label_of("Act::Refine")
+            ),
+        );
+        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
+        self.w.fx(
+            "fx/marks.json",
+            &marks_answer("LA_plan", &label_of("Act::Plan")),
+        );
+        self.ids(&[]);
         self.reads_image("1");
         self.w.minimal(&[
             "TEHAS_WORK_IMAGES=1",
             "PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere",
         ]);
+    }
+
+    /// What `state/account-ids` records, as `tehas update` leaves it: one
+    /// `<login> <id>` line per login. An outsider whose login is not there
+    /// has no recorded id, as in the judged vouch of the dev tests.
+    fn ids(&self, extra: &[&str]) {
+        let mut v: Vec<String> = LOGINS.iter().map(|l| format!("{l} {}\n", uid(l))).collect();
+        v.extend(extra.iter().map(|l| format!("{l} {}\n", uid(l))));
+        write(self.w.at().state(State::AccountIds), &v.concat());
     }
 
     /// The manifest of the turn's images, on the host where the turn kept it.

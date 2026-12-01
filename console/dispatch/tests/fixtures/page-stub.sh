@@ -44,9 +44,13 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
   --argjson repo "$(read_or "$fx/repo.json" "" '{}')" --argjson locked "$locked" \
   --argjson dropped "$([ -e "$fx/page-drops-events" ] && echo true || echo false)" '
   # GraphQL names the user id databaseId; an id the REST fixture gives is kept.
+  # A login with no id given carries the one every answer gives it: the
+  # sum of its characters, as uid() in tests/common has it.
   def actor($a): if $a == null then null else {login: $a.login}
     + (if $a | has("id") then {databaseId: $a.id}
-       elif $a | has("databaseId") then {databaseId: $a.databaseId} else {} end) end;
+       elif $a | has("databaseId") then {databaseId: $a.databaseId}
+       elif ($a.login // "") != "" then {databaseId: ($a.login | sub("\\[bot\\]$"; "") | explode | add)}
+       else {} end) end;
   def labels($n): [$lists[][] | select((.number | tonumber?) == $n) | (.labels // [])[].name]
     + (if $n == 1 then [$control.labels[].name] else [] end)
     # Being on a list is carrying its label, as gh issue list --label has it.
@@ -54,10 +58,19 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
        | ["tehas:ready", "tehas:blocked", "tehas:question", "tehas:plan", "tehas:refine",
           "tehas:awaiting-merge", "tehas:running"][$i]] | unique;
   # An event of the timeline, as GitHub answers the question of the page.
-  def evnode($e): {__typename: (if $e.event == "labeled" then "LabeledEvent"
+  # A label event the case gave no time is stamped a second apart in list
+  # order before any it gave one, as the old rules ordered it; an explicit
+  # null stays none. It carries an id of its own, and its label the id tehas
+  # labels pins it to unless the case names one.
+  def two($x): ($x | tostring) as $t | if ($t | length) < 2 then "0" + $t else $t end;
+  def evnode($e; $k; $n): ($e.event == "labeled" or $e.event == "unlabeled") as $mark |
+    {__typename: (if $e.event == "labeled" then "LabeledEvent"
       elif $e.event == "unlabeled" then "UnlabeledEvent" else "RenamedTitleEvent" end),
-    createdAt: $e.created_at, actor: actor($e.actor)}
-    + (if $e.label then {label: $e.label} else {} end)
+    createdAt: (if ($e | has("created_at")) or ($mark | not) then $e.created_at
+      else "2020-01-01T" + two($k / 3600 | floor) + ":" + two($k % 3600 / 60 | floor) + ":" + two($k % 60) + "Z" end),
+    actor: actor($e.actor)}
+    + (if $mark then {id: "LE_\($n)_\($k)"} else {} end)
+    + (if $e.label then {label: ({id: ("LA_" + ($e.label.name // "" | ltrimstr("tehas:")))} + $e.label)} else {} end)
     # A rename answers its titles: the adapter reads an event that names
     # none as no answer at all.
     + (if $e.event == "renamed" then {previousTitle: ($e.previous_title // "an old title"),
@@ -101,11 +114,12 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
         # timeline does not vouch for is cut short, and the adapter then
         # reads each kind apart.
         ([$i.ev[] | select($dropped | not) | .label.name? // empty] | unique) as $named |
-        ([$i.ev[] | select($dropped | not) | evnode(.)]
-          + [if $dropped then empty else $names[] end
-             | select(. as $l | ($named | index($l)) == null)
-             | evnode({"event": "labeled", "created_at": "2026-01-01T00:00:00Z",
-                       "actor": {"login": "tehas-bot"}, "label": {"name": .}})]) as $events |
+        ([$i.ev | to_entries[] | select($dropped | not) | evnode(.value; .key; $i.n)]
+          + ([if $dropped then empty else $names[] end
+              | select(. as $l | ($named | index($l)) == null)]
+             | to_entries | map(evnode({"event": "labeled", "created_at": "2026-01-01T00:00:00Z",
+                       "actor": {"login": "tehas-bot"}, "label": {"name": .value}};
+                      1000 + .key; $i.n)))) as $events |
         {number: .n, title: (.e.title // .i.title // .w.title // ""),
           body: (.e.body // .i.body // .w.body // ""),
           state: "OPEN", stateReason: null,

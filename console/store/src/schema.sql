@@ -172,6 +172,25 @@ CREATE TABLE approvals (
   started_by   INTEGER NOT NULL DEFAULT 0,
   started_how  TEXT NOT NULL DEFAULT '',
   started_easy INTEGER NOT NULL DEFAULT 0 CHECK (started_easy IN (0, 1)),
+  -- body_form (v34) says what body_sha256 sums: `raw`, or NULL where no
+  -- form is written. A start's record says `raw`: its sum is of the text as
+  -- the site holds it. A row of before stays NULL.
+  body_form    TEXT CHECK (body_form IN ('raw')),
+  -- The proof of the approval (v35). proof says what it rests on: `event`, a
+  -- label event whose id is event_id, of the label whose id is label_id;
+  -- `host`, the host's own start; `comment`, kept for a later release. NULL
+  -- is a row made before the proof was kept, or a row that is not a
+  -- label's. The check exists now: an approved row with no proof starts
+  -- nothing, and the derived uses and the retry refuse rows of no proof.
+  -- rests_issue_at is the root a derived row rests on: the store copies the
+  -- root's proof to a retry row. consumed_through is the newest time of a
+  -- granting label's event the start used up: an application at or before it
+  -- starts nothing again.
+  event_id     TEXT,
+  label_id     TEXT,
+  proof        TEXT CHECK (proof IN ('event','host','comment')),
+  rests_issue_at INTEGER,
+  consumed_through INTEGER,
   PRIMARY KEY (issue, at)
 );
 CREATE INDEX approvals_open ON approvals (issue, used_at);

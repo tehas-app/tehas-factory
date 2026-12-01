@@ -8,6 +8,7 @@ pub mod approval;
 pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;
+pub mod credit;
 pub mod cycle_notes;
 pub mod depth;
 pub mod disk;

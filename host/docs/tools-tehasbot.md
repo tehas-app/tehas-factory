@@ -345,7 +345,12 @@ cycle is reported as far as it could be. A search for the pull request that
 GitHub refuses three times is not taken for a cycle
 that left none: the issue is parked with a comment that says the pull request
 could not be looked up and names the branch, and the branch stays on the
-cycle's record in the state store until the issue's next cycle starts.
+cycle's record in the state store until the issue's next cycle starts. The
+search reads the bot's pull requests of the branch whole; a list too long to
+read whole is not tried again and parks the issue the same way. An open pull
+request of the branch is the cycle's, even beside a merged or closed one. A
+merged or closed one speaks for the cycle only when no open one is there, and
+only the newest of them.
 
 A parked cycle's cap, from the result, goes into its history line and its
 park on the state store (the park's reason is `provider-outage` for an outage,
