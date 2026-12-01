@@ -293,9 +293,7 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
     let w = World::new("tickets");
     w.fx(
         "tickets-page.json",
-        r#"{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
-  {"__typename":"Issue","number":7,"title":"An issue","state":"OPEN","updatedAt":"2026-11-01T00:00:00Z","body":"Why","author":{"login":"alice"},
-   "labels":{"nodes":[]},"subIssues":{"nodes":[]},"comments":{"totalCount":0,"nodes":[]}}]}}}"#,
+        include_str!("fixtures/tickets-page.json").trim_end(),
     );
     let r = w.status();
     ok(&r);
@@ -437,7 +435,9 @@ fn an_issue_a_cycle_is_running_on_is_not_stopped_whatever_else_it_carries() {
     let w = World::new("running-stopped");
     w.fx(
         "issues-page.json",
-        &search_page(&[r#"{"__typename":"Issue","number":6,"title":"t","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/6","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":2,"nodes":[{"name":"tehas:running"},{"name":"needs-human-attention"}]},"parent":null}"#.to_string()]),
+        &search_page(&[include_str!("fixtures/running-issue.json")
+            .trim_end()
+            .to_string()]),
     );
     w.status();
     assert_eq!(sr(&w, ".running | length"), "1");
@@ -487,13 +487,16 @@ fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
     let w = World::new("queue-big");
     // 800 issues in line with titles of 200 characters: a status.json over
     // 128 KiB.
+    let wide = "x".repeat(200);
     let list: Vec<String> = (0..800)
         .map(|i| {
-            format!(
-                r#"{{"__typename":"Issue","number":{},"title":"t{i} {}","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/{}","createdAt":"2026-10-20T00:00:00Z","updatedAt":"2026-10-22T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":1,"nodes":[{{"name":"tehas:ready"}}]}},"parent":null}}"#,
-                i + 100,
-                "x".repeat(200),
-                i + 100
+            render(
+                include_str!("fixtures/big-issue.json"),
+                &[
+                    ("@N@", &(i + 100).to_string()),
+                    ("@I@", &i.to_string()),
+                    ("@X@", &wide),
+                ],
             )
         })
         .collect();

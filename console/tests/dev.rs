@@ -175,20 +175,6 @@ struct Dev {
     state: PathBuf,
 }
 
-/// git in `dir`, its output without the last newline.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
-}
-
 fn id(flag: &str) -> String {
     let out = Command::new("id").arg(flag).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()

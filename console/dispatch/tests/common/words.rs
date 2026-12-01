@@ -90,3 +90,24 @@ pub fn ask_words(kind: &str) -> String {
     let body = m.strip_prefix("<!-- ").unwrap_or(&m);
     body[..body.find(" issue=").unwrap()].to_string()
 }
+
+/// A template of `tests/fixtures/templates/` rendered: the trailing newline
+/// trimmed, each `@TOKEN@` replaced with its value in order, then a check
+/// that no token is left. A token with no pair names itself in the panic.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn render(tpl: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = tpl.trim_end().to_string();
+    for (token, value) in pairs {
+        out = out.replace(token, value);
+    }
+    let mut at = 0;
+    while let Some(i) = out[at..].find('@') {
+        let name = &out[at + 1 + i..];
+        let len = name.bytes().take_while(|b| b.is_ascii_uppercase()).count();
+        if len > 0 && name.as_bytes().get(len) == Some(&b'@') {
+            panic!("token @{}@ left in a template", &name[..len]);
+        }
+        at += i + 1;
+    }
+    out
+}

@@ -378,8 +378,15 @@ fn retry_parked_after(w: &World, boxes: &[&str], after: &[(&str, &str, &str)]) {
     let nodes = after
         .iter()
         .map(|(who, at, body)| {
-            json!({"author": {"login": who, "databaseId": uid(who)},
-                "body": body, "createdAt": at})
+            serde_json::from_str(
+                &include_str!("fixtures/templates/retry-comment.json")
+                    .trim_end()
+                    .replace("@LOGIN@", &json!(who).to_string())
+                    .replace("@UID@", &uid(who).to_string())
+                    .replace("@BODY@", &json!(body).to_string())
+                    .replace("@AT@", &json!(at).to_string()),
+            )
+            .unwrap()
         })
         .collect();
     w.comments(7, &park_body(boxes), "alice", Value::Array(nodes));
@@ -416,8 +423,8 @@ fn a_retry_tick_of_the_issue_alone_reads_no_comment() {
     issue_comments(&w, 7, &[]);
     w.fx_json(
         "pulls.json",
-        &json!([{"number": 30, "headRefName": "feature/issue-7-search", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}}]),
+        &serde_json::from_str::<Value>(&BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()))
+            .unwrap(),
     );
     issue_comments(
         &w,
@@ -454,6 +461,14 @@ fn a_retry_tick_of_the_issue_alone_reads_no_comment() {
 /// record for it.
 const BOT: u64 = 903;
 
+/// The bot's pull request #30, whose head names issue 7, as a read of the
+/// bot's own changes answers: the template, with the bot's id as `@BOT@`.
+const BOT_PULL_30: &str = include_str!("fixtures/templates/bot-pull-30.json");
+
+/// The same with #31 of another issue and the closed #32 whose body closes
+/// issue 7.
+const BOT_PULLS_THREE: &str = include_str!("fixtures/templates/bot-pulls-three.json");
+
 /// A retry tick, the cycle's pull request #30 commented on
 /// by alice, mallory and bob, another issue's #31 and a second of #7's, #32.
 fn pr_world(w: &World) -> Run {
@@ -463,16 +478,16 @@ fn pr_world(w: &World) -> Run {
     // #31 of another issue, and #32 whose body closes this one.
     w.fx_json(
         "pulls.json",
-        &json!([{"number": 30, "headRefName": "feature/issue-7-search", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}},
-            {"number": 31, "headRefName": "feature/issue-8-other", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}},
-            // #32 closes the issue with its body. The poll's own list of
-            // open pull requests reads it too, so a case of it says what
-            // the hold on an open one would have made a person do first:
-            // it is closed, and its comment is still the conversation.
-            {"number": 32, "headRefName": "x", "body": "Fixes #7", "state": "CLOSED",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}}]),
+        // #32 closes the issue with its body. The poll's own list of
+        // open pull requests reads it too, so a case of it says what
+        // the hold on an open one would have made a person do first:
+        // it is closed, and its comment is still the conversation.
+        &serde_json::from_str::<Value>(
+            &BOT_PULLS_THREE
+                .trim_end()
+                .replace("@BOT@", &BOT.to_string()),
+        )
+        .unwrap(),
     );
     issue_comments(
         w,
@@ -602,9 +617,13 @@ fn with_images_off_a_retry_tick_still_takes_the_comments_text_and_no_link() {
         7,
         &park_body(&["x", " "]),
         "alice",
-        json!([{"author": {"login": "alice", "databaseId": uid("alice")},
-            "body": format!("said ![r]({A}/9191)"),
-            "createdAt": "2026-01-01T00:30:00Z"}]),
+        Value::Array(vec![serde_json::from_str(
+            &include_str!("fixtures/templates/alice-tick-comment.json")
+                .trim_end()
+                .replace("@UID@", &uid("alice").to_string())
+                .replace("@BODY@", &json!(format!("said ![r]({A}/9191)")).to_string()),
+        )
+        .unwrap()]),
     );
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -660,8 +679,8 @@ fn comments_that_cannot_be_read_start_nothing_and_change_no_label_exit_1() {
     std::fs::remove_file(w.fx.join("icomments-fails")).unwrap();
     w.fx_json(
         "pulls.json",
-        &json!([{"number": 30, "headRefName": "feature/issue-7-search", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}}]),
+        &serde_json::from_str::<Value>(&BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()))
+            .unwrap(),
     );
     w.fx("icomments-30.json", r#"{"not": "a list"}"#);
     let r = w.poll();

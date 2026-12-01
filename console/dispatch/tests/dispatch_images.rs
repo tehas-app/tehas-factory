@@ -122,8 +122,11 @@ fn commented(w: &World) {
 fn reviewed(w: &World, ticked: &str, login: &str) {
     w.fx_json(
         "pulls.json",
-        &json!([{"number": 30, "headRefName": "feature/issue-7-search", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}}]),
+        &serde_json::from_str::<Value>(&words::render(
+            include_str!("fixtures/templates/bot-pull-30.json"),
+            &[("@BOT@", &BOT.to_string())],
+        ))
+        .unwrap(),
     );
     w.fx_json(
         "icomments-30.json",

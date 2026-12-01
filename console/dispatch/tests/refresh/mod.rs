@@ -29,14 +29,14 @@ pub fn refresh_dir(w: &World) -> PathBuf {
 
 /// Pull request 50 as GitHub answers for it now, after `change`.
 pub fn pull(w: &World, change: impl FnOnce(&mut Value)) {
-    let mut p = json!({"state": "OPEN", "number": 50,
-        "url": "https://github.com/acme/widget/pull/50", "isDraft": false, "isCrossRepository": false,
-        "headRefOid": RHEAD, "baseRefName": "main", "baseRefOid": RBASE, "mergeable": "CONFLICTING",
-        "author": {"login": "tehas-bot"}, "headRepository": {"nameWithOwner": "acme/widget"},
-        "labels": {"nodes": []},
-        "closingIssuesReferences": {"totalCount": 1, "nodes": [{"number": 7, "state": "OPEN",
-            "labels": {"nodes": [{"name": "tehas:awaiting-merge"}]},
-            "closedByPullRequestsReferences": {"nodes": [{"number": 50, "state": "OPEN"}]}}]}});
+    let mut p = serde_json::from_str::<Value>(&words::render(
+        include_str!("../fixtures/templates/pull-50.json"),
+        &[
+            ("@HEAD@", &json!(RHEAD).to_string()),
+            ("@BASE@", &json!(RBASE).to_string()),
+        ],
+    ))
+    .unwrap();
     change(&mut p);
     w.fx_json(
         "pull-50.json",
