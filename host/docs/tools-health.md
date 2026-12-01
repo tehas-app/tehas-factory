@@ -67,6 +67,11 @@ out of the snapshot. The key is absent whenever the search gave no such number, 
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists.
+On a read-only instance the snapshot lists the starts the dispatcher kept in
+`state/read-only/` as `readOnly.starts`. When `state/read-only` is there but
+cannot be read, `tehasbot status` logs
+`WARN state/read-only cannot be read: <why>. The read-only starts are not listed`
+and writes `readOnly.starts` empty.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
