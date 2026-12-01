@@ -422,6 +422,10 @@ fn said_names_what_was_given_and_what_was_left_out() {
     );
     let none = json!({"images": [], "leftOut": []});
     assert_eq!(said_of_doc(none).unwrap(), None);
+    // A field of another shape prints as the interpolation printed it.
+    let odd = json!({"images": [], "files": [{"link": {"b": [1, "x"], "a": null}, "file": 7.5,
+        "sha256": true, "source": "comment:9:2"}], "leftOut": [{"link": "M", "reason": ["r"]}]});
+    assert_eq!(said_of_doc(odd).unwrap().unwrap(), "Tehas fetched 1 file from the issue and its comments for this cycle and lists them in its manifest. The pi-rukas in the sandbox image does not read them yet: its agents are not shown them.\n\n- {\"a\":null,\"b\":[1,\"x\"]} (comment 9:2): 7.5, sha256 true\n\nLeft out:\n- M: [\"r\"]");
 }
 
 #[test]
@@ -449,4 +453,53 @@ fn shown_gives_a_string_unquoted_and_the_rest_as_json() {
     assert_eq!(doc.shown("u"), "null");
     assert_eq!(doc.shown("t"), "[1,{\"k\":2}]");
     assert_eq!(doc.shown("absent"), "null");
+}
+
+#[test]
+fn an_entry_reads_each_field_as_the_interpolation_did() {
+    let one = |e: Value| said_of_doc(json!({"images": [e], "files": []})).map(|s| s.unwrap());
+    let nulls = "Tehas gave this cycle 1 image from the issue text.\n\n- null: null, sha256 null";
+    // A field that is not there, or null, prints as null.
+    assert_eq!(one(json!({})).unwrap(), nulls);
+    assert_eq!(
+        one(json!({"link": null, "file": null, "sha256": null, "source": null})).unwrap(),
+        nulls
+    );
+    // Keys it does not print are passed over, and false or "body" is the body.
+    for source in [json!(false), json!("body")] {
+        assert_eq!(
+            one(json!({"zeta": 1, "link": "L", "file": "f", "sha256": "s", "source": source}))
+                .unwrap(),
+            "Tehas gave this cycle 1 image from the issue text.\n\n- L: f, sha256 s"
+        );
+    }
+    // Only an object or null is an entry: a list, text or a boolean is the
+    // refusal of `.key`, in the images, in the files and in the left-out.
+    for e in [json!(["L", "f", "s"]), json!([]), json!("L"), json!(true)] {
+        assert_eq!(one(e.clone()).unwrap_err(), "not an object");
+        assert_eq!(
+            said_of_doc(json!({"images": [], "files": [e.clone()]})).unwrap_err(),
+            "not an object"
+        );
+        assert_eq!(
+            said_of_doc(json!({"images": [], "files": [], "leftOut": [e]})).unwrap_err(),
+            "not an object"
+        );
+    }
+    // A left-out entry reads its link, its source and its reason the same way.
+    assert_eq!(
+        said_of_doc(json!({"images": [], "files": [], "leftOut": [null]}))
+            .unwrap()
+            .unwrap(),
+        "Left out:\n- null: null"
+    );
+    assert_eq!(
+        said_of_doc(
+            json!({"images": [], "files": [], "leftOut": {"a": {"zeta": 1,
+            "link": "M", "reason": "r", "source": "comment:4"}, "b": {"source": false}}})
+        )
+        .unwrap()
+        .unwrap(),
+        "Left out:\n- M (comment 4): r\n- null: null"
+    );
 }
