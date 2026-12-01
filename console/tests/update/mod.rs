@@ -20,6 +20,9 @@ use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe};
 
+/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
+pub use tehas_core::testing::SYSTEMCTL_BIN;
+
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
@@ -444,7 +447,7 @@ impl Host {
     /// systemctl with every unit active.
     pub fn systemctl_active(&self) {
         self.stub(
-            "systemctl",
+            SYSTEMCTL_BIN,
             r#"if [ "$2" = is-active ]; then echo active; fi"#,
         );
     }
@@ -453,7 +456,7 @@ impl Host {
     /// containers ship in place of systemd does.
     pub fn systemctl_no_answer(&self) {
         self.stub(
-            "systemctl",
+            SYSTEMCTL_BIN,
             r#"if [ "$2" = is-active ]; then echo "systemd is not running in this container"; exit 0; fi"#,
         );
     }
