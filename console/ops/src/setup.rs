@@ -1573,7 +1573,11 @@ fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     if value_in(file, k) == v {
         return Ok(false);
     }
-    let text = fs::read_to_string(file).unwrap_or_default();
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
     let out = tehas_core::env_file::with_line(&text, k, &line(k, v, quoted));
     let tmp = file.with_extension("new");
     write_file(&tmp, &out)?;
@@ -1803,6 +1807,17 @@ mod tests {
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn put_leaves_a_file_it_cannot_read_as_text() {
+        let d = scratch("put-bytes");
+        let f = d.join("env");
+        let bytes = b"# caf\xe9\nB=2\n";
+        fs::write(&f, bytes).unwrap();
+        assert!(put(&f, "A", "1", false).is_err());
+        assert_eq!(fs::read(&f).unwrap(), bytes);
+        assert!(!d.join("env.new").exists());
     }
 
     #[test]
