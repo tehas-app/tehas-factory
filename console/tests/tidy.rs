@@ -17,70 +17,65 @@ use serde_json::json;
 use std::fs;
 use std::time::{Duration, Instant};
 use tehas_core::testing::install_gh_shim;
-use tehas_github::table;
-use tehas_ports::{Act, Mark, State};
 
-/// The word of a mark of the forge's label table (`console/github/src/table.rs`),
-/// as the cases write it into the rows and the answers. The poll's own words
-/// are read from the table by mark: this file spells no word of tehas that
-/// the table has.
-fn word(mark: &Mark) -> &'static str {
-    table::label(mark)
-        .expect("the table names its own marks")
-        .leak()
+/// The label of one of the poll's marks, as host/labels.tsv, the table's
+/// one owner, names it, read by the harness: this file spells no label the
+/// table has.
+fn word(mark: &str) -> &'static str {
+    label_of(mark).leak()
 }
 
 fn running() -> &'static str {
-    word(&Mark::State(State::Running))
+    word("State::Running")
 }
 fn awaiting() -> &'static str {
-    word(&Mark::State(State::AwaitingMerge))
+    word("State::AwaitingMerge")
 }
 fn question() -> &'static str {
-    word(&Mark::State(State::Question))
+    word("State::Question")
 }
 fn planning() -> &'static str {
-    word(&Mark::State(State::Planning))
+    word("State::Planning")
 }
 fn refreshing() -> &'static str {
-    word(&Mark::State(State::Refreshing))
+    word("State::Refreshing")
 }
 fn blocked() -> &'static str {
-    word(&Mark::Act(Act::Block))
+    word("Act::Block")
 }
 fn ready() -> &'static str {
-    word(&Mark::Act(Act::Approve))
+    word("Act::Approve")
 }
 fn plan() -> &'static str {
-    word(&Mark::Act(Act::Plan))
+    word("Act::Plan")
 }
 fn refine() -> &'static str {
-    word(&Mark::Act(Act::Refine))
+    word("Act::Refine")
 }
 fn shipped() -> &'static str {
-    word(&Mark::State(State::Shipped))
+    word("State::Shipped")
 }
 fn pause() -> &'static str {
-    word(&Mark::Act(Act::Pause))
+    word("Act::Pause")
 }
 fn replaced() -> &'static str {
-    word(&Mark::State(State::Replaced))
+    word("State::Replaced")
 }
 fn refined() -> &'static str {
-    word(&Mark::State(State::Refined))
+    word("State::Refined")
 }
 fn keep() -> &'static str {
-    word(&Mark::State(State::NeedsPerson))
+    word("State::NeedsPerson")
 }
 fn epic() -> &'static str {
-    word(&Mark::Epic)
+    word("Mark::Epic")
 }
 
 /// The labels a closed issue can still carry that no table names: tehas:urgent
 /// and tehas:next went with the priority field and tehas:prototype with T16,
 /// so a repository can hold them from 1.x and the cases pin that the poll
 /// never moves one. They are spelled here, the only place that names them as
-/// the poll's own words are named by the table.
+/// the poll's own words are named by host/labels.tsv.
 const URGENT: &str = "tehas:urgent";
 const NEXT: &str = "tehas:next";
 const PROTOTYPE: &str = "tehas:prototype";
