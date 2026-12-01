@@ -52,7 +52,11 @@ other name is 64: change it in the file and run `tehas setup`.
 The command checks everything before it writes: each value by its rule, the
 file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
 `TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
-container ceiling. A refusal is 78. It then rewrites those lines, keeps
+container ceiling. Each line that sets one of the two names must be a plain
+`NAME=value` from the start of the line, the whole of one assignment: one
+that is indented, as inside an `if`, starts with `export`, or shares its line
+with another command is 78, and you edit the file and run `tehas setup`. A
+refusal is 78. It then rewrites those lines, keeps
 every other line as it was, puts the file in place whole at mode 600, and
 asks for a poll. The next poll takes the counts, and `capacity` in
 `tehas status --json` shows them. Nothing is stopped: a lower count only

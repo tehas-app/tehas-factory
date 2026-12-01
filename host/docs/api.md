@@ -366,7 +366,9 @@ a file of its own, this changes the setting itself, and can raise it.
   the file as it will be is loaded in memory, so a setting that refuses
   another, such as `TEHAS_WORKSTREAMS` above 1 with `TEHAS_MAX_CYCLES` above
   1, refuses the change, and the reserve must fit under the new container
-  ceiling. Any refusal is 78 and writes nothing.
+  ceiling. A line that sets one of the two names must be a plain
+  `NAME=value` from the start of the line, with no `export` and no other
+  command on it. Any refusal is 78 and writes nothing.
 - **A smaller ceiling waits for the running cycles.** A container's ceiling
   is the slice's memory over `TEHAS_SLICE_CONTAINERS`. A running cycle sizes
   its next container with the count it started under, so while a cycle

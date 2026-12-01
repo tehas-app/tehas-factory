@@ -9,9 +9,12 @@
 //!    twice is 64;
 //! 2. the settings in force load, or 78;
 //! 3. each value holds its rule, or 78;
-//! 4. the file with the new lines loads, checked in memory and never
-//!    written first: what one setting refuses with another, such as
-//!    TEHAS_WORKSTREAMS above 1 with TEHAS_MAX_CYCLES above 1, is 78;
+//! 4. each line that sets a given name is a plain top-level `NAME=value`,
+//!    or 78: such a line is the whole of one assignment, so the new file
+//!    runs as the old one with the new values. The file with the new lines
+//!    then loads, checked in memory and never written first: what one
+//!    setting refuses with another, such as TEHAS_WORKSTREAMS above 1 with
+//!    TEHAS_MAX_CYCLES above 1, is 78;
 //! 5. the slice takes the new count: the reserve fits under the new
 //!    container ceiling, or 78;
 //! 6. a smaller container ceiling while a cycle runs is 75: such a cycle
@@ -179,6 +182,11 @@ fn set(
     };
     for (name, value) in pairs {
         rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+        if !env_file::plain(&text, name) {
+            return Err(refused(format!(
+                "{file} sets {name} in a line this command does not rewrite; edit instance.env and run tehas setup"
+            )));
+        }
     }
     let after = pairs.iter().fold(text, |text, (name, value)| {
         env_file::with_line(&text, name, &format!("{name}={value}"))
@@ -308,7 +316,7 @@ mod tests {
         start: Vars,
     }
 
-    const ENV: &str = "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nexport TEHAS_MAX_CYCLES=2\nTEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n";
+    const ENV: &str = "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nTEHAS_MAX_CYCLES=2\nTEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n";
 
     fn factory(name: &str, text: &str) -> Factory {
         let dir = TestDir::new(&format!("config-{name}"));
@@ -494,6 +502,41 @@ mod tests {
         assert_eq!(got.0, 78);
         assert!(got.1.contains("TEHAS_WORKSTREAMS"), "{}", got.1);
         untouched(&f, &text);
+    }
+
+    #[test]
+    fn a_count_set_in_a_line_that_is_not_plain_is_78_and_writes_nothing() {
+        for text in [
+            format!("{ENV}if [ -e /x ]; then\n  TEHAS_MAX_CYCLES=3\nfi\n"),
+            ENV.replace("TEHAS_MAX_CYCLES=2", "export TEHAS_MAX_CYCLES=2"),
+            ENV.replace(
+                "TEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g",
+                "TEHAS_SLICE_CONTAINERS=2; TEHAS_CYCLE_RESERVE=2g",
+            ),
+        ] {
+            let f = factory("plain", &text);
+            let got = run(
+                &f,
+                &[("TEHAS_MAX_CYCLES", "3"), ("TEHAS_SLICE_CONTAINERS", "2")],
+                &slice_of(48 * GIB),
+            )
+            .unwrap_err();
+            assert_eq!(got.0, 78, "{text}");
+            assert!(
+                got.1.ends_with("in a line this command does not rewrite; edit instance.env and run tehas setup"),
+                "{}",
+                got.1
+            );
+            untouched(&f, &text);
+        }
+        // A count the command does not set may be written any way.
+        let text = format!("{ENV}if [ -e /x ]; then\n  TEHAS_DISK_WAIT=20\nfi\n");
+        let f = factory("plain-other", &text);
+        run(&f, &[("TEHAS_MAX_CYCLES", "3")], &slice_of(48 * GIB)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&f.file).unwrap(),
+            text.replace("TEHAS_MAX_CYCLES=2", "TEHAS_MAX_CYCLES=3")
+        );
     }
 
     #[test]

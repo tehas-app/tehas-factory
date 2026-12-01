@@ -111,6 +111,34 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
     out
 }
 
+/// Whether every line of `text` that [`with_line`] takes for `name` is a
+/// plain top-level `NAME=value`: from the line's first byte, no `export `, and
+/// a value with no `;`, `&`, `|`, `$(`, backtick or unquoted blank. Such a
+/// line is the whole of one assignment, so replacing or dropping it changes
+/// nothing else the shell runs.
+pub fn plain(text: &str, name: &str) -> bool {
+    let prefix = format!("{name}=");
+    text.lines()
+        .filter(|l| statement(l).is_some_and(|s| s.starts_with(&prefix)))
+        .all(|l| l.strip_prefix(&prefix).is_some_and(plain_value))
+}
+
+fn plain_value(value: &str) -> bool {
+    if value.contains([';', '&', '|', '`']) || value.contains("$(") {
+        return false;
+    }
+    let mut quote = None;
+    for c in value.chars() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, ' ' | '\t') => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// A line without its blanks and its `export `, or None for a blank line or
 /// a comment.
 fn statement(line: &str) -> Option<&str> {
@@ -158,6 +186,27 @@ mod tests {
             with_line(text, "A", "A=9"),
             "# keep me\r\nGH_TOKEN='s3cr3t'\nA=9\nAB=3\n\nA_B=4\nlast"
         );
+    }
+
+    #[test]
+    fn plain_takes_only_whole_top_level_assignments() {
+        assert!(plain("", "A"));
+        assert!(plain("# A=0\nB=2 ; A=3\nA=1\nA='x y'\nA=\"x y\"\nAB=1;2\n", "A"));
+        for bad in [
+            "if true; then\n  A=3\nfi\n",
+            "export A=1\n",
+            "A=1; B=2\n",
+            "A=1 && B=2\n",
+            "A=1 || B=2\n",
+            "A=1 | cat\n",
+            "A=$(nproc)\n",
+            "A=`nproc`\n",
+            "A=1 B=2\n",
+            "A=1\tB=2\n",
+            "A='x' y\n",
+        ] {
+            assert!(!plain(bad, "A"), "{bad:?}");
+        }
     }
 
     #[test]
