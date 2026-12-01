@@ -382,6 +382,33 @@ pub fn consumed(calls: &mut Calls) -> Option<BTreeMap<u64, i64>> {
         .collect()
 }
 
+/// What approval-used answers: the comment ids of the approval comments
+/// that started something, and the time of each issue's newest start, by
+/// issue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Used {
+    pub ids: BTreeMap<u64, BTreeSet<String>>,
+    pub starts: BTreeMap<u64, i64>,
+}
+
+/// approval-used, None when the store could not answer or answered
+/// something else. A used comment approves nothing again, and a start
+/// spends every comment written before it.
+pub fn approval_used(calls: &mut Calls) -> Option<Used> {
+    let v = calls.store(&Verb::ApprovalUsed).ok()?;
+    let mut used = Used::default();
+    for r in v.get("used")?.as_array()? {
+        let issue = r.get("issue")?.as_u64()?;
+        let id = r.get("id")?.as_str()?;
+        used.ids.entry(issue).or_default().insert(id.to_string());
+    }
+    for r in v.get("starts")?.as_array()? {
+        used.starts
+            .insert(r.get("issue")?.as_u64()?, r.get("at")?.as_i64()?);
+    }
+    Some(used)
+}
+
 /// approval-hosts: the host's approvals that wait for a start, or
 /// `{"failed": true}`.
 pub fn hosts(calls: &mut Calls) -> Value {

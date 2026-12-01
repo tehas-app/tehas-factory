@@ -741,7 +741,10 @@ impl Poll<'_> {
                 ));
                 continue;
             }
-            let (root_at, approver) = match record.base().filter(|b| self.c.allowed(&b.by)) {
+            let (root_at, approver) = match record
+                .base(self.c.comment_approval)
+                .filter(|b| self.c.allowed(&b.by))
+            {
                 Some(b) => (b.at.clone(), b.approver().to_string()),
                 None => {
                     self.log(format!(
@@ -963,7 +966,10 @@ impl Poll<'_> {
             Some(Ok(None)) => return self.refresh_drop(n, none),
             Some(Ok(Some(r))) => r,
         };
-        let Some(rests) = record.base().filter(|b| b.stands(self.c)) else {
+        let Some(rests) = record
+            .base(self.c.comment_approval)
+            .filter(|b| b.stands(self.c))
+        else {
             return self.refresh_drop(n, none);
         };
         let count = record.refresh_count(&rests);
