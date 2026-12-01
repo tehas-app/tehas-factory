@@ -1076,7 +1076,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   ports' outcomes: `not found, or not visible to this actor`, `the
   credential is no longer good`, `this actor may not do this`, `the site
   could not be reached`, `the site failed`, `timed out before sending`, and
-  the like. They no longer pass on curl's words or `HTTP <status>`.
+  the like. They no longer pass on curl's words or `HTTP <status>`. A 403
+  whose rate headers say the budget is spent, or that names a time to wait,
+  reads `the budget is spent until later`, not `this actor may not do this`.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched curl's words or `HTTP <status>` in
   those lines matches the fixed lines.
@@ -1236,7 +1238,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   seconds: the factory asks again after a minute. 1.x held it until now
   and asked again at once. A reset time or `retry-after` GitHub gives is kept, but
   never past an hour from the answer; one at or before the answer (a
-  skewed clock, a negative `retry-after`) holds the minute.
+  skewed clock, a negative `retry-after`) holds the minute. tehas's own
+  curl calls (`tehas setup`, `tehasbot github-token`, `console pins`) read a
+  403 with the budget spent or a `retry-after` as a limit too, by the same
+  headers. They hold no budget: they stop and say it once.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories, the end-to-end suite.
   Adopter action: none.

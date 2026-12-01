@@ -336,24 +336,20 @@ fn read_status(a: Answer, now: i64) -> Got<Option<Answer>> {
         200..=299 | 301 | 302 | 307 | 308 => Ok(Some(a)),
         404 => Ok(None),
         403 | 429 => {
-            let reset = a
-                .header("x-ratelimit-reset")
-                .and_then(|v| v.parse::<i64>().ok());
-            let after = a.header("retry-after").and_then(|v| v.parse::<i64>().ok());
-            let out = a.header("x-ratelimit-remaining") == Some("0");
-            let until = match (out, reset, after) {
-                (true, Some(reset), _) => Some(reset),
-                (_, _, Some(after)) => Some(now.saturating_add(after)),
-                _ => None,
-            };
             // A spent budget or a `retry-after` is a limit even when its
             // time cannot be read (no reset, or a date): it holds the floor.
-            let limited = out || a.header("retry-after").is_some() || a.status == 429;
+            let said = tehas_core::retry::header_limit(
+                a.header("x-ratelimit-remaining"),
+                a.header("x-ratelimit-reset"),
+                a.header("retry-after"),
+                now,
+            );
+            let limited = said.is_some() || a.status == 429;
             Err(rate::limited(
                 limited,
                 Pool::Calls,
                 now,
-                until,
+                said.flatten(),
                 Outcome::Forbidden,
             ))
         }
