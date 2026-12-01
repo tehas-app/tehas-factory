@@ -255,7 +255,7 @@ tehas status --json
 | `room.maxAwaiting` | Room under `TEHAS_MAX_AWAITING`, the cycles running and pull requests waiting for review together. Below 0 when more wait than it allows. Left out when the last poll did not need to read it |
 | `room.slice` | Cycles `tehas.slice` has room for |
 | `room.limit` | Room under the limit: its `cycles` less the cycles running, 0 when the limit expired or cannot be read; left out without a limit. The others never count the limit |
-| `room` | `null` when no poll got as far as the room check in the last ten minutes, as while the factory is paused |
+| `room` | `null` when no poll got as far as the room check in the last ten minutes: a paused poll writes no report, so after a pause it keeps the last poll's answer for up to ten minutes |
 | `capacity.maxCycles` | `TEHAS_MAX_CYCLES` as the last poll read it: the most cycles running at once. [`tehas config set`](#tehas-config) changes it |
 | `capacity.sliceContainers` | `TEHAS_SLICE_CONTAINERS` as the last poll read it: the containers the slice's memory is shared out to |
 | `capacity.ceilingBytes` | One container's memory ceiling in bytes, the slice's memory over `capacity.sliceContainers` in whole MiB, as the last poll worked it out; `null` when the slice could not be used |

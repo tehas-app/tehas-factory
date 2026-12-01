@@ -71,8 +71,8 @@ command is 78: edit the file by hand. A simple `if ... fi` block above or
 below the counted lines is fine.
 
 These checks read lines, not shell, except the `bash -n` parse. The
-command then runs the file's shell: it sources the file as it is, and the file as it will be once, from a copy
-beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
+command then runs the file's shell: it sources the file as it is, and the
+file as it will be once, from a copy beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
 both in the environment of the command and not of the units. While the copy
 is sourced, `$0` and `BASH_SOURCE` name the copy, not `instance.env`. A kill
 during the check can leave the copy behind; it holds no token and is safe
@@ -91,8 +91,8 @@ runs as the tehas user in every command that loads the settings, so the
 checks guard against a mistake, not against a file written to pass them.
 
 An `instance.env` that is a symbolic link is 78 too: the write would replace
-the link with a file. A refusal is 78. When every check passes, it rewrites those lines, keeps
-every other line as it was, puts the file in place whole at mode 600, and
+the link with a file. When every check passes, it rewrites those lines,
+keeps every other line as it was, puts the file in place whole at mode 600, and
 asks for a poll. The next poll takes the counts, and `capacity` in
 `tehas status --json` shows them. Nothing is stopped: a lower count only
 holds new starts. When the instance directory is a git checkout, `git
