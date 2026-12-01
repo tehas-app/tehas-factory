@@ -13,8 +13,8 @@ use serde_json::{json, Map, Value};
 use tehas_core::credit::{Credit, Credited, Credits, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
-    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, pause_holds,
-    EditRecord, Event, Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
+    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, EditRecord, Event,
+    Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
 };
 use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::kinds::Kind;
@@ -917,16 +917,12 @@ impl<'a> Poll<'a> {
             let demand = self.demand();
             self.d.demand = Some(demand);
         }
-        let (holds, news) = match pause {
-            Some(h) => (Some(h), false),
-            None => self.pause_label()?,
-        };
         self.clean_up(&bot)?;
         self.d.plan.push(PlanStep::SweepLocks);
-        // 1b. The pause switches end the poll here.
-        if let Some(h) = holds {
+        // 1b. The pause switch ends the poll here.
+        if let Some(h) = pause {
             self.d.paused = true;
-            if self.dry || news {
+            if self.dry {
                 self.log(format!("paused: {h}"));
             }
             return Ok(());
@@ -972,49 +968,6 @@ impl<'a> Poll<'a> {
                 Some("the pause flag is there and cannot be read".into())
             }
         }
-    }
-
-    /// 1. The label on the control issue, and who took it off.
-    fn pause_label(&mut self) -> Step<(Option<String>, bool)> {
-        let control = self.c.control;
-        let Some(labels) = self.s.control_labels.clone() else {
-            return Err(self.fail(
-                format!("ERROR: the labels of the control issue #{control} could not be read"),
-                1,
-            ));
-        };
-        if has(&labels, "tehas:pause") {
-            return Ok((Some(format!("issue #{control} carries tehas:pause")), false));
-        }
-        let events = match self.s.control_events.clone().unwrap_or(Events::Failed) {
-            Events::Read(v) => v,
-            Events::Failed => {
-                return Err(self.fail(
-                    format!("ERROR: the label events of #{control} could not be read"),
-                    1,
-                ));
-            }
-            Events::Unreadable => {
-                return Err(self.fail(format!("ERROR: unreadable label events of #{control}"), 1))
-            }
-        };
-        let c = self.c;
-        Ok(match pause_holds(&events, &|l| c.allowed(l)) {
-            Some((kind, by)) if kind == "unlabeled" => (
-                Some(format!(
-                    "tehas:pause was taken off #{control} by '{}', who may not authorise work here; the factory stays paused until an allowed account applies tehas:pause and takes it off again",
-                    or_unknown(&by)
-                )),
-                true,
-            ),
-            Some(_) => (
-                Some(format!(
-                    "tehas:pause is not on #{control}, but its last tehas:pause event only applied it: nothing has taken the pause off"
-                )),
-                true,
-            ),
-            None => (None, false),
-        })
     }
 
     /// report_demand: the open issues that would start with room, and when

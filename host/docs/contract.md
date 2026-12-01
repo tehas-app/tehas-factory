@@ -1136,7 +1136,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   first.
 - **The allowed labellers are matched ignoring ASCII case.** #2962, #3142.
   1.4.x matched a login of `TEHAS_ALLOWED_LABELERS` in exact case. In 2.0
-  the dispatcher and the checks of `tehas resume`, `tehas plan`, `tehas dev`
+  the dispatcher and the checks of `tehas plan`, `tehas dev`
   and a cycle started by hand match it ignoring ASCII case, as GitHub
   logins are one account in any case, and the checks print the login in
   lower case. The user id check folds case too: every case variant of a
