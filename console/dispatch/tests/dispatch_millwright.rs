@@ -185,7 +185,7 @@ fn planning_world(answers: Value) -> World {
 /// One comment by the millwright, as the comments after the question.
 fn freply(body: &str, id: u64) -> Value {
     serde_json::from_str(
-        &include_str!("fixtures/freply.json")
+        &include_str!("fixtures/templates/freply.json")
             .trim_end()
             .replace("@ID@", &id.to_string())
             .replace("@BODY@", &json!(body).to_string()),
@@ -339,7 +339,7 @@ fn an_app_millwright_set_with_bot_answers_as_graphql_names_it_and_the_store_has_
 fn a_person_s_reply_wins_over_a_newer_reply_of_the_millwright_s_and_a_person_s_tick_wins_too() {
     let w = planning_world(json!([]));
     let mut after = vec![serde_json::from_str::<Value>(
-        include_str!("fixtures/alice-comment-mine.json").trim_end(),
+        include_str!("fixtures/templates/alice-comment-mine.json").trim_end(),
     )
     .unwrap()];
     after.extend(
@@ -409,8 +409,10 @@ fn and_a_person_s_answer_then_runs_the_turn() {
         .unwrap()
         .clone();
     after.push(
-        serde_json::from_str::<Value>(include_str!("fixtures/alice-comment-go.json").trim_end())
-            .unwrap(),
+        serde_json::from_str::<Value>(
+            include_str!("fixtures/templates/alice-comment-go.json").trim_end(),
+        )
+        .unwrap(),
     );
     w.comments(7, &unticked(), "", Value::Array(after));
     w.poll();

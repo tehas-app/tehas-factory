@@ -142,7 +142,7 @@ fn a_pull_request_of_the_bot_that_names_another_issue_is_said_not_taken_as_this_
         w.fx(
             "pr.json",
             &serde_json::from_str::<Value>(
-                include_str!("fixtures/pr-another-branch.json").trim_end(),
+                include_str!("fixtures/templates/pr-another-branch.json").trim_end(),
             )
             .unwrap()
             .to_string(),

@@ -64,7 +64,7 @@ fn found(dir: &Path, start: &str) -> usize {
 
 fn reply(id: u64, login: &str, body: &str) -> Value {
     serde_json::from_str(
-        &include_str!("fixtures/reply.json")
+        &include_str!("fixtures/templates/reply.json")
             .trim_end()
             .replace("@ID@", &id.to_string())
             .replace("@LOGIN@", &json!(login).to_string())

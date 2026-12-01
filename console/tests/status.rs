@@ -435,7 +435,9 @@ fn an_issue_a_cycle_is_running_on_is_not_stopped_whatever_else_it_carries() {
     let w = World::new("running-stopped");
     w.fx(
         "issues-page.json",
-        &search_page(&[include_str!("fixtures/running-issue.json").trim_end().to_string()]),
+        &search_page(&[include_str!("fixtures/running-issue.json")
+            .trim_end()
+            .to_string()]),
     );
     w.status();
     assert_eq!(sr(&w, ".running | length"), "1");

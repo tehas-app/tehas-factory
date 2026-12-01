@@ -311,7 +311,9 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
     w.fx(
         "pr.json",
         &serde_json::from_str::<Value>(
-            &include_str!("fixtures/two-prs.json").trim_end().replace("@AT@", &at),
+            &include_str!("fixtures/templates/two-prs.json")
+                .trim_end()
+                .replace("@AT@", &at),
         )
         .unwrap()
         .to_string(),

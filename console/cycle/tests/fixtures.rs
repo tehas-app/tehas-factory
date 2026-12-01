@@ -763,9 +763,9 @@ fn stop_with(prs: Value) -> String {
 /// the report takes as this cycle's own.
 fn open_pr(draft: Option<bool>) -> Value {
     let body = match draft {
-        None => include_str!("fixtures/open-pr.json"),
-        Some(false) => include_str!("fixtures/open-pr-not-draft.json"),
-        Some(true) => include_str!("fixtures/open-pr-draft.json"),
+        None => include_str!("fixtures/templates/open-pr.json"),
+        Some(false) => include_str!("fixtures/templates/open-pr-not-draft.json"),
+        Some(true) => include_str!("fixtures/templates/open-pr-draft.json"),
     };
     let p = serde_json::from_str::<Value>(body.trim_end()).unwrap();
     serde_json::json!([p])
@@ -773,17 +773,15 @@ fn open_pr(draft: Option<bool>) -> Value {
 
 /// The same pull request a minute earlier, as the answer of a case whose
 /// own cycle started after it: the template behind `open_pr`'s `@` tokens.
-const EARLIER_OPEN_PR: &str = include_str!("fixtures/open-pr-earlier.json");
+const EARLIER_OPEN_PR: &str = include_str!("fixtures/templates/open-pr-earlier.json");
 
 /// #1747: the merged or closed pull request of an attempt before this one is
 /// not its own, so the stop of the cycle says it has none. An open one is the
 /// branch's live pull request whoever opened it, and is named.
 #[test]
 fn a_stop_of_a_retry_names_no_pull_request_of_an_earlier_attempt() {
-    let prs = serde_json::json!([serde_json::from_str::<Value>(
-        EARLIER_OPEN_PR.trim_end(),
-    )
-    .unwrap()]);
+    let prs =
+        serde_json::json!([serde_json::from_str::<Value>(EARLIER_OPEN_PR.trim_end(),).unwrap()]);
     let said = stop_with(prs);
     assert!(
         said.contains("Tehas cycle stopped with pull request #67 open"),
@@ -870,7 +868,7 @@ fn no_comment_says_without_a_pull_request_and_names_one() {
 /// A `prs` entry of the bot on the branch of the cases below, opened at `at`.
 fn earlier_pr(state: &str, at: &str) -> Value {
     serde_json::from_str(
-        &include_str!("fixtures/earlier-pr.json")
+        &include_str!("fixtures/templates/earlier-pr.json")
             .trim_end()
             .replace("@STATE@", &format!("\"{state}\""))
             .replace("@AT@", at),

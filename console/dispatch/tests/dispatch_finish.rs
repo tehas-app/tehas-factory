@@ -261,11 +261,14 @@ fn bot_pr(w: &World, n: u64, state: &str, at: &str) {
     w.fx_json(
         "prlist.json",
         &serde_json::from_str::<Value>(
-            &include_str!("fixtures/bot-pr.json")
+            &include_str!("fixtures/templates/bot-pr.json")
                 .trim_end()
                 .replace("@STATE@", &json!(state).to_string())
                 .replace("@BODY@", &json!(format!("Fixes #{n}")).to_string())
-                .replace("@BRANCH@", &json!(format!("feature/issue-{n}-x")).to_string())
+                .replace(
+                    "@BRANCH@",
+                    &json!(format!("feature/issue-{n}-x")).to_string(),
+                )
                 .replace("@AT@", &json!(at).to_string()),
         )
         .unwrap(),

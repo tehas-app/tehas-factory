@@ -379,7 +379,7 @@ fn retry_parked_after(w: &World, boxes: &[&str], after: &[(&str, &str, &str)]) {
         .iter()
         .map(|(who, at, body)| {
             serde_json::from_str(
-                &include_str!("fixtures/retry-comment.json")
+                &include_str!("fixtures/templates/retry-comment.json")
                     .trim_end()
                     .replace("@LOGIN@", &json!(who).to_string())
                     .replace("@UID@", &uid(who).to_string())
@@ -423,10 +423,8 @@ fn a_retry_tick_of_the_issue_alone_reads_no_comment() {
     issue_comments(&w, 7, &[]);
     w.fx_json(
         "pulls.json",
-        &serde_json::from_str::<Value>(
-            &BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()),
-        )
-        .unwrap(),
+        &serde_json::from_str::<Value>(&BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()))
+            .unwrap(),
     );
     issue_comments(
         &w,
@@ -465,11 +463,11 @@ const BOT: u64 = 903;
 
 /// The bot's pull request #30, whose head names issue 7, as a read of the
 /// bot's own changes answers: the template, with the bot's id as `@BOT@`.
-const BOT_PULL_30: &str = include_str!("fixtures/bot-pull-30.json");
+const BOT_PULL_30: &str = include_str!("fixtures/templates/bot-pull-30.json");
 
 /// The same with #31 of another issue and the closed #32 whose body closes
 /// issue 7.
-const BOT_PULLS_THREE: &str = include_str!("fixtures/bot-pulls-three.json");
+const BOT_PULLS_THREE: &str = include_str!("fixtures/templates/bot-pulls-three.json");
 
 /// A retry tick, the cycle's pull request #30 commented on
 /// by alice, mallory and bob, another issue's #31 and a second of #7's, #32.
@@ -485,7 +483,9 @@ fn pr_world(w: &World) -> Run {
         // the hold on an open one would have made a person do first:
         // it is closed, and its comment is still the conversation.
         &serde_json::from_str::<Value>(
-            &BOT_PULLS_THREE.trim_end().replace("@BOT@", &BOT.to_string()),
+            &BOT_PULLS_THREE
+                .trim_end()
+                .replace("@BOT@", &BOT.to_string()),
         )
         .unwrap(),
     );
@@ -618,13 +618,10 @@ fn with_images_off_a_retry_tick_still_takes_the_comments_text_and_no_link() {
         &park_body(&["x", " "]),
         "alice",
         Value::Array(vec![serde_json::from_str(
-            &include_str!("fixtures/alice-tick-comment.json")
+            &include_str!("fixtures/templates/alice-tick-comment.json")
                 .trim_end()
                 .replace("@UID@", &uid("alice").to_string())
-                .replace(
-                    "@BODY@",
-                    &json!(format!("said ![r]({A}/9191)")).to_string(),
-                ),
+                .replace("@BODY@", &json!(format!("said ![r]({A}/9191)")).to_string()),
         )
         .unwrap()]),
     );
@@ -682,10 +679,8 @@ fn comments_that_cannot_be_read_start_nothing_and_change_no_label_exit_1() {
     std::fs::remove_file(w.fx.join("icomments-fails")).unwrap();
     w.fx_json(
         "pulls.json",
-        &serde_json::from_str::<Value>(
-            &BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()),
-        )
-        .unwrap(),
+        &serde_json::from_str::<Value>(&BOT_PULL_30.trim_end().replace("@BOT@", &BOT.to_string()))
+            .unwrap(),
     );
     w.fx("icomments-30.json", r#"{"not": "a list"}"#);
     let r = w.poll();

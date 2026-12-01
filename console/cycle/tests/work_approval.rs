@@ -278,7 +278,8 @@ fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_bef
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     let v =
-        serde_json::from_str::<Value>(include_str!("fixtures/issue-pr.json").trim_end()).unwrap();
+        serde_json::from_str::<Value>(include_str!("fixtures/templates/issue-pr.json").trim_end())
+            .unwrap();
     w.fx("issue.json", format!("{v}\n"));
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);

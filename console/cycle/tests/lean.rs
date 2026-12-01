@@ -17,7 +17,7 @@ const PR: &str = "https://github.com/acme/widget/pull/41";
 /// only what its own cycle opened (#1747).
 fn pr(state: &str, draft: bool) -> Value {
     serde_json::from_str(
-        &include_str!("fixtures/lean-pr.json")
+        &include_str!("fixtures/templates/lean-pr.json")
             .trim_end()
             .replace("@URL@", &format!("\"{PR}\""))
             .replace("@STATE@", &format!("\"{state}\""))

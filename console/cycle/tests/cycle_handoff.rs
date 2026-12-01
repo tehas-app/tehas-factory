@@ -487,7 +487,7 @@ fn a_refresh_that_pushed_to_an_older_open_pull_request_awaits_its_merge() {
         refresh_started(w);
         w.ended("handoff", "commit-pr", "feature/issue-7-x", "");
         let prs = serde_json::from_str::<Value>(
-            &include_str!("fixtures/refresh-older-pr.json")
+            &include_str!("fixtures/templates/refresh-older-pr.json")
                 .trim_end()
                 .replace("@URL@", &format!("\"{PR9}\"")),
         )

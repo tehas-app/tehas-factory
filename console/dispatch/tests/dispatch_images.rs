@@ -123,7 +123,7 @@ fn reviewed(w: &World, ticked: &str, login: &str) {
     w.fx_json(
         "pulls.json",
         &serde_json::from_str::<Value>(
-            &include_str!("fixtures/bot-pull-30.json")
+            &include_str!("fixtures/templates/bot-pull-30.json")
                 .trim_end()
                 .replace("@BOT@", &BOT.to_string()),
         )
