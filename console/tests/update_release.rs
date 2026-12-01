@@ -8,7 +8,7 @@
 mod common;
 mod releases;
 
-use common::{git, github_words, has, lacks, root, s, Host, Run, MINIMAL};
+use common::{git, github_words, has, lacks, root, s, Host, Run, MINIMAL, SYSTEMCTL_BIN};
 use releases::*;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -159,7 +159,7 @@ fn stubs(h: &Host) {
   esac
   exit "${IMAGE_RC:-1}" ;; esac"#,
     );
-    h.stub("systemctl", "");
+    h.stub(SYSTEMCTL_BIN, "");
 }
 
 fn upd(h: &Host, args: &str) -> Run {

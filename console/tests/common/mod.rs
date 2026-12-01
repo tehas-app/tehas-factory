@@ -75,8 +75,8 @@ esac"####;
 pub const DOCKER_BIN: &str = "docker";
 
 /// The name of the systemctl program the tests stub and read the calls of.
-/// The harness owns the name; a case says `SYSTEMCTL_BIN`.
-pub const SYSTEMCTL_BIN: &str = "systemctl";
+/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
+pub use tehas_core::testing::SYSTEMCTL_BIN;
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
