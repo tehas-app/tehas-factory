@@ -8,7 +8,7 @@
 mod common;
 mod releases;
 
-use common::{has, lacks, root, Host, MINIMAL, SYSTEMCTL_BIN};
+use common::{has, lacks, root, Host, DOCKER_BIN, MINIMAL, SYSTEMCTL_BIN};
 use releases::*;
 use std::fs;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ fn stubs(h: &Host) {
     h.gh(GH);
     h.stub("minisign", MINISIGN);
     h.stub(
-        "docker",
+        DOCKER_BIN,
         r#"case "$1 $2" in "image inspect") exit 1 ;; esac"#,
     );
     h.stub(SYSTEMCTL_BIN, "");

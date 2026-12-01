@@ -5,7 +5,7 @@ mod work;
 
 use std::fs;
 use std::path::Path;
-use tehas_core::testing::install_gh_shim;
+use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
 use work::{
     count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
     GIF, JPG, PNG, RUNNER, WANT, WEBP,
@@ -138,7 +138,7 @@ fn a_setting_that_is_not_0_or_1_starts_nothing_and_asks_nobody() {
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(
-        format!("{}{}{}", w.gh(), w.calls("curl"), w.calls("docker")),
+        format!("{}{}{}", w.gh(), w.calls("curl"), w.calls(DOCKER_BIN)),
         ""
     );
     assert!(!w.home.join("work").exists());
