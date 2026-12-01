@@ -29,10 +29,12 @@ fn golden_path(name: &str) -> std::path::PathBuf {
 /// The expected answer of a tool, captured once from the builders into
 /// `tests/fixtures/golden/<name>.json` and never written by hand. The
 /// compare is of bytes: `to_string_pretty` of the answer against the
-/// fixture, so the order of keys is pinned too, which a compare of parsed
-/// values cannot see once a builder serves a typed struct. Both sides are
-/// compared with their trailing newlines trimmed, so one of them is
-/// required.
+/// fixture, so the fixture must be exactly the text the answer prints, its
+/// layout, its spelling of numbers and its escapes, not only a tree equal to
+/// it. It does not pin the order of a struct's fields: serde_json here keeps
+/// a map's keys sorted, so every answer reaches the test with sorted keys
+/// whatever order its struct declares. Both sides are compared with their
+/// trailing newlines trimmed, so one of them is required.
 pub fn pin(name: &str, answer: &Value) {
     let path = golden_path(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
