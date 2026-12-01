@@ -3,7 +3,7 @@
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
 //! settings and roles, host/labels.tsv for labels beside the frozen names of
-//! host/labels-frozen.tsv, api/*.schema.json for
+//! api/frozen-2.x.txt, api/*.schema.json for
 //! the fields of the `--json` objects, and the MCP server's own tool table
 //! (mcp::tools::surface) for the `tool` lines, their `arg` lines and the
 //! `answer` lines its output schemas name. What a feature still being built
@@ -170,6 +170,16 @@ fn labels(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The frozen public names: `api/frozen-2.x.txt` holds one surface line
+/// per name, with its why and when it goes in the second column. A public
+/// name is never removed within 2.x: a made table losing its row keeps the
+/// line here until the name goes in 3.0.
+fn frozen(text: &str, out: &mut BTreeSet<String>) {
+    for line in rows(text) {
+        out.insert(line.split('\t').next().unwrap_or_default().to_string());
+    }
+}
+
 /// `field <path>` for every property a schema names, an array's items as `[]`.
 fn fields(path: &str, schema: &Value, out: &mut BTreeSet<String>) {
     if let Some(props) = schema["properties"].as_object() {
@@ -219,7 +229,7 @@ fn surface() -> BTreeSet<String> {
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
     labels(&read("host/labels.tsv"), &mut out);
-    labels(&read("host/labels-frozen.tsv"), &mut out);
+    frozen(&read("api/frozen-2.x.txt"), &mut out);
     for tool in mcp::tools::surface() {
         out.insert(format!("tool {}", tool.name));
         for arg in &tool.args {
