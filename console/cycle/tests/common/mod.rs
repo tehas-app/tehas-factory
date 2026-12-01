@@ -107,8 +107,8 @@ api_rest() {
   esac
 }
 case "$1 $2" in
-  # A label of an issue or a pull request through the REST endpoint, and the
-  # body of the issue. label-missing answers 404; mark-fails, unmark-fails and
+  # A label of an issue or a pull request through the REST endpoint, the
+  # body of the issue, and a comment on it. label-missing answers 404; mark-fails, unmark-fails and
   # patch-fails fail at once, the -times ones count down. With edit-slow the
   # call takes a second and says when it starts.
   "api -X")
@@ -121,6 +121,8 @@ case "$1 $2" in
       fails unmark-fails unmark-fails-times
     elif api_rest PATCH 7; then
       fails patch-fails
+    elif api_rest POST 7/comments; then
+      echo '{"id":4002,"html_url":"https://github.com/acme/widget/issues/7#issuecomment-4002"}'
     else
       exit 1
     fi ;;
@@ -148,13 +150,14 @@ case "$1 $2" in
       fi
     fi
     [ ! -e "$T/fx/comment-fails" ] || { taken comment-taken; cat "$T/fx/comment-fails" >&2; exit 1; } ;;
-  # What the number is: an open issue unless issue-<n>.json says otherwise.
+  # What the number is: the open issue of issue.json unless issue-<n>.json
+  # says otherwise.
   "api repos/acme/widget/issues/"[0-9]*)
     n=${2#repos/acme/widget/issues/}
     case "$n" in *[!0-9]*) exit 1 ;; esac
     countdown issue-fails-times
     [ ! -e "$T/fx/issue-fails" ] || exit 1
-    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else echo "{\"number\":$n,\"state\":\"open\"}"; fi ;;
+    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else sed "s/@N@/$n/g" "$T/issue.json"; fi ;;
   # Any other api call carries its question as a word starting query=: the
   # list of the bot's pull requests on a branch, which `pulls` answers, and
   # the one question of a change's numbers, which answers the site's time of
@@ -162,6 +165,17 @@ case "$1 $2" in
   # stub fails it here and the raise falls back to the line's end.
   "api "*)
     case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
+    # The question a ticket read asks beside the issue's: nothing beside it.
+    # What a number names that is no issue: a pull request.
+    case "$*" in
+      *"subIssues(first: 100"*)
+        sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
+        exit 0 ;;
+      *"issueOrPullRequest(number: "*)
+        n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
+        echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        exit 0 ;;
+    esac
     for a in "$@"; do
       case "$a" in query=*) exit 1 ;; esac
     done ;;
@@ -182,6 +196,23 @@ pub fn count_having(text: &str, part: &str) -> usize {
 /// The jq program the stub gh answers the code host's list of the bot's
 /// pull requests on a branch with.
 const PULLS: &str = include_str!("../fixtures/pulls.jq");
+
+/// Issue `@N@` as GitHub's REST read answers it, open and never touched; and
+/// what a ticket read asks beside it, nothing.
+const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
+const BESIDE: &str = include_str!("../fixtures/templates/ticket-beside.json");
+
+/// Issue `n` as GitHub's REST read answers it, with the fields of the JSON
+/// object `fields` set over it.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn issue_answer(n: u64, fields: &str) -> String {
+    let mut v: Value = serde_json::from_str(&ISSUE.replace("@N@", &n.to_string())).unwrap();
+    let fields: Value = serde_json::from_str(fields).unwrap();
+    for (k, x) in fields.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v.to_string()
+}
 
 /// The stub tehas work. A result and a progress the case wrote are put where
 /// tehas work leaves them, and so is the note of a container that never
@@ -384,6 +415,8 @@ impl World {
         };
         w.stub("gh", GH);
         fs::write(w.t.join("pulls.jq"), PULLS).unwrap();
+        fs::write(w.t.join("issue.json"), ISSUE).unwrap();
+        fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
             "docker",

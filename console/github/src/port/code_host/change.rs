@@ -888,7 +888,7 @@ pub(super) fn on_pull(url: Option<&str>, repo: Named, no: ChangeNo) -> Got<()> {
 /// owner, a member of the owning organisation, a collaborator, or one of
 /// GitHub's words for none of these. A word this adapter does not know is
 /// `Unknown`, which counts as none of these too.
-pub(super) fn relation(word: &str) -> Relation {
+pub(in crate::port) fn relation(word: &str) -> Relation {
     match word {
         "OWNER" => Relation::Owner,
         "MEMBER" => Relation::Member,

@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws::{self, markers::Text};
 use tehas_ports::{
     AccountKind, At, Blueprint, BlueprintNo, BlueprintWrites, Blueprints, Bound, Depth, Got, Lost,
-    Marker, MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Revision, Sent, Took, Unread,
-    Window,
+    Marker, MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Relation, Revision, Sent,
+    Took, Unread, Window,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -995,6 +995,28 @@ fn a_persons_issue_answers_a_person_with_its_id() {
     assert_eq!(author.login.as_str(), "alice-dev");
     assert_eq!(author.id.unwrap().as_str(), "200002");
     assert_eq!(author.kind, AccountKind::Person);
+}
+
+#[test]
+fn a_blueprint_names_how_its_author_stands_to_the_project() {
+    for (word, want) in [
+        (Some("OWNER"), Some(Relation::Owner)),
+        (Some("MEMBER"), Some(Relation::Member)),
+        (Some("COLLABORATOR"), Some(Relation::Collaborator)),
+        (Some("NONE"), Some(Relation::Outside)),
+        (Some("SOMETHING_NEW"), Some(Relation::Unknown)),
+        (None, None),
+    ] {
+        let mut site = Site::default().issue(9, "Plan", "T.");
+        let issue = site.issues.get_mut(&9).unwrap();
+        match word {
+            Some(w) => issue["author_association"] = serde_json::json!(w),
+            None => drop(issue.as_object_mut().unwrap().remove("author_association")),
+        }
+        let (mut gh, _, _) = adapter(site);
+        let got = gh.blueprint(no(9), CUT0).unwrap().author_relation;
+        assert_eq!(got, want, "{word:?}");
+    }
 }
 
 // A read of many pages, and the read retry.

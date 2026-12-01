@@ -359,6 +359,8 @@ pub struct Given {
     /// The blueprints write handle of a repository the relay's writes go
     /// through, over the gh runner given.
     pub writes: relay::WritesOf,
+    /// The handles the start reads its issue through.
+    pub handles: crate::apply::HandlesOf,
 }
 
 fn env(name: &str) -> String {
@@ -657,6 +659,8 @@ struct Files<'a> {
     inside: &'a str,
     kept: &'a Path,
     text_wait: u64,
+    /// The handles the issue is read through when no answer was kept.
+    handles: crate::apply::HandlesOf,
 }
 
 /// The issue's images and filed files, fetched before the workspace: a start that
@@ -674,7 +678,18 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             } else {
                 ""
             };
-            gives::issue_images(f.home, n, f.dir, word, f.record, answer)
+            let mut read = || {
+                let no = tehas_ports::BlueprintNo::new(n).ok_or(tehas_ports::Outcome::NotFound)?;
+                let mut h = (f.handles)(
+                    f.home,
+                    &env("TEHAS_REPO"),
+                    tehas_core::call::GH_BOUND,
+                    tehas_core::call::GRACE,
+                )?;
+                h.blueprints
+                    .blueprint(no, tehas_ports::Depth::Cut { notes: 0 })
+            };
+            gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
                 .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer))
         }
@@ -929,7 +944,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         log: log.clone(),
         wait: text_wait,
     };
-    let answer = match start::text(home, &text) {
+    let answer = match start::text(home, &text, g.handles) {
         Ok(Some(f)) => {
             left.0.push(f.clone());
             let read = fs::read(&f).unwrap_or_default();
@@ -966,6 +981,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            handles: g.handles,
         };
         image_opts = match comments_alone(&f) {
             Ok(o) => o,
@@ -981,6 +997,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            handles: g.handles,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
             Ok(o) => o,

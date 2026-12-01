@@ -20,6 +20,7 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::events;
 use tehas_core::home::{Home, State};
+use tehas_ports::{Blueprint, Got};
 
 /// Why nothing can be checked without the program.
 const NO_ATTACH: &str =
@@ -209,8 +210,16 @@ fn array_or_none<'a>(v: &'a Value, key: &str) -> Option<&'a [Value]> {
 
 /// With no program: <dir> with a manifest that gives nothing, when there is
 /// nothing to give. A record's links and the words of a retry are what a start
-/// with one is given, else the links of the issue's text.
-fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(), String> {
+/// with one is given, else the links of the issue's text. With no answer kept,
+/// the issue is read through `read`, and its text as the site holds it is
+/// what is scanned for links.
+fn gives_nothing(
+    issue: u64,
+    dir: &Path,
+    record: &str,
+    data: &str,
+    read: &mut dyn FnMut() -> Got<Blueprint>,
+) -> Result<(), String> {
     let approval = if !record.is_empty() {
         let r = record_value(Path::new(record)).ok_or(NO_ATTACH)?;
         let mut given = 0;
@@ -224,25 +233,17 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
         json!({"at": field("at"), "by": field("by"), "how": field("how")}).to_string()
     } else {
         let unread = "the issue could not be read for its images";
-        let read;
-        let data = if data.is_empty() {
-            let repo = env("TEHAS_REPO");
-            let args = ["api".to_string(), format!("repos/{repo}/issues/{issue}")];
-            let out = call::run("gh", &args, call::GH_BOUND);
-            if !out.ok() {
+        let text = if data.is_empty() {
+            read().map_err(|_| unread)?.raw.unwrap_or_default()
+        } else {
+            let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
+            let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
+            if !v.is_object() || !body_ok {
                 return Err(unread.to_string());
             }
-            read = out.out;
-            read.as_str()
-        } else {
-            data
+            data.to_string()
         };
-        let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
-        let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
-        if !v.is_object() || !body_ok {
-            return Err(unread.to_string());
-        }
-        if may_link(data) {
+        if may_link(&text) {
             return Err(NO_ATTACH.to_string());
         }
         "null".to_string()
@@ -262,7 +263,8 @@ fn gives_nothing(issue: u64, dir: &Path, record: &str, data: &str) -> Result<(),
 /// nothing may start. `approved` says an allowed account approved the text
 /// with its label: the images are then taken whoever opened the issue. With
 /// the dispatcher's approval record the links are the record's. `data` is the
-/// answer the start already read for the issue, so it is not read again.
+/// answer the start already read for the issue, so it is not read again;
+/// with none and no program, the issue is read through `read`.
 pub fn issue_images(
     home: &Path,
     issue: u64,
@@ -270,9 +272,10 @@ pub fn issue_images(
     approved: &str,
     record: &str,
     data: &str,
+    read: &mut dyn FnMut() -> Got<Blueprint>,
 ) -> Result<(), String> {
     let Some(bin) = attach(home) else {
-        return gives_nothing(issue, dir, record, data);
+        return gives_nothing(issue, dir, record, data, read);
     };
     let (issue_str, repo, dir_str) = (issue.to_string(), env("TEHAS_REPO"), dir.to_string_lossy());
     let args: Vec<&str> = [
@@ -701,6 +704,7 @@ fn base(r: &Value, allowed: &str) -> Option<Value> {
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+    use tehas_ports::{BlueprintNo, Depth};
 
     #[test]
     fn only_a_versioned_issue_comments_entry_is_the_polyfill() {
@@ -1028,7 +1032,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("old.png"), "x").unwrap();
         let body = r#"{"body":"No link here, and https://github.com/acme/widget/pull/3 is no attachment"}"#;
-        assert_eq!(issue_images(&d, 7, &dir, "approved", "", body), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", "", body, &mut unasked),
+            Ok(())
+        );
         let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -1055,7 +1062,7 @@ mod tests {
         ] {
             let body = json!({"body": format!("See {link}")}).to_string();
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", "", &body),
+                issue_images(&d, 7, &dir, "approved", "", &body, &mut unasked),
                 Err(NO_ATTACH.to_string()),
                 "{link}"
             );
@@ -1070,7 +1077,7 @@ mod tests {
         let dir = d.join("images");
         for data in ["[1]", "nonsense", r#"{"body":7}"#] {
             assert_eq!(
-                gives_nothing(7, &dir, "", data),
+                gives_nothing(7, &dir, "", data, &mut unasked),
                 Err("the issue could not be read for its images".to_string()),
                 "{data}"
             );
@@ -1087,13 +1094,24 @@ mod tests {
             "body_sha256": "a".repeat(64), "links": ["https://github.com/user-attachments/assets/1111"]});
         fs::write(&record, r.to_string()).unwrap();
         assert_eq!(
-            issue_images(&d, 7, &dir, "approved", &path, r#"{"body":"no link"}"#),
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                &path,
+                r#"{"body":"no link"}"#,
+                &mut unasked
+            ),
             Err(NO_ATTACH.to_string())
         );
         r["links"] = json!([]);
         fs::write(&record, r.to_string()).unwrap();
         let linked = r#"{"body":"https://github.com/user-attachments/files/9/any.zip"}"#;
-        assert_eq!(issue_images(&d, 7, &dir, "approved", &path, linked), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            Ok(())
+        );
         assert_eq!(
             manifest(&dir)["approval"],
             json!({"at": "2026-10-14T00:00:00Z", "by": "alice", "how": "approved"})
@@ -1102,7 +1120,10 @@ mod tests {
         let mut e = r.clone();
         e["comment_links"] = json!([{"link": "L"}]);
         fs::write(&record, e.to_string()).unwrap();
-        assert_eq!(issue_images(&d, 7, &dir, "approved", &path, linked), Ok(()));
+        assert_eq!(
+            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            Ok(())
+        );
         // The words of a retry, or a record of another shape.
         for edit in [
             json!({"retry_context": [{"source": "refresh", "text": "t"}]}),
@@ -1114,11 +1135,81 @@ mod tests {
             }
             fs::write(&record, e.to_string()).unwrap();
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", &path, "{}"),
+                issue_images(&d, 7, &dir, "approved", &path, "{}", &mut unasked),
                 Err(NO_ATTACH.to_string()),
                 "{edit}"
             );
         }
+    }
+
+    /// The read of a start that was given the issue's answer: never asked.
+    fn unasked() -> Got<Blueprint> {
+        panic!("the issue was read again")
+    }
+
+    /// #7 on the ports' fake, `text` its body.
+    fn site_with(text: &str) -> tehas_ports::fake::World {
+        tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("A link https://github.com/user-attachments/assets/1")
+                .text(text)
+        })
+    }
+
+    /// #7 read through the blueprints port of `site`.
+    fn read_of(site: &impl tehas_ports::Site) -> impl FnMut() -> Got<Blueprint> + '_ {
+        use tehas_ports::{Actor, Caller, Scope};
+        let mut h = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("work"))
+            .unwrap();
+        move || h.blueprint(BlueprintNo::new(7).unwrap(), Depth::Cut { notes: 0 })
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_the_port_read_of_an_unlinked_body_gives_the_empty_manifest() {
+        let d = scratch("port-nothing");
+        let dir = d.join("images");
+        let w = site_with("No link here.");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        assert_eq!(gives_nothing(7, &dir, "", "", &mut read_of(&site)), Ok(()));
+        let nothing = attach::manifest::nothing("7", "null", false);
+        assert_eq!(
+            fs::read_to_string(dir.join("manifest.json")).unwrap(),
+            nothing
+        );
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_a_linked_body_gives_no_attach() {
+        let d = scratch("port-linked");
+        let dir = d.join("images");
+        let w = site_with("See https://github.com/user-attachments/files/2/a.md");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        assert_eq!(
+            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            Err(NO_ATTACH.to_string())
+        );
+    }
+
+    #[test]
+    fn with_no_program_and_no_answer_an_unread_issue_gives_the_unread_words() {
+        use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+        let d = scratch("port-unread");
+        let dir = d.join("images");
+        let w = site_with("No link here.");
+        for fault in [Fault::Timeout, Fault::Malformed] {
+            let site =
+                Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
+            assert_eq!(
+                gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+                Err("the issue could not be read for its images".to_string())
+            );
+        }
+        let none = tehas_ports::fake::World::new();
+        let site = FakeSite::new(&none);
+        assert_eq!(
+            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            Err("the issue could not be read for its images".to_string())
+        );
     }
 
     #[test]
@@ -1126,7 +1217,7 @@ mod tests {
         let d = scratch("changed");
         let dir = d.join("images");
         let kept = d.join("kept.json");
-        gives_nothing(7, &dir, "", "{}").unwrap();
+        gives_nothing(7, &dir, "", "{}", &mut unasked).unwrap();
         fs::write(&kept, r#"{"images":[{"link":"L","sha256":"aa"}]}"#).unwrap();
         // Nothing given has no bytes to hold to the kept manifest.
         assert_eq!(changed(&d, &kept, &dir), Ok(()));
