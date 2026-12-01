@@ -25,7 +25,7 @@ requests the tickets port reads, so the two commands cannot disagree on what a
 merge closed. `tehasbot status` reads from the same answer which shipped
 issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
-`console tidy run` is the one that logs the read, and `tehasbot status` leaves the
+`console tidy run` is the one that logs the read, and its read leaves the
 control issue unlabelled. Each read goes under the same 60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
@@ -44,13 +44,11 @@ thousand, or an issue with more than twenty closing pull requests) or does not
 read keeps nothing, as it would fail the same way on every run: the lists are
 this run's, the run records no closed events, and the line
 `WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
-goes on no record of failed calls. When the read of the control issue's
-labels failed, its events say whether `tehas:pause` is on: it is when the last
-event of the label applied it. When that read failed too, `pause.label` and
-`pause.lifted` are the file's of the run before, and `paused` follows them.
-`stale` names each part kept so, `queue`, `completed` or `pause`, and is absent
-when every read answered. A part the file before did not hold is left out. The
-pause flag and the words are this run's. `planned` lists the open issues labelled `tehas:plan` or
+goes on no record of failed calls. `stale` names each part kept so, `queue` or
+`completed`, and is absent when every read answered. A part the file before
+did not hold is left out. The pause object is always this run's: `paused`
+follows the host's pause flag alone, and `pause.label` and `pause.lifted` are
+kept and false until the 2.0 contract drops them. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts
 them. `completed` lists the shipped issues, newest closed first, at most a hundred:
 an issue is shipped when a merged pull request of this repository closed it
@@ -69,10 +67,7 @@ platform reads go under; a call that fails or runs out of time leaves the key
 out of the snapshot. The key is absent whenever the search gave no such number, so
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
-lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists. The control
-issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list status
-writes: it holds the pause label and is not work, whatever label it carries.
-`console tidy run` tidies it like any other issue.
+lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
@@ -210,12 +205,11 @@ exits 78 when no console stands beside it.
 `console health report`
 builds the report alone from answers given as arguments, and writes nothing.
 
-`checks.pause` names the switches: `{flag: {at, reason}, label, lifted}`, with
-`flag` null when no flag is set, `label` whether `tehas:pause` is on the control
-issue, and `lifted` whether the label is off with no account in
-`TEHAS_ALLOWED_LABELERS` having taken it off, which holds the host paused. It
-carries no `by`: the account that wrote the flag stays on the host, because this
-file is served.
+`checks.pause` names the switch: `{flag: {at, reason}, label, lifted}`, with
+`flag` null when no flag is set. The host's pause flag alone is what holds the
+factory paused; `label` and `lifted` are kept and false until the 2.0 contract
+drops them. It carries no `by`: the account that wrote the flag stays on the
+host, because this file is served.
 
 `checks.epics` is `{time, unlinked}` from `live/epics.json`: the open issues
 labelled `epic` with no sub-issues, as the last read of the epics found them.
@@ -225,7 +219,7 @@ minutes old, which is what a failed read leaves, and then it warns of nothing.
 | `status` | Meaning                                                                                  | HTTP |
 | -------- | ---------------------------------------------------------------------------------------- | ---- |
 | `pass`   | Taking work, idle or in a cycle                                                          | 200  |
-| `warn`   | The queue snapshot is more than ten minutes old: GitHub did not answer the last polls, and `output` says how old. Or GitHub failed three calls or more in the last ten minutes (`checks.github`; `output` counts them and quotes the last). Or paused (the pause flag on this host, `tehas:pause` on the control issue, or a pause no allowed account took off), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.rukas.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.rukas.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
+| `warn`   | The queue snapshot is more than ten minutes old: GitHub did not answer the last polls, and `output` says how old. Or GitHub failed three calls or more in the last ten minutes (`checks.github`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.rukas.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.rukas.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
 | `fail`   | The last cycle ended as anything but `merged` or `handoff` and no cycle has started since (a running cycle with no `startedAt` counts as started since), or there is no queue snapshot, or the sandbox cannot push (`checks.pushFault`) and the factory is not paused | 503  |
 
 `output` says the same in a sentence. `checks.queue` has the time its lists

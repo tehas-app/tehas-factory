@@ -293,8 +293,8 @@ applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
 its question, starts nothing: no cycle, no planning turn, no retry. The poll
 changes no label of it, and says so once, in one line of `logs/dispatch.log`
 as it says a label from an account that is not allowed: `skip #N: the control
-issue is never worked on`. The dashboard and `tehas status` do not count it in
-line.
+issue is never worked on`. The dashboard and `tehas status` count it like any
+other issue.
 
 ## 3. What happens next
 
@@ -393,8 +393,7 @@ the query of `console/ops/src/shipped.rs` and go by the same rule:
 `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
-`~/tehas/logs/dispatch.log`. `tehasbot status` does not give it to the control
-issue. An issue
+`~/tehas/logs/dispatch.log`, and does not give it to the control issue. An issue
 that already carries the label is not
 labelled again, and one that the read could not answer is never labelled on a
 guess: its state labels still come off and the tidy line says no merged pull
@@ -1450,22 +1449,35 @@ lines in `tehas history` carry `auto`.
 
 ## Pause and resume
 
-One switch stops the factory: this host's flag.
+Two switches stop the factory. Either one is enough.
 
-**`tehas pause [--reason TEXT]`** sets it: a flag,
+**`tehas pause [--reason TEXT]`** sets the switch on this host: a flag,
 `~/tehas/state/pause.json`, holding who set it, when and why, in a file only the
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
 first flag. **`tehas resume`** removes it, and the name the flag is written
-through with it.
+through with it, and says so when the factory stays
+paused for the other switch.
 
-While the flag is set the poll starts nothing: no cycle, no planning turn,
+**`tehas:pause`** on the control issue, the one `TEHAS_CONTROL_ISSUE` names (in
+the example, issue 1), is the switch that works from away from the host. It works
+one way. Anyone who may label the repository may apply it, because stopping is
+the safe direction. Only an account in `TEHAS_ALLOWED_LABELERS` lifts it: when
+the label is gone and the `tehas:pause` event with the latest stamp on the
+control issue is a removal by anyone else, names nobody, or is an application no
+event took back, the poll starts nothing and says what it found. Deleting or
+renaming the label itself is the last of those: no account was asked to lift the
+pause, so it holds. To resume from away, an allowed account applies
+`tehas:pause` and takes it off again. A poll that cannot read the control issue's
+label events starts nothing.
+
+While either switch is set the poll starts nothing: no cycle, no planning turn,
 no answer to a planning question, no retry by an answer. A cycle already running
 finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints a line when the flag is set, with when it was
+already done. `tehas status` prints one line for the flag, with when it was
 written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
@@ -1943,7 +1955,7 @@ the journal: what it refuses
 to do before it can open the log - settings it will not accept, another run
 holding its lock, a state directory it could not make - is in
 `journalctl --user -u tehas-clean` and in no log file. The command starts no
-work, so the pause flag does not hold it. A step that fails is logged as a
+work, so the pause label does not hold it. A step that fails is logged as a
 warning, the other steps still run, and the exit status is non-zero.
 
 **To turn it on**, enable the timer, which `install.sh` and `tehas update`
@@ -2605,7 +2617,7 @@ tehas work 123 --restart
 ```
 
 It does not take the dispatcher's lock, so a poll can start a queue cycle while
-yours runs. Pause the factory first, or check that nothing is ready. It does
+yours runs. Apply `tehas:pause` first, or check that nothing is ready. It does
 take the issue's own lock: for an issue whose cycle is running it refuses with
 exit 5 and touches nothing, and while yours runs the dispatcher starts no cycle
 for that issue.
@@ -2671,8 +2683,8 @@ your own git configuration. An administrator lets an account in once, with
   request's author looks at the bot, so read the commit authors before you
   approve.
 - **The factory beside you.** Nothing is paused. A session and a cycle share
-  the model endpoint, and the command tells you when a cycle is running. Pause
-  the factory first if you want the models to yourself. The dashboard
+  the model endpoint, and the command tells you when a cycle is running. Apply
+  `tehas:pause` first if you want the models to yourself. The dashboard
   does not show a session.
 - **Outside the queue.** No labels and no bot comments. The dispatcher does
   not know the session exists.
