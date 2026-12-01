@@ -329,7 +329,8 @@ fn takes(
 /// The lines are read from `data`, the issue as the start held it to the
 /// approval's body hash, never from a fresh read. A line no such record
 /// matches gives nothing. Err, [`FILES_CHANGED`], when a record's files are
-/// not what its hash pins: no cycle starts on files no one filed.
+/// not what its hash pins: no cycle starts on files no one filed. Err too
+/// when `state/account-ids` is there and cannot be read.
 pub fn plugin_files(
     home: &Path,
     issue: u64,
@@ -381,7 +382,13 @@ fn plugin_files_of(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let ids = tehas_core::accounts::read(home);
+    // An ids file that cannot be read is not one with no ids: the start stops
+    // rather than go on without the files a person filed.
+    let ids = tehas_core::accounts::read_checked(home).map_err(|u| {
+        u.says(tehas_core::accounts::FILE)
+            .trim_start_matches("tehas: ")
+            .to_string()
+    })?;
     let mut given = Vec::new();
     for line in &lines {
         let Some(r) = rows.iter().find(|r| takes(r, issue, line, allowed, &ids)) else {
@@ -933,6 +940,27 @@ mod tests {
         )
         .unwrap();
         assert!(take(&f).unwrap_err().starts_with(FILES_CHANGED));
+    }
+
+    #[test]
+    fn an_account_ids_file_that_cannot_be_read_stops_the_start() {
+        let f = filed("ids-unread", |_| {});
+        let ids = Home::new(f.d.path()).state(State::AccountIds);
+        fs::remove_file(&ids).unwrap();
+        fs::create_dir_all(&ids).unwrap();
+        let why = take(&f).unwrap_err();
+        assert!(!why.starts_with(FILES_CHANGED), "{why}");
+        assert!(why.contains(State::AccountIds.relative()), "{why}");
+        assert!(
+            !why.contains(&f.d.path().to_string_lossy().into_owned()),
+            "names no host path: {why}"
+        );
+        assert!(!f.d.path().join("given/plugin-files").exists());
+        // A file that is not there records no id: nothing is given, and the
+        // start goes on.
+        fs::remove_dir_all(&ids).unwrap();
+        assert_eq!(take(&f), Ok(()));
+        assert!(!f.d.path().join("given/plugin-files").exists());
     }
 
     fn person(by: &str) -> Value {
