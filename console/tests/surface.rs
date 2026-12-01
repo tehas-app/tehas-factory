@@ -513,3 +513,15 @@ fn the_reads_leave_out_what_is_not_public() {
         ["role OPS", "setting TEHAS_HOME", "setting TEHAS_REPO"]
     );
 }
+
+#[test]
+fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    for line in rows(&read("api/frozen-2.x.txt")) {
+        let name = line.split('\t').next().unwrap_or_default();
+        assert!(
+            listed.contains(name),
+            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
+        );
+    }
+}
