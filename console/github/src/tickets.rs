@@ -384,7 +384,7 @@ fn outcome(e: &ForgeError, now: i64) -> Outcome {
     let why = e.why.trim_start_matches(": ");
     // gh's exit 4 is its "authentication required": it holds no credential
     // for the host and asked nothing. `SignedOut`, so a caller knows nothing
-    // was taken, never `Unavailable { sent: Maybe }` (tehas-68, 2026-11-25).
+    // was taken, never `Unavailable { sent: Maybe }` (the merge train, 2026-11-25).
     if why == GH_NO_CREDENTIAL {
         return Outcome::SignedOut;
     }
