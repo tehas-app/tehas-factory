@@ -604,8 +604,7 @@ The causes, per area:
   (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
   the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
   counted inside github-rest as written floors, not `allowed` in
-  `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654,
-  the same as Floor A and #3664): `health.rs`'s 24 are tehas's own
+  `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
   fixtures) in the sort and project entries, tehas's own state words
   shared with the cycle-runtime writers, which the private set holds
