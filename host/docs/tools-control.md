@@ -175,15 +175,10 @@ through goes with it, so a leftover of an interrupted `tehas pause` cannot
 outlive the flag. A name of the flag is taken away only when it holds a regular
 file of this account, so a symlink left on one of them is reported and stays
 where it is rather than being followed.
-Removing it is the console's (`console flags pause clear`);
-what is left here is the other switch, which only `gh` can read: `tehas:pause` on
-the control issue. Only an account in
-`TEHAS_ALLOWED_LABELERS` lifts that label, so when it is gone and its most recent
-`tehas:pause` event is a removal by anyone else, or is an application no event
-took back, this says so and that the factory stays paused. It never changes a
-label.
+Removing it is the console's (`console flags pause clear`). It asks GitHub
+nothing.
 
-Exit 0 when the flag is gone, whatever the label says, 64 on any argument, 78
+Exit 0 when the flag is gone, 64 on any argument, 78
 when the instance settings are missing or malformed, 1 when a name of the flag
 could not be removed, or is not this account's to remove.
 

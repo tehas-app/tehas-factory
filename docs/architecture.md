@@ -137,8 +137,10 @@ floor (above): core, dispatch, items and cycle read the rule as well.
 names, `TicketDigest.labels`, to display: a line that reads `digest.labels`
 or `d.labels` counts anywhere in `console/` but the ports and the adapter
 that fills it. A caller decides on `marks`. A module that shows the names
-joins `allowed` with a comment saying what it shows. It is 2, a written
-floor (below): the dispatcher's test that pins the rule.
+joins `allowed` with a comment saying what it shows. It is 0. The
+dispatcher's test `the_label_names_of_a_digest_are_never_read` pins the
+rule: it maps a world whose tickets carry extra label names and one
+without, and finds the page `decide` reads the same.
 
 ## Write guards
 
@@ -276,7 +278,6 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | --- | --- | --- | --- |
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
-| digest-labels | 2 | `console/dispatch/src/read/board.rs`, the test `the_label_names_of_a_digest_are_never_read` | the test writes label names into a digest and finds the page `decide` reads unchanged (ports spec, Decided 130). The names are display only, never a decision input |
 | adapter-link-rule | 1 | `console/github/Cargo.toml`, its `attach` line | the link rule of GitHub's store stays in `console/attach/src/link.rs`, written once, and the adapter takes it from there for `Blueprints::attachments` and `attachments_in` (the tehas lead's ruling for the alpha, 2026-11-24; ports spec, T4.8). dispatch (`text.rs`), items (`store.rs`), cycle (`gives.rs`) and the console (`src/attach.rs`) read the rule as well and may not name the adapter; core reads it only in its tests, since `issue_feed::refs` takes the links as a parameter. Stands for 2.0, the owner's A3 answer to OD 17 (2026-11-25): the one match is the adapter's `attach` line, its only way to the rule written once, and it stays while those four read the rule from `attach`. The way to 0 is #3335 (2.1): the readers move behind the ports, then the GitHub part of `link.rs` moves into the adapter and the row goes |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
 | gh-argv | 3, in the bash | `lib/github-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
@@ -543,8 +544,8 @@ riders it waited for had landed (the T4 adapter pull requests #3208,
 pattern, files and `allowed` from `architecture.toml`), per file, then
 per area, with the floors above taken out file by file. A floor of an
 earlier step that is already written in full is not repeated: the
-untyped floors (T7, above), digest-labels 2 and adapter-link-rule 1 (the
-table above). The checks at 0 need none.
+untyped floors (T7, above) and adapter-link-rule 1 (the table above);
+digest-labels was 2 then, a floor since taken out. The checks at 0 need none.
 
 | Check | alpha.1 floor | Floors above | The check's count |
 | --- | --- | --- | --- |
@@ -863,7 +864,7 @@ Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this bran
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (485, 372 below), gh-argv (125, 283 below), label-words (1093, 785 below), home-layout (35, 1321 below), untyped-signatures (898, 523 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: digest-labels, ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (483, 374 below), gh-argv (124, 284 below), label-words (1050, 828 below), home-layout (35, 1321 below), untyped-signatures (897, 524 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 

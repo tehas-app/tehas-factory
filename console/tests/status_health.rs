@@ -535,7 +535,10 @@ fn health_a_paused_factory_is_said_before_no_resources() {
         "holding: no resources: the model endpoint does not answer",
         40,
     );
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
+    );
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
 }
@@ -549,10 +552,13 @@ fn health_a_paused_factory_and_a_failed_cycle_are_said_before_a_slice_hold() {
         "holding: no slice file on this host (sudo ./bootstrap.sh slice)",
         40,
     );
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
+    );
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
-    w.fx("paused", "false\n");
+    fs::remove_file(w.at().state(State::Pause)).unwrap();
     w.cycle(false, "aborted", "develop");
     w.status();
     assert_eq!(health_status(&w), "fail");
