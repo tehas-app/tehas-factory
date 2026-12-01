@@ -175,20 +175,6 @@ struct Dev {
     state: PathBuf,
 }
 
-/// git in `dir`, its output without the last newline.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
-}
-
 fn id(flag: &str) -> String {
     let out = Command::new("id").arg(flag).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -402,7 +388,7 @@ impl Dev {
             "{\"retry\":{\"provider\":{\"timeoutMs\":600000,\"maxRetries\":8,\"maxRetryDelayMs\":60000}}}\n",
         );
         w.fx("home/.pi/agent/models.json", "{\"providers\":{}}\n");
-        w.stub("systemctl", r#"cat "$T/slice.show""#);
+        w.stub(SYSTEMCTL_BIN, r#"cat "$T/slice.show""#);
         // Each host call goes through `timeout` as `[-k <secs>] <wait>
         // <program> <words>`, the wait counted on the real clock. Here the
         // words run with no bound of their own: a starved runner cannot
@@ -898,7 +884,7 @@ fn the_session_gets_the_slice_a_cycles_limits_and_no_privileges() {
 fn the_slice_is_read_once_and_the_session_is_told_its_room() {
     let (d, r) = Dev::first("room");
     assert_eq!(
-        d.w.calls("systemctl").trim_end(),
+        d.w.calls(SYSTEMCTL_BIN).trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
     // The call went through a `timeout` with the default bound: the command
