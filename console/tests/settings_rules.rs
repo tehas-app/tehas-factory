@@ -20,15 +20,6 @@ fn read(rel: &str) -> String {
     fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-fn rules() -> Value {
-    serde_json::from_str(&read("api/settings-rules.json")).expect("api/settings-rules.json")
-}
-
-fn schema() -> Value {
-    let text = read("api/settings-rules.schema.json");
-    serde_json::from_str(&text).expect("api/settings-rules.schema.json")
-}
-
 /// `console settings valid <name> <value>`, in an environment of its own:
 /// the check is a function of the rules table, as this test reads it.
 fn valid(name: &str, value: &str) -> Run {
@@ -37,35 +28,10 @@ fn valid(name: &str, value: &str) -> Run {
     run(c)
 }
 
-/// Every node of the JSON tree that is an object schema, as (path, node):
-/// the walk of `.. | objects`, so a node closed at the top is not enough.
-fn object_schemas<'a>(doc: &'a Value, path: &str, out: &mut Vec<(String, &'a Value)>) {
-    match doc {
-        Value::Object(map) => {
-            if doc["type"] == json!("object") {
-                out.push((path.to_string(), doc));
-            }
-            for (key, value) in map {
-                let at = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                object_schemas(value, &at, out);
-            }
-        }
-        Value::Array(items) => {
-            for (i, value) in items.iter().enumerate() {
-                object_schemas(value, &format!("{path}[{i}]"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn the_schema_is_2020_12_and_closes_every_object_of_it_at_any_depth() {
-    let doc = schema();
+    let text = read("api/settings-rules.schema.json");
+    let doc: Value = serde_json::from_str(&text).expect("api/settings-rules.schema.json");
     assert_eq!(
         doc["$schema"],
         "https://json-schema.org/draft/2020-12/schema"
@@ -74,20 +40,46 @@ fn the_schema_is_2020_12_and_closes_every_object_of_it_at_any_depth() {
         doc["$id"],
         "https://github.com/tehas-app/tehas-factory/api/settings-rules.schema.json"
     );
-    let mut nodes = vec![];
-    object_schemas(&doc, "", &mut nodes);
-    assert!(!nodes.is_empty(), "the schema holds no object");
-    let open: Vec<&str> = nodes
-        .iter()
-        .filter(|(_, node)| node["additionalProperties"] != json!(false))
-        .map(|(path, _)| path.as_str())
-        .collect();
-    assert_eq!(open, Vec::<&str>::new());
+    // The walk of `.. | objects`: every node of its type is checked, so a
+    // node closed at the top is not enough.
+    let mut open: Vec<String> = Vec::new();
+    let mut objects = 0;
+    let mut stack: Vec<(String, &Value)> = vec![("".to_string(), &doc)];
+    while let Some((path, node)) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if node["type"] == json!("object") {
+                    objects += 1;
+                    if node["additionalProperties"] != json!(false) {
+                        open.push(path.clone());
+                    }
+                }
+                for (key, value) in map {
+                    let at = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    stack.push((at, value));
+                }
+            }
+            Value::Array(items) => {
+                for (i, value) in items.iter().enumerate() {
+                    stack.push((format!("{path}[{i}]"), value));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(objects > 0, "the schema holds no object");
+    open.sort();
+    assert_eq!(open, Vec::<String>::new());
 }
 
 #[test]
 fn the_schema_check_refuses_a_row_with_a_field_it_does_not_hold_or_a_when_it_does_not_know() {
-    let mut doc = rules();
+    let text = read("api/settings-rules.json");
+    let mut doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     doc["settings"][0]["when"] = json!("sometimes");
     doc["settings"][1]["refused"] = json!("x");
     doc["settings"][2].as_object_mut().unwrap().remove("reason");
@@ -104,7 +96,8 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
     // The file's marked rows are held to the feature registry by the
     // console's own tests (console/ops/src/settings.rs); here the schema is
     // the one that takes only true.
-    let mut doc = rules();
+    let text = read("api/settings-rules.json");
+    let mut doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     let mut marked = false;
     for row in doc["settings"].as_array_mut().unwrap() {
         if row["name"] == json!("TEHAS_PLUGIN") {
@@ -119,7 +112,8 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
 
 #[test]
 fn settings_valid_takes_every_word_of_a_one_of_row_and_gives_the_files_reason_for_any_other() {
-    let doc = rules();
+    let text = read("api/settings-rules.json");
+    let doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     let rows: Vec<&Value> = doc["settings"]
         .as_array()
         .unwrap()
@@ -148,7 +142,8 @@ fn settings_valid_takes_every_word_of_a_one_of_row_and_gives_the_files_reason_fo
 
 #[test]
 fn the_host_settings_answer_two_words_with_the_files_reason() {
-    let doc = rules();
+    let text = read("api/settings-rules.json");
+    let doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     let rows: Vec<&Value> = doc["host"]
         .as_array()
         .unwrap()
