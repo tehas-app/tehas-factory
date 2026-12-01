@@ -563,3 +563,25 @@ fn a_week_entry_no_window_can_bound_is_marked() {
     let item = &schema["properties"]["entries"]["items"]["properties"];
     assert_eq!(item["unwindowed"]["type"], "boolean");
 }
+
+// The goldens: the whole answer, byte for byte as the builders give it. The
+// file's time is planted far in the past, so `stale` is stably true and the
+// echoed `generatedAt` does not move.
+
+const GOLDEN_AT: i64 = 1792485967;
+
+#[test]
+fn the_version_grouping_is_the_golden() {
+    let (_root, dir) = dirs("golden-version");
+    write(&dir.sessions, "version", GOLDEN_AT, &version_entries());
+    let out = ok(&dir, json!({}));
+    common::pin("outcomes-version", &out);
+}
+
+#[test]
+fn the_week_grouping_with_a_window_is_the_golden() {
+    let (_root, dir) = dirs("golden-week");
+    write(&dir.sessions, "week", GOLDEN_AT, &weeks_entries());
+    let out = ok(&dir, json!({"by": "week", "since": "2026-10-01"}));
+    common::pin("outcomes-week", &out);
+}
