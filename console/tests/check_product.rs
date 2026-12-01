@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 use tehas_core::home::State;
-use tehas_core::testing::copy_exe;
+use tehas_core::testing::{copy_exe, GIT_BIN};
 
 /// The slice file the good systemctl answer names.
 const SLICE_FILE: &str = "/etc/systemd/system/tehas.slice";
@@ -26,7 +26,11 @@ fn good() -> Vec<&'static str> {
 
 /// pi-rukas's .pi/worktree-setup, cut down: the tree comes from the main
 /// checkout, found from the worktree with --git-common-dir.
-const LINKER: &str = r#"root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); ln -s "$root/extension/node_modules" extension/node_modules"#;
+fn linker() -> String {
+    format!(
+        r#"root=$(dirname "$({GIT_BIN} rev-parse --path-format=absolute --git-common-dir)"); ln -s "$root/extension/node_modules" extension/node_modules"#
+    )
+}
 
 /// The uid and gid of this run, as the command asks `id` for them.
 fn id(flag: &str) -> String {
@@ -49,7 +53,7 @@ fn on_path(name: &str) -> PathBuf {
 
 /// git with the test's identity, in `dir` when it names one.
 fn g(dir: Option<&Path>, args: &[&str]) -> Run {
-    let mut c = Command::new("git");
+    let mut c = Command::new(GIT_BIN);
     c.args([
         "-c",
         "user.name=t",
@@ -216,7 +220,7 @@ const RUN_BASH: &str = r#"case $1 in image) exit 0 ;; run) w=""; prev=""; for a 
 fn image_stub(w: &World) {
     fs::create_dir_all(w.t().join("img")).unwrap();
     for c in [
-        "bash", "sh", "git", "ln", "dirname", "mkdir", "test", "cat", "grep", "rm", "ls",
+        "bash", "sh", GIT_BIN, "ln", "dirname", "mkdir", "test", "cat", "grep", "rm", "ls",
         "readlink", "env", "sed",
     ] {
         let link = w.t().join("img").join(c);
@@ -317,11 +321,11 @@ fn a_reader_that_goes_away_is_exit_141_and_the_result_is_still_written() {
 fn settings_missing_78_before_any_git_call() {
     let w = host();
     product(&w, &good());
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     w.instance(&["PI_ENSEMBLE_SUBAGENT_MODEL=x"]);
     let r = check(&w, &[]);
     assert_eq!(r.rc, 78);
-    assert_eq!(w.calls("git"), "");
+    assert_eq!(w.calls(GIT_BIN), "");
     let _ = fs::remove_file(w.t().join("bin/git"));
 }
 
@@ -457,16 +461,10 @@ fn sandbox_runs_setup_the_full_gate_and_the_smoke_in_the_image_on_a_clone() {
 #[test]
 fn sandbox_the_clone_is_a_work_branch_one_empty_commit_past_the_default_branch_as_a_cycle_s_is() {
     let w = host();
-    product(
-        &w,
-        &[
-            &good()[..],
-            &[
-                ".pi/verify-cmd-full=git rev-parse --verify origin/main && git rev-parse --verify origin/HEAD && test \"$(git merge-base origin/main HEAD)\" != \"$(git rev-parse HEAD)\" && test -z \"$(git diff --name-only origin/main)\"",
-            ],
-        ]
-        .concat(),
+    let verify_full = format!(
+        ".pi/verify-cmd-full={GIT_BIN} rev-parse --verify origin/main && {GIT_BIN} rev-parse --verify origin/HEAD && test \"$({GIT_BIN} merge-base origin/main HEAD)\" != \"$({GIT_BIN} rev-parse HEAD)\" && test -z \"$({GIT_BIN} diff --name-only origin/main)\""
     );
+    product(&w, &[&good()[..], &[verify_full.as_str()]].concat());
     docker_stub(&w, RUN_BASH);
     let r = check(&w, &["--sandbox"]);
     assert_eq!(r.rc, 0);
@@ -627,9 +625,10 @@ fn golden_the_docker_call_of_sandbox_one_argument_a_line_and_its_order() {
         ]
         .concat(),
     );
+    w.env("REAL_GIT", &on_path(GIT_BIN).display().to_string());
     docker_stub(
         &w,
-        r#"case $1 in image) printf "%s\n" "$@" >"$T/calls/inspect"; exit 0 ;; run) printf "%s\n" "$@" >"$T/calls/argv"; git -C "${@: -9:1}" log --format="%an %ae %s" -1 >"$T/calls/tip"; git -C "${@: -9:1}/../clone" branch --show-current >>"$T/calls/tip" ;; esac"#,
+        r#"case $1 in image) printf "%s\n" "$@" >"$T/calls/inspect"; exit 0 ;; run) printf "%s\n" "$@" >"$T/calls/argv"; "$REAL_GIT" -C "${@: -9:1}" log --format="%an %ae %s" -1 >"$T/calls/tip"; "$REAL_GIT" -C "${@: -9:1}/../clone" branch --show-current >>"$T/calls/tip" ;; esac"#,
     );
     let r = check(&w, &["--sandbox"]);
     assert_eq!(r.rc, 0);
@@ -775,11 +774,11 @@ fn sandbox_a_tehas_verify_timeout_that_is_no_number_is_78_before_any_git_call() 
     let w = host();
     product(&w, &good());
     w.minimal(&["TEHAS_VERIFY_TIMEOUT=soon"]);
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     w.stub(DOCKER_BIN, "");
     let r = check(&w, &["--sandbox"]);
     assert_eq!(r.rc, 78);
-    assert_eq!(w.calls("git"), "");
+    assert_eq!(w.calls(GIT_BIN), "");
     assert_eq!(w.calls(DOCKER_BIN), "");
     let _ = fs::remove_file(w.t().join("bin/git"));
 }
@@ -882,7 +881,7 @@ fn installs_in_the_sandbox(w: &World) {
             &[
                 "extension/bun.lock=x",
                 ".pi/verify-cmd-full=test -f extension/node_modules/done",
-                &format!(".pi/worktree-setup={LINKER}"),
+                &format!(".pi/worktree-setup={}", linker()),
             ],
         ]
         .concat(),
