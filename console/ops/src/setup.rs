@@ -1568,11 +1568,13 @@ fn line(k: &str, v: &str, quoted: bool) -> String {
 
 /// Set KEY=value in a file: a new key is added, one with that value is left,
 /// another value is replaced, and a second line of the key goes. True when
-/// the file changed.
+/// the file changed. Through a link, the file it names is written and the
+/// link stays.
 fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     if value_in(file, k) == v {
         return Ok(false);
     }
+    let file = &landing(file);
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -1584,6 +1586,18 @@ fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     fs::rename(&tmp, file)?;
     Ok(true)
+}
+
+/// The file a write of `file` replaces: the one a link names, even when it
+/// is not there yet, so the rename leaves the link in place.
+fn landing(file: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(file) {
+        return real;
+    }
+    match fs::read_link(file) {
+        Ok(to) => file.parent().map_or_else(|| to.clone(), |dir| dir.join(&to)),
+        Err(_) => file.to_path_buf(),
+    }
 }
 
 fn write_new(file: &Path, text: &str) -> Result<(), Fail> {
@@ -1818,6 +1832,34 @@ mod tests {
         assert!(put(&f, "A", "1", false).is_err());
         assert_eq!(fs::read(&f).unwrap(), bytes);
         assert!(!d.join("env.new").exists());
+    }
+
+    #[test]
+    fn put_through_a_link_writes_the_file_it_names_and_keeps_the_link() {
+        let d = scratch("put-link");
+        fs::create_dir(d.join("real")).unwrap();
+        let real = d.join("real/instance.env");
+        fs::write(&real, "A=1\n").unwrap();
+        let link = d.join("instance.env");
+        std::os::unix::fs::symlink("real/instance.env", &link).unwrap();
+        assert!(put(&link, "B", "2", false).unwrap());
+        assert!(put(&link, "A", "3", false).unwrap());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("real/instance.env")
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), "A=3\nB=2\n");
+        assert!(!d.join("instance.new").exists());
+
+        let dangling = d.join("env");
+        std::os::unix::fs::symlink("real/env", &dangling).unwrap();
+        assert!(put(&dangling, "C", "4", false).unwrap());
+        assert!(fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(d.join("real/env")).unwrap(), "C=4\n");
     }
 
     #[test]
