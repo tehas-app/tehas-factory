@@ -638,7 +638,7 @@ pub fn run_poll(
     for d in [layout.cycles_dir(), home.join("logs"), layout.live_dir()] {
         let _ = std::fs::create_dir_all(d);
     }
-    let Ok(lock) = OpenOptions::new()
+    let Ok(file) = OpenOptions::new()
         .create(true)
         .append(true)
         .open(layout.state(State::DispatchLock))
@@ -650,7 +650,10 @@ pub fn run_poll(
         layout.state(State::DispatchTaken),
         layout.state(State::DispatchStuck),
     );
-    if lock.try_lock().is_err() {
+    // A `Held`, so the drop unlocks before the close: a child another thread
+    // forked while the lock was taken would keep it held until its exec, and
+    // the next poll would wait on a lock that is gone.
+    let Ok(lock) = tehas_core::lock::Held::try_take(file) else {
         if dry {
             say("another poll holds the dispatcher's lock");
         }
@@ -679,7 +682,7 @@ pub fn run_poll(
             }
         }
         return 0;
-    }
+    };
     // A cycle that ended asked for a poll, and this is it: taken only now,
     // once the lock is ours. A poll that found it held would drop the ask of
     // the running one, and the freed slot would wait for the timer.
