@@ -365,15 +365,15 @@ fn marked(n: u64, label: &str, on: bool) -> String {
     })
 }
 
-struct World {
+pub(super) struct World {
     dir: TestDir,
     _stub: Arc<TestDir>,
-    w: Writer,
+    pub(super) w: Writer,
     /// The lines the events' log listener wrote.
     heard: Arc<Mutex<Vec<String>>>,
 }
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let dir = TestDir::new("apply");
     fs::create_dir_all(dir.join("home/state/refresh")).unwrap();
     // One stub file for the worlds alive at once, and a link to it in each
@@ -579,7 +579,7 @@ impl World {
             .collect()
     }
 
-    fn apply(&mut self, actions: Value) -> Applied {
+    pub(super) fn apply(&mut self, actions: Value) -> Applied {
         self.w.apply(actions.as_array().unwrap())
     }
 }
