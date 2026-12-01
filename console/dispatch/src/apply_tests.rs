@@ -2088,19 +2088,27 @@ fn a_read_only_start_that_worked_is_kept_on_record_and_one_that_failed_is_not() 
     let a = t.apply(json!([start_of(7, "approved")]));
     assert_eq!(a.exit, None);
     let home = t.w.home.clone();
-    assert_eq!(tehas_core::read_only::recorded(&home), vec![7]);
-    let r = tehas_core::read_only::read_records(&home);
+    assert_eq!(
+        tehas_core::read_only::recorded_checked(&home).unwrap(),
+        vec![7]
+    );
+    let r = tehas_core::read_only::read_records(&home).unwrap();
     assert_eq!(r[0]["how"], "cycle");
     t.fail("send", r#""type":"Mark","value":{"ticket":{"Number":8}"#);
     t.apply(json!([start_of(8, "approved")]));
-    assert_eq!(tehas_core::read_only::recorded(&home), vec![7]);
+    assert_eq!(
+        tehas_core::read_only::recorded_checked(&home).unwrap(),
+        vec![7]
+    );
 }
 
 #[test]
 fn a_start_off_read_only_leaves_no_record() {
     let mut t = world();
     t.apply(json!([start_of(7, "approved")]));
-    assert!(tehas_core::read_only::recorded(&t.w.home).is_empty());
+    assert!(tehas_core::read_only::recorded_checked(&t.w.home)
+        .unwrap()
+        .is_empty());
 }
 
 thread_local! {
