@@ -13,6 +13,7 @@
 //! (`tests/synthetic/README.md`).
 
 mod answers;
+mod killed;
 
 use serde_json::{json, Value};
 use std::num::NonZeroU32;
@@ -386,6 +387,26 @@ fn several_bodies_are_one_question_each_number_once() {
     let q = questions(&asked);
     assert_eq!(q.len(), 1);
     assert_eq!(q[0].matches(": issue(number: 7)").count(), 1);
+}
+
+/// The same question killed after gh printed its answer is no answer:
+/// each item fails with the call's outcome, none takes its part of it.
+#[test]
+fn several_bodies_of_a_killed_call_answer_no_item() {
+    let replay = Replay {
+        project: PROJECT.to_string(),
+        state: "site".to_string(),
+        asked: Asked::default(),
+    };
+    let killed = killed::killed(Box::new(replay), |args| args.get(1) == Some(&"graphql"));
+    let mut gh = GitHub::new(PROJECT, Box::new(killed)).on_clock(replay_now);
+    let failed = Err(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    });
+    for (n, got) in gh.body_edits_of(&[bp(7), bp(8), bp(9999)], ALL_MAX) {
+        assert_eq!(got, failed, "#{n:?}");
+    }
 }
 
 #[test]

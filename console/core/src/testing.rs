@@ -23,6 +23,10 @@ pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 /// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
 pub const SYSTEMCTL_BIN: &str = "systemctl";
 
+/// The name of the docker program the tests stub and read the calls of.
+/// One owner here; a case says `DOCKER_BIN`.
+pub const DOCKER_BIN: &str = "docker";
+
 /// The json flag of the pi-rukas runner. One owner here; the test files
 /// that need it import it directly, a case says `PIRUKAS_JSON`.
 pub const PIRUKAS_JSON: &str = "--json";

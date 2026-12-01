@@ -126,6 +126,20 @@ pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The words a row's proof may hold: `event` for a row its account was
+/// credited on a label event for, `host` for the host's own start. A
+/// later step adds `comment`, the proof of a row that came off a
+/// person's comment: that word is added here and nowhere else.
+pub const PROOF_EVENT: &str = "event";
+pub const PROOF_HOST: &str = "host";
+
+/// Whether a row holds a proof: a row of no proof, or of a word not
+/// named above, is no base, starts no cycle and is rested on by none.
+/// The one read of the set: every reader of a row's proof calls this.
+pub fn proven(proof: Option<&str>) -> bool {
+    matches!(proof, Some(PROOF_EVENT) | Some(PROOF_HOST))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +147,15 @@ mod tests {
 
     // printf 'Words.' | sha256sum
     const WORDS: &str = "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f";
+
+    #[test]
+    fn the_proven_words_have_one_owner() {
+        assert!(proven(Some(PROOF_EVENT)));
+        assert!(proven(Some(PROOF_HOST)));
+        assert!(!proven(None));
+        assert!(!proven(Some("")));
+        assert!(!proven(Some("outage-retry")));
+    }
 
     fn approved(body: &str, title: Option<&str>) -> Value {
         let mut r = json!({"at": "2026-10-14T00:00:00Z", "by": "alice", "how": "approved", "links": [],

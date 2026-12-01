@@ -571,6 +571,15 @@ impl Accounts {
         }
     }
 
+    /// The ids recorded for the listed logins, as text: none when the file
+    /// could not be read.
+    pub fn listed_ids(&self) -> std::collections::BTreeSet<String> {
+        (self.listed.iter())
+            .filter_map(|l| self.ids.get(l))
+            .map(u64::to_string)
+            .collect()
+    }
+
     /// Why the recorded ids could not be read, when they could not: then no
     /// listed login counts.
     pub fn unread(&self) -> Option<&str> {

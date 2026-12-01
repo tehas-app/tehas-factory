@@ -491,7 +491,9 @@ fn start(
         } else {
             let a = c
                 .query_row(
-                    "SELECT at, by_account, how FROM approvals
+                    "SELECT at, by_account, how,
+                       coalesce(json_extract(input_json, '$.attention'), 0) = 1, proof
+                     FROM approvals
                      WHERE issue = ?1 AND used_at IS NULL ORDER BY at DESC LIMIT 1",
                     [issue],
                     |r| {
@@ -499,12 +501,24 @@ fn start(
                             r.get::<_, i64>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
+                            r.get::<_, bool>(3)?,
+                            r.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )
                 .optional()
                 .q()?;
-            Some(a.ok_or_else(|| refuse("unapproved", issue, "no unused approval"))?)
+            let a = a.ok_or_else(|| refuse("unapproved", issue, "no unused approval"))?;
+            // H2: a person's row starts a cycle only with a proof on it;
+            // the words have one owner, `tehas_core::approval::proven`.
+            if a.2 == "approved" && !tehas_core::approval::proven(a.4.as_deref()) {
+                return Err(refuse(
+                    "unapproved",
+                    issue,
+                    "an approval with no proof cannot start a cycle",
+                ));
+            }
+            Some(a)
         };
         let attempt: i64 = c
             .query_row(
@@ -516,7 +530,7 @@ fn start(
             )
             .q()?;
         let (by, how, requeued) = match &approval {
-            Some((_, by, how)) => (Some(by.clone()), how.clone(), how == "outage-retry"),
+            Some((_, by, how, _, _)) => (Some(by.clone()), how.clone(), how == "outage-retry"),
             None => (None, "hand".to_string(), false),
         };
         c.execute(
@@ -545,7 +559,7 @@ fn start(
             c.execute(&format!("DELETE FROM {table} WHERE issue = ?1"), [issue])
                 .q()?;
         }
-        if let Some((at, _, _)) = &approval {
+        if let Some((at, _, _, _, _)) = &approval {
             c.execute(
                 "UPDATE approvals SET used_at = ?3, used_by = ?4 WHERE issue = ?1 AND at = ?2",
                 params![issue, at, now, attempt],
@@ -575,7 +589,7 @@ fn start(
                 ("started_by", j(by)),
                 ("how", j(how)),
                 ("requeued", j(requeued)),
-                ("approval_at", j(approval.map(|a| a.0))),
+                ("approval_at", j(approval.as_ref().map(|a| a.0))),
                 ("replaced_unended", j(unended)),
                 // The attempt this start ended as lost: its writer raises
                 // that end (T11.9).
@@ -583,7 +597,17 @@ fn start(
                     "replaced",
                     j(prev.as_ref().filter(|_| unended).map(|r| r.attempt)),
                 ),
-            ],
+            ]
+            .into_iter()
+            // The cycle takes the attention label off only on a start whose
+            // decision saw it and answered it (N4); the key is there only then.
+            .chain(
+                approval
+                    .as_ref()
+                    .filter(|a| a.3)
+                    .map(|_| ("attention", j(true))),
+            )
+            .collect::<Vec<_>>(),
         ))
     })
 }
@@ -921,15 +945,9 @@ fn end_report(home: &Path, issue: i64, attempt: i64, r: &Report, now: i64) -> Re
             // and with nothing to read the row would answer a plain `false` and the
             // next poll would choose that very easy merge a second time. The row of
             // the cycle being ended is not kept: its own start ran nothing.
-            c.execute(
-                &format!(
-                    "DELETE FROM approvals WHERE issue = ?1 AND used_by IS NOT NULL
-                       AND NOT ({})",
-                    crate::approval::EASY_KEPT
-                ),
-                [issue],
-            )
-            .q()?;
+            // The row of the newest consumed mark stays out of every start's
+            // reach: what the start used up stays used up (C1).
+            crate::approval::delete_used(c, issue, i64::MAX)?;
         }
         Ok(line(
             "cycle-end",

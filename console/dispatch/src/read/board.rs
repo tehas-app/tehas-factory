@@ -12,6 +12,7 @@
 
 use super::github::{Open, Queue, CREATED, TIMELINE};
 use serde_json::{json, Value};
+use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
     AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got, Happened,
@@ -114,6 +115,9 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
         .and_then(|no| item.blueprints.iter().find(|b| b.no == no));
     if let Some(b) = same {
         o.node["body"] = json!(b.body);
+        if let Some(raw) = &b.raw {
+            o.node[RAW_BODY] = json!(raw);
+        }
         o.node["lastEditedAt"] = json!(b.edited.map(stamp));
         o.node["editor"] = account!(&b.editor);
     }
@@ -122,18 +126,22 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
     // is ended changes alone.
     let prs: Vec<_> = (item.changes.items.iter())
         .map(|c| {
-            let state = match c.state {
-                ChangeState::Open => "OPEN",
-                ChangeState::Merged { .. } => "MERGED",
-                ChangeState::Closed { .. } => "CLOSED",
-            };
-            json!({"url": c.link.as_str(), "state": state, "isCrossRepository": c.from_fork,
+            json!({"url": c.link.as_str(), "state": state_word(&c.state), "isCrossRepository": c.from_fork,
                 "author": account!(&c.author),
                 "headRepository": {"nameWithOwner": head_repo(c, words)}})
         })
         .collect();
     o.node["closedByPullRequestsReferences"] = json!({ "nodes": prs });
     Ok(o)
+}
+
+/// The page's word for a change's state: `OPEN`, `MERGED` or `CLOSED`.
+pub fn state_word(state: &ChangeState) -> &'static str {
+    match state {
+        ChangeState::Open => "OPEN",
+        ChangeState::Merged { .. } => "MERGED",
+        ChangeState::Closed { .. } => "CLOSED",
+    }
 }
 
 /// A ticket as an issue of the page, without what its blueprints and
@@ -178,6 +186,14 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         Some(Ref::Here(TicketKey::Number(p))) => json!({"number": p.get()}),
         _ => json!(null),
     };
+    // Its parts of this repository, by number: the list is whole at every
+    // depth, so a part it does not name is none of its own.
+    let own_parts: Vec<u64> = (t.parts.iter())
+        .filter_map(|p| match &p.key {
+            Ref::Here(TicketKey::Number(n)) => Some(n.get()),
+            _ => None,
+        })
+        .collect();
     let mut node = json!({
         "number": number.get(), "title": d.title, "body": t.text,
         CREATED: stamp(d.created), "author": account!(&d.author),
@@ -188,6 +204,12 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         "parent": parent,
         "closedByPullRequestsReferences": {"nodes": []},
     });
+    // An issue with no part of this repository names none: the rules read
+    // a missing list as one not read, and refuse on it as on one without
+    // the part they look for.
+    if !own_parts.is_empty() {
+        node["parts"] = json!(own_parts);
+    }
     // A history the port says may be cut is left out, as a page that dropped
     // it: the guard then reads it whole by name.
     if !t.history.more {
@@ -490,19 +512,20 @@ mod tests {
         assert_eq!(
             i["work"],
             json!({"number": 21, "state": "open", "title": "issue 21", "body": "a body",
+                "rawBody": "a body",
                 "labels": [{"name": "act:block"}],
                 "sub_issues_summary": {"total": 0, "completed": 0},
                 "issue_dependencies_summary": {"blocked_by": 0}})
         );
         assert_eq!(
             i["view"],
-            json!({"title": "issue 21", "body": "a body", "state": "OPEN",
+            json!({"title": "issue 21", "body": "a body", "rawBody": "a body", "state": "OPEN",
                 "labels": [{"name": "act:block"}]})
         );
         let alice = json!({"login": "alice", "databaseId": "id-alice"});
         assert_eq!(
             i["edit"],
-            json!({"lastEditedAt": null, "editor": null, "body": "a body", "title": "issue 21",
+            json!({"lastEditedAt": null, "editor": null, "body": "a body", "rawBody": "a body", "title": "issue 21",
                 CREATED: at, "author": alice})
         );
         assert_eq!(
@@ -513,6 +536,130 @@ mod tests {
         assert_eq!(i["prs"], json!([]));
         assert!(!github::dropped_events(o, &[]), "the guard vouches for it");
         assert!(github::has_event_of(o, "act:block"));
+    }
+
+    /// #21 of the fake's board with its ticket's raw text, its blueprint's
+    /// kept as `blueprint` makes it.
+    fn raw_page(blueprint: impl Fn(&mut Vec<tehas_ports::Blueprint>)) -> Open {
+        let world = blocked();
+        let site = FakeSite::new(&world);
+        let mut board = site
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let work = board
+            .open_work(&ask(None), Bound::new(100).unwrap())
+            .unwrap();
+        let mut item = (work.items.into_items().into_iter())
+            .find(|(k, _)| *k == TicketKey::Number(21.try_into().unwrap()))
+            .and_then(|(_, i)| i.ok())
+            .unwrap();
+        item.ticket.raw = Some("the ticket's raw text".into());
+        blueprint(&mut item.blueprints);
+        let name = |m: &Mark| site.mark_name(m);
+        let words = Words {
+            repo: REPO,
+            mark: &name,
+        };
+        issue(&item, &words).unwrap()
+    }
+
+    /// The body and the raw body of each record, None where it has no such
+    /// key.
+    fn bodies(open: &Open) -> [(&'static str, [Option<String>; 2]); 3] {
+        let page = github::issue(open);
+        ["work", "edit", "view"].map(|record| {
+            let of = |key| page[record].get(key).map(|v| v.to_string());
+            (record, [of("body"), of(RAW_BODY)])
+        })
+    }
+
+    /// The raw body stands beside the body in the three records, whole, from
+    /// the blueprint that is the same item.
+    #[test]
+    fn the_page_carries_the_raw_body_of_the_same_item() {
+        let long = format!("{}\r\nthe end\r\n", "word ".repeat(60));
+        let page = |raw: &str| raw_page(|b| b[0].raw = Some(raw.into()));
+        let want = |raw: &str| {
+            let held = [json!("a body"), json!(raw)].map(|v| Some(v.to_string()));
+            ["work", "edit", "view"].map(|record| (record, held.clone()))
+        };
+        assert_eq!(
+            [bodies(&page("")), bodies(&page(&long))],
+            [want(""), want(&long)]
+        );
+    }
+
+    /// With no blueprint that is the same item, or one with no raw body, the
+    /// records have no `rawBody` key.
+    #[test]
+    fn the_raw_body_is_left_out_where_the_same_item_has_none() {
+        let other = |b: &mut Vec<tehas_ports::Blueprint>| {
+            b[0].no = tehas_ports::BlueprintNo::new(99).unwrap();
+            b[0].raw = Some("another item's".into());
+        };
+        let pages = [
+            raw_page(Vec::clear),
+            raw_page(other),
+            raw_page(|b| b[0].raw = None),
+        ];
+        let held = [Some(json!("a body").to_string()), None];
+        let want = ["work", "edit", "view"].map(|record| (record, held.clone()));
+        assert_eq!(
+            pages.each_ref().map(bodies),
+            [want.clone(), want.clone(), want]
+        );
+    }
+
+    /// The work record reads its promise from the text as the site holds
+    /// it: a word in the read text alone says nothing, and one in the
+    /// site's text says it.
+    #[test]
+    fn the_work_record_promises_from_the_text_as_the_site_holds_it() {
+        use crate::snapshot::{Snapshot, Work};
+        let promise = "screenshot goes here";
+        let link =
+            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+        let said = |body: &str, raw: &str| {
+            let open = raw_page(|b| {
+                b[0].body = body.into();
+                b[0].raw = Some(raw.into());
+            });
+            let page = github::issue(&open);
+            let held = page["work"][RAW_BODY].as_str() == Some(raw);
+            let s = Snapshot::parse(&json!({"issues": {"21": page}}));
+            let Some(Work::Issue(w)) = &s.issues[&21].work else {
+                panic!("#21 is read");
+            };
+            (held, crate::text::promise_of(&w.strings))
+        };
+        assert_eq!(
+            [said("plain words", promise), said(promise, link)],
+            [(true, Some(promise.to_string())), (true, None)]
+        );
+    }
+
+    /// A record with no raw body and one with a null are read the same, as
+    /// the snapshot and as the finish step read them.
+    #[test]
+    fn a_record_with_no_raw_body_reads_as_one_with_a_null() {
+        use tehas_core::{approval::body_sha256, events::EditRecord};
+        let page = github::issue(&raw_page(|b| b[0].raw = None));
+        let read = |page: &serde_json::Map<String, Value>| {
+            let s = crate::snapshot::Snapshot::parse(&json!({"issues": {"21": page}}));
+            let edit = &page["edit"];
+            [
+                format!("{:?}", s.issues),
+                body_sha256(edit),
+                format!("{:?}", EditRecord::parse(edit)),
+            ]
+        };
+        let nulls = ["work", "edit", "view"].map(|record| {
+            let mut page = page.clone();
+            page[record][RAW_BODY] = Value::Null;
+            (record, read(&page))
+        });
+        let want = ["work", "edit", "view"].map(|record| (record, read(&page)));
+        assert_eq!(nulls, want);
     }
 
     #[test]
@@ -598,6 +745,24 @@ mod tests {
         );
         let part = m.queue.open.iter().find(|o| o.number == 13).unwrap();
         assert_eq!(github::issue(part)["work"]["parent"], json!(7));
+    }
+
+    #[test]
+    fn an_epic_lists_its_own_parts_by_number() {
+        let world = World::new()
+            .ticket(13, |t| t)
+            .ticket(14, |t| t.closed(tehas_ports::CloseReason::Done))
+            .ticket(7, |t| {
+                t.part(TicketKey::Number(13.try_into().unwrap()))
+                    .part(TicketKey::Number(14.try_into().unwrap()))
+            });
+        let m = mapped(&world, None);
+        let of = |n: u64| {
+            let o = m.queue.open.iter().find(|o| o.number == n).unwrap();
+            github::issue(o)["work"]["parts"].clone()
+        };
+        assert_eq!(of(7), json!([13, 14]));
+        assert_eq!(of(13), json!(null));
     }
 
     #[test]

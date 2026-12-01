@@ -213,6 +213,9 @@ pub(crate) fn edit_item(
     if let Some(b) = body {
         item.text = b.to_string();
     }
+    if body.is_some() || *markers != MarkerEdit::default() {
+        item.text_changed();
+    }
     edit_markers(&mut item.markers, markers);
     item.editor = Some(me.clone());
     item.edited = Some(ctx.now);
@@ -238,6 +241,7 @@ impl BlueprintWrites for Handle {
             let item = &mut s.items[at];
             item.title = new.title.clone();
             item.text = body;
+            item.text_changed();
             item.markers = new.markers.clone();
             ctx.wrote(s, Write::OpenBlueprint(new.clone()));
             Ok(Posted {

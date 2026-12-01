@@ -783,7 +783,7 @@ fn a_cycle_that_refused_its_number_leaves_nothing_a_person_has_to_clean_up() {
     lacks(&r.out, "did not start");
     lacks(&w.gh(), "could not start the cycle");
     w.fx("marked.json", r#"[{"number":7,"state":"CLOSED"}]"#);
-    w.fx("work-7.json", r#"{"number":7,"state":"closed"}"#);
+    w.closed_marked_running(7);
     w.fx("ready.json", "[]");
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -798,8 +798,7 @@ fn a_cycle_that_refused_its_number_leaves_nothing_a_person_has_to_clean_up() {
 
 // --- Label identity ----------------------------------------------------------
 // A grant by label counts only for the label pinned in state/labels: with no
-// file the poll pins the granting tehas: labels it finds, after that it pins
-// nothing.
+// file no label grants, and the poll pins nothing.
 
 fn pins(w: &World) -> String {
     w.read_home("state/labels")
@@ -828,53 +827,28 @@ fn unpinned(w: &World) {
     labelled_as(w, "alice", Some("LA_ready"));
 }
 
+/// L1: with no pins file no label grants, the poll pins nothing and writes
+/// no file, and each poll says how to make one.
 #[test]
-fn with_no_pins_a_dry_run_says_what_it_would_pin_and_writes_nothing() {
-    let w = World::new("ap-pins-dry");
+fn with_no_pins_file_no_label_grants_and_the_poll_writes_none() {
+    let w = World::new("ap-pins-none");
+    let file = tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::LabelPins);
+    fs::remove_file(&file).unwrap();
     unpinned(&w);
-    let r = w.dispatch(&["--dry-run"]);
-    has(
-        &r.out,
-        "would pin the label tehas:ready as LA_ready in state/labels",
-    );
-    has(&r.out, "would run a cycle for #7 (labelled by alice)");
-    assert!(!w.home.join("state/labels").exists());
-}
-
-#[test]
-fn with_no_pins_the_poll_pins_the_label_on_first_sight_and_the_real_label_starts_the_cycle() {
-    let w = World::new("ap-pins-first");
-    unpinned(&w);
-    w.dispatch(&["--dry-run"]);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ");
-    has(
-        &r.out,
-        "pinned the label tehas:ready as LA_ready in state/labels",
-    );
-    assert_eq!(pins(&w).trim_end(), "tehas:ready\tLA_ready");
-}
-
-#[test]
-fn an_empty_labels_answer_keeps_the_file_empty_and_a_later_label_needs_a_person_to_pin_it() {
-    // The first poll read the marks and got the empty answer: the empty
-    // list is the answer, so the pins file is kept, empty. A first
-    // application of a granting label after that counts for nothing until
-    // a person pins it.
-    let w = World::new("ap-pins-empty");
-    w.fx("labels.json", "[]");
-    w.fx("events-7.json", "[]");
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    assert_eq!(pins(&w), "");
-    unpinned(&w);
-    let r = w.poll();
-    assert_eq!(w.started(), "");
-    has(&r.out, "has no pin in");
-    lacks(&r.out, "pinned the label");
-    assert_eq!(pins(&w), "");
+    for dry in [true, false] {
+        let r = if dry {
+            w.dispatch(&["--dry-run"])
+        } else {
+            w.poll()
+        };
+        assert_eq!(r.rc, 0, "{}", r.out);
+        has(&r.out, "no label pins in state/labels: run tehas labels");
+        lacks(&r.out, "pin the label");
+        lacks(&r.out, "pinned the label");
+        lacks(&r.out, "run a cycle for #7");
+        assert_eq!(w.started(), "");
+        assert!(!file.exists());
+    }
 }
 
 #[test]
@@ -915,7 +889,7 @@ fn a_persons_other_label_renamed_to_tehas_ready_grants_nothing_and_both_ids_are_
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        "refused: an application of tehas:ready on #7 is of another label than the one pinned in state/labels (pinned LA_ready, event LA_bug)",
+        "skip #7: tehas:ready grants nothing: its label event is of another label",
     );
     lacks(&r.out, "labelled by alice");
     assert_eq!(pins(&w).trim_end(), "tehas:ready\tLA_ready");
@@ -968,7 +942,7 @@ fn unknown_listed(w: &World) {
     w.fx("labels.json", r#"[{"id":"LA_ready","name":"tehas:ready"}]"#);
 }
 
-// An application the pins refuse is logged as unknown's but is nobody's.
+// An application the pins refuse grants nothing, and names no account.
 #[test]
 fn with_the_account_unknown_on_the_list_a_refused_application_grants_nothing() {
     let w = World::new("ap-unknown-refused");
@@ -979,11 +953,7 @@ fn with_the_account_unknown_on_the_list_a_refused_application_grants_nothing() {
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        "refused: an application of tehas:ready on #7 is of another label than the one pinned in state/labels (pinned LA_ready, event LA_bug)",
-    );
-    has(
-        &r.out,
-        "skip #7: tehas:ready was applied by 'unknown', not an allowed account",
+        "skip #7: tehas:ready grants nothing: its label event is of another label",
     );
 }
 
@@ -1063,4 +1033,35 @@ fn an_approval_taken_off_after_it_was_given_starts_nothing_while_the_labels_stil
     lacks(&w.gh(), "issue edit 7");
     assert_eq!(w.marks(Some(7)), 0);
     assert_eq!(w.notes(7), 0);
+}
+
+/// The page answers alice's application with no label id: credit cannot
+/// tell its label from another renamed to tehas:ready, so it starts
+/// nothing. With the pinned label's id it starts the cycle.
+#[test]
+fn a_page_starts_only_on_an_event_with_the_pinned_id() {
+    let w = World::new("ap-page-ids");
+    let applied = |label: Value| {
+        json!([{"event": "labeled", "label": label, "actor": {"login": "alice"},
+            "created_at": "2026-10-01T00:00:00Z"}])
+    };
+    w.fx_json(
+        "events-7.json",
+        &applied(json!({"name": "tehas:ready", "id": null})),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: tehas:ready grants nothing: its label event carries no id",
+    );
+    w.reset();
+    w.fx_json(
+        "events-7.json",
+        &applied(json!({"name": "tehas:ready", "id": "LA_ready"})),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
 }

@@ -19,11 +19,11 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{iso, Action, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault, push_fault_aged_out};
 use crate::read::run::{read_gh_token, Calls, RetryPolicy};
-use crate::{decide, Settings, Snapshot};
+use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -443,6 +443,8 @@ fn writer(
         // The wiring's, set with the handles: run_poll.
         mark_of: |_| None,
         assignee: None,
+        credits: None,
+        ready_off: Vec::new(),
     }
 }
 
@@ -867,6 +869,7 @@ fn body(
         mark_name,
         marker_text,
         said: Vec::new(),
+        credit: None,
         faults: Vec::new(),
     };
     // The same token for the poll's reads as for its writes: what the shim of
@@ -954,14 +957,21 @@ fn body(
         }
         snap["push_fault"] = if holds { push_fault(home) } else { Value::Null };
     }
-    let (said, refused) = crate::pins::settle(home, &mut snap, dry);
+    let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {
         say(l);
     }
     w.host.refused_labels = refused;
-    let mut d = decide(&Snapshot::parse(&snap), settings, dry);
+    // Who credits each approval is judged on the pins as the poll settled
+    // them, and the poll says which issues wait on their label history.
+    let credits = credits(home, settings, &mut src, &pins);
+    w.credits = Some(credits.clone());
+    // An issue a read of which fails during the decision is held, and the
+    // rest decided again (`decide_held`).
+    let mut held = Vec::new();
+    let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     while fill(&src, &mut snap, &d.needs) {
-        d = decide(&Snapshot::parse(&snap), settings, dry);
+        d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
     end.gh = src.calls.gh_count;
     end.tidy = d.tidy;
@@ -990,7 +1000,8 @@ fn body(
                 report(home, w, &d, &snap);
                 continue;
             }
-            PlanStep::Act(a) => a,
+            PlanStep::Act(a) if d.may_apply(a) => a,
+            PlanStep::Act(_) => continue,
         };
         // A run of starts is applied as one call; the lines between them are
         // logged after its output.
@@ -1027,10 +1038,54 @@ fn body(
         write_starts(home, &d);
     }
     if d.exit == 0 && d.tidy && !d.paused && !dry {
-        finish_step(home, settings, &mut src, w, &snap, &d);
-        auto_finish_step(home, settings, &mut src, w, &snap, &d);
+        finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+        auto_finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+    }
+    // A poll that held an issue for a read it could not make still says so
+    // in its status, having decided the rest.
+    if d.exit == 0 && !held.is_empty() {
+        return 1;
     }
     d.exit
+}
+
+/// Who credits each approval: the snapshot's reads judged on `pins`, with
+/// the lines of the issues that wait said. A poll that read nothing to
+/// judge credits nothing.
+fn credits(
+    home: &Path,
+    settings: &Settings,
+    src: &mut Sources,
+    pins: &tehas_core::credit::PinState,
+) -> tehas_core::credit::Credits {
+    use crate::read::credit;
+    let approvers = credit::approvers(home, settings);
+    let (Some(inputs), Some(_)) = (src.credit.take(), src.tickets.as_ref()) else {
+        return credit::nothing(pins, &approvers);
+    };
+    // What a start used up stays used up: with no mark read, no label
+    // starts anything this poll.
+    let consumed = crate::read::store::consumed(&mut src.calls);
+    if consumed.is_none() {
+        say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
+    }
+    let Some(tickets) = src.tickets.as_mut() else {
+        return credit::nothing(pins, &approvers);
+    };
+    let j = credit::judge(
+        &mut **tickets,
+        &inputs.work,
+        &inputs.cut,
+        &inputs.marks_before,
+        pins,
+        &approvers,
+        &src.mark_name,
+        consumed.as_ref(),
+    );
+    for line in &j.lines {
+        say(line);
+    }
+    j.credits
 }
 
 /// How long one `tehas-cycle finish` may take: a fetch, a rebase, a push and
@@ -1183,6 +1238,7 @@ impl FinishHands<'_> {
 fn finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1190,7 +1246,7 @@ fn finish_step(
 ) {
     use crate::finish::{counted, step, Ask, PER_POLL};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(settings, snap, settings.control);
+    let (numbers, ignored) = counted(credits, snap, settings.control);
     for line in ignored {
         say(&line);
     }
@@ -1204,7 +1260,11 @@ fn finish_step(
         .filter_map(|r| r["issue"].as_u64())
         .collect();
     let mut asks = Vec::new();
-    for n in numbers.into_iter().take(PER_POLL) {
+    for n in numbers
+        .into_iter()
+        .filter(|n| !d.unread.contains(n))
+        .take(PER_POLL)
+    {
         let issue = &snap["issues"][n.to_string()];
         let labels = issue["work"]["labels"]
             .as_array()
@@ -1241,7 +1301,7 @@ fn finish_step(
         });
     }
     let mut hands = finish_hands(home, settings, w);
-    step(settings, &asks, &mut hands);
+    step(settings, credits, &asks, &mut hands);
 }
 
 fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> FinishHands<'a> {
@@ -1270,6 +1330,7 @@ fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> Fini
 fn auto_finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1280,7 +1341,7 @@ fn auto_finish_step(
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(settings, snap, settings.control);
+    let (asked, _) = crate::finish::counted(credits, snap, settings.control);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
@@ -1296,21 +1357,34 @@ fn auto_finish_step(
     let mut cases = Vec::new();
     for rec in records {
         let n = rec.issue;
-        let held = unseen || asked.contains(&n) || running.contains(&n) || d.picked.contains(&n);
+        let held = unseen
+            || asked.contains(&n)
+            || running.contains(&n)
+            || d.picked.contains(&n)
+            || d.unread.contains(&n);
         let mut c = Case {
             rec,
             held,
             issue: None,
+            approval: Ok(None),
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
             let path = format!("repos/{}/issues/{n}", settings.repo);
             c.issue = src.calls.gh(&["api", &path]).ok();
+            c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
+                Ok(v) => match crate::read::store::approval_shape(&v) {
+                    Some(Value::Null) => Ok(None),
+                    Some(a) => Ok(Some(crate::snapshot::Approval::of(&a))),
+                    None => Err(()),
+                },
+                Err(_) => Err(()),
+            };
         }
         cases.push(c);
     }
     let mut hands = finish_hands(home, settings, w);
-    step(cases, now, &mut hands);
+    step(cases, now, &mut hands, settings);
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
