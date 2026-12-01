@@ -1573,7 +1573,7 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
     lacks(&comments, "Tehas gave this planning session");
     has(
         &comments,
-        &format!("Tehas fetched 1 image from the issue text and mounted it read-only in the container of this planning session. The pi-rukas in the sandbox image does not read them, so no agent was shown one."),
+        "Tehas fetched 1 image from the issue text and mounted it read-only in the container of this planning session. The pi-rukas in the sandbox image does not read them, so no agent was shown one.",
     );
 }
 
