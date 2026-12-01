@@ -42,6 +42,7 @@ Asking GitHub:
 - A 403 rate limit reads as a spent budget (#3398).
 - A failed write that names a rate limit is read before it is sent again (#3583).
 - Commands stop with exit 78 when `shim/gh` cannot be run (#3694).
+- The poll reads the queue through the ports. A poll with no work now makes 8 GitHub calls, where it made 1.
 
 What tehas says:
 
@@ -69,6 +70,7 @@ Running and building:
 3. Approve again each issue you want worked. An older approval holds no proof and starts nothing. A cycle it started gets no refresh, outage retry, refine or automatic finish. `tehas start` by hand is exempt.
 4. Run `bootstrap.sh user` as the tehas user. Until then `tehas update --check` says Dependencies: NOT OK.
 5. If the log says there are no label pins, or that a label has no pin, run `tehas labels`.
+6. A host that shares its GitHub rate limit with other tools should expect 8 reads for each idle poll, not 1. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
 
 Also:
 
@@ -363,7 +365,7 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - The poll reads the issue queue through the forge ports instead of writing
   GitHub's queries itself. Nothing it decides changes. The queue's one large
   page is read as four smaller reads, so a poll's count of GitHub calls
-  rises a little (an idle poll: 1 call before, 6 now) and its cost line
+  rises a little (an idle poll: 1 call before, 8 now) and its cost line
   counts them the same as before.
 - The anonymous read of the release project keeps a journal line for
   what it sees of GitHub: when a read finds the site failing or its
