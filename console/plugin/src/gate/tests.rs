@@ -1630,7 +1630,7 @@ fn a_whole_head_past_the_limit_is_431() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let pad = "a".repeat(super::http::MAX_HEAD);
     let raw = format!(
         "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nX-Pad: {pad}\r\n\r\n"
