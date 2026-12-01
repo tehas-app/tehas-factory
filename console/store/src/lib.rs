@@ -361,6 +361,13 @@ pub fn bound_check(file: &Path) -> Result<String, (u8, String)> {
 #[cfg(debug_assertions)]
 pub use db::TEST_BUSY_REPORT;
 
+/// The front of the busy notice line, spelled once in `src/db.rs`.
+#[cfg(debug_assertions)]
+pub use db::TEST_BUSY_PREFIX;
+
+/// The word of a busy refusal, spelled once in `src/db.rs`.
+pub use db::BUSY_WORD;
+
 /// The time the variable gives, None when it is not set. A value that is not
 /// a Unix time stops the command rather than fall back to the real clock.
 #[cfg(debug_assertions)]
