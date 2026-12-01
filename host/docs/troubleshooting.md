@@ -94,7 +94,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
 
 - `paused: issue #N carries tehas:pause`: the control issue holds the pause
   label. Only an account named in `TEHAS_ALLOWED_LABELERS` can lift it: apply
-  the label and take it off again, or run `tehas resume` on the host.
+  the label and take it off again.
 - `paused: the flag tehas pause wrote at <time> holds this host`: this host is
   paused by `tehas pause`. `tehas resume` lifts it.
 - `paused: tehas:pause was taken off #N by 'x', who may not authorise work here`:

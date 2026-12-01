@@ -297,7 +297,7 @@ allowed = [
 ]
 comment = "//"
 max = 0
-why = "New at T4.2 at 3: console/src/commands.rs (the forge tehas resume read the control issue with), console/tests/resume_switch.rs (its test) and console/src/label.rs (console label allowed). T4.3 moves all three onto the tickets port: the console's wiring, a module of console/src/main.rs, makes the handle, commands.rs and label.rs take it from there, and the test runs on the ports' fake from console/ops/tests/. So the count is 0, and stays 0: a new caller of the adapter outside a main.rs is a rise."
+why = "New at T4.2 at 3: console/src/commands.rs (a forge handle), a test beside it, and console/src/label.rs (console label allowed). The first two went with the command that needed them, when a command stopped reading the control issue. T4.3 moves all three onto the tickets port: the console's wiring, a module of console/src/main.rs, makes the handle, commands.rs and label.rs take it from there, and the test runs on the ports' fake from console/ops/tests/. So the count is 0, and stays 0: a new caller of the adapter outside a main.rs is a rise."
 
 [[check]]
 id = "git-argv"
