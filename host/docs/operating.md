@@ -286,15 +286,11 @@ that mark off without a word. The queue
 and the dashboard list open issues, so a closed one that still carries a
 factory label is not counted in line or as being worked on.
 
-The control issue, the one `TEHAS_CONTROL_ISSUE` names, is never worked on. It
-holds no outcome, so a cycle on it would spend a slot and model time on
-nothing. Whoever
-applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
-its question, starts nothing: no cycle, no planning turn, no retry. The poll
-changes no label of it, and says so once, in one line of `logs/dispatch.log`
-as it says a label from an account that is not allowed: `skip #N: the control
-issue is never worked on`. The dashboard and `tehas status` do not count it in
-line.
+The control issue, the one `TEHAS_CONTROL_ISSUE` names, is no longer exempt
+from work. It is now an ordinary open issue: a `tehas:ready` on it asks for a
+start as on any other issue, a `tehas:plan` on it opens a planning turn, an
+answered `retry` on it starts again, and the poll labels it as it labels any
+other. Pause is the host flag alone (see `tehas pause` and `tehas resume`).
 
 ## 3. What happens next
 
@@ -319,7 +315,7 @@ Up to 20 numbers, separated by commas and no spaces. The newest such comment amo
 
 An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue GitHub already answers for, so a GitHub without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
-An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. The control issue is never labelled, and a paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still GitHub's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
+An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. A paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still GitHub's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
 
 With `TEHAS_SIZE_MAX_FILES` set on the instance, an issue whose own body names more files than that number is not started either. The dispatcher reads the count off the approved text itself: a path is what stands between two ticks and holds a `/` or ends in `.sh`, `.rs`, `.md`, `.json`, `.toml` or `.yml`, and one path counts once however often it is written. Such an issue is a stack of changes wearing the shape of one issue, and a cycle on it spends its explore and its plan before it parks. The dispatcher takes `tehas:ready` off, puts `needs-human-attention` on, and says the count, the setting and the way out in one comment: narrow the issue to the part one cycle can make, or split it into issues of that size, then apply `tehas:ready` to one of them. The hold belongs to `tehas:ready` alone, so it holds nothing else back: an answered retry, a refresh of the bot's own pull request and a `tehas:plan` session start as they did. Unset, the dispatcher never asks, and a wide issue starts as any other.
 
@@ -2155,9 +2151,8 @@ request at a time with `tehas refresh --pr N` (see
 [tehas refresh](/tools-github#tehas-refresh)). It reads that pull request
 now and keeps it when it is the bot's, closes exactly one open issue carrying
 `tehas:awaiting-merge`, or `needs-human-attention` after a handoff that left
-the pull request open, without `tehas:running` and not the control issue, is
-the only open pull request that closes it, and comes from a branch of the
-repository. A draft is read as any other pull request. When GitHub says it is
+the pull request open, without `tehas:running`, is the only open pull request
+that closes it, and comes from a branch of the repository. A draft is read as any other pull request. When GitHub says it is
 `CONFLICTING` or `UNKNOWN` it writes a request,
 `~/tehas/state/refresh/<issue>.json`, with `"asked": "pr"`; otherwise it exits
 3 and says why. Each run writes one line to `~/tehas/logs/refresh.log`:

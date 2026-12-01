@@ -447,7 +447,6 @@ logged that no code names, with its line in `text`.
 | `spec` | Is held by its `pi-spec v1` block |
 | `read-only` | A read-only host started it before |
 | `refresh-lane` | Waits for the refresh lane, or its pull request carries `tehas:refreshing` |
-| `control-issue` | Is the control issue |
 | `closed`, `not-issue` | Is closed, or is a pull request |
 | `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |

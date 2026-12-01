@@ -1138,11 +1138,6 @@ fn park() {
 }
 
 #[test]
-fn control() {
-    run_suite("control");
-}
-
-#[test]
 fn limit() {
     run_suite("limit");
 }
