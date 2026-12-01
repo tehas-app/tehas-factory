@@ -24,10 +24,23 @@ test("a release host run by a manager names all three", () => {
 test("a manager that wrote its own name is shown by it", () => {
   const h = health({ manager: { version: "v0.9.0", name: "industry" } });
   assert.equal(line(h), "industry v0.9.0");
+  assert.equal(line(health({ manager: { version: "v0.9.0", name: "tehas.app-2_x" } })), "tehas.app-2_x v0.9.0");
+  assert.equal(line(health({ manager: { version: "v0.9.0", name: "x".repeat(40) } })), `${"x".repeat(40)} v0.9.0`);
 });
 
 test("a name of another shape falls back to manager", () => {
-  for (const name of [9, "", "   ", {}, null, undefined]) {
+  for (const name of [
+    9,
+    "",
+    "   ",
+    {},
+    null,
+    undefined,
+    "x".repeat(41),
+    "two words",
+    "<b>x</b>",
+    "indústry",
+  ]) {
     assert.equal(line(health({ manager: { version: "v0.9.0", name } })), "manager v0.9.0");
   }
 });
