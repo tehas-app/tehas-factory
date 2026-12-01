@@ -77,8 +77,10 @@
 //!                record. Where the instance gives a cycle the issue's
 //!                images: one could not be fetched, the issue could not
 //!                be read for them, or a file is not the one first fetched for
-//!                that approval. In both cases the issue is told which, with no
-//!                host path in what it is told.
+//!                that approval. Where an issue links a plugin's filed files:
+//!                they are not the ones their record pins, which leaves
+//!                state/cycles/<issue>.plugin-files-changed. In every case the
+//!                issue is told which, with no host path in what it is told.
 //!              5 a cycle for this issue is running already; nothing was
 //!                touched.
 //!
@@ -590,6 +592,14 @@ fn refused_comment(why: &str) -> String {
     }
 }
 
+/// A start refused for changed plugin files leaves
+/// `state/cycles/<issue>.plugin-files-changed`, which the report parks on.
+fn note_refusal(home: &Path, issue: u64, why: &str) {
+    if why.starts_with(gives::FILES_CHANGED) {
+        let _ = fs::write(Home::new(home).cycle_note(issue, gives::FILES_CHANGED), "");
+    }
+}
+
 /// The comment of a retry that could not get the issue's comments.
 fn comments_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply `tehas:ready`.", disarm(why))
@@ -697,6 +707,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
     if let Err(why) = ok {
         let _ = fs::remove_dir_all(f.dir);
         eprintln!("tehas work: {why}, not starting a cycle");
+        note_refusal(f.home, n, &why);
         comment(n, f.text_wait, &refused_comment(&why));
         return Err(i32::from(NOT_STARTED));
     }
@@ -1156,6 +1167,21 @@ mod tests {
             other.contains("This instance gives a cycle the images"),
             "{other}"
         );
+    }
+
+    #[test]
+    fn a_start_refused_for_changed_plugin_files_leaves_its_note_and_no_other_does() {
+        let d = tehas_core::testdir::TestDir::new("files-changed-note");
+        let note = Home::new(d.path()).cycle_note(7, gives::FILES_CHANGED);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        note_refusal(d.path(), 7, "the link could not be read");
+        assert!(!note.exists());
+        let why = format!(
+            "{}: the files of pageticket/p-1 are not the ones filed",
+            gives::FILES_CHANGED
+        );
+        note_refusal(d.path(), 7, &why);
+        assert!(note.is_file());
     }
 
     fn words(line: &str) -> Vec<String> {

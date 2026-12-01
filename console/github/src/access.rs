@@ -1,9 +1,10 @@
 //! The [`Authorised`] curl of the factory's access questions and of a
-//! person's sign-in: a login's permission on the project and whether the
-//! project is public, with the installation token, for
-//! `tehas_core::access::GitHub`; and the trade of a sign-in's code for a
-//! person's token and who that token is, for the adapter's own
-//! [`Trade`], which `port/people.rs` consumes. The person's token, the
+//! person's sign-in: a login's permission on the project, read as the
+//! identity port's standing, and whether the project is public, with the
+//! installation token, for `tehas_core::access::GitHub`; and the trade of
+//! a sign-in's code for a person's token and who that token is, for the
+//! adapter's own [`Trade`], which `port/people.rs` consumes. The person's
+//! token, the
 //! App's client secret and the installation token go only in curl's config
 //! on its standard input. The wiring gives the client and the installation
 //! token's source; the adapter reads no file and no variable. Without them,
@@ -14,12 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use tehas_core::access::{AccountId, GitHub, Level, Permission};
+use tehas_core::access::{AccountId, GitHub, Permission};
 use tehas_core::settings::rules;
 use tehas_ports::{Got, Outcome, Passing, Refusal, Secret, Sent, Unread};
 
 use crate::curl::{escape, Answer, Authorised};
-use crate::port::{Person, Trade};
+use crate::port::{read_grant, Person, Trade};
 
 /// The most time one question takes.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -127,51 +128,6 @@ struct User {
 }
 
 #[derive(Deserialize)]
-struct Granted {
-    user: GrantedUser,
-    #[serde(default)]
-    role_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GrantedUser {
-    id: u64,
-    #[serde(default)]
-    permissions: Booleans,
-}
-
-/// GitHub's `permissions` booleans; one not given is false.
-#[derive(Deserialize, Default)]
-struct Booleans {
-    #[serde(default)]
-    admin: bool,
-    #[serde(default)]
-    maintain: bool,
-    #[serde(default)]
-    push: bool,
-    #[serde(default)]
-    triage: bool,
-    #[serde(default)]
-    pull: bool,
-}
-
-impl Booleans {
-    /// The most that is true. None when none is.
-    fn level(&self) -> Option<Level> {
-        [
-            (self.admin, Level::Admin),
-            (self.maintain, Level::Maintain),
-            (self.push, Level::Write),
-            (self.triage, Level::Triage),
-            (self.pull, Level::Read),
-        ]
-        .into_iter()
-        .find(|(on, _)| *on)
-        .map(|(_, l)| l)
-    }
-}
-
-#[derive(Deserialize)]
 struct Repository {
     private: bool,
 }
@@ -216,8 +172,9 @@ impl Trade for Access {
 }
 
 impl GitHub for Access {
-    /// 404 is no access. A login GitHub never gives is `Refused(Invalid)`
-    /// with no request.
+    /// 404 is no access. The standing is `Identity::standing`'s reading of
+    /// the same answer, so a custom role is read at most. A login GitHub
+    /// never gives is `Refused(Invalid)` with no request.
     fn permission(&self, login: &str) -> Got<Permission> {
         if !rules::is_login(login) {
             return Err(Outcome::Refused(Refusal::Invalid));
@@ -232,11 +189,15 @@ impl GitHub for Access {
         if answer.status == 404 {
             return Ok(Permission::None);
         }
-        let g: Granted = read(&answer)?;
+        if answer.status != 200 {
+            return Err(answered(answer.status));
+        }
+        let body = std::str::from_utf8(&answer.body).map_err(|_| malformed())?;
+        let (id, standing, role) = read_grant(body, None)?;
         Ok(Permission::Of(
-            id_of(g.user.id),
-            g.user.permissions.level(),
-            g.role_name.unwrap_or_default(),
+            id_of(id),
+            standing,
+            role.unwrap_or_default(),
         ))
     }
 
@@ -262,21 +223,6 @@ mod tests {
         for s in [0, 201, 301, 418] {
             assert_eq!(answered(s), malformed(), "{s}");
         }
-    }
-
-    #[test]
-    fn the_most_true_boolean_is_the_level() {
-        let b = |s: &str| serde_json::from_str::<Booleans>(s).unwrap().level();
-        assert_eq!(
-            b(r#"{"pull":true,"triage":false,"push":false}"#),
-            Some(Level::Read)
-        );
-        assert_eq!(
-            b(r#"{"pull":true,"triage":true,"push":true,"maintain":false}"#),
-            Some(Level::Write)
-        );
-        assert_eq!(b(r#"{"admin":true}"#), Some(Level::Admin));
-        assert_eq!(b(r#"{}"#), None);
     }
 
     #[test]
