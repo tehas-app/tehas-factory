@@ -23,10 +23,13 @@ const DAY: i64 = 86_400;
 
 /// How long the open waits for the database's turn, and how long it waits
 /// when a write lock is held past the busy timeout; both try again every
-/// OPEN_RETRY, and a turn still held past OPEN_WAIT is an error. The journal
-/// switch needs no wait of its own: openers hold the turn across the whole
-/// of an open, so they queue for it and never contend with one another's
-/// switch.
+/// OPEN_RETRY. The wait bounds one holder's turn, not the whole queue: it
+/// restarts whenever the waiter sees the file change between retries
+/// ([`progress`]), so openers behind a holder that keeps writing all get
+/// their turn, and a holder that makes no progress for OPEN_WAIT is an
+/// error that leaves the file as it is. The journal switch needs no wait of
+/// its own: openers hold the turn across the whole of an open, so they queue
+/// for it and never contend with one another's switch.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 // Past the busy timeout, or a second try never starts.
 const OPEN_RETRY: Duration = Duration::from_millis(50);
@@ -46,9 +49,9 @@ pub fn path(home: &Path) -> PathBuf {
 /// One of any other schema version is moved, with its -wal and -shm, to
 /// analytics.db.schema-<version>, where a reader can still fetch it, and
 /// prune_aside deletes it RETENTION_DAYS after its last write. Any other
-/// failure, a full disk, a file it may not write, a lock still held after
-/// OPEN_WAIT, is an error and leaves the file as it is. The second value is where a file was
-/// moved, if one was.
+/// failure, a full disk, a file it may not write, a holder that made no
+/// progress for OPEN_WAIT, is an error and leaves the file as it is. The
+/// second value is where a file was moved, if one was.
 ///
 /// One opener works on a file at a time: the open takes the turn of the
 /// database, an flock of a lock file beside it ([`State::AnalyticsLock`]),
@@ -58,19 +61,42 @@ pub fn path(home: &Path) -> PathBuf {
 /// SQLite's fcntl locks on that file, and closing any handle to a file
 /// gives back this process's locks on it.
 pub fn open(home: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
+    open_inner(home, now, OPEN_WAIT)
+}
+
+/// `open` with its wait as an argument, so a test can run a queue of
+/// openers against a holder without waiting out the real ten seconds.
+pub(crate) fn open_inner(
+    home: &Path,
+    now: i64,
+    wait: Duration,
+) -> Result<(Connection, Option<PathBuf>), String> {
     let home = Home::new(home);
     let file = home.state(State::AnalyticsDb);
     let lock_file = home.state(State::AnalyticsLock);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     }
-    let _turn = take_turn(&lock_file)?;
-    let until = Instant::now() + OPEN_WAIT;
+    let _turn = take_turn(&lock_file, &file, wait)?;
+    let mut until = Instant::now() + wait;
+    let mut seen = progress(&file);
     let opened = loop {
-        match try_open(&file, now) {
-            Err(Unusable::Busy(_)) if Instant::now() < until => std::thread::sleep(OPEN_RETRY),
+        let busy = match try_open(&file, now) {
+            Err(Unusable::Busy(e)) => e,
             opened => break opened,
+        };
+        let made = progress(&file);
+        if made != seen {
+            seen = made;
+            until = Instant::now() + wait;
         }
+        if Instant::now() >= until {
+            break Err(Unusable::Busy(format!(
+                "{busy}, with no progress for {} s",
+                wait.as_secs()
+            )));
+        }
+        std::thread::sleep(OPEN_RETRY);
     };
     let (to, why, keep_sides) = match opened {
         Ok(conn) => return Ok((conn, None)),
@@ -157,23 +183,55 @@ fn classify(e: rusqlite::Error) -> Unusable {
 }
 
 /// The turn of the database: the flock of its lock file, waited for up to
-/// OPEN_WAIT. A turn still held then is the error the open's contract says
-/// a held lock answers with.
-fn take_turn(lock_file: &Path) -> Result<lock::Held, String> {
-    let until = Instant::now() + OPEN_WAIT;
+/// `wait`, which restarts whenever the holder is seen to progress. A holder
+/// still holding it with no progress then is the error the open's contract
+/// says a held lock answers with.
+fn take_turn(lock_file: &Path, file: &Path, wait: Duration) -> Result<lock::Held, String> {
+    let mut until = Instant::now() + wait;
+    let mut seen = progress(file);
     loop {
         match lock::try_lock(lock_file)? {
             Some(held) => return Ok(held),
-            None if Instant::now() < until => std::thread::sleep(OPEN_RETRY),
             None => {
-                return Err(format!(
-                    "another program holds the turn of the database past {} s: {}",
-                    OPEN_WAIT.as_secs(),
-                    lock_file.display()
-                ))
+                let made = progress(file);
+                if made != seen {
+                    seen = made;
+                    until = Instant::now() + wait;
+                }
+                if Instant::now() >= until {
+                    return Err(format!(
+                        "another program holds the turn of the database past {} s with no progress: {}",
+                        wait.as_secs(),
+                        lock_file.display()
+                    ));
+                }
+                std::thread::sleep(OPEN_RETRY);
             }
         }
     }
+}
+
+/// What a holder of the database is doing, as far as a waiter sees it
+/// without a connection: the size and mtime of the file and of its -wal and
+/// -shm. A commit moves at least one of them; a holder that hangs moves
+/// none. Two readings that differ say the holder works, and the waiter's
+/// deadline restarts on that.
+pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
+    let one = |path: &Path| match fs::metadata(path) {
+        Ok(meta) => (
+            Some(meta.len()),
+            meta.modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos()),
+        ),
+        Err(_) => (None, None),
+    };
+    [
+        one(file),
+        one(&side_file(file, "-wal")),
+        one(&side_file(file, "-shm")),
+    ]
 }
 
 fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {

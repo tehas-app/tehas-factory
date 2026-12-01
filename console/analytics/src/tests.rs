@@ -1606,6 +1606,116 @@ fn a_write_lock_held_past_the_busy_timeout_is_waited_out() {
     assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), db::SCHEMA_VERSION);
 }
 
+/// The wait of an open bounds one holder's turn, not the queue behind it:
+/// it restarts whenever the waiter sees the file change, so openers queued
+/// behind a holder that keeps writing all get the database though the
+/// holder is on the file for many of their waits.
+#[test]
+fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
+    let home = scratch("turn-progressing");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
+    let wait = std::time::Duration::from_millis(600);
+    // The holder commits twenty times under one wait and stays on the file
+    // for about four waits: an opener that did not restart its deadline on
+    // progress would time out while the queue is still held.
+    let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
+    let holder_file = db::path(&home);
+    let holder = std::thread::spawn(move || {
+        let conn = Connection::open(&holder_file).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
+        conn.execute_batch("CREATE TABLE holder_progress (seq INTEGER)")
+            .unwrap();
+        let mut seq = 0i64;
+        while stop_r.try_recv().is_err() {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO holder_progress VALUES (?1)",
+                rusqlite::params![seq],
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    });
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let openers: Vec<_> = (0..4)
+        .map(|i| {
+            let home_path = home.path().to_path_buf();
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                db::open_inner(&home_path, now, wait)
+                    .map(|(conn, moved)| {
+                        assert!(moved.is_none(), "opener {i} moved a good database aside");
+                        drop(conn);
+                    })
+                    .map_err(|e| format!("opener {i}: {e}"))
+            })
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    stop_s.send(()).unwrap();
+    holder.join().unwrap();
+    drop(held);
+    for o in openers {
+        o.join().unwrap().unwrap();
+    }
+}
+
+/// A holder that makes no progress is still bounded by the wait: an open
+/// that sees no change for its whole wait is an error, and it leaves the
+/// file as it was.
+#[test]
+fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
+    let home = scratch("turn-stuck");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let before = fs::read(db::path(&home)).unwrap();
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
+    let start = std::time::Instant::now();
+    let err = db::open_inner(&home, now, std::time::Duration::from_millis(300)).unwrap_err();
+    let waited = start.elapsed();
+    drop(held);
+    assert!(err.contains("no progress"), "{err}");
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "timed out after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(10),
+        "kept waiting after its deadline: {waited:?}"
+    );
+    assert_eq!(
+        fs::read(db::path(&home)).unwrap(),
+        before,
+        "a timed-out open wrote to the file"
+    );
+}
+
+/// The progress a waiter reads: a commit moves it, and a file no one writes
+/// does not.
+#[test]
+fn a_commit_moves_the_progress_a_waiter_reads_and_stillness_does_not() {
+    let home = scratch("progress-signal");
+    let now = 1_792_000_000;
+    let (conn, _) = db::open(&home, now).unwrap();
+    let file = db::path(&home);
+    let still = db::progress(&file);
+    assert_eq!(db::progress(&file), still, "a plain read moved the signal");
+    db::event(&conn, 1, "ready", now).unwrap();
+    assert_ne!(
+        db::progress(&file),
+        still,
+        "a commit did not move the signal"
+    );
+}
+
 /// v0.30.0 wrote schema 4 already, so a database of an older schema is no
 /// 0.30 host's: it is kept aside under its version, as a newer one is.
 #[test]
