@@ -214,9 +214,6 @@ t_contains "$t_out" "--token-file is no longer used: the factory acts as a GitHu
 run_setup "${args[@]}" --app-installation 88 --no-build
 t_eq "$t_rc" 64
 t_contains "$t_out" "--app-installation is no longer used"
-run_setup "${args[@]}" --control-issue 3 --no-build
-t_eq "$t_rc" 64
-t_contains "$t_out" "--control-issue is no longer used: pause is the host flag alone and setup makes no control issue"
 run_setup --repo acme/widget --labellers alice --app-id 77 --app-key-file "$T/app.pem" --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 64
 t_contains "$t_out" "--labellers is now --labelers, spelled as TEHAS_ALLOWED_LABELERS"
@@ -436,6 +433,14 @@ t_eq "$(git -C "$work" rev-parse HEAD)" "$to"
 t_lacks "$(t_calls steps)" "check-product"
 rm -rf "$T/src" "$T/origin"
 rm -f "$plat/bin/tehas"
+
+t_case "--control-issue is accepted and ignored: still no issue is made"
+fresh
+run_setup "${args[@]}" --control-issue 3 --no-build
+t_eq "$t_rc" 0
+t_contains "$t_out" "--control-issue is ignored: setup makes no control issue"
+t_lacks "$(t_calls gh)" "issue create"
+t_lacks "$(cat "$cfg/instance.env")" "TEHAS_CONTROL_ISSUE"
 
 app_args=("${args[@]}")
 

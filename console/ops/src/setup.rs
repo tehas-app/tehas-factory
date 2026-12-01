@@ -131,9 +131,6 @@ fn retired(option: &str) -> Option<&'static str> {
         "--app-installation" => {
             Some("is no longer used: the app's installation on the repository is looked up")
         }
-        "--control-issue" => {
-            Some("is no longer used: pause is the host flag alone and setup makes no control issue")
-        }
         _ => None,
     }
 }
@@ -144,6 +141,7 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
         ..Given::default()
     };
     let mut args = args.iter();
+    let mut control_said = false;
     while let Some(flag) = args.next() {
         let slot = match flag.as_str() {
             "--no-build" => {
@@ -170,6 +168,16 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             "--model" => &mut g.model,
             "--model-key-file" => &mut g.key_file,
             "--provider" => &mut g.provider,
+            // Kept accepted until 3.0 (api/frozen-2.x.txt): its value goes
+            // nowhere, setup makes no control issue.
+            "--control-issue" => {
+                args.next().ok_or(Fail::Usage)?;
+                if !control_said {
+                    control_said = true;
+                    say("--control-issue is ignored: setup makes no control issue, and the flag goes in 3.0");
+                }
+                continue;
+            }
             other => {
                 if let Some(why) = retired(other) {
                     say(&format!("{other} {why}"));
@@ -1819,6 +1827,9 @@ mod tests {
             assert!(retired(old).is_some(), "{old}");
         }
         assert!(retired("--labellers").unwrap().contains("--labelers"));
+        assert!(parse(&a(&["--repo", "a/b", "--control-issue", "3", "--no-build"])).is_ok());
+        assert!(matches!(parse(&a(&["--control-issue"])), Err(Fail::Usage)));
+        assert!(retired("--control-issue").is_none());
     }
 
     #[test]
