@@ -112,7 +112,9 @@ const PNG: &[u8] = &[
 ];
 
 /// The bytes of a reply's image.
-const JPG: &[u8] = &[0xff, b'd', 0xff, 0xe0, b'J', b'P', b'G', b'D', b'A', b'T', b'A'];
+const JPG: &[u8] = &[
+    0xff, b'd', 0xff, 0xe0, b'J', b'P', b'G', b'D', b'A', b'T', b'A',
+];
 
 /// What a turn whose runner takes every plan flag answers, `--issue` among
 /// them: a turn that keeps its record, as the issue cases need it.
@@ -137,10 +139,19 @@ const NO_TURNS: [&str; 4] = [
 fn work_caps() -> String {
     let json_flag = "--".to_string() + "json";
     let inputs = [
-        "SANDBOX_MODE", "WORKSPACE_ROOT", "MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS",
-        "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS",
-        "SUBAGENT_MODEL", "SUBAGENT_PROVIDER", "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS",
-        "CYCLE_DEADLINE", "VERIFY_CONCURRENCY", "SPAWN_TIMEOUT_MS",
+        "SANDBOX_MODE",
+        "WORKSPACE_ROOT",
+        "MAX_WORKSTREAMS",
+        "VERIFY_TIMEOUT_MS",
+        "INTEGRATION_VERIFY_TIMEOUT_MS",
+        "VERIFY_SUITE_TIMEOUT_MS",
+        "SUBAGENT_MODEL",
+        "SUBAGENT_PROVIDER",
+        "HANDOFF_CHANNEL",
+        "HANDOFF_TIMEOUT_MS",
+        "CYCLE_DEADLINE",
+        "VERIFY_CONCURRENCY",
+        "SPAWN_TIMEOUT_MS",
     ]
     .iter()
     .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
@@ -247,8 +258,11 @@ fn option_words(args: &[String], img: &str) -> Vec<String> {
 /// A `PI_ENSEMBLE_` word with no value, as the shell's comparison sorted the
 /// runs of them in place of the run.
 fn is_bare_pi_name(line: &str) -> bool {
-    line.strip_prefix("PI_ENSEMBLE_")
-        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()))
+    line.strip_prefix("PI_ENSEMBLE_").is_some_and(|r| {
+        !r.is_empty()
+            && r.chars()
+                .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
+    })
 }
 
 /// The lines with each run of `-e` and a bare `PI_ENSEMBLE_` name sorted in
@@ -298,9 +312,15 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
     for l in lines {
         if !held.is_empty() {
             let own = (held == "-e"
-                && ["HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS", "CYCLE_DEADLINE", "VERIFY_CONCURRENCY", "SPAWN_TIMEOUT_MS"]
-                    .iter()
-                    .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))
+                && [
+                    "HANDOFF_CHANNEL",
+                    "HANDOFF_TIMEOUT_MS",
+                    "CYCLE_DEADLINE",
+                    "VERIFY_CONCURRENCY",
+                    "SPAWN_TIMEOUT_MS",
+                ]
+                .iter()
+                .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))
                 || (held == "-v" && l.ends_with(":/run/tehas/relay"));
             if own {
                 held = "";
@@ -356,7 +376,17 @@ impl Plan {
         git(&upstream, &["init", "-q", "-b", "main"]);
         git(
             &upstream,
-            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
         );
         // One case runs tehas work, which parks a product with no gate. The
         // gate is read at the clone's commit, so it is committed here.
@@ -366,19 +396,51 @@ impl Plan {
         git(&upstream, &["add", "-f", "--", ".pi/verify-cmd"]);
         git(
             &upstream,
-            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "gate"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "gate",
+            ],
         );
         fs::create_dir_all(checkout.parent().unwrap()).unwrap();
-        git(&t, &["clone", "-q", &upstream.to_string_lossy(), &checkout.to_string_lossy()]);
-        git(&checkout, &["fetch", "-q", &upstream.to_string_lossy(), "+refs/heads/main:refs/remotes/origin/main"]);
+        git(
+            &t,
+            &[
+                "clone",
+                "-q",
+                &upstream.to_string_lossy(),
+                &checkout.to_string_lossy(),
+            ],
+        );
+        git(
+            &checkout,
+            &[
+                "fetch",
+                "-q",
+                &upstream.to_string_lossy(),
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
         git(&checkout, &["checkout", "-q", "main"]);
         w.stub(DOCKER_BIN, DOCKER);
         // The command beside the console, as a host has it: the turn is the
         // console's (console/src/plan.rs), with tehas-cycle beside it.
         std::os::unix::fs::symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
-        link_exe(built("tehas-cycle", &CYCLE), t.join("tree/libexec/tehas-cycle")).unwrap();
+        link_exe(
+            built("tehas-cycle", &CYCLE),
+            t.join("tree/libexec/tehas-cycle"),
+        )
+        .unwrap();
         link_exe(built("attach", &ATTACH), w.home.join("libexec/attach")).unwrap();
-        w.fx("home/.gitconfig", "[user]\n\tname = Test Bot\n\temail = bot@example.com\n");
+        w.fx(
+            "home/.gitconfig",
+            "[user]\n\tname = Test Bot\n\temail = bot@example.com\n",
+        );
         // Pi's settings as install.sh leaves them on a host.
         w.fx(
             "home/.pi/agent/settings.json",
@@ -428,14 +490,24 @@ exit $?"#,
         self.w.set_env(&["GH_TOKEN=test-token"]);
         self.w.env("TEHAS_CGROUP_ROOT", &root.to_string_lossy());
         self.w.env("TEHAS_CONSOLE", &console.to_string_lossy());
-        for f in ["out.json", "docker.n", "fx/doc.json", "fx/doc.rc", "fx/live", "fx/keeps"] {
+        for f in [
+            "out.json",
+            "docker.n",
+            "fx/doc.json",
+            "fx/doc.rc",
+            "fx/live",
+            "fx/keeps",
+        ] {
             let p = self.t().join(f);
             let _ = fs::remove_dir_all(&p);
             let _ = fs::remove_file(&p);
         }
         let _ = fs::remove_dir_all(self.t().join("keep"));
         self.asked();
-        self.w.fx("caps.json", "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n");
+        self.w.fx(
+            "caps.json",
+            "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n",
+        );
         self.slice_good();
         self.brief("# Faster search\n\nMake it fast.\n");
     }
@@ -507,11 +579,9 @@ exit $?"#,
     fn plan<S: AsRef<str>>(&self, words: &[S]) -> Run {
         let words: Vec<String> = words.iter().map(|w| quote(w.as_ref())).collect();
         let cmd = self.t().join("tree/bin/tehas");
-        let r = self.w.sh(&format!(
-            "{} plan {}",
-            cmd.display(),
-            words.join(" ")
-        ));
+        let r = self
+            .w
+            .sh(&format!("{} plan {}", cmd.display(), words.join(" ")));
         // The denied file comes to exist only when a denied program runs,
         // so an absent one is the good case, as the other suites read it.
         assert_eq!(
@@ -730,7 +800,10 @@ exit $?"#,
 
     /// What the attachment checker is told of a reply, as the cases wrote it.
     fn reply_is(&self, text: &str) {
-        self.w.fx("answer.md", &format!("The operator replied on the issue:\n\n{text}\n"));
+        self.w.fx(
+            "answer.md",
+            &format!("The operator replied on the issue:\n\n{text}\n"),
+        );
     }
 
     /// A session whose first turn ran and kept its record: the calls of the
@@ -873,7 +946,11 @@ fn an_image_whose_runner_takes_no_planning_turns_starts_nothing_before_any_clone
             "runs no planning turns (its --capabilities has no features.planTurns)",
         );
         assert_eq!(p.containers(), 0, "{caps}");
-        for f in [p.w.home.join("work"), p.t().join("out.json"), p.t().join("keep")] {
+        for f in [
+            p.w.home.join("work"),
+            p.t().join("out.json"),
+            p.t().join("keep"),
+        ] {
             assert!(!f.exists(), "{caps}: {} was written", f.display());
         }
     }
@@ -1011,14 +1088,18 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     let pi = p.t().join("home/.pi/agent").display().to_string();
     let want = sorted(vec![
         format!("{}:{}", p.tree.display(), p.work.join("widget").display()),
-        format!(
-            "{pi}/ensemble-runs/plan-7:/home/vscode/.pi/agent/ensemble-runs"
-        ),
+        format!("{pi}/ensemble-runs/plan-7:/home/vscode/.pi/agent/ensemble-runs"),
         format!("{}/cache:/home/vscode/.tehas-cache", p.state.display()),
         format!("{}/memory:/home/vscode/.vipune", p.state.display()),
-        format!("{}/sessions:/home/vscode/.pi/agent/sessions", p.state.display()),
+        format!(
+            "{}/sessions:/home/vscode/.pi/agent/sessions",
+            p.state.display()
+        ),
         format!("{pi}/mcp.json:/home/vscode/.pi/agent/mcp.json:ro"),
-        format!("{}/models.json:/home/vscode/.pi/agent/models.json:ro", p.state.display()),
+        format!(
+            "{}/models.json:/home/vscode/.pi/agent/models.json:ro",
+            p.state.display()
+        ),
         format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
         format!(
             "{}/github-session:/run/tehas/github:ro",
@@ -1030,7 +1111,12 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
 
     // The narrowed token, never the app's: the call that started the turn.
     let token = (1..)
-        .map(|n| (p.t().join(format!("calls/docker.args.{n}")), p.t().join(format!("calls/docker.token.{n}"))))
+        .map(|n| {
+            (
+                p.t().join(format!("calls/docker.args.{n}")),
+                p.t().join(format!("calls/docker.token.{n}")),
+            )
+        })
         .take_while(|(a, _)| a.exists())
         .find(|(a, _)| read(a.clone()).lines().any(|l| l == RUNNER))
         .expect("no turn ran")
@@ -1050,7 +1136,10 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
             .count(),
         1
     );
-    has(&p.after("-e").join("\n"), "CBM_CACHE_DIR=/home/vscode/.tehas-cache");
+    has(
+        &p.after("-e").join("\n"),
+        "CBM_CACHE_DIR=/home/vscode/.tehas-cache",
+    );
 
     // The variables of a work cycle, no more.
     p.env_names_are(&[]);
@@ -1060,7 +1149,8 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
 /// no option beyond the documented ones, nothing that controls the host is
 /// reachable, and a container left under the turn's name goes before it.
 #[test]
-fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_that_controls_the_host() {
+fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_that_controls_the_host(
+) {
     let p = Plan::new("options");
     p.w.minimal(&[
         "PI_ENSEMBLE_PLAN_SESSION_DIR=/elsewhere",
@@ -1189,7 +1279,10 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         .map(|l| {
             l.replace("/ensemble-runs/plan-7:", "/ensemble-runs/issue-7:")
                 .replace("widget-plan-7.state", "widget-7.state")
-                .replace("/state/github-session:/run/tehas/github", "/state/github-cycle:/run/tehas/github")
+                .replace(
+                    "/state/github-session:/run/tehas/github",
+                    "/state/github-cycle:/run/tehas/github",
+                )
         })
         .collect();
     p.w.fx("caps.json", &work_caps());
@@ -1208,7 +1301,11 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         ),
     )
     .unwrap();
-    fs::set_permissions(&work_verb, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        &work_verb,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     // A stand-in for the token renewer tehas work starts before its
     // container, so no token call is made.
     let renewer = p.w.home.join("libexec/tehas-cycle");
@@ -1222,14 +1319,21 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
             ),
         )
         .unwrap();
-        fs::set_permissions(&renewer, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            &renewer,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
     }
     p.again();
     p.w.env("GH_CYCLE_TOKEN", "cycle-token");
     let r = p.w.sh(&format!("'{}' 7", work_verb.display()));
     assert_eq!(r.rc, 0, "{}", r.out);
     let work_options = without_cycle_only(&option_words(&p.turn_args(), &image()));
-    assert!(!work_options.is_empty(), "the work container recorded nothing");
+    assert!(
+        !work_options.is_empty(),
+        "the work container recorded nothing"
+    );
     let work_args = p.turn_args();
     let handoff: Vec<&String> = work_args
         .iter()
@@ -1336,13 +1440,16 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
-        jq(
-            "[.issue, (.images | map(.file))]",
-            &p.manifest()
-        ),
+        jq("[.issue, (.images | map(.file))]", &p.manifest()),
         "[7,[\"image-1.png\"]]"
     );
-    assert_eq!(p.after("-v").iter().filter(|m| **m == p.images_mount()).count(), 1);
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| **m == p.images_mount())
+            .count(),
+        1
+    );
     assert_eq!(
         p.passed("PI_ENSEMBLE_EXTRA_IMAGE_DIRS"),
         format!("{}.images", p.work.join("widget").display())
@@ -1362,8 +1469,17 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     p.again();
     let r = p.plan(&p.resume("brief.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")), "");
-    assert_eq!(p.after("-v").iter().filter(|m| **m == p.images_mount()).count(), 1);
+    assert_eq!(
+        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
+        ""
+    );
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| **m == p.images_mount())
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -1401,11 +1517,7 @@ fn a_turn_that_stops_before_its_workspace_marks_a_home_with_no_work_directory_as
     ];
     let r = p.plan(&words);
     assert_eq!(r.rc, 4, "{}", r.out);
-    assert!(p
-        .w
-        .home
-        .join("work/.tehas-workspaces")
-        .is_file());
+    assert!(p.w.home.join("work/.tehas-workspaces").is_file());
     let _ = fs::remove_dir_all(&keep);
 }
 
@@ -1437,7 +1549,12 @@ fn refine_from_an_allowed_account_approves_an_outsiders_images_as_plan_does() {
     p.labelled_by("Act::Refine", "alice");
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(jq(".images | length", &p.manifest()), "1", "{}", p.manifest());
+    assert_eq!(
+        jq(".images | length", &p.manifest()),
+        "1",
+        "{}",
+        p.manifest()
+    );
 }
 
 #[test]
@@ -1449,10 +1566,25 @@ fn an_instance_that_still_sets_descriptions_writes_no_images_file() {
     p.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "OWNER");
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(names(&p.t().join("keep/images")), ["image-1.png", "manifest.json"]);
+    assert_eq!(
+        names(&p.t().join("keep/images")),
+        ["image-1.png", "manifest.json"]
+    );
     assert_eq!(raw(".described", &p.manifest()), "null");
-    assert_eq!(p.after("-v").iter().filter(|m| m.contains("images")).count(), 1);
-    assert_eq!(p.after("-v").iter().filter(|m| **m == p.images_mount()).count(), 1);
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| m.contains("images"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| **m == p.images_mount())
+            .count(),
+        1
+    );
     p.env_names_are(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS", "PI_ENSEMBLE_PLAN_ISSUE"]);
     p.only_documented_options();
 }
@@ -1466,7 +1598,13 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
     p.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "OWNER");
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.after("-v").iter().filter(|m| **m == p.images_mount()).count(), 1);
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| **m == p.images_mount())
+            .count(),
+        1
+    );
     let comments = p.w.calls("gh.comments");
     lacks(&comments, "Tehas gave this planning session");
     has(
@@ -1483,8 +1621,17 @@ fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_dir
     p.w.minimal(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere"]);
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")), "");
-    assert_eq!(p.after("-v").iter().filter(|m| m.contains("images")).count(), 0);
+    assert_eq!(
+        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
+        ""
+    );
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| m.contains("images"))
+            .count(),
+        0
+    );
     assert_eq!(p.passed_count("PI_ENSEMBLE_EXTRA_IMAGE_DIRS"), 0);
     let env = p.after("-e").join("\n");
     lacks(&env, "/elsewhere");
@@ -1504,7 +1651,13 @@ fn with_images_off_a_replys_links_are_not_fetched_and_the_turn_is_not_told_the_i
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(p.w.calls("curl.urls"), "");
     assert_eq!(p.passed_count("PI_ENSEMBLE_PLAN_ISSUE"), 0);
-    assert_eq!(p.after("-v").iter().filter(|m| m.contains("images")).count(), 0);
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| m.contains("images"))
+            .count(),
+        0
+    );
 }
 
 // --- A reply's attachments ----------------------------------------------------
@@ -1547,8 +1700,20 @@ fn a_reply_with_a_link_adds_its_image_to_the_session_and_the_turn_sees_it() {
     // The turn is told the issue, and gets no other mount or variable than a
     // first turn has.
     assert_eq!(p.passed("PI_ENSEMBLE_PLAN_ISSUE"), "7");
-    assert_eq!(p.after("-v").iter().filter(|m| m.contains("images")).count(), 1);
-    assert_eq!(p.after("-v").iter().filter(|m| **m == p.images_mount()).count(), 1);
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| m.contains("images"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        p.after("-v")
+            .iter()
+            .filter(|m| **m == p.images_mount())
+            .count(),
+        1
+    );
     p.env_names_are(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS", "PI_ENSEMBLE_PLAN_ISSUE"]);
     p.only_documented_options();
 }
@@ -1579,9 +1744,7 @@ fn a_reply_over_the_limits_leaves_the_link_out_and_says_so_on_the_issue() {
     );
     has(
         &p.w.calls("gh.comments"),
-        &format!(
-            "Tehas left out of your reply:\n- {ASSETS}/0009: More than 8 images."
-        ),
+        &format!("Tehas left out of your reply:\n- {ASSETS}/0009: More than 8 images."),
     );
 }
 
@@ -1651,7 +1814,12 @@ fn comment_where_it_does_not_belong_is_refused() {
     let p = Plan::new("comment-bad");
     let brief = p.t().join("brief.md").to_string_lossy().into_owned();
     for bad in [
-        vec!["--brief".to_string(), brief.clone(), "--comment".into(), "4003".into()],
+        vec![
+            "--brief".to_string(),
+            brief.clone(),
+            "--comment".into(),
+            "4003".into(),
+        ],
         vec![
             "--session".to_string(),
             "abc-123".into(),
