@@ -347,10 +347,7 @@ fn an_order_with_no_state_store_is_78_and_says_to_install_as_history_is() {
 #[test]
 fn a_refresh_stops_on_the_settings_it_needs() {
     let h = Host::new("refresh-settings");
-    h.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_ALLOWED_LABELERS=alice",
-    ]);
+    h.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     let r = h.sh(&format!("{} refresh --pr 50", h.bot()));
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set (see ");
