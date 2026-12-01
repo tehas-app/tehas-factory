@@ -221,9 +221,8 @@ fn shape(c: char) -> char {
     }
 }
 
-/// The invisible characters. The mask's list of them is behind the `mask`
-/// feature and this rule is not, so the range it guards is repeated here
-/// rather than pulling the feature onto this module.
+/// The invisible characters: the format characters of Unicode (category Cf).
+/// The list is here, outside the `mask` feature, and `mask::is_format` reads it.
 pub(crate) fn invisible(c: char) -> bool {
     matches!(
         c,
