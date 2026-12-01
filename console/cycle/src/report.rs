@@ -2391,7 +2391,7 @@ mod tests {
             r.actions
                 .iter()
                 .find_map(|a| match a {
-                    Action::Park(p) => Some(p.args.clone()),
+                    Action::Park(p) => Some(super::call_words(p.call.as_ref())),
                     _ => None,
                 })
                 .and_then(|a| {
