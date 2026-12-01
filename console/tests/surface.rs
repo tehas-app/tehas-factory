@@ -27,7 +27,6 @@ use serde_json::Value;
 use tehas_core::features::{Feature, Stage, FEATURES};
 
 const BASELINE: &str = "api/surface-2.0.txt";
-const FROZEN: &str = "api/frozen-2.x.txt";
 
 /// Fields of a building feature's `--json` output, with the feature. When the
 /// feature ships its row goes and the field joins the surface.
@@ -217,11 +216,14 @@ fn schemas() -> Vec<(String, Value)> {
         .collect()
 }
 
-/// The names held to 3.0 by the one owner of frozen names: each is a line
-/// of the baseline whose work the product took out, kept accepted with a
-/// warning until it goes in 3.0.
-fn frozen() -> BTreeSet<String> {
-    rows(&read(FROZEN)).map(str::to_string).collect()
+/// The frozen public names: `api/frozen-2.x.txt` holds one surface line
+/// per name, with its why and when it goes in the second column. A public
+/// name is never removed within 2.x: a made table losing its row keeps the
+/// line here until the name goes in 3.0.
+fn frozen(text: &str, out: &mut BTreeSet<String>) {
+    for line in rows(text) {
+        out.insert(line.split('\t').next().unwrap_or_default().to_string());
+    }
 }
 
 fn surface() -> BTreeSet<String> {
@@ -229,6 +231,7 @@ fn surface() -> BTreeSet<String> {
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
     labels(&read("host/labels.tsv"), &mut out);
+    frozen(&read("api/frozen-2.x.txt"), &mut out);
     for tool in mcp::tools::surface() {
         out.insert(format!("tool {}", tool.name));
         for arg in &tool.args {
@@ -244,7 +247,6 @@ fn surface() -> BTreeSet<String> {
             fields(&object, &schema, &mut out);
         }
     }
-    out.extend(frozen());
     out
 }
 
@@ -270,8 +272,8 @@ fn no_name_of_the_baseline_is_gone() {
         gone.is_empty(),
         "{BASELINE}: within 2.x a public name is never removed, renamed or made \
          internal, and a building feature's is not public. A name the product no \
-         longer makes keeps its line here and joins {FROZEN}, where the surface \
-         holds it until 3.0. Gone:\n{}",
+         longer makes keeps its line here and joins api/frozen-2.x.txt, where \
+         the surface holds it until 3.0. Gone:\n{}",
         gone.join("\n")
     );
 }
@@ -279,10 +281,11 @@ fn no_name_of_the_baseline_is_gone() {
 #[test]
 fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
     let listed: BTreeSet<String> = baseline().into_iter().collect();
-    for name in frozen() {
+    for line in rows(&read("api/frozen-2.x.txt")) {
+        let name = line.split('\t').next().unwrap_or_default();
         assert!(
-            listed.contains(&name),
-            "{FROZEN}: {name} is no line of {BASELINE}"
+            listed.contains(name),
+            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
         );
     }
 }

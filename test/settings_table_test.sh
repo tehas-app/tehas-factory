@@ -48,6 +48,15 @@ kept_names() {
     sed -n 's/^ *"\(TEHAS_[A-Z0-9_]*\)".*/\1/p'
 }
 
+# The settings of api/frozen-2.x.txt: public names kept accepted until 3.0.
+# The load warns once and drops a line of such a setting; a row of the
+# manual for one is right, it says it is ignored and goes in 3.0. The name
+# is the first tab-separated field of its line.
+frozen_names() {
+  cut -f1 "$T_ROOT/api/frozen-2.x.txt" |
+    sed -n 's/^setting \(TEHAS_[A-Z0-9_]*\)$/\1/p'
+}
+
 # The names the manual's Instance settings table gives: the backticked words of
 # a row's first cell, the only cell that names a setting. Two cells away the
 # Meaning cell names other settings, as the meaning of `TEHAS_CYCLE_STOP_FREE`
@@ -81,6 +90,7 @@ loader=$(loader_names | sort -u)
 body=$(body_names)
 body_count=$(printf '%s\n' "$body" | grep -c .)
 kept=$(kept_names)
+frozen=$(frozen_names)
 manual=$(manual_names)
 
 t_case "the loader's table is read as the loader writes it"
@@ -133,6 +143,7 @@ not_set=""
 for name in $manual; do
   has "$name" "$loader" && continue
   has "$name" "$kept" && continue
+  has "$name" "$frozen" && continue
   case $name in PI_ENSEMBLE_*) continue ;; esac
   has "$name" "$exceptions" && continue
   # An operator has to set no more than these, named by the comment above.
