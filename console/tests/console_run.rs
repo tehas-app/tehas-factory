@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{built, has, lacks, root, run, Run, MINIMAL};
+use common::{built, has, lacks, root, run, Run, GIT_BIN, MINIMAL};
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -513,7 +513,7 @@ fn the_poll_is_given_what_a_shells_load_exports_no_more_and_no_fewer() {
             "refs/remotes/origin/main",
         ],
     ] {
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(&checkout)
             .args(args)

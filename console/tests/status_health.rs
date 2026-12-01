@@ -789,7 +789,7 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
         ),
     );
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             r#"case "$1" in
   ls-remote) printf '%s\trefs/tags/v0.14.54\n%s\trefs/tags/v0.14.55\n' {b} {c} ;;

@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::root;
+use common::{root, GIT_BIN};
 use regex::bytes::Regex;
 use std::fs;
 use std::process::Command;
@@ -57,7 +57,7 @@ fn kept(path: &str) -> bool {
 }
 
 fn tracked() -> Vec<String> {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(root())
         .arg("ls-files")

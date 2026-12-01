@@ -22,7 +22,7 @@ const MASKED: &str = "ghp_***";
 fn host(name: &str) -> World {
     let w = World::new(&format!("export-{name}"));
     w.gh_stub("");
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     w
 }
 
@@ -742,7 +742,7 @@ fn every_file_is_masked_with_the_host_s_names_aliases_each_role_s_endpoints_the_
         r#"{"providers":{"alpha":{"baseUrl":"https://model-main.lan:8086/v1","backupBaseUrl":"http://model-backup.lan/v1"},"beta":{"baseUrl":"http://role-only.lan/v1"},"unused":{"baseUrl":"http://not-used.lan/v1"}}}
 "#,
     );
-    w.stub("git", "echo bot@mail.example");
+    w.stub(GIT_BIN, "echo bot@mail.example");
     cycle(&w, 12, T0, MERGED);
     let file = log(&w, "work-12-1760.jsonl");
     fs::write(
@@ -757,7 +757,7 @@ fn every_file_is_masked_with_the_host_s_names_aliases_each_role_s_endpoints_the_
         read(&copy),
         format!("{}\n", ["[private name]"; 6].join(" "))
     );
-    has(&w.calls("git"), "config --global user.email");
+    has(&w.calls(GIT_BIN), "config --global user.email");
     fs::write(&file, "http://not-used.lan/v1\n").unwrap();
     export_json(&w, &before(12));
     has(&read(&copy), "not-used.lan");

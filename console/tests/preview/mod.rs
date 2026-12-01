@@ -176,7 +176,7 @@ fn s(p: &Path) -> String {
 
 /// git as the test's own, with no configuration of the machine it runs on.
 fn git_cmd() -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(GIT_BIN);
     c.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env_remove("GIT_DIR")

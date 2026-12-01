@@ -247,7 +247,7 @@ fn real_git() -> String {
     std::env::var("PATH")
         .unwrap_or_default()
         .split(':')
-        .map(|d| std::path::Path::new(d).join("git"))
+        .map(|d| std::path::Path::new(d).join(GIT_BIN))
         .find(|p| p.is_file())
         .expect("git on the PATH")
         .display()
@@ -260,7 +260,7 @@ fn what_git_says_of_an_archive_that_fails_is_in_the_pull_request_s_own_log() {
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a)]);
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             "case \" $* \" in *\" archive \"*) echo 'fatal: the archive broke' >&2; exit 128 ;; esac\nexec '{}' \"$@\"",
             real_git()

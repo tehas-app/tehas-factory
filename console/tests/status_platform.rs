@@ -13,7 +13,7 @@ use tehas_core::home::State;
 
 /// git with a name and a branch of its own, quiet.
 fn g(args: &[&str], date: Option<&str>) {
-    let mut c = Command::new("git");
+    let mut c = Command::new(GIT_BIN);
     c.args([
         "-c",
         "user.name=t",
@@ -80,7 +80,7 @@ fn origin_ahead(w: &World, commits: usize, date: &str) {
 }
 
 fn head(w: &World) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(w.home.join("platform"))
         .args(["rev-parse", "--short=7", "HEAD"])

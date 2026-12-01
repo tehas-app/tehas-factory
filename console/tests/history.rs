@@ -16,7 +16,7 @@ const T0: i64 = 1760700000;
 fn host(name: &str) -> World {
     let w = World::new(&format!("history-{name}"));
     w.gh_stub("");
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     w
 }
 
@@ -81,7 +81,7 @@ fn one_cycle_the_object_its_fields_and_their_types() {
     );
     assert_eq!(jq(".api", &r.out), "1");
     assert_eq!(w.gh(), "");
-    assert_eq!(w.calls("git"), "");
+    assert_eq!(w.calls(GIT_BIN), "");
 }
 
 #[test]

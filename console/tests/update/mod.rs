@@ -20,6 +20,10 @@ use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe};
 
+/// The name of the git program the tests run directly and stub.
+/// Owned by `tehas_core::testing`; a case says `GIT_BIN`.
+pub use tehas_core::testing::GIT_BIN;
+
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
@@ -758,7 +762,7 @@ esac; fi"#
         git(d, &["config", "user.email", "test@example.com"]);
         fs::write(dir.join("README"), "pi-rukas\n").unwrap();
         git(d, &["add", "-A"]);
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(&dir)
             .args(["commit", "-q", "--no-gpg-sign", "-m"])
@@ -775,13 +779,13 @@ esac; fi"#
     /// archives an empty tree.
     pub fn rukas_tree(&self) {
         self.stub(
-            "git",
+            GIT_BIN,
             &format!(
                 r#"case "$1 $3" in
   "-C cat-file" | "-C archive") case $2 in */repos/pi-rukas) exit 0 ;; esac ;;
 esac
 exec '{}' "$@""#,
-                which("git")
+                which(GIT_BIN)
             ),
         );
     }
@@ -980,7 +984,7 @@ pub fn git(dir: Option<&Path>, args: &[&str]) -> String {
 
 /// git in `dir` with these words; its output, None when it fails.
 pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
-    let mut c = Command::new("git");
+    let mut c = Command::new(GIT_BIN);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }

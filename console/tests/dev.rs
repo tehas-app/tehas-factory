@@ -177,7 +177,7 @@ struct Dev {
 
 /// git in `dir`, its output without the last newline.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1146,7 +1146,7 @@ fn a_clone_that_could_not_be_finished_is_not_left_to_pass_for_one() {
         .unwrap();
     let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
     d.w.stub(
-        "git",
+        GIT_BIN,
         &format!(r#"case " $* " in *' fetch '*) exit 1 ;; esac; exec {real} "$@""#),
     );
     let r = d.dev(&["carol"]);
