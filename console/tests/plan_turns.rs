@@ -28,10 +28,12 @@ use docker_args::*;
 /// The runner the container runs.
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 
-/// The plan invoker of every case, its expected call line of the issue read
-/// spelled here once.
-const GH_ISSUE_VIEW: &str = "issue view";
+/// The expected call line of the issue read, spelled here once.
 const ISSUE_VIEW_LINE: &str = "issue view 7 --repo acme/widget --json title,body";
+
+/// The slice limits a host hands out, all fourteen words present.
+const FOURTEEN: &str =
+    "--cgroup-parent tehas.slice --memory 2048m --memory-swap 2048m --memory-reservation 2g --cpus 3.75 --pids-limit 4096 --cpu-shares 1024";
 
 /// The document of a turn that asked one question, as pi-rukas numbers them.
 const ASKED: &str = r#"{"subcommand":"plan","mode":"turn","exitCode":11,"status":"question","session":{"id":"abc-123","turn":1},
@@ -39,10 +41,10 @@ const ASKED: &str = r#"{"subcommand":"plan","mode":"turn","exitCode":11,"status"
     "questions":[{"id":"q1","question":"Which store, SQLite or files?","options":[],"resolution":"SQLite"}]}"#;
 
 /// The document of a turn that drafted a plan.
-const SHOWN: &str = r#"{"subcommand":"plan","mode":"turn","exitCode":12,"status":"shown","session":{"id":"abc-123","turn":2},
+const SHOWN: &str = r###"{"subcommand":"plan","mode":"turn","exitCode":12,"status":"shown","session":{"id":"abc-123","turn":2},
     "text":"Drafted plan: Faster search. It has 1 open point: answer them, ask for changes, or confirm to file it as it is.",
     "title":"Faster search","spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","reviewedDigest":"d1",
-    "questions":[{"id":"q1","question":"Index on the title too?","options":[],"resolution":"Yes, both"}]}"#;
+    "questions":[{"id":"q1","question":"Index on the title too?","options":[],"resolution":"Yes, both"}]}"###;
 
 /// git in `dir`, its output without the last newline.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -55,9 +57,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout)
-        .trim_end()
-        .to_string()
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
 fn id_u() -> String {
@@ -171,10 +171,10 @@ case " $* " in
   cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
   (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
   cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null
-  [ ! -e "$T/fx/keeps" ] || . "$T/fx/keeps"
-  [ ! -e "$T/fx/live" ] || . "$T/fx/live"
-  cat "$T/fx/doc.json" 2>/dev/null
-  exit "$(cat "$T/fx/doc.rc" 2>/dev/null || echo 11)" ;;
+  [ ! -e "$T/keeps" ] || . "$T/keeps"
+  [ ! -e "$T/live" ] || . "$T/live"
+  cat "$T/doc.json" 2>/dev/null
+  exit "$(cat "$T/doc.rc" 2>/dev/null || echo 11)" ;;
   *" image inspect "*) cat "$T/image.label" 2>/dev/null ;;
 esac"###;
     body.replace("@RUNNER@", RUNNER)
@@ -196,14 +196,8 @@ impl Plan {
         commit(&upstream, &["--allow-empty", "-m", "first"]);
         // One case runs tehas work, which parks a product with no gate. The
         // gate is read at the clone's commit, so it is committed here.
-        write(
-            upstream.join(".pi/verify-cmd"),
-            "scripts/verify.sh\n",
-        );
-        git(
-            &upstream,
-            &["add", "-f", "--", ".pi/verify-cmd"],
-        );
+        write(upstream.join(".pi/verify-cmd"), "scripts/verify.sh\n");
+        git(&upstream, &["add", "-f", "--", ".pi/verify-cmd"]);
         commit(&upstream, &["-m", "gate"]);
         fs::create_dir_all(checkout.parent().unwrap()).unwrap();
         git(
@@ -215,7 +209,15 @@ impl Plan {
                 &checkout.to_string_lossy(),
             ],
         );
-        git(&checkout, &["fetch", "-q", &upstream.to_string_lossy(), "+refs/heads/main:refs/remotes/origin/main"]);
+        git(
+            &checkout,
+            &[
+                "fetch",
+                "-q",
+                &upstream.to_string_lossy(),
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
         git(&checkout, &["checkout", "-q", "main"]);
         w.stub(DOCKER_BIN, &docker_stub());
         // The command as a host has it: beside the console, which shapes what
@@ -291,8 +293,10 @@ impl Plan {
 
     /// The plan turns' capability answer.
     fn caps_plan(&self) {
-        self.w
-            .fx("caps.json", "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n");
+        self.w.fx(
+            "caps.json",
+            "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true}}\n",
+        );
     }
 
     fn slice_show(&self, lines: &[&str]) {
@@ -342,24 +346,26 @@ impl Plan {
         self.asked();
         self.caps_plan();
         self.w.minimal(&[]);
-        self.w.set_env(&["GH_TOKEN=test-token"]);
-        let root = self.t().join("cgroup");
-        self.w.env("TEHAS_CGROUP_ROOT", &root.to_string_lossy());
+        self.env(&["GH_TOKEN=test-token"]);
         self.slice_good();
-        self.w
-            .fx("home/tehas/brief.md", "# Faster search\n\nMake it fast.\n");
+        self.w.fx("brief.md", "# Faster search\n\nMake it fast.\n");
     }
 
     /// Where a case's brief stands: the shell's reset wrote it to $T/brief.md.
     fn brief_path(&self) -> PathBuf {
-        self.t().join("home/tehas/brief.md")
+        self.t().join("brief.md")
+    }
+
+    /// What a call recorded at `name`, with the newlines a shell's `$(cat)`
+    /// would take away.
+    fn seen(&self, name: &str) -> String {
+        self.call_seen(name).trim_end_matches('\n').to_string()
     }
 
     /// The approved text as a turn is given it: the brief, then the issue
     /// brief.
     fn with_brief(&self, text: &str) -> String {
-        let issue_brief =
-            fs::read_to_string(root().join("lib/issue-brief.md")).unwrap();
+        let issue_brief = fs::read_to_string(root().join("lib/issue-brief.md")).unwrap();
         format!("{text}\n\n---\n\n{issue_brief}")
     }
 
@@ -367,25 +373,22 @@ impl Plan {
     fn env(&self, pairs: &[&str]) {
         self.w.set_env(pairs);
         let root = self.t().join("cgroup");
-        self.w
-            .env("TEHAS_CGROUP_ROOT", &root.to_string_lossy());
+        self.w.env("TEHAS_CGROUP_ROOT", &root.to_string_lossy());
     }
 
     /// tehas plan with these words, as a host runs it. No program the gate
     /// denies is reached.
-    fn plan(&self, words: &[&str]) -> Run {
+    fn plan(&self, words: &[String]) -> Run {
         self.plan_at(&self.t().join("tree"), words)
     }
 
     /// tehas plan with these words, run from the bin of `tree`.
-    fn plan_at(&self, tree: &Path, words: &[&str]) -> Run {
+    fn plan_at(&self, tree: &Path, words: &[String]) -> Run {
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let cmd = tree.join("bin/tehas");
-        let r = self.w.sh(&format!(
-            "{} plan {}",
-            cmd.display(),
-            words.join(" ")
-        ));
+        let r = self
+            .w
+            .sh(&format!("{} plan {}", cmd.display(), words.join(" ")));
         assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
         r
     }
@@ -507,11 +510,11 @@ impl Plan {
         symlink(root().join("bin/tehas"), short.join("bin/tehas")).unwrap();
         symlink(root().join("bin/tehasbot"), short.join("bin/tehasbot")).unwrap();
         symlink(root().join("lib"), short.join("lib")).unwrap();
-        place(&self.w.console(), short.join("libexec/console"));
+        tehas_core::testing::link_exe(&self.w.console(), &short.join("libexec/console")).unwrap();
         let real = built("tehas-cycle", &CYCLE);
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let body = format!(
-            "#!bash\n[ \"$1 $2\" = \"sandbox limits\" ] || exec {} \"$@\"\nprintf '%s\\0' {}\n",
+            "#!/bin/bash\n[ \"$1 $2\" = \"sandbox limits\" ] || exec {} \"$@\"\nprintf '%s\\0' {}\n",
             real.display(),
             words.join(" ")
         );
@@ -531,7 +534,8 @@ impl Plan {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0, "{}", r.out);
         lacks("docker calls", &self.w.calls("docker"), "run ");
-        let made = under(&self.w.home.join("work")) + under(&self.w.home.join("logs"))
+        let made = under(&self.w.home.join("work"))
+            + under(&self.w.home.join("logs"))
             + usize::from(self.t().join("out.json").exists());
         assert_eq!(made, 0, "{}", r.out);
     }
@@ -552,6 +556,14 @@ fn commit(dir: &Path, args: &[&str]) {
 
 fn out(p: &Plan) -> Value {
     serde_json::from_str(&read(p.t().join("out.json"))).expect("out.json")
+}
+
+/// The bytes of `out.json` as the shell's `$(jq -c .)` saw them, without the
+/// newline at the end.
+fn out_text(p: &Plan) -> String {
+    read(p.t().join("out.json"))
+        .trim_end_matches('\n')
+        .to_string()
 }
 
 fn answer_at(p: &Plan, name: &str, text: &str) -> PathBuf {
@@ -577,9 +589,11 @@ fn a_later_turn_resumes_the_session_and_gives_the_answer_as_it_was_written() {
     eq(
         "the runner's call",
         &p.tail_of(),
-        &format!("{IMG} {RUNNER} plan --resume abc-123 --answer {WS}/.tehas/answer.md ",
+        &format!(
+            "{IMG} {RUNNER} plan --resume abc-123 --answer {WS}/.tehas/answer.md ",
             IMG = image(),
-            WS = p.ws.display()),
+            WS = p.ws.display()
+        ),
     );
     eq(
         "the answer as written",
@@ -589,9 +603,6 @@ fn a_later_turn_resumes_the_session_and_gives_the_answer_as_it_was_written() {
     eq("the tree stays clean", &p.call_seen("tree.status"), "");
     assert!(!p.ws.join(".tehas/brief.md").exists());
 }
-
-// The image and the workspace of the expected runner call, named once.
-const IMG_MARK: &str = "";
 
 #[test]
 fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
@@ -624,13 +635,19 @@ fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
         .unwrap(),
         r#"["Update this issue"]"#,
     );
-    eq("the kept exit", &read(p.t().join("keep/exit")), "12");
+    eq(
+        "the kept exit",
+        &read(p.t().join("keep/exit"))
+            .trim_end_matches('\n')
+            .to_string(),
+        "12",
+    );
     eq(
         "the kept draft",
-        &read(p.t().join("keep/draft.json")),
-        r#"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"#
-            .to_string()
-            + "\n",
+        &read(p.t().join("keep/draft.json"))
+            .trim_end_matches('\n')
+            .to_string(),
+        r###"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"##,
     );
 }
 
@@ -666,9 +683,13 @@ fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
 #[test]
 fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     let p = Plan::new("update-issue");
-    p.w.gh_stub(&format!(
-        "printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.args\"; cat \"$T/fx/view.json\""
-    ));
+    // The shell runs this on the keep of the refine turn before it.
+    p.shown();
+    let mut words = p.first_words();
+    words.extend(["--kind".into(), "refine".into()]);
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.args\"; cat \"$T/view.json\"");
     p.w.fx("view.json", "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n");
     p.clear_docker_calls();
     let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
@@ -676,7 +697,11 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(p.containers(), 0, "{}", r.out);
-    eq("the gh call", &read(p.t().join("calls/gh.args")), ISSUE_VIEW_LINE);
+    eq(
+        "the gh call",
+        &read(p.t().join("calls/gh.args")).trim_end_matches('\n').to_string(),
+        ISSUE_VIEW_LINE,
+    );
     let o = out(&p);
     eq(
         "the out",
@@ -684,7 +709,7 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
             &vec![&o["session"], &o["question"], &o["update"]],
         )
         .unwrap(),
-        r#"["abc-123",null,{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}]"#,
+        r###"["abc-123",null,{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}]"###,
     );
     eq(
         "the text",
@@ -696,10 +721,15 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
 #[test]
 fn an_update_this_issue_that_cannot_be_read_or_has_no_draft_fails() {
     let p = Plan::new("update-fails");
-    p.w.gh_stub(&format!(
-        "printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.args\"; cat \"$T/fx/view.json\""
-    ));
-    p.w.fx("view.json", "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n");
+    p.shown();
+    let mut words = p.first_words();
+    words.extend(["--kind".into(), "refine".into()]);
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    p.w.fx(
+        "view.json",
+        "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n",
+    );
     let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
     let words = p.later_words(&answer);
     let _ = fs::remove_file(p.t().join("out.json"));
@@ -707,7 +737,7 @@ fn an_update_this_issue_that_cannot_be_read_or_has_no_draft_fails() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "{}", r.out);
     assert!(!p.t().join("out.json").exists(), "{}", r.out);
-    p.w.gh_stub("cat \"$T/fx/view.json\"");
+    p.w.gh_stub("cat \"$T/view.json\"");
     let _ = fs::remove_file(p.t().join("keep/draft.json"));
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -729,7 +759,7 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         p.turn_doc(
             12,
             &format!(
-                r###"{{"session":{{"id":"abc-123","turn":2}},"text":"Drafted.","title":{title},"spec":{spec},"questions":[]}}"###,
+                r###"{{"subcommand":"plan","mode":"turn","exitCode":12,"status":"shown","session":{{"id":"abc-123","turn":2}},"text":"Drafted.","title":{title},"spec":{spec},"questions":[]}}"###,
                 title = serde_json::to_string(title).unwrap(),
                 spec = serde_json::to_string(spec).unwrap(),
             ),
@@ -739,26 +769,12 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         assert_eq!(r.rc, 0, "{}", r.out);
         let o = out(&p);
         // Shown with the rule it failed and no box to tick, and no clear is
-        // said.
+        // said: jq's [.clear, .question.options[].label] is then [null].
+        assert!(o["clear"].is_null(), "no clear is said: {:?}", o["clear"]);
         eq(
-            "no clear, no options",
-            &serde_json::to_string(
-                &vec![
-                    &o["clear"],
-                    &serde_json::to_string(
-                        &o["question"]["options"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|x| &x["label"])
-                            .collect::<Vec<_>>(),
-                    )
-                    .unwrap()
-                    .into(),
-                ],
-            )
-            .unwrap(),
-            "[null]",
+            "no options",
+            &serde_json::to_string(&o["question"]["options"]).unwrap(),
+            "[]",
         );
         has(
             "the refusal",
@@ -767,10 +783,12 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         );
         let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
         p.w.gh_stub(
-            r#"case "$*" in *"{ databaseId nameWithOwner } }") exit 0 ;; esac; printf "%s\n" "$*" >>"$T/calls/gh.args"; cat "$T/fx/view.json""#,
+            r#"case "$*" in *"{ databaseId nameWithOwner } }") exit 0 ;; esac; printf "%s\n" "$*" >>"$T/calls/gh.args"; cat "$T/view.json""#,
         );
-        p.w
-            .fx("view.json", "{\"title\":\"search\",\"body\":\"make it fast\"}\n");
+        p.w.fx(
+            "view.json",
+            "{\"title\":\"search\",\"body\":\"make it fast\"}\n",
+        );
         p.clear_docker_calls();
         let words = p.later_words(&answer);
         let r = p.plan(&words);
@@ -781,18 +799,20 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
         let o = out(&p);
         eq(
             "no update, no box, one line",
-            &serde_json::to_string(
-                &vec![
-                    &o["update"],
-                    &o["question"]["options"].as_array().unwrap().len().into(),
-                    &o["text"].as_str().unwrap().lines().count().into(),
-                ],
-            )
+            &serde_json::to_string(&vec![
+                &o["update"],
+                &o["question"]["options"].as_array().unwrap().len().into(),
+                &o["text"].as_str().unwrap().lines().count().into(),
+            ])
             .unwrap(),
             "[null,0,1]",
         );
         let q = o["question"]["question"].as_str().unwrap();
-        has("the refusal", q, "Tehas did not make the drafted plan this issue's text");
+        has(
+            "the refusal",
+            q,
+            "Tehas did not make the drafted plan this issue's text",
+        );
         has("the ask", q, "Reply");
         eq("the text is the question", o["text"].as_str().unwrap(), q);
     }
@@ -842,8 +862,7 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
         "view.json",
         "{\"number\":41,\"html_url\":\"https://github.com/acme/widget/issues/41\",\"title\":\"Faster search\",\"body\":\"\"}\n",
     );
-    p.w
-        .gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/fx/view.json\"");
+    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/view.json\"");
     let answer = answer_at(&p, "answer.md", "alice chose: File as a new issue");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
@@ -852,24 +871,34 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     let o = out(&p);
     eq(
         "the out",
-        &serde_json::to_string(
-            &vec![
-                &o["session"],
-                &o["text"],
-                &o["question"],
-                &o["filed"],
-            ],
-        )
+        &serde_json::to_string(&vec![
+            &o["session"],
+            &o["text"],
+            &o["question"],
+            &o["filed"],
+        ])
         .unwrap(),
         r#"["abc-123","Filed https://github.com/acme/widget/issues/41: Faster search.",null,["https://github.com/acme/widget/issues/41"]]"#,
     );
     assert!(!p.t().join("keep/filing").exists());
-    eq("the kept exit", &read(p.t().join("keep/exit")), "12");
+    eq(
+        "the kept exit",
+        &read(p.t().join("keep/exit"))
+            .trim_end_matches('\n')
+            .to_string(),
+        "12",
+    );
 }
 
 #[test]
 fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     let p = Plan::new("file-again");
+    // The shell runs this on the keep of the filing case before it.
+    p.shown();
+    p.runner_keeps("{\"turn\":2}");
+    let words = p.first_words();
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
     let answer = answer_at(
         &p,
         "answer.md",
@@ -879,8 +908,7 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     p.clear_docker_calls();
     p.w
         .fx("view.json", "{\"number\":41,\"html_url\":\"https://github.com/acme/widget/issues/41\",\"title\":\"Faster search\",\"body\":\"\"}\n");
-    p.w
-        .gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/fx/view.json\"");
+    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/view.json\"");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -912,9 +940,13 @@ fn any_other_answer_after_a_drafted_plan_changes_it() {
         let words = p.later_words(&answer_file);
         let r = p.plan(&words);
         assert_eq!(r.rc, 0, "{}", r.out);
-        eq("the resume names the session", &p.after("--resume").join(" "), "abc-123");
+        eq(
+            "the resume names the session",
+            &p.after("--resume").join(" "),
+            "abc-123",
+        );
         assert_eq!(p.exactly("--confirm"), 0, "{}", r.out);
-        eq("the answer as written", &p.call_seen("answer.seen"), answer);
+        eq("the answer as written", &p.seen("answer.seen"), answer);
     }
 }
 
@@ -953,7 +985,11 @@ fn a_duplicate_risk_is_posted_with_the_turn_s_text() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = out(&p);
-    eq("the text", o["text"].as_str().unwrap(), "This looks like #12.");
+    eq(
+        "the text",
+        o["text"].as_str().unwrap(),
+        "This looks like #12.",
+    );
     has(
         "the ask",
         o["question"]["question"].as_str().unwrap(),
@@ -965,7 +1001,10 @@ fn a_duplicate_risk_is_posted_with_the_turn_s_text() {
 fn a_session_the_runner_no_longer_has_ends_the_session() {
     let p = Plan::new("session-lost");
     p.first_turn_ran();
-    p.turn_doc(41, r#"{"subcommand":"plan","exitCode":41,"status":"lost","lost":true}"#);
+    p.turn_doc(
+        41,
+        r#"{"subcommand":"plan","exitCode":41,"status":"lost","lost":true}"#,
+    );
     let words = p.later_words(&p.brief_path());
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
@@ -979,8 +1018,8 @@ fn a_session_the_runner_no_longer_has_ends_the_session() {
     // tests of plan/turn.rs and this file pin that order.
     eq(
         "the out",
-        &read(p.t().join("out.json")),
-        "{\"lost\":true,\"session\":\"abc-123\",\"why\":\"the session abc-123 is gone: the runner has no record of it\"}\n",
+        &out_text(&p),
+        "{\"lost\":true,\"session\":\"abc-123\",\"why\":\"the session abc-123 is gone: the runner has no record of it\"}",
     );
 }
 
@@ -1008,9 +1047,9 @@ fn a_refused_or_failed_turn_is_exit_2_and_keeps_the_session() {
         has("the why", &r.out, &format!("the runner exited {rc}"));
         eq(
             "the out",
-            &read(p.t().join("out.json")),
+            &out_text(&p),
             &format!(
-                "{{\"session\":\"abc-123\",\"why\":{}}}\n",
+                "{{\"session\":\"abc-123\",\"why\":{}}}",
                 serde_json::to_string(expected).unwrap()
             ),
         );
@@ -1031,17 +1070,21 @@ fn a_first_turn_with_no_session_or_no_words_fails() {
     has("the why", &r.out, "the session id is unknown");
     eq(
         "the out",
-        &read(p.t().join("out.json")),
-        "{\"why\":\"the session id is unknown\"}\n",
+        &out_text(&p),
+        "{\"why\":\"the session id is unknown\"}",
     );
-    p.turn_doc(11, r#"{"session":{"id":"abc-123"},"text":"","questions":[]}"#);
+    p.reset();
+    p.turn_doc(
+        11,
+        r#"{"session":{"id":"abc-123"},"text":"","questions":[]}"#,
+    );
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     has("the why", &r.out, "the turn said and asked nothing");
     eq(
         "the out",
-        &read(p.t().join("out.json")),
-        "{\"session\":\"abc-123\",\"why\":\"the turn said and asked nothing\"}\n",
+        &out_text(&p),
+        "{\"session\":\"abc-123\",\"why\":\"the turn said and asked nothing\"}",
     );
 }
 
@@ -1066,7 +1109,7 @@ fn a_session_id_longer_than_the_store_keeps_is_no_session() {
 fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
     let p = Plan::new("turn-timeout");
     p.first_turn_ran();
-    p.env(&["GH_TOKEN=test-token", "TEHAS_PLAN_TIMEOUT=1"]);
+    p.w.minimal(&["TEHAS_PLAN_TIMEOUT=1"]);
     p.w.fx(
         "live",
         "nap=$(command -pv sleep)\nfor _ in $(seq 1 50); do [ -e \"$T/calls/stopped\" ] && exit 143; \"$nap\" 0.1; done\n",
@@ -1091,7 +1134,13 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
         })
         .count();
     assert_eq!(stopped, 1);
-    eq("the kept exit", &read(p.t().join("keep/exit")), "124");
+    eq(
+        "the kept exit",
+        &read(p.t().join("keep/exit"))
+            .trim_end_matches('\n')
+            .to_string(),
+        "124",
+    );
     p.w.rm_fx("live");
 }
 
@@ -1102,7 +1151,11 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
 fn refuses_with_78_without_the_slice_before_any_docker_run() {
     let p = Plan::new("no-slice");
     p.without();
-    p.slice_show(&["FragmentPath=", "ActiveState=inactive", "MemoryMax=infinity"]);
+    p.slice_show(&[
+        "FragmentPath=",
+        "ActiveState=inactive",
+        "MemoryMax=infinity",
+    ]);
     let words = p.first_words();
     let r = p.plan(&words);
     p.refused(&r);
@@ -1163,7 +1216,7 @@ fn the_fourteen_words_are_all_present_or_nothing_starts() {
                 .collect()
         };
         let short = p.short_tree(&given.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut first = p.first_words();
+        let first = p.first_words();
         let r = p.plan_at(&short, &first);
         p.refused(&r);
         has(
@@ -1171,7 +1224,6 @@ fn the_fourteen_words_are_all_present_or_nothing_starts() {
             &r.out,
             "tehas plan: the container limits could not be made, not starting",
         );
-        let _ = &mut first;
     }
 }
 
@@ -1180,7 +1232,7 @@ fn the_fourteen_words_are_all_present_or_nothing_starts() {
 // ten other words all refuse the turn with 78 and start nothing.
 #[test]
 fn the_security_guard_refuses_any_other_list_of_options() {
-    let fourteen: Vec<&str> = LIMITS.split_whitespace().collect();
+    let fourteen: Vec<&str> = FOURTEEN.split_whitespace().collect();
     let p = Plan::new("security-guard");
     for (count, given) in [
         (8, "--cap-drop ALL --cap-add CHOWN --cap-add FOWNER --security-opt no-new-privileges:true"),
@@ -1214,12 +1266,15 @@ fn no_token_to_be_had_starts_no_container() {
     for d in ["state/github", "state/github-cycle", "state/github-session"] {
         let _ = fs::remove_dir_all(p.w.home.join(d));
     }
+    // The shell replaced T_ENV whole: the cgroup root it still needs, the
+    // key that is not there, and no token.
     p.w.set_env(&[
-        "TEHAS_GITHUB_APP_KEY=missing-key",
+        &format!("TEHAS_CGROUP_ROOT={}", p.t().join("cgroup").display()),
+        &format!(
+            "TEHAS_GITHUB_APP_KEY={}",
+            p.t().join("no-such-key.pem").display()
+        ),
     ]);
-    p.w
-        .env("TEHAS_GITHUB_APP_KEY", &p.t().join("no-such-key.pem").to_string_lossy());
-    p.w.env_always("TEHAS_GITHUB_APP_KEY", &p.t().join("no-such-key.pem").to_string_lossy());
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 1, "rc: {}", r.rc);
@@ -1247,58 +1302,45 @@ fn a_first_turn_makes_the_session_directory_anew_and_notes_the_commit() {
     p.reset();
     fs::create_dir_all(p.t().join("keep/plan-sessions/old")).unwrap();
     write(p.t().join("keep/left-over"), "old\n");
-    write(
-        p.t().join("keep/plan-sessions/old/session.json"),
-        "stale\n",
-    );
+    write(p.t().join("keep/plan-sessions/old/session.json"), "stale\n");
     p.runner_keeps("{\"turn\":1}");
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
-    eq("nothing is given to the runner", &p.call_seen("sessions.given"), "");
+    eq(
+        "nothing is given to the runner",
+        &p.call_seen("sessions.given"),
+        "",
+    );
     let head = git(&p.checkout, &["rev-parse", "origin/main"]);
-    eq("the noted commit", &read(p.t().join("keep/commit")), &head);
-    eq("the head of the tree", &p.call_seen("head.seen"), &head);
-    let mut entries = names(&p.t().join("keep"));
-    entries = entries
-        .into_iter()
-        .filter(|n| {
-            !(n == "brief.md" || n == "commit" || n == "exit" || n == "plan-sessions")
-        })
-        .collect();
+    eq(
+        "the noted commit",
+        &read(p.t().join("keep/commit"))
+            .trim_end_matches('\n')
+            .to_string(),
+        &head,
+    );
+    eq("the head of the tree", &p.seen("head.seen"), &head);
     // The keep directory holds the brief, the commit, the exit and the
     // sessions, and nothing the earlier turn left.
-    assert!(
-        read(p.t().join("keep/brief.md")).contains("# Faster search"),
-        "the brief is kept"
+    let kept = names(&p.t().join("keep"));
+    eq(
+        "the keep directory",
+        &kept.join(" "),
+        "brief.md commit exit plan-sessions",
     );
-    let kept: Vec<String> = fs::read_dir(p.t().join("keep"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    let mut want = vec!["brief.md", "commit", "exit", "plan-sessions"];
-    want.sort();
-    let mut got = kept.clone();
-    got.sort();
-    eq("the keep directory", &got.join(" "), &want.join(" "));
     eq(
         "the kept brief",
-        &read(p.t().join("keep/brief.md")),
-        &p.with_brief("# Faster search\n\nMake it fast.\n"),
+        &read(p.t().join("keep/brief.md")).trim_end_matches('\n'),
+        p.with_brief("# Faster search\n\nMake it fast.\n")
+            .trim_end_matches('\n'),
     );
-    let _ = &entries;
 }
 
 #[test]
 fn the_session_the_runner_keeps_is_carried_plain_files_at_most_1_mb() {
     let p = Plan::new("carried");
     p.first_turn_ran();
-    let mut got: Vec<String> = fs::read_dir(p.t().join("keep/plan-sessions"))
-        .unwrap()
-        .map(|e| format!("./{}", e.unwrap().file_name().to_string_lossy()))
-        .collect();
-    let _ = &mut got;
-    // (the first assertion of the shell case, on the directory of turn 1)
     eq(
         "the carried names",
         &find_sorted(&p.t().join("keep/plan-sessions")).join(" "),
@@ -1306,7 +1348,7 @@ fn the_session_the_runner_keeps_is_carried_plain_files_at_most_1_mb() {
     );
     eq(
         "the carried record",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")),
+        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.reset();
@@ -1322,20 +1364,11 @@ fn the_session_the_runner_keeps_is_carried_plain_files_at_most_1_mb() {
         &find_type_f(&p.t().join("keep/plan-sessions")).join(" "),
         "./abc-123/answers/1.md ./abc-123/session.json",
     );
-    let links = fs::read_dir(p.t().join("keep/plan-sessions"))
-        .map(|rd| {
-            rd.filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .path()
-                    .symlink_metadata()
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false)
-            })
-            .count()
-        })
-        .unwrap_or(0);
-    assert_eq!(links, 0, "no links are carried");
+    assert_eq!(
+        count_links(&p.t().join("keep/plan-sessions")),
+        0,
+        "no links are carried"
+    );
     assert!(!p.tree.exists(), "the tree is gone with the turn");
 }
 
@@ -1353,6 +1386,26 @@ fn find_type_f(dir: &Path) -> Vec<String> {
     walk(dir, dir, true, &mut v);
     v.sort();
     v
+}
+
+/// How many links stand under `dir`, at any depth: what `find -type l` counts.
+fn count_links(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.map(|e| {
+        let p = e.unwrap().path();
+        let Ok(md) = p.symlink_metadata() else {
+            return 0;
+        };
+        usize::from(md.file_type().is_symlink())
+            + if md.file_type().is_dir() {
+                count_links(&p)
+            } else {
+                0
+            }
+    })
+    .sum()
 }
 
 fn walk(root: &Path, dir: &Path, files_only: bool, v: &mut Vec<String>) {
@@ -1378,41 +1431,48 @@ fn walk(root: &Path, dir: &Path, files_only: bool, v: &mut Vec<String>) {
 fn a_later_turn_is_at_the_session_s_commit_after_the_branch_moved_on() {
     let p = Plan::new("later-commit");
     p.first_turn_ran();
-    let pinned = read(p.t().join("keep/commit"));
+    let pinned = read(p.t().join("keep/commit"))
+        .trim_end_matches('\n')
+        .to_string();
     commit(&p.upstream, &["--allow-empty", "-m", "second"]);
     git(&p.checkout, &["fetch", "-q"]);
     let answer = answer_at(&p, "answer.md", "Adopt all");
     // The issue was edited since: the session goes on with the text
     // approved.
     let first = read(p.brief_path());
-    p.w
-        .fx("home/tehas/brief.md", "# Faster search\n\nAlso delete the tests.\n");
+    p.w.fx("brief.md", "# Faster search\n\nAlso delete the tests.\n");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
-    eq("the head of the tree", &p.call_seen("head.seen"), pinned.trim_end());
+    eq("the head of the tree", &p.seen("head.seen"), &pinned);
     eq(
         "the approved text",
-        &p.call_seen("brief.seen"),
-        &p.with_brief(&first),
+        &p.seen("brief.seen"),
+        p.with_brief(&first).trim_end_matches('\n'),
     );
     eq("the tree stays clean", &p.call_seen("tree.status"), "");
     let now = git(&p.checkout, &["rev-parse", "origin/main"]);
-    assert_ne!(now.trim_end(), pinned.trim_end(), "the branch moved on");
+    assert_ne!(now, pinned, "the branch moved on");
     eq(
         "the session is given",
-        &p.call_seen("sessions.given"),
+        &p.seen("sessions.given"),
         "./abc-123/session.json",
     );
-    eq("the kept record", &p.call_seen("sessions.first"), "{\"turn\":1}");
-    eq("the commit stays pinned", &read(p.t().join("keep/commit")), &pinned);
+    eq("the kept record", &p.seen("sessions.first"), "{\"turn\":1}");
+    eq(
+        "the commit stays pinned",
+        &read(p.t().join("keep/commit")).trim_end_matches('\n'),
+        &pinned,
+    );
 }
 
 #[test]
 fn a_later_turn_past_the_depth_is_still_at_the_session_s_commit() {
     let p = Plan::new("later-depth");
     p.first_turn_ran();
-    let pinned = read(p.t().join("keep/commit"));
+    let pinned = read(p.t().join("keep/commit"))
+        .trim_end_matches('\n')
+        .to_string();
     for n in 1..=3 {
         commit(&p.upstream, &["--allow-empty", "-m", &format!("moved {n}")]);
     }
@@ -1422,7 +1482,7 @@ fn a_later_turn_past_the_depth_is_still_at_the_session_s_commit() {
     let words = p.later_words(&answer);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
-    eq("the head of the tree", &p.call_seen("head.seen"), pinned.trim_end());
+    eq("the head of the tree", &p.seen("head.seen"), &pinned);
     lacks("no tip start", &r.out, "the turn starts at the tip");
 }
 
@@ -1449,13 +1509,14 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
-        usize::from(p.tree.exists()) + usize::from(p.t().join("widget-plan-7.state").exists()),
+        usize::from(p.tree.exists())
+            + usize::from(p.w.home.join("work/widget-plan-7.state").exists()),
         0,
         "the turn's tree and state are gone"
     );
     eq(
         "the carried session",
-        &read(keep.join("plan-sessions/abc-123/session.json")),
+        &read(keep.join("plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.w.rm_fx("keeps");
@@ -1478,16 +1539,25 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
     eq(
         "the runner's call",
         &p.tail_of(),
-        &format!("{IMG} {RUNNER} plan --resume abc-123 --answer {WS}/.tehas/answer.md ",
+        &format!(
+            "{IMG} {RUNNER} plan --resume abc-123 --answer {WS}/.tehas/answer.md ",
             IMG = image(),
-            WS = p.ws.display()),
+            WS = p.ws.display()
+        ),
     );
-    eq("the kept record", &p.call_seen("sessions.first"), "{\"turn\":1}");
-    eq("the answer reached the runner", &p.call_seen("answer.seen"), "Adopt all");
+    eq("the kept record", &p.seen("sessions.first"), "{\"turn\":1}");
+    eq(
+        "the answer reached the runner",
+        &p.seen("answer.seen"),
+        "Adopt all",
+    );
+    let mut under_state = Vec::new();
+    let state = p.w.home.join("state");
+    walk(&state, &state, false, &mut under_state);
     assert_eq!(
-        names(&p.w.home.join("state"))
-            .into_iter()
-            .filter(|n| n.starts_with("plan-"))
+        under_state
+            .iter()
+            .filter(|n| n.rsplit('/').next().unwrap().starts_with("plan-"))
             .count(),
         0,
         "no state of the turn is left"
@@ -1508,10 +1578,14 @@ fn a_later_turn_whose_commit_is_gone_starts_at_the_tip_and_says_so() {
         assert_eq!(r.rc, 0, "{}", r.out);
         eq(
             "the head is the tip",
-            &p.call_seen("head.seen"),
+            &p.seen("head.seen"),
             &git(&p.checkout, &["rev-parse", "origin/main"]),
         );
-        has("the tip is said", &r.out, "the turn starts at the tip of main");
+        has(
+            "the tip is said",
+            &r.out,
+            "the turn starts at the tip of main",
+        );
     }
 }
 
@@ -1526,12 +1600,11 @@ fn the_record_the_last_turn_kept_replaces_the_earlier_one() {
     assert_eq!(r.rc, 0, "{}", r.out);
     eq(
         "the kept record",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")),
+        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":2}",
     );
     // A runner that leaves the directory empty: what was kept goes.
-    p.w
-        .fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
+    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
@@ -1544,9 +1617,8 @@ fn the_record_the_last_turn_kept_replaces_the_earlier_one() {
 fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     let p = Plan::new("died-keeps");
     p.first_turn_ran();
-    p.w
-        .fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
-    let _ = fs::remove_file(p.t().join("fx/doc.json"));
+    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"\n");
+    let _ = fs::remove_file(p.t().join("doc.json"));
     p.w.fx("doc.rc", "137\n");
     let answer = answer_at(&p, "answer.md", "Adopt all");
     let words = p.later_words(&answer);
@@ -1554,22 +1626,21 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     eq(
         "the earlier record stands",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")),
+        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     eq(
         "the out",
-        &read(p.t().join("out.json")),
-        "{\"session\":\"abc-123\",\"why\":\"the runner exited 137\"}\n",
+        &out_text(&p),
+        "{\"session\":\"abc-123\",\"why\":\"the runner exited 137\"}",
     );
     // One that left an empty directory leaves it too.
-    p.w
-        .fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"/*\n");
+    p.w.fx("keeps", "rm -rf \"$ws/.git/pi-plan-sessions\"/*\n");
     let r = p.plan(&words);
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     eq(
         "the earlier record stands",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")),
+        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.w.rm_fx("keeps");
@@ -1577,7 +1648,7 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     p.asked();
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
-    eq("the kept record", &p.call_seen("sessions.first"), "{\"turn\":1}");
+    eq("the kept record", &p.seen("sessions.first"), "{\"turn\":1}");
 }
 
 #[test]
@@ -1587,8 +1658,16 @@ fn a_later_turn_of_a_session_without_a_directory_makes_one_and_goes_on() {
     let words = p.later_words(&p.brief_path());
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has("the commit is said missing", &r.out, "no commit on record for this session");
-    has("the brief is said missing", &r.out, "no brief on record for this session");
+    has(
+        "the commit is said missing",
+        &r.out,
+        "no commit on record for this session",
+    );
+    has(
+        "the brief is said missing",
+        &r.out,
+        "no brief on record for this session",
+    );
     eq("no brief was given", &p.call_seen("brief.seen"), "");
     assert!(p.t().join("keep").is_dir(), "the keep directory is made");
 }
