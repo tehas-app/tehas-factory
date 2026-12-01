@@ -124,6 +124,7 @@ pub fn allowed(
         carried: Some(&carried),
         history: &history,
         consumed: Consumed::Never,
+        approve: None,
     };
     let credits = credit::judge(CreditRead {
         pins: &PinState::of(&label_pins::load(home)),

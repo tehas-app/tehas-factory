@@ -1019,8 +1019,10 @@ impl Approval {
     }
 
     /// The base it rests on: rests_on for a millwright's, a refresh's or a
-    /// retry's, the record itself for any other.
-    pub fn base(&self) -> Option<Base> {
+    /// retry's, the record itself for any other. A row whose proof is the
+    /// word `comment` stands as a base only while the instance has comment
+    /// approval on (`comment_approval`).
+    pub fn base(&self, comment_approval: bool) -> Option<Base> {
         if !self.rests() {
             return Base::checked(
                 &self.at,
@@ -1028,6 +1030,7 @@ impl Approval {
                 &self.how,
                 self.body_sha256.as_deref()?,
                 self.proof.as_deref()?,
+                comment_approval,
             );
         }
         let RestsOn::Record(r) = &self.rests_on else {
@@ -1039,6 +1042,7 @@ impl Approval {
             r.how.as_deref()?,
             r.body_sha256.as_deref()?,
             r.proof.as_deref()?,
+            comment_approval,
         )
     }
 
@@ -1072,8 +1076,16 @@ impl Approval {
 impl Base {
     /// A row with no proof is no base, and a derived row is no base of its
     /// own: its `how` is not one of these. The proof words have one owner,
-    /// `tehas_core::approval::proven`.
-    fn checked(at: &str, by: &str, how: &str, sum: &str, proof: &str) -> Option<Base> {
+    /// `tehas_core::approval::base_proven`, which lets a comment row stand
+    /// only while comment approval is on.
+    fn checked(
+        at: &str,
+        by: &str,
+        how: &str,
+        sum: &str,
+        proof: &str,
+        comment_approval: bool,
+    ) -> Option<Base> {
         let ok = !at.is_empty()
             && at
                 .bytes()
@@ -1081,7 +1093,7 @@ impl Base {
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             && matches!(how, "approved" | HOST | "answer" | "reply")
-            && tehas_core::approval::proven(Some(proof))
+            && tehas_core::approval::base_proven(Some(proof), comment_approval)
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         ok.then(|| Base {
@@ -1125,8 +1137,8 @@ fn approver<'a>(how: &str, by: &'a str) -> &'a str {
 }
 
 /// [`Approval::base`] of a record, {at, by, how, body_sha256}.
-pub(crate) fn record_base(record: &Value) -> Option<Value> {
-    Approval::of(record).base().map(|b| {
+pub(crate) fn record_base(record: &Value, comment_approval: bool) -> Option<Value> {
+    Approval::of(record).base(comment_approval).map(|b| {
         Value::Object(
             b.pairs()
                 .into_iter()
@@ -2330,7 +2342,7 @@ mod tests {
     fn a_derived_record_is_no_base_of_its_own() {
         let sum = "a".repeat(64);
         let iso = "2026-11-01T10:00:00Z";
-        let base = |row: Value| Approval::of(&row).base().map(|b| (b.at, b.by, b.how));
+        let base = |row: Value| Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
         // A person's row with the proof of its event is a base. A row of no
         // proof, the shape of an older store or of a row written without the
         // claim's event, is none.
@@ -2342,12 +2354,6 @@ mod tests {
         assert_eq!(
             base(json!({"at": iso, "by": "alice", "how": "approved",
                         "body_sha256": sum})),
-            None
-        );
-        // The proof of a person's comment arrives with 7b: not yet a base.
-        assert_eq!(
-            base(json!({"at": iso, "by": "alice", "how": "approved",
-                        "body_sha256": sum, "proof": "comment"})),
             None
         );
         // A retry row is no base of its own: no root, nothing to rest on,
@@ -2392,5 +2398,33 @@ mod tests {
                         "body_sha256": sum, "proof": "host"})),
             Some((iso.into(), "host".into(), "host".into()))
         );
+    }
+
+    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
+    /// base of its own: the snapshot rests on it.
+    #[test]
+    fn a_comment_row_is_a_base_with_comment_approval_on() {
+        let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
+                         "how": "approved", "body_sha256": "a".repeat(64),
+                         "proof": "comment"});
+        let base = Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
+        assert_eq!(
+            base,
+            Some((
+                "2026-11-01T10:00:00Z".into(),
+                "alice".into(),
+                "approved".into()
+            ))
+        );
+    }
+
+    /// With the setting off a comment row is still no base, exactly as
+    /// before comment approval.
+    #[test]
+    fn a_comment_row_is_no_base_with_comment_approval_off() {
+        let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
+                         "how": "approved", "body_sha256": "a".repeat(64),
+                         "proof": "comment"});
+        assert_eq!(Approval::of(&row).base(false), None);
     }
 }
