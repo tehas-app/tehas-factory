@@ -117,7 +117,7 @@ recorded ticket answer with those two keys dropped from the issue node.
 
 | File | Source and change |
 | --- | --- |
-| `issue-21/parent.json` | Byte for byte the kit run #1 (beta2b, 2026-11-26) recording `recorded/issue-28/parent.json` of the parents' question, manifest `beta2b-manifest.sha256` sha256 `d7b1c28605aba6491a50c27d40e91cc0fdb76e7c4d1df4b2274895e97b62239b`: nothing changed. the beta boss's ruling of 2026-11-26: the stub of 21's parent is a real recorded answer, never a hand-renumbered one. The hand-made `recorded/issue-21/parent.json` it replaces is removed |
+| `issue-21/parent.json` | Byte for byte the kit run #1 (beta2b, 2026-11-26) recording `recorded/issue-28/parent.json` of the parents' question, manifest `beta2b-manifest.sha256` sha256 `d7b1c28605aba6491a50c27d40e91cc0fdb76e7c4d1df4b2274895e97b62239b`: nothing changed. The beta boss's ruling of 2026-11-26: the stub of 21's parent is a real recorded answer, never a hand-renumbered one. The hand-made `recorded/issue-21/parent.json` it replaces is removed |
 
 ## A body that is not JSON
 
