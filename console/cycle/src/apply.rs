@@ -2077,8 +2077,8 @@ esac
         assert!(h.calls().contains(&boxes), "{:#?}", h.calls());
         // The taking off names the comment it withdraws, though the order
         // cuts the line at its first flag.
-        let answered = h
-            .calls()
+        let lines = h.calls();
+        let answered = lines
             .iter()
             .find(|c| c.starts_with("store question-answered"))
             .unwrap();
