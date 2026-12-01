@@ -393,7 +393,8 @@ the query of `console/ops/src/shipped.rs` and go by the same rule:
 `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
-`~/tehas/logs/dispatch.log`. Neither gives it to the control issue. An issue
+`~/tehas/logs/dispatch.log`. `tehasbot status` does not give it to the control
+issue. An issue
 that already carries the label is not
 labelled again, and one that the read could not answer is never labelled on a
 guess: its state labels still come off and the tidy line says no merged pull

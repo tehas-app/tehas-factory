@@ -104,8 +104,7 @@ one edit and logs `tidy #N: removed <labels>`. The names it takes off are the
 state labels above and no others, whatever the search sent back: the console
 drops every other name before the plan reaches the edit or the log. An open issue is
 never touched, and a closed one whose cycle still holds its lock on this host
-waits for that cycle. The control issue `TEHAS_CONTROL_ISSUE` names is left out
-of every edit: it is not work, whatever label it carries. To the issues it tidies
+waits for that cycle. To the issues it tidies
 that do not carry `tehas:shipped` it adds the label, in the same edit, when the
 last closed event of the issue is a merged pull request of this repository, or,
 when that event names no pull request of this repository as its closer, when
