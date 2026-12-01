@@ -89,15 +89,14 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 /// `instance.env`, for `tehas setup` and `tehas config set`.
 ///
 /// A line is taken for `name` as [`assignments`] counts it, each line alone.
-/// Taking out a later one can change what the file means, as when it sits in
-/// an `if` or inside the quoted value of another name, and so can replacing
-/// the one line, when it sits in such a quote or a line before runs on into
-/// it. Reading each line alone cannot tell, so `tehas config set` refuses a
-/// name unless it is assigned on exactly one [`plain`] line, or on none, and
-/// then sources the old and the new text, in its own environment and not the
-/// units', the new from a `.instance.env.<pid>.<i>.check` copy beside the
-/// file: mode 0600, no token, safe to delete when a kill leaves it behind. It
-/// refuses unless every other exported name keeps its value.
+/// It does not keep what the file means when a counted line is part of a
+/// larger shell construct: inside an `if`, a quote, a here-doc or a line
+/// that runs on. `tehas config set` checks for some of that before it
+/// writes: a name assigned on exactly one [`plain`] line or none, no
+/// here-doc and no line that runs on ([`runs_on`]), and a source of the new
+/// text, run once in its own environment, that gives the values asked for
+/// and every other exported name the value the old file gave it. Those
+/// checks do not prove the meaning kept; such a file is not supported.
 pub fn with_line(text: &str, name: &str, line: &str) -> String {
     let prefix = format!("{name}=");
     let mut out = String::with_capacity(text.len() + line.len() + 1);
@@ -141,13 +140,26 @@ fn assigns(line: &str, prefix: &str) -> bool {
 /// inside. Anything else is refused rather than read as shell: a redirection,
 /// a here-doc, a trailing backslash, an open quote, a `;` or a `$`. It reads
 /// each line alone: a block around the line, or a line before it that runs on
-/// into it, is not seen. A caller that must know what the shell makes of the
-/// new text sources it.
+/// into it, is not seen.
 pub fn plain(text: &str, name: &str) -> bool {
     let prefix = format!("{name}=");
     text.lines()
         .filter(|l| assigns(l, &prefix))
         .all(|l| l.strip_prefix(&prefix).is_some_and(plain_value))
+}
+
+/// Whether `text` holds a here-doc, a `<<` that is not `<<<` on any line
+/// that is not a comment, or a line that ends in a backslash. Either can make
+/// a line [`with_line`] rewrites part of a larger construct: the body or the
+/// end of a here-doc, or the tail of the line before. Read as bytes, not as
+/// shell: a `<<` in a quote counts too.
+pub fn runs_on(text: &str) -> bool {
+    text.lines().any(|l| {
+        l.ends_with('\\')
+            || (!l.trim_start().starts_with('#')
+                && l.match_indices("<<")
+                    .any(|(i, _)| !l[i + 2..].starts_with('<') && !l[..i].ends_with('<')))
+    })
 }
 
 fn plain_value(value: &str) -> bool {
@@ -248,6 +260,29 @@ mod tests {
             "A=1#x\n",
         ] {
             assert!(!plain(bad, "A"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn runs_on_finds_a_here_doc_or_a_trailing_backslash() {
+        for bad in [
+            "cat <<EOF\nA=1\nEOF\n",
+            "A=1\n: <<-'X'\nX\n",
+            "B=x<<y\n",
+            "B=1 \\\nA=2\n",
+            "# a comment ends \\\n",
+            "B=1\\",
+        ] {
+            assert!(runs_on(bad), "{bad:?}");
+        }
+        for good in [
+            "",
+            "A=1\n# cat <<EOF\n  # <<x\n",
+            "read -r B <<< \"x\"\nA=1\n",
+            "B='a \\ b'\n",
+            "if [ -r \"$HOME/p.env\" ]; then\n  . \"$HOME/p.env\"\nfi\nA=1\n",
+        ] {
+            assert!(!runs_on(good), "{good:?}");
         }
     }
 

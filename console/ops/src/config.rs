@@ -14,31 +14,38 @@
 //!    that sets it, read alone as [`env_file::with_line`] reads it, must be
 //!    `NAME=value` from its first byte, with no `export ` and a value that
 //!    is a word of letters, digits and `_ . , : / @ % + = -`, quoted whole
-//!    or not ([`env_file::plain`]), or 78. A redirection, a here-doc, a
-//!    trailing backslash, an open quote or a second command on the line is
-//!    refused, not read. A name set on more than one such line is 78,
-//!    because the rewrite would take the later lines out. These checks read
-//!    each line alone, so they do not see a block around the line, a quote
-//!    of another name it sits in, or a line before it that runs on into it;
-//!    steps 4 and 5 source the file to see those. The file as it is was
-//!    sourced in step 2. The new file, every other line as it was, is
-//!    written to a copy in the instance directory,
+//!    or not ([`env_file::plain`]), or 78. A redirection, a trailing
+//!    backslash, an open quote or a second command on the line is refused,
+//!    not read. A name set on more than one such line is 78, because the
+//!    rewrite would take the later lines out. A file that holds a here-doc
+//!    (a `<<` that is not `<<<` outside a comment line) or any line that
+//!    ends in a backslash is 78 ([`env_file::runs_on`]). These checks read
+//!    lines, not shell: they do not see a block around the counted line or a
+//!    quote of another name it sits in. A file whose shell uses a counted
+//!    line inside a larger construct is not supported, and these checks and
+//!    the next do not prove that the rewrite keeps such a file's meaning.
+//!    instance.env is the operator's own code, run by every command as the
+//!    tehas user; the checks guard ordinary files against a mistake, not
+//!    against a file crafted to pass them.
+//!
+//!    The file as it is was sourced in step 2. The new file, every other
+//!    line as it was, is written to a copy in the instance directory,
 //!    `.instance.env.<pid>.<i>.check`, mode 0600, and loaded from there as
-//!    the factory loads instance.env: sourced by bash and checked. It is
-//!    sourced in the environment of this command, not in that of the units.
-//!    The copy is removed whatever the outcome; a kill during the check can
-//!    leave it behind. It is mode 0600, holds no token (a token in
-//!    instance.env is refused) and is safe to delete. A file bash cannot
-//!    source, such as an `if` left with no `fi`, is 78, and so is what one
-//!    setting refuses with another, such as TEHAS_WORKSTREAMS above 1 with
-//!    TEHAS_MAX_CYCLES above 1;
+//!    the factory loads instance.env: its shell is run once, sourced by bash
+//!    in the environment of this command and not in that of the units, and
+//!    what it leaves is checked. While it runs, `$0` and `BASH_SOURCE` name
+//!    the copy, not instance.env. The copy is removed whatever the outcome;
+//!    a kill during the check can leave it behind. It is mode 0600, holds no
+//!    token (a token in instance.env is refused) and is safe to delete. A
+//!    file bash cannot source, such as an `if` left with no `fi`, is 78, and
+//!    so is what one setting refuses with another, such as
+//!    TEHAS_WORKSTREAMS above 1 with TEHAS_MAX_CYCLES above 1;
 //! 5. the new file gives each name the value asked for, and every other
 //!    exported name the value the old file gave it, or 78: a later line such
 //!    as `B=2 ; TEHAS_MAX_CYCLES=3` would leave another value in force, and
 //!    a counted line inside the quoted value of another name would change
-//!    that name. The check sees what the source leaves in the environment,
-//!    not a command it runs; the plain value of step 4 keeps the counted
-//!    line from starting or ending one;
+//!    that name. The check compares what the two sources leave in the
+//!    environment, not the commands they run;
 //! 6. the slice takes the new count: the reserve fits under the new
 //!    container ceiling, or 78;
 //! 7. a smaller container ceiling while a cycle runs is 75: such a cycle
@@ -312,6 +319,11 @@ fn set(
             )));
         }
     }
+    if env_file::runs_on(&text) {
+        return Err(refused(format!(
+            "{file} uses a here-doc or a line that runs on; tehas config set rewrites plain files only; edit instance.env by hand"
+        )));
+    }
     let after = pairs.iter().fold(text, |text, (name, value)| {
         env_file::with_line(&text, name, &format!("{name}={value}"))
     });
@@ -345,7 +357,7 @@ fn set(
     let changed = others_changed(&was_given, &candidate.yielded, pairs);
     if !changed.is_empty() {
         return Err(refused(format!(
-            "{file} with the new values gives other values for {}: a line runs on into another; edit instance.env and run tehas setup",
+            "{file} gives other values for {} when sourced again with the new values; edit instance.env and run tehas setup",
             changed.join(" ")
         )));
     }
@@ -765,7 +777,7 @@ mod tests {
                 Refused(
                     78,
                     format!(
-                        "{} with the new values gives other values for NOTE: a line runs on into another; edit instance.env and run tehas setup",
+                        "{} gives other values for NOTE when sourced again with the new values; edit instance.env and run tehas setup",
                         f.file.display()
                     )
                 ),
@@ -773,6 +785,69 @@ mod tests {
             );
             untouched(&f, &text);
         }
+    }
+
+    #[test]
+    fn a_here_doc_or_a_line_that_runs_on_is_78_and_writes_nothing() {
+        for text in [
+            // The counted line ends a here-doc: the rewrite would leave it
+            // open and take the rest of the file into its body.
+            ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                ": <<TEHAS_MAX_CYCLES=2\nTEHAS_REPO=acme/other\nTEHAS_MAX_CYCLES=2\n",
+            ),
+            // A here-doc anywhere else in the file.
+            format!("{ENV}cat >/dev/null <<'EOF'\nTEHAS_DISK_WAIT=20\nEOF\n"),
+            // A backslash runs a test on into the counted line.
+            ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                "[[ -e /nonexistent ]] && \\\nTEHAS_MAX_CYCLES=2\n",
+            ),
+            // A backslash on a line the command does not count.
+            format!("{ENV}TEHAS_DISK_WAIT=2\\\n0\n"),
+        ] {
+            let f = factory("runs-on", &text);
+            let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(
+                got,
+                Refused(
+                    78,
+                    format!(
+                        "{} uses a here-doc or a line that runs on; tehas config set rewrites plain files only; edit instance.env by hand",
+                        f.file.display()
+                    )
+                ),
+                "{text}"
+            );
+            untouched(&f, &text);
+        }
+    }
+
+    #[test]
+    fn a_file_shaped_as_the_tehas_tehas_instance_env_writes() {
+        // An if block that sources a private file, then plain assignments.
+        let text = format!(
+            "# the instance\n{ENV}\n# private addresses:\n#   TEHAS_HOST_ADDR=http://example:8080\n\
+             if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
+             # shellcheck source=/dev/null\n  . \"$HOME/.config/tehas/private.env\"\nfi\n\n\
+             # after the block\nTEHAS_DISK_WAIT=20\n"
+        );
+        let f = factory("shape", &text);
+        let private = f.home.parent().unwrap().join(".config/tehas");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(private.join("private.env"), "PRIVATE_NOTE=kept\n").unwrap();
+        run(
+            &f,
+            &[("TEHAS_MAX_CYCLES", "3"), ("TEHAS_SLICE_CONTAINERS", "3")],
+            &slice_of(48 * GIB),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&f.file).unwrap(),
+            text.replace("TEHAS_MAX_CYCLES=2", "TEHAS_MAX_CYCLES=3")
+                .replace("TEHAS_SLICE_CONTAINERS=2", "TEHAS_SLICE_CONTAINERS=3")
+        );
+        assert!(again(&f).exists());
     }
 
     #[test]

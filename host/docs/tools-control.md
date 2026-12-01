@@ -56,25 +56,35 @@ container ceiling. Each of the two names it sets must be assigned on
 exactly one plain line, or not at all: `NAME=value` from the start of the
 line, the value a number or a word of letters, digits and `_ . , : / @ % +
 = -`, quoted whole or not. A line that is indented, starts with `export`,
-shares its line with another command, or holds a redirection such as `<`,
-`>` or a here-doc, a `$`, an open quote or a trailing backslash is 78, and so
-is a name set on more than one line, even inside an `if` or inside the
-quoted value of another setting; you edit the file and run `tehas setup`.
-These checks read each line alone, so the command then sources the file
-twice: as it is, and as it will be, from a copy beside it,
-`.instance.env.<pid>.<i>.check`, mode 600, removed afterwards, both in the
-environment of the command and not of the units. A kill during the check
-can leave the copy behind; it holds no token and is safe to delete. A file
-bash cannot source, such as an `if` left without its `fi`, is 78. So is a
-new file that does not end up with the values asked for, as when a later
-line sets the name again or a trailing backslash on the line before takes
-the line in, and one that gives any other setting another value than the
-old file did, as when the line sits inside the quoted value of another
-setting. The check compares what the file leaves set, not the commands it
-runs; the plain line rule keeps the rewritten line from starting or ending
-one. An
-`instance.env` that is a symbolic link is 78 too: the write would replace the
-link with a file. A refusal is 78. It then rewrites those lines, keeps
+shares its line with another command, or holds a redirection such as `<` or
+`>`, a `$`, an open quote or a trailing backslash is 78, and so is a name
+set on more than one line, even inside an `if` or inside the quoted value
+of another setting; you edit the file and run `tehas setup`. A file that
+holds a here-doc (a `<<` that is not `<<<`, on any line that is not a
+comment) or any line that ends in a backslash is 78 too: edit it by hand.
+
+These checks read lines, not shell. The command then runs the file's shell:
+it sources the file as it is, and the file as it will be once, from a copy
+beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
+both in the environment of the command and not of the units. While the copy
+is sourced, `$0` and `BASH_SOURCE` name the copy, not `instance.env`. A kill
+during the check can leave the copy behind; it holds no token and is safe
+to delete. A file bash cannot source, such as an `if` left without its
+`fi`, is 78. So is a new file that does not end up with the values asked
+for, as when a later line sets the name again, and one that gives any other
+setting another value than the old file did. The check compares what the
+two sources leave set, not the commands they run.
+
+The checks do not prove that the rewrite keeps the meaning of a file. An
+ordinary file, of assignments, comments, blank lines and simple top-level
+blocks such as an `if` that sources a private file, is rewritten as
+described. A file whose shell uses one of the two lines inside a larger
+construct is not supported. `instance.env` is the operator's own code: it
+runs as the tehas user in every command that loads the settings, so the
+checks guard against a mistake, not against a file written to pass them.
+
+An `instance.env` that is a symbolic link is 78 too: the write would replace
+the link with a file. A refusal is 78. When every check passes, it rewrites those lines, keeps
 every other line as it was, puts the file in place whole at mode 600, and
 asks for a poll. The next poll takes the counts, and `capacity` in
 `tehas status --json` shows them. Nothing is stopped: a lower count only
