@@ -304,6 +304,11 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
     );
     w.fx("awaiting.json", r#"[{"number":1}]"#);
     w.fx("events-1.json", "[]");
+    // The text alice approved on her last cycle, as the setup gives #7.
+    w.fx(
+        "edit-1.json",
+        r#"{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null,"body":"Words."}}}}"#,
+    );
     w.past(1, "alice", "approved", "2026-10-01T00:00:00Z", &[]);
     pull(&w, |p| {
         p["closingIssuesReferences"]["nodes"][0]["number"] = json!(1)
