@@ -330,6 +330,7 @@ impl GitHub {
         let mut blueprint = Blueprint::new(no, created, at, issue.link);
         blueprint.title = issue.title;
         blueprint.body = read.text;
+        blueprint.raw = issue.body_given.then_some(issue.body);
         blueprint.open = open;
         blueprint.author = author(f.user.as_ref(), self.bot.as_ref());
         blueprint.markers = read.markers;

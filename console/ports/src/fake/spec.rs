@@ -8,11 +8,22 @@ use crate::{
     Mark, Marker, Mergeable, Priority, Realm, RepoPath, TargetId, TicketEvent, TicketKey,
 };
 
+/// An event of a ticket's history as a test seeds it.
+#[derive(Debug, Clone)]
+pub(crate) enum Seed {
+    /// By a login, with the world's account of it, and an id of its own as
+    /// the site would give it when true.
+    Made(Happened, Option<String>, Option<At>, bool),
+    /// Exactly as given.
+    Given(TicketEvent),
+}
+
 /// A ticket as a test builds it.
 #[derive(Debug, Clone, Default)]
 pub struct TicketSpec {
     pub(crate) title: Option<String>,
     pub(crate) text: Option<String>,
+    pub(crate) raw: Option<String>,
     pub(crate) markers: Vec<Marker>,
     pub(crate) marks: Vec<(Mark, Option<String>)>,
     pub(crate) closed: Option<CloseReason>,
@@ -26,7 +37,8 @@ pub struct TicketSpec {
     pub(crate) assignees: Vec<String>,
     pub(crate) parts: Vec<TicketKey>,
     pub(crate) blockers: Vec<Item>,
-    pub(crate) events: Vec<(Happened, Option<String>, Option<At>)>,
+    /// Each event, and whether the fake gives it an id as the site would.
+    pub(crate) events: Vec<Seed>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
 }
 
@@ -44,6 +56,19 @@ impl TicketSpec {
     /// Its text.
     pub fn text(mut self, text: &str) -> Self {
         self.text = Some(text.to_string());
+        self
+    }
+
+    /// Its text as the site holds it, in place of the one the reads
+    /// give by default: the text and after it the markers, in the fake's
+    /// own words. Within one spec, the order of `raw`, `text`, `marker` and
+    /// an attachment does not matter. It lasts until the text or the
+    /// markers change after this spec: a write of either, an attachment's
+    /// link, `World::edit_elsewhere`, or a later spec's text or markers. A
+    /// new title changes nothing. Where a ticket and a blueprint are one
+    /// item, either's spec sets it, and the last one counts.
+    pub fn raw(mut self, raw: &str) -> Self {
+        self.raw = Some(raw.to_string());
         self
     }
 
@@ -157,9 +182,19 @@ impl TicketSpec {
         self
     }
 
-    /// An event of its history, as given.
+    /// An event of its history, as given: a mark event with no id of its
+    /// own, as a site that gives none.
     pub fn event(mut self, what: Happened, by: Option<&str>, at: Option<At>) -> Self {
-        self.events.push((what, by.map(str::to_string), at));
+        self.events
+            .push(Seed::Made(what, by.map(str::to_string), at, false));
+        self
+    }
+
+    /// An event of its history exactly as given: its account with the id
+    /// it carries, its time, its own id and its mark's id, each as the test
+    /// chose. For a test of what a rule makes of a label event's ids.
+    pub fn seeded(mut self, e: TicketEvent) -> Self {
+        self.events.push(Seed::Given(e));
         self
     }
 
@@ -174,7 +209,7 @@ impl TicketSpec {
             };
             let at = At::new(from.secs() + i64::from(i));
             self.events
-                .push((what, Some(OPERATOR.to_string()), Some(at)));
+                .push(Seed::Made(what, Some(OPERATOR.to_string()), Some(at), true));
         }
         self
     }
@@ -201,6 +236,9 @@ impl TicketSpec {
         if let Some(t) = self.title {
             item.title = t;
         }
+        if self.text.is_some() || !self.markers.is_empty() {
+            item.text_changed();
+        }
         if let Some(t) = self.text {
             item.text = t;
         }
@@ -223,15 +261,24 @@ impl TicketSpec {
                 e.by = by;
                 e.at = Some(now);
                 e.mark_id = s.mark_id(&mark);
+                e.event_id = s.event_id(at, &e.what);
                 s.items[at].history.push(e);
             }
             s.items[at].put_mark(&mark);
         }
-        for (what, by, when) in self.events {
-            let by = by.map(|l| s.account(&l, realm));
-            let mut e = TicketEvent::new(what);
-            e.by = by;
-            e.at = when;
+        for seed in self.events {
+            let e = match seed {
+                Seed::Made(what, by, when, ided) => {
+                    let mut e = TicketEvent::new(what);
+                    e.by = by.map(|l| s.account(&l, realm));
+                    e.at = when;
+                    if ided {
+                        e.event_id = s.event_id(at, &e.what);
+                    }
+                    e
+                }
+                Seed::Given(e) => e,
+            };
             s.items[at].history.push(e);
         }
         for login in self.assignees {
@@ -263,6 +310,9 @@ impl TicketSpec {
         for (name, bytes) in self.attachments {
             s.attach(at, name, bytes);
         }
+        if let Some(raw) = self.raw {
+            (s.items[at].raw, s.items[at].no_body) = (Some(raw), false);
+        }
         if let Some(reason) = self.closed {
             let closer = Some(match self.closer {
                 Some(closer) => closer,
@@ -286,6 +336,8 @@ impl TicketSpec {
 pub struct BlueprintSpec {
     pub(crate) title: Option<String>,
     pub(crate) body: Option<String>,
+    pub(crate) raw: Option<String>,
+    pub(crate) no_raw: bool,
     pub(crate) markers: Vec<Marker>,
     pub(crate) comments: Vec<(String, String, Vec<Marker>)>,
     pub(crate) comments_as: Vec<(crate::Account, String)>,
@@ -305,6 +357,21 @@ impl BlueprintSpec {
     /// Its body.
     pub fn body(mut self, body: &str) -> Self {
         self.body = Some(body.to_string());
+        self
+    }
+
+    /// Its body as the site holds it, as [`TicketSpec::raw`] says.
+    pub fn raw(mut self, raw: &str) -> Self {
+        (self.raw, self.no_raw) = (Some(raw.to_string()), false);
+        self
+    }
+
+    /// A blueprint read gives no raw text, as the adapter's does for an
+    /// answer with no body. A ticket read of the same item still gives
+    /// one. It lasts through every change of the body or the markers,
+    /// until a spec sets a raw text with `raw`.
+    pub fn no_raw(mut self) -> Self {
+        (self.raw, self.no_raw) = (None, true);
         self
     }
 
@@ -376,6 +443,9 @@ impl BlueprintSpec {
         if let Some(t) = self.title {
             item.title = t;
         }
+        if self.body.is_some() || !self.markers.is_empty() {
+            item.text_changed();
+        }
         if let Some(b) = self.body {
             item.text = b;
         }
@@ -403,6 +473,9 @@ impl BlueprintSpec {
         }
         for (name, bytes) in self.attachments {
             s.attach(at, name, bytes);
+        }
+        if self.raw.is_some() || self.no_raw {
+            (s.items[at].raw, s.items[at].no_body) = (self.raw, self.no_raw);
         }
         if self.closed {
             let item = &mut s.items[at];

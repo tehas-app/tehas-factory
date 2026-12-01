@@ -316,13 +316,15 @@ fn an_outside_edit_after_the_label_is_not_approved_though_an_allowed_account_edi
         &r.out,
         &format!("skip #7: its text was changed by 'unknown' after alice applied {READY}"),
     );
-    // A history GitHub does not give ends the poll.
+    // A history GitHub does not give holds the issue: nothing of it starts,
+    // and one line says why.
     w.rm_fx("edits-7.json");
     w.touch("edits-fail");
     let r = w.dispatch(&["--dry-run"]);
     w.rm_fx("edits-fail");
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "ERROR: unreadable edit history of #7");
+    let held = "skip #7: it could not be read this poll (unreadable edit history of #7";
+    assert_eq!(r.out.matches(held).count(), 1, "{}", r.out);
+    lacks(&r.out, "would run a cycle");
 }
 
 // The list may name a GitHub account called unknown: a change by no account is

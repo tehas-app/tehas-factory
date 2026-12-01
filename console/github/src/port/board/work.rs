@@ -35,15 +35,15 @@ use super::super::blueprints::Edited;
 use super::{pull_fields, Counted, Pull};
 use crate::graphql::{Error, Step};
 use crate::ticket::{
-    self, order, time, Event, Named, Node, Page, Pages, Who, ACTOR, CUT, CUT_TEXT, INCONSISTENT,
+    self, order, Event, Named, Node, Page, Pages, Who, ACTOR, CUT, CUT_TEXT, INCONSISTENT,
     MALFORMED,
 };
 use crate::tickets::take;
 use crate::{markers, GitHub};
 use tehas_ports::{
     Blueprint, BoardAsk, Bound, ChangeDigest, ChangeNo, ChangeStates, Depth, Filter, Got, Happened,
-    HappenedKind, Mark, MarkId, OpenWork, Outcome, Ticket, TicketEvent, TicketKey, Took, Unread,
-    Whole, Window, WorkItem,
+    HappenedKind, Mark, OpenWork, Outcome, Ticket, TicketEvent, TicketKey, Took, Unread, Whole,
+    Window, WorkItem,
 };
 
 /// The open issues one page asks for, dispatch's `ISSUE_PAGE`. A page over
@@ -483,6 +483,9 @@ impl GitHub {
         );
         blueprint.title = title;
         blueprint.body = read.text.clone();
+        // GraphQL's body. The ticket and blueprint reads take REST's, which
+        // may differ in line ends (`tehas_core::approval`).
+        blueprint.raw = Some(body.clone());
         blueprint.open = true;
         blueprint.author = digest.author.clone();
         (blueprint.edited, blueprint.editor) = edit.read(self.bot.as_ref())?;
@@ -491,6 +494,7 @@ impl GitHub {
 
         let mut ticket = Ticket::new(digest);
         ticket.text = read.text.chars().take(CUT_TEXT).collect();
+        ticket.raw = Some(body);
         ticket.parts = parts;
         ticket.blockers = blockers;
         ticket.assignees = assigned;
@@ -533,11 +537,7 @@ impl GitHub {
                     let Some(what) = self.happened(&e, None)? else {
                         continue;
                     };
-                    let mut event = TicketEvent::new(what);
-                    event.by = e.actor.as_ref().and_then(|w| w.account(self.bot.as_ref()));
-                    event.at = e.created_at.as_deref().map(time).transpose()?;
-                    event.mark_id = e.label.as_ref().and_then(|l| l.id.clone()).map(MarkId::new);
-                    read.push(event);
+                    read.push(self.ticket_event(&e, what)?);
                 }
                 order(&mut read);
             }
@@ -671,6 +671,7 @@ mod tests {
             q.contains("itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100)"),
             "{q}"
         );
+        assert_eq!(q.matches(" id label { id name }").count(), 2, "{q}");
     }
 
     #[test]

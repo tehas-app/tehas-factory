@@ -5,8 +5,11 @@
 
 use serde_json::{json, Map, Value};
 use std::fs;
+use tehas_core::credit::Credits;
 use tehas_core::question::box_line;
 
+#[path = "common/credits.rs"]
+mod case_credits;
 #[path = "common/replies.rs"]
 mod replies;
 use tehas_dispatch::text::{body_sha256, plan_sum};
@@ -245,7 +248,8 @@ fn expand(c: &Value, snap: &mut Value) {
             ]);
             i["edit"] = json!({"title": text["title"], "body": text["body"],
                 "lastEditedAt": "2026-10-01T00:20:00Z", "editor": {"login": "tehas-bot"}});
-            i["plan_start"] = json!({"by": by, "sum": plan_sum(&text)});
+            i["plan_start"] =
+                json!({"by": by, "sum": plan_sum(&text), "event": format!("LE_{n}_0")});
         }
         snap["issues"] = Value::Object(is);
     }
@@ -359,12 +363,32 @@ fn expand(c: &Value, snap: &mut Value) {
         }
     }
     // approved: the approval of the issue's latest start, as `past` writes
-    // it: {by, at, body, how}.
+    // it: {by, at, body, how}. Its proof is the one the claim gives a
+    // person's row (`event`) unless the case says otherwise: null for a row
+    // of no proof, which is no base. `used_by` is the attempt the row
+    // started, as the park of a retry or a refine names it.
     if let Some(m) = c.get("approved").and_then(Value::as_object) {
         let mut is = issues(snap);
         for (n, x) in m {
             let sum = body_sha256(&json!({"body": x["body"]}));
-            let base = json!({"at": x["at"], "by": x["by"], "how": x.get("how").unwrap_or(&json!("approved")), "body_sha256": sum});
+            let mut base = json!({"at": x["at"], "by": x["by"], "how": x.get("how").unwrap_or(&json!("approved")), "body_sha256": sum});
+            match x.get("proof") {
+                None => base["proof"] = json!("event"),
+                // A row of no proof says so with an explicit null, so that
+                // the world's default for an unmarked row cannot fill it.
+                Some(Value::Null) => base["proof"] = Value::Null,
+                Some(t) => base["proof"] = t.clone(),
+            }
+            if let Some(u) = x.get("used_by") {
+                if !u.is_null() {
+                    base["used_by"] = u.clone();
+                }
+            }
+            if let Some(r) = x.get("rests_on") {
+                if !r.is_null() {
+                    base["rests_on"] = r.clone();
+                }
+            }
             let i = is.entry(n.clone()).or_insert_with(|| json!({}));
             i["approval"] = base;
         }
@@ -567,6 +591,36 @@ fn within(want: &Value, got: &Value) -> bool {
     }
 }
 
+/// Who credits each approval of a case, its settings' accounts allowed.
+/// `carried_unknown` names the issues whose labels were not read whole,
+/// `history_cut` those whose label history was cut at the bound, and
+/// `marks_unread` says the repository's labels could not be read.
+fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
+    let case: Value = serde_json::from_str(case).unwrap();
+    let numbers = |key: &str| -> Vec<u64> {
+        case.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect()
+    };
+    let (carried, cut) = (numbers("carried_unknown"), numbers("history_cut"));
+    case_credits::of_snapshot(
+        snap,
+        &case_credits::Who {
+            allowed: &settings.allowed,
+            bot: &settings.bot_login,
+            millwright: &settings.millwright,
+        },
+        &case_credits::Short {
+            carried: &carried,
+            cut: &cut,
+            marks: case.get("marks_unread") == Some(&json!(true)),
+        },
+    )
+}
+
 fn run_suite(name: &str) {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
@@ -589,6 +643,22 @@ fn run_suite(name: &str) {
         if let Some(s) = c.get("after") {
             merge(&mut snap, s);
         }
+        // `rawBody` is the issue's text as GitHub gives it. A record that a
+        // case gives none has its body as it is, or the empty text.
+        let issues = snap["issues"].as_object_mut().into_iter().flatten();
+        for (_, i) in issues {
+            for k in ["edit", "work", "view"] {
+                let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                    continue;
+                }
+                let body = r.get("body").filter(|b| !b.is_null());
+                let body = body.cloned().unwrap_or_else(|| json!(""));
+                r.entry("rawBody").or_insert(body);
+            }
+        }
         // drop: facts the snapshot lacks, as dotted paths.
         for path in c
             .get("drop")
@@ -604,8 +674,32 @@ fn run_suite(name: &str) {
             }
             at.as_object_mut().unwrap().remove(*last);
         }
+        // A row an issue carries as its approval is a row the claim put
+        // into the store: it holds the proof of the event that credited its
+        // account, and a row of the host holds the host's proof. A case that
+        // means a row of no proof says so with `"proof": null`. Rows the
+        // `approved` shorthand writes already carry their proof. The root a
+        // derived row rests on reads with its own proof.
+        if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
+            for (_, i) in issues.iter_mut() {
+                if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
+                    if !a.contains_key("proof") {
+                        let host = a.get("how").and_then(Value::as_str) == Some("host");
+                        a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                    }
+                    if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
+                        if !r.contains_key("proof") {
+                            let host = r.get("how").and_then(Value::as_str) == Some("host");
+                            r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                        }
+                    }
+                }
+            }
+        }
         let dry = c.get("dry") == Some(&json!(true));
-        let d = decide(&Snapshot::parse(&snap), &Settings::parse(&settings), dry);
+        let settings = Settings::parse(&settings);
+        let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+        let d = decide(&Snapshot::parse(&snap), &settings, &credited, dry);
         let actions: Vec<Value> = d.actions.iter().map(Value::from).collect();
         let e = &c["expect"];
         let mut bad = Vec::new();
@@ -641,6 +735,61 @@ fn run_suite(name: &str) {
                 if json!(got) != *n {
                     bad.push(format!("{line:?} logged {got} times, not {n}"));
                 }
+            }
+        }
+        // waits: the issues whose one wait line says their text could not be
+        // read.
+        for n in e
+            .get("waits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let parts = ["wait", "its text could not be read"];
+            let said =
+                |l: &&String| l.contains(&format!("#{n}")) && parts.iter().all(|p| l.contains(p));
+            let got = d.log.iter().filter(said).count();
+            if got != 1 {
+                bad.push(format!("{got} lines for the text of #{n}, not 1"));
+            }
+            let any = format!("wait #{n}: ");
+            let got = d.log.iter().filter(|l| l.starts_with(&any)).count();
+            if got != 1 {
+                bad.push(format!("{got} wait lines for #{n}, not 1"));
+            }
+        }
+        // lines: lines the poll logs as they are, each once.
+        for x in e
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let got = d.log.iter().filter(|l| x == &json!(l)).count();
+            if got != 1 {
+                bad.push(format!("the line {x} is logged {got} times, not 1"));
+            }
+        }
+        // page: what the snapshot holds at a pointer; page_lacks: the
+        // pointers it has nothing at.
+        for (at, x) in e
+            .get("page")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if snap.pointer(at) != Some(x) {
+                bad.push(format!("{at} is {:?}, not {x}", snap.pointer(at)));
+            }
+        }
+        for at in e
+            .get("page_lacks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(x) = snap.pointer(at.as_str().unwrap()) {
+                bad.push(format!("{at} is {x}"));
             }
         }
         // apply takes a decision's starts as one run, as start_cycles is
@@ -848,6 +997,108 @@ fn sweep() {
 }
 
 #[test]
+fn known() {
+    run_suite("known");
+}
+
+/// The case of known.json named `name`, decided as a poll decides: each
+/// issue a read of which failed during the decision is held and the rest
+/// decided again. #7 and #8 are queued, and a read of #7 fails, which ends
+/// one decision with the line the case expects: the poll holds #7, says
+/// that line once as why, and #8 starts.
+fn held_and_the_rest_decided(name: &str) {
+    let path = format!("{}/tests/fixtures/known.json", env!("CARGO_MANIFEST_DIR"));
+    let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let c = suite["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["case"] == name)
+        .expect("the case is in known.json");
+    let why = c["expect"]["log"][0].as_str().unwrap();
+    let why = why.strip_prefix("ERROR: ").unwrap_or(why).to_string();
+    let (mut settings, mut snap) = base();
+    if let Some(s) = c.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("snapshot") {
+        merge(&mut snap, s);
+    }
+    expand(c, &mut snap);
+    if let Some(s) = c.get("after") {
+        merge(&mut snap, s);
+    }
+    // The held path reads the same records as the poll: fill them the same
+    // way, so a case that means to start holds its own text.
+    let issues = snap["issues"].as_object_mut().into_iter().flatten();
+    for (_, i) in issues {
+        for k in ["edit", "work", "view"] {
+            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                continue;
+            }
+            let body = r.get("body").filter(|b| !b.is_null());
+            let body = body.cloned().unwrap_or_else(|| json!(""));
+            r.entry("rawBody").or_insert(body);
+        }
+    }
+    let (s, settings) = (Snapshot::parse(&snap), Settings::parse(&settings));
+    let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+    let mut held = Vec::new();
+    let d = tehas_dispatch::decide_held(&s, &settings, &credited, false, &mut held);
+    assert_eq!(d.exit, 0, "{:?}", d.log);
+    assert_eq!(d.picked, vec![8]);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].0, 7);
+    let line = format!("skip #7: it could not be read this poll ({why}");
+    let said: Vec<&String> = d.log.iter().filter(|l| l.starts_with(&line)).collect();
+    assert_eq!(said.len(), 1, "{:?}", d.log);
+}
+
+/// #7 is under the blocked label, and its comments could not be read.
+#[test]
+fn an_issue_whose_comments_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+    held_and_the_rest_decided(
+        "an issue whose comments could not be read is held and the poll decides the rest",
+    );
+}
+
+/// The label events of #7 could not be read.
+#[test]
+fn an_issue_whose_label_events_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+    held_and_the_rest_decided(
+        "an issue whose label events could not be read is held and the poll decides the rest",
+    );
+}
+
+/// The body edit history of #7, edited after alice's label, could not be
+/// read, and the question named #7 alone.
+#[test]
+fn an_issue_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+    held_and_the_rest_decided(
+        "an issue whose edit history could not be read is held and the poll decides the rest",
+    );
+}
+
+/// The edit record of #7 was not read.
+#[test]
+fn an_issue_whose_edit_record_was_not_read_is_held_and_the_poll_decides_the_rest() {
+    held_and_the_rest_decided(
+        "an issue whose edit record was not read is held and the poll decides the rest",
+    );
+}
+
+/// The same for a sub-issue of an approved epic, on the millwright's label.
+#[test]
+fn a_sub_issue_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+    held_and_the_rest_decided(
+        "a sub-issue whose edit history could not be read is held and the poll decides the rest",
+    );
+}
+
+#[test]
 fn refresh() {
     run_suite("refresh");
 }
@@ -920,6 +1171,52 @@ fn slots() {
 #[test]
 fn host_start() {
     run_suite("host_start");
+}
+
+/// The loader's own cases.
+#[test]
+fn text_loader() {
+    run_suite("text_loader");
+}
+
+#[test]
+fn text_start() {
+    run_suite("text_start");
+}
+
+#[test]
+fn text_approved() {
+    run_suite("text_approved");
+}
+
+#[test]
+fn text_rules() {
+    run_suite("text_rules");
+}
+
+#[test]
+fn text_park() {
+    run_suite("text_park");
+}
+
+#[test]
+fn text_plan() {
+    run_suite("text_plan");
+}
+
+#[test]
+fn text_waits() {
+    run_suite("text_waits");
+}
+
+#[test]
+fn text_first() {
+    run_suite("text_first");
+}
+
+#[test]
+fn text_kept() {
+    run_suite("text_kept");
 }
 
 /// Every hold a fixture expects the poll to log has a code of its own, so a

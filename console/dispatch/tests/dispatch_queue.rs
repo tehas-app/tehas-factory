@@ -375,6 +375,7 @@ fn demand_counts_a_ready_issue_whose_planning_session_the_poll_ended() {
     ready_at(&w, 7, "alice", "2026-10-17T10:00:00Z");
     // #7 no longer asks, so the poll ends its session after it counted.
     w.t_plan(7, json!({"turns": 1, "comment": 4001}));
+    w.question_taken_off(7);
     w.hold(5);
     let r = w.poll();
     w.release();

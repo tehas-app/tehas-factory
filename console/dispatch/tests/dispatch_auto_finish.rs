@@ -89,6 +89,9 @@ fn finishes(w: &World) -> usize {
 #[test]
 fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
     let w = stopped("push", true, "HTTP 502", true);
+    // The finished cycle ran on alice's proven approval: what the poll's
+    // own finish now rests on.
+    w.t_ended(7, "alice", "approved", &[]);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
@@ -127,6 +130,9 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
 #[test]
 fn a_pull_request_that_fails_429_three_times_stops_after_3_tries_and_is_left_for_the_ask() {
     let w = stopped("pr", true, "HTTP 429", true);
+    // The finished cycle ran on alice's proven approval: what the poll's
+    // own finish now rests on.
+    w.t_ended(7, "alice", "approved", &[]);
     w.fx(
         "finish-says",
         "could not open the draft: HTTP 429: Too Many Requests\n",
@@ -186,6 +192,9 @@ fn a_push_only_the_cycle_s_own_result_names_is_not_finished_and_nothing_is_said(
 #[test]
 fn a_refusal_tells_the_issue_the_rule_s_words_and_the_log_what_the_command_said() {
     let w = stopped("push", true, "HTTP 502", true);
+    // The finished cycle ran on alice's proven approval: what the poll's
+    // own finish now rests on.
+    w.t_ended(7, "alice", "approved", &[]);
     w.fx("finish-says", "the rebase onto origin/main conflicts\n");
     w.fx(
         "finish-said",

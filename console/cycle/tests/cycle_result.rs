@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{has, lacks, twin, twins, World};
+use common::{has, lacks, twin, twins, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -78,10 +78,7 @@ fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_r
     });
     assert_eq!(r.rc, 0);
     let gh = w.gh();
-    has(
-        &gh,
-        "pr list --repo acme/widget --head feature/x --author tehas-bot[bot] --state all",
-    );
+    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
     lacks(&said, "The change was merged");
@@ -173,7 +170,7 @@ fn a_result_that_is_a_link_is_not_read() {
     });
     has(&r.out, "WARN: the result of #7 is a link, it is not read");
     has(&said, "status `unknown`");
-    lacks(&w.gh(), "pr list");
+    lacks(&w.gh(), PRS_ASKED);
     lacks(&said, "The change was merged");
     // The end is on record all the same, and the store keeps nothing through
     // the link (F7).
@@ -207,7 +204,7 @@ fn a_state_file_the_cycle_left_in_its_workspace_is_not_read_only_the_runners_res
         w.merged_pr();
     });
     has(&said, "status `unknown`");
-    lacks(&w.gh(), "pr list");
+    lacks(&w.gh(), PRS_ASKED);
 }
 
 #[test]

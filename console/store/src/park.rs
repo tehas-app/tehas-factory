@@ -305,7 +305,8 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// The SELECT of a current park: the cycle's attempt joined in, `automatic`
 /// derived, the park question on record, when the hold was told, the body
 /// the parked attempt's approval bound (null for a run with none), the park
-/// reason and the cap its end gave, and `refine` derived: an intent park as
+/// reason and the cap its end gave, the form of that approval's sum, and
+/// `refine` derived: an intent park as
 /// underspecified or too-large, of a cycle a label or a retry started, on an
 /// issue that never had a planning session, whose one start no start has spent.
 ///
@@ -325,6 +326,8 @@ const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.
       ORDER BY a.used_at DESC, a.at DESC LIMIT 1),
     h.park_reason,
     h.cap,
+    (SELECT a.body_form FROM approvals a WHERE a.issue = p.issue AND a.used_by = p.attempt
+      ORDER BY a.used_at DESC, a.at DESC LIMIT 1),
     (p.reason = 'intent-park' AND h.park_reason IN ('underspecified', 'too-large')
       AND p.retries = 0 AND c.how IN ('approved', 'outage-retry', 'host', 'answer', 'reply')
       AND c.started_by IS NOT NULL
@@ -334,7 +337,7 @@ const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.
   LEFT JOIN cycle_history h ON h.id = (SELECT max(e.id) FROM cycle_history e
     WHERE e.issue = p.issue AND e.attempt = p.attempt)";
 
-const PARK_NAMES: [&str; 16] = [
+const PARK_NAMES: [&str; 17] = [
     "issue",
     "attempt",
     "at",
@@ -350,6 +353,7 @@ const PARK_NAMES: [&str; 16] = [
     "body_sha256",
     "park_reason",
     "cap",
+    "body_form",
     "refine?",
 ];
 

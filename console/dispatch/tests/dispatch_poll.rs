@@ -623,6 +623,6 @@ fn a_poll_that_starts_nothing_runs_no_analytics_and_a_poll_that_starts_one_sampl
     // The events of the start, then the one sample of the queue.
     assert_eq!(
         w.calls("analytics"),
-        "event 7 ready\nevent 7 started\nsample\n"
+        "event 7 ready --at 1577836800\nevent 7 started\nsample\n"
     );
 }

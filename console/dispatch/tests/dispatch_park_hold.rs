@@ -244,6 +244,10 @@ fn outage_parked(w: &World, by: &str) {
 const OWED: &str =
     "skip #7: its retry after a provider outage is not started; it waits for a person";
 
+/// The retry's root holds no approval of a person the list names now: the
+/// refusal says why, and the retry is spent.
+const UNPROVEN: &str = "skip #7: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person";
+
 #[test]
 fn a_park_of_a_provider_outage_is_retried_as_today_on_its_own_body() {
     // The start rests on the account that started the parked cycle, and the
@@ -289,7 +293,7 @@ fn a_retry_whose_account_may_no_longer_label_spends_it_and_starts_nothing() {
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(started(&w), "");
-    has(&r.out, OWED);
+    has(&r.out, UNPROVEN);
     assert_eq!(park_of(&w, "[.retries, .automatic]"), "[1,false]");
     w.clear_calls();
     let r = w.poll();
@@ -301,7 +305,7 @@ fn a_dry_run_of_that_leaves_the_retry_owed() {
     let w = World::new("hold-outage-dry");
     outage_parked(&w, "carol");
     let r = w.dispatch(&["--dry-run"]);
-    has(&r.out, OWED);
+    has(&r.out, UNPROVEN);
     assert_eq!(park_of(&w, "[.retries, .automatic]"), "[0,true]");
 }
 

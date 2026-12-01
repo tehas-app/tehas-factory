@@ -97,11 +97,14 @@ pub fn number(answer: &str) -> Number {
 /// An issue a handoff left with needs-human-attention starts again only on a
 /// person's answer: --restart tells the runner so, and the cycle takes the
 /// label off before the runner starts.
+/// The label a handoff leaves for a person.
+const ATTENTION: &str = "needs-human-attention";
+
 fn wants_restart(answer: &str) -> bool {
     let Some(v) = crate::loose::first_value::<Value>(answer) else {
         return false;
     };
-    let is_it = |l: &Value| l.get("name").and_then(Value::as_str) == Some("needs-human-attention");
+    let is_it = |l: &Value| l.get("name").and_then(Value::as_str) == Some(ATTENTION);
     match v.get("labels") {
         Some(Value::Array(a)) => a.iter().any(is_it),
         Some(Value::Object(o)) => o.values().any(is_it),
@@ -163,6 +166,33 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
 /// The start on record, or the status to exit with.
 fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value, i32> {
     let n = issue.to_string();
+    // H2: a person's approval starts a cycle only while its account stands
+    // on the list the unit's environment holds now. The store checks the
+    // proof, which it keeps; the list lives here, in the settings.
+    if !by_hand() {
+        match host::store_try(home, 3, &Verb::ApprovalCurrent { issue }) {
+            Ok(v) => {
+                let row = &v["approval"];
+                if row["how"] == "approved" {
+                    let by = row["by"].as_str().unwrap_or_default();
+                    let list = std::env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+                    if !tehas_core::events::allowed_in(&list, by) {
+                        log(&format!(
+                            "refuse #{n}: the approval on record is by {by}, not on the list of accounts that may label"
+                        ));
+                        return Err(77);
+                    }
+                }
+            }
+            Err(r) => {
+                log(&format!(
+                    "refuse #{n}: the approval on record could not be read ({})",
+                    r.word
+                ));
+                return Err(75);
+            }
+        }
+    }
     let call = Verb::CycleStart {
         issue,
         rukas: rukas_commit(),
@@ -306,7 +336,7 @@ fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
         "api".to_string(),
         "-X".to_string(),
         "DELETE".to_string(),
-        format!("repos/{repo}/issues/{n}/labels/needs-human-attention"),
+        format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
     ];
     ask(
         "gh",
@@ -329,7 +359,10 @@ fn ask(
     let mut why = String::new();
     for attempt in 1..=3 {
         let r = run_full(program, args, None, bound, GRACE, &[]);
-        if r.ok() || done_if.is_some_and(|w| r.status.is_some() && r.err.contains(w)) {
+        // A call stopped by a signal or killed at its bound proves nothing,
+        // whatever its error stream holds (Q6 place 8).
+        let exited = r.status.is_some_and(|c| (0..128).contains(&c));
+        if r.ok() || done_if.is_some_and(|w| exited && r.err.contains(w)) {
             return Ok(r.out);
         }
         why = match r.status {
@@ -469,6 +502,27 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     }
     let started = time::now();
     let restart = wants_restart(&issue);
+    // The attention label comes off only on a start that answered it: one
+    // whose decision saw it on a list read whole, one made by hand, or a
+    // park retry. The answer, the reply, the outage retry and the refresh
+    // read the hold when they decided to start, and the outage retry and
+    // the refresh continue a cycle already granted: the check covers new
+    // starts only. One found only here is a hold this start did not answer
+    // (N4).
+    let how = text("how");
+    let answered = answer.get("attention") == Some(&Value::Bool(true))
+        || how == "hand"
+        || matches!(
+            how.as_str(),
+            "answer" | "reply" | "outage-retry" | "refresh"
+        );
+    if restart && !answered {
+        log(&format!(
+            "refuse #{n}: {ATTENTION} is on it, and the decision that started it did not see it there: a person answers it, then approves again"
+        ));
+        end_refused(home, g.issue, &attempt, 65, events);
+        return 65;
+    }
     let at = Home::new(home);
     // The notes of an earlier cycle, killed outright before it could report. A
     // freeze left by one would pause this cycle the moment it starts.
@@ -576,6 +630,27 @@ mod tests {
             None,
         );
         assert_eq!(got, Ok("{}".to_string()));
+    }
+
+    /// Q6 place 8: a removal killed by a signal is no removal done, though
+    /// its error stream says "Not Found": each try is made, and it fails.
+    #[test]
+    fn a_killed_call_that_says_not_found_is_not_done() {
+        for signal in ["KILL", "TERM"] {
+            let d = TestDir::new("supervise-ask-killed");
+            let calls = d.join("calls");
+            let script = stand_in(
+                &d,
+                &format!(
+                    "echo x >>'{}'\necho 'gh: Not Found' >&2\nkill -{signal} $$\n",
+                    calls.display()
+                ),
+            );
+            let args = strings(&["sh", &script], &["api"]);
+            let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+            assert!(got.is_err(), "{signal}: {got:?}");
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
+        }
     }
 
     #[test]

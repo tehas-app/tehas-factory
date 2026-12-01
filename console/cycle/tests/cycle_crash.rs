@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{has, lacks, twin, write_methods, World};
+use common::{has, lacks, twin, write_methods, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
 use std::time::{Duration, SystemTime};
@@ -22,7 +22,7 @@ fn died_pushed(w: &World, more: &[&str]) {
 }
 
 fn pr_list() -> String {
-    format!("pr list --repo acme/widget --head {BRANCH} --author tehas-bot[bot] --state all")
+    format!("{PRS_ASKED}{BRANCH} -f query=")
 }
 
 /// The name tehas work gives a log started `ago` before now.
@@ -117,7 +117,7 @@ fn a_closed_pull_request_of_the_bot_on_that_branch_is_said_as_one_that_was_close
 fn a_runner_that_died_before_commit_pr_asks_github_about_no_branch_and_is_parked() {
     let (w, r, said) = twin("crash-early", |w| w.died(&["explore", "plan", "develop"]));
     assert_eq!(r.rc, 0);
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
     has(&said, "Tehas cycle stopped without a pull request");
     has(&said, "last step `develop` read from its run log");
 }
@@ -128,7 +128,7 @@ fn a_step_after_commit_pr_that_is_no_branch_of_this_issue_asks_github_nothing() 
         // A step name of any other shape than a branch of this issue is a step.
         w.died(&["explore", "plan", "develop", "commit-pr", "lens-review"]);
     });
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
     has(&said, "Tehas cycle stopped without a pull request");
 }
 
@@ -160,7 +160,7 @@ fn a_run_whose_steps_stop_at_commit_pr_names_no_branch() {
         w.died(&["explore", "plan", "develop", "commit-pr"]);
         w.open_pr("");
     });
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
     has(&said, "Tehas cycle stopped without a pull request");
 }
 
@@ -204,7 +204,7 @@ exit 2"#,
     lacks(&said, "lied-step");
     lacks(&said, "read from its run log");
     has(&said, "Tehas cycle stopped without a pull request");
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn a_runner_exit_and_a_status_of_an_earlier_cycle_are_not_this_cycles_end() {
     lacks(&said, "lied-step");
     lacks(&said, "read from its run log");
     lacks(&said, "(runner exit 134)");
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
     lacks(&said, "handed off with its pull request open");
     assert!(!s.join("7.runner_exit").exists());
     assert!(!s.join("7.status").exists());
@@ -364,7 +364,7 @@ fn a_step_name_over_the_bound_of_100_characters_is_no_step_of_a_run() {
         w.open_pr("");
     });
     lacks(&said, &long);
-    lacks(&w.gh(), "pr list --repo");
+    lacks(&w.gh(), PRS_ASKED);
     has(&said, "Tehas cycle stopped without a pull request");
 }
 

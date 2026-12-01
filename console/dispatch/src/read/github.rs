@@ -6,7 +6,7 @@
 
 use super::run::{Calls, GhFail};
 use serde_json::{json, Map, Value};
-use tehas_core::events::Events;
+use tehas_core::events::{Events, RAW_BODY};
 
 /// The mark a cycle's owner wears: applied by the bot alone when a start is
 /// journaled, and taken off by the bot when the cycle ends. The rules that
@@ -229,6 +229,9 @@ pub fn issue(o: &Open) -> Map<String, Value> {
     if let Some(p) = n.pointer("/parent/number").filter(|p| p.is_u64()) {
         work["parent"] = p.clone();
     }
+    if let Some(p) = n.get("parts").filter(|p| p.is_array()) {
+        work["parts"] = p.clone();
+    }
     // The open blockers of its native blocked-by links, in the REST answer's
     // shape: `blocked_by` counts the open ones, the closed ones hold nothing.
     // A forge that answers no such field leaves it out, and nothing is held.
@@ -257,6 +260,11 @@ pub fn issue(o: &Open) -> Map<String, Value> {
             .unwrap_or_else(|| json!([])),
     );
     m.insert("events".into(), events(n));
+    if let Some(raw) = n.get(RAW_BODY) {
+        for record in ["work", "edit", "view"] {
+            m[record][RAW_BODY] = raw.clone();
+        }
+    }
     m
 }
 

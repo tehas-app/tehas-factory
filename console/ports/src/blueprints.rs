@@ -22,6 +22,16 @@ pub struct Blueprint {
     pub title: String,
     /// Without our markers: they are in `markers`.
     pub body: String,
+    /// The body as the site holds it, our markers in it, whole at every
+    /// `Depth`. None when the site or the reader gives none. Missing, it
+    /// reads as None. An adapter may fill it from more than one read of the
+    /// site, and two reads of one item may differ in line ends. A rule that
+    /// compares raw texts from two reads compares their sums with carriage
+    /// returns dropped, as core's `approval::body_sum` does, never the
+    /// bytes. The fake keeps one text for every read, so no test on it can
+    /// show the difference.
+    #[serde(default)]
+    pub raw: Option<String>,
     /// It is open.
     pub open: bool,
     /// Who opened it; None where the site names nobody.
@@ -58,6 +68,7 @@ new!(
     },
     title,
     body,
+    raw,
     open,
     author,
     author_relation,
