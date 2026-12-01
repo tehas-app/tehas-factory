@@ -2141,3 +2141,36 @@ impl Snapshot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slice::Show;
+
+    #[test]
+    fn the_answer_of_systemctl_is_read_as_before() {
+        let show = |v: Value| reading(&json!({ "show": v })).show;
+        let given = |f: &str, a: &str, m: &str| Show {
+            fragment_path: f.into(),
+            active_state: a.into(),
+            memory_max: m.into(),
+        };
+        assert_eq!(
+            show(
+                json!({"FragmentPath": "/etc/tehas.slice", "ActiveState": "active", "MemoryMax": "4096"})
+            ),
+            Some(given("/etc/tehas.slice", "active", "4096"))
+        );
+        // A field of no string is empty; an answer of other keys alone is
+        // still an answer; an empty one, or one of no object, is none.
+        assert_eq!(
+            show(json!({"FragmentPath": 7, "ActiveState": null, "MemoryMax": ["1"], "Id": "x"})),
+            Some(given("", "", ""))
+        );
+        assert_eq!(show(json!({"Id": "tehas.slice"})), Some(given("", "", "")));
+        for none in [json!({}), json!([]), json!("x"), json!(null)] {
+            assert_eq!(show(none.clone()), None, "{none}");
+        }
+        assert_eq!(reading(&json!({})).show, None);
+    }
+}

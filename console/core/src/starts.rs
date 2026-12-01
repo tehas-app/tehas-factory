@@ -313,6 +313,47 @@ mod tests {
         assert_eq!(r.verdict(4), None);
     }
 
+    /// The bytes of the file as the poll writes them.
+    fn written(r: &Record, at: &str) -> String {
+        r.to_value(at).to_string()
+    }
+
+    /// A reason as `tehas order --json` and `tehas blockers` print it.
+    fn said(r: &Reason) -> String {
+        r.to_value().to_string()
+    }
+
+    #[test]
+    fn the_file_keeps_its_bytes() {
+        let r = Record {
+            issues: vec![
+                (12, None),
+                (
+                    8,
+                    Some(Reason::new(code::BLOCKED, "blocked \"holds\" it\t\u{e9}")),
+                ),
+            ],
+            edges: vec![
+                Edge::Marker {
+                    issue: 8,
+                    on: 3,
+                    by: "alice".into(),
+                },
+                Edge::Link { issue: 9, open: 2 },
+            ],
+            holds: vec![(3, Reason::new(code::QUESTION, "it waits for an answer"))],
+        };
+        assert_eq!(written(&r, "2026-11-20T10:00:00Z"), "{\"at\":\"2026-11-20T10:00:00Z\",\"edges\":[{\"by\":\"alice\",\"issue\":8,\"kind\":\"marker\",\"on\":3},{\"issue\":9,\"kind\":\"link\",\"open\":2}],\"holds\":[{\"issue\":3,\"reason\":{\"code\":\"question\",\"text\":\"it waits for an answer\"}}],\"issues\":[{\"issue\":12,\"start\":true},{\"issue\":8,\"reason\":{\"code\":\"blocked\",\"text\":\"blocked \\\"holds\\\" it\\té\"},\"start\":false}]}");
+        assert_eq!(
+            written(&Record::default(), ""),
+            "{\"at\":\"\",\"edges\":[],\"holds\":[],\"issues\":[]}"
+        );
+        assert_eq!(
+            said(&Reason::new(code::OTHER, "a \"line\"")),
+            "{\"code\":\"other\",\"text\":\"a \\\"line\\\"\"}"
+        );
+    }
+
     #[test]
     fn an_entry_it_cannot_read_is_dropped_and_a_file_of_another_shape_is_none() {
         let v = json!({"at": "t", "issues": [{"issue": 0, "start": true}, {"issue": 5, "start": false}, {"issue": 6, "start": false, "reason": {"code": "new-hold", "text": "a hold of a later release"}}],

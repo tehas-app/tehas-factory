@@ -285,6 +285,64 @@ mod tests {
         assert_eq!(Reading::None.json(), "{\"state\":\"none\"}");
     }
 
+    /// The reading as the dispatcher's snapshot holds it, as text.
+    fn snapshot(r: &Reading) -> String {
+        r.value().to_string()
+    }
+
+    #[test]
+    fn the_snapshot_keeps_its_bytes() {
+        let o = Order {
+            until: Some(NOW + 86_400),
+            reason: Some("held \"for\" review\u{e9}".into()),
+            ..order(&[12, 8], true)
+        };
+        assert_eq!(snapshot(&Reading::Ok(o.clone())), "{\"issues\":[12,8],\"only\":true,\"reason\":\"held \\\"for\\\" reviewé\",\"state\":\"ok\",\"until\":\"2026-11-01T00:00:00Z\"}");
+        assert_eq!(snapshot(&Reading::Expired(o)), "{\"issues\":[12,8],\"only\":true,\"reason\":\"held \\\"for\\\" reviewé\",\"state\":\"expired\",\"until\":\"2026-11-01T00:00:00Z\"}");
+        assert_eq!(
+            snapshot(&Reading::Ok(order(&[], false))),
+            "{\"issues\":[],\"only\":false,\"state\":\"ok\"}"
+        );
+        assert_eq!(snapshot(&Reading::None), "{\"state\":\"none\"}");
+        assert_eq!(snapshot(&Reading::Unreadable), "{\"state\":\"unreadable\"}");
+    }
+
+    #[test]
+    fn a_reading_of_an_odd_shape_is_read_as_before() {
+        let ok = |v: serde_json::Value| Reading::of(&v);
+        assert_eq!(ok(json!(["none"])), Reading::Unreadable);
+        assert_eq!(ok(json!("none")), Reading::Unreadable);
+        assert_eq!(
+            ok(json!({"state": "none", "issues": "x", "only": 1})),
+            Reading::None
+        );
+        assert_eq!(ok(json!({"state": 7})), Reading::Unreadable);
+        for bad in [
+            json!({"state": "ok", "issues": [1], "only": false, "until": null}),
+            json!({"state": "ok", "issues": [1], "only": false, "reason": null}),
+            json!({"state": "ok", "issues": [1.0], "only": false}),
+            json!({"state": "ok", "issues": [-1], "only": false}),
+            json!({"state": "ok", "issues": 1, "only": false}),
+            json!({"state": "ok", "issues": [1], "only": "false"}),
+        ] {
+            assert_eq!(ok(bad.clone()), Reading::Unreadable, "{bad}");
+        }
+        assert_eq!(
+            ok(json!({"state": "ok", "issues": [4], "only": false, "more": {}})),
+            Reading::Ok(order(&[4], false))
+        );
+        assert_eq!(
+            ok(
+                json!({"state": "expired", "issues": [4], "only": true, "until": "2026-10-30T00:00:00Z", "reason": "r"})
+            ),
+            Reading::Expired(Order {
+                until: Some(NOW - 86_400),
+                reason: Some("r".into()),
+                ..order(&[4], true)
+            })
+        );
+    }
+
     #[test]
     fn lists_and_bounds() {
         assert_eq!(list("12,8"), Some(vec![12, 8]));

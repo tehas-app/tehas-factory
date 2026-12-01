@@ -662,6 +662,26 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_keeps_its_bytes() {
+        let shown = |l: &Limit| l.value().to_string();
+        let l = parse(
+            br#"{"v":1,"cycles":12,"plan":true,"until":"2026-10-17T15:00:00Z","reason":"a \"b\"\t\u00e9","set":"2026-10-17T12:00:00Z"}"#,
+            NOW,
+        );
+        assert_eq!(shown(&l), "{\"cycles\":12,\"plan\":true,\"reason\":\"a \\\"b\\\" é\",\"state\":\"ok\",\"until\":\"2026-10-17T15:00:00Z\"}");
+        assert_eq!(l.json(), "{\"state\":\"ok\",\"cycles\":12,\"plan\":true,\"until\":\"2026-10-17T15:00:00Z\",\"reason\":\"a \\\"b\\\" é\"}");
+        let l = parse(br#"{"v":1.0,"cycles":0,"plan":false,"until":null}"#, NOW);
+        assert_eq!(shown(&l), "{\"cycles\":0,\"plan\":false,\"state\":\"ok\"}");
+        assert_eq!(shown(&Limit::of("none")), "{\"state\":\"none\"}");
+        assert_eq!(shown(&parse(b"{}", NOW)), "{\"state\":\"unreadable\"}");
+        let l = parse(br#"{"v":1,"cycles":9223372036854775807,"plan":false}"#, NOW);
+        assert_eq!(
+            shown(&l),
+            "{\"cycles\":9223372036854775807,\"plan\":false,\"state\":\"ok\"}"
+        );
+    }
+
+    #[test]
     fn value_is_the_object_json_prints() {
         let l = parse(
             br#"{"v":1,"cycles":2,"plan":false,"until":"2026-10-17T13:00:00Z"}"#,

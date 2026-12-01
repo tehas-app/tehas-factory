@@ -127,6 +127,19 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn the_snapshot_keeps_its_bytes() {
+        let shown = |p: &Pause| p.value().to_string();
+        let p = parse(br#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"a \"b\" \u00e9"}"#);
+        assert_eq!(
+            shown(&p),
+            "{\"at\":\"2026-10-15T10:00:00Z\",\"by\":\"boss\",\"reason\":\"a \\\"b\\\" é\"}"
+        );
+        assert_eq!(shown(&Pause::of("none")), "null");
+        assert_eq!(shown(&Pause::of("unreadable")), "\"unreadable\"");
+        assert_eq!(shown(&parse(b"[]")), "\"unreadable\"");
+    }
+
+    #[test]
     fn a_flag_reads_as_its_fields() {
         let p = parse(br#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"a\tb"}"#);
         assert_eq!(p.state, "ok");

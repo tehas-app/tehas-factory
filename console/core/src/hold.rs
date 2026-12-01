@@ -301,6 +301,80 @@ mod tests {
         assert_eq!(KEY_TIME, "time");
     }
 
+    /// The bytes of live/dispatch.json as the poll writes them: the report,
+    /// stamped with the poll's time when it has one.
+    fn written(r: &Report, time: Option<&str>) -> String {
+        let mut v = r.to_value();
+        if let Some(t) = time {
+            v[KEY_TIME] = json!(t);
+        }
+        v.to_string()
+    }
+
+    fn full() -> Report {
+        Report {
+            why: Some(Why::Lane),
+            hold: "holding: the \"refresh\" lane\tkeeps its room".into(),
+            count: -1,
+            room: 3,
+            committed: 1024,
+            max: u64::MAX,
+            reserve: "2g".into(),
+            free: 0,
+            await_room: Some(-2),
+            limit_room: Some(0),
+            refresh_room: Some(1),
+            endpoint: Some("backup".into()),
+            held: vec![
+                Held {
+                    issue: 7,
+                    why: HELD_PARKED,
+                    text: "parked on `gate`".into(),
+                    clear: HELD_PARKED_CLEAR.into(),
+                },
+                Held {
+                    issue: 9,
+                    why: HELD_PARKED,
+                    text: "\u{e9}t\u{e9}".into(),
+                    clear: "split it".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_file_keeps_its_bytes() {
+        assert_eq!(
+            written(&Report::default(), None),
+            "{\"awaitRoom\":null,\"committed\":0,\"count\":0,\"free\":0,\"hold\":\"\",\"max\":0,\"reserve\":\"\",\"room\":0,\"why\":\"\"}"
+        );
+        assert_eq!(
+            written(&Report::default(), Some("2026-12-01T10:00:00Z")),
+            "{\"awaitRoom\":null,\"committed\":0,\"count\":0,\"free\":0,\"hold\":\"\",\"max\":0,\"reserve\":\"\",\"room\":0,\"time\":\"2026-12-01T10:00:00Z\",\"why\":\"\"}"
+        );
+        assert_eq!(written(&full(), None), "{\"awaitRoom\":-2,\"committed\":1024,\"count\":-1,\"endpoint\":\"backup\",\"free\":0,\"held\":[{\"clear\":\"edit the body, or reply to the park comment with the word of one of its retries\",\"issue\":7,\"text\":\"parked on `gate`\",\"why\":\"parked\"},{\"clear\":\"split it\",\"issue\":9,\"text\":\"été\",\"why\":\"parked\"}],\"hold\":\"holding: the \\\"refresh\\\" lane\\tkeeps its room\",\"limitRoom\":0,\"max\":18446744073709551615,\"refreshRoom\":1,\"reserve\":\"2g\",\"room\":3,\"why\":\"lane\"}");
+        assert_eq!(written(&full(), Some("2026-12-01T10:00:00Z")), "{\"awaitRoom\":-2,\"committed\":1024,\"count\":-1,\"endpoint\":\"backup\",\"free\":0,\"held\":[{\"clear\":\"edit the body, or reply to the park comment with the word of one of its retries\",\"issue\":7,\"text\":\"parked on `gate`\",\"why\":\"parked\"},{\"clear\":\"split it\",\"issue\":9,\"text\":\"été\",\"why\":\"parked\"}],\"hold\":\"holding: the \\\"refresh\\\" lane\\tkeeps its room\",\"limitRoom\":0,\"max\":18446744073709551615,\"refreshRoom\":1,\"reserve\":\"2g\",\"room\":3,\"time\":\"2026-12-01T10:00:00Z\",\"why\":\"lane\"}");
+    }
+
+    #[test]
+    fn a_held_entry_is_read_only_of_its_four_keys() {
+        // A held entry as the reader of the answer takes it: the issue, or None.
+        let entry = |v: &serde_json::Value| Held::parse(v).map(|h| h.0);
+        let ok = json!({"issue": 7, "why": "parked", "text": "t", "clear": "c", "more": [1]});
+        assert_eq!(entry(&ok), Some(7));
+        for bad in [
+            json!(null),
+            json!([7, "parked", "t", "c"]),
+            json!({"issue": 7.0, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": -1, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": "7", "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": 7, "why": null, "text": "t", "clear": "c"}),
+            json!({"issue": 7, "text": "t", "clear": "c"}),
+        ] {
+            assert_eq!(entry(&bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn a_report_with_no_why_writes_the_empty_word() {
         let v = Report::default().to_value();
