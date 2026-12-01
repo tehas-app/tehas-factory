@@ -26,7 +26,7 @@ with code.
 | One-piece flow           | One issue is one outcome and one pull request. A cycle explores, plans, develops, checks and reviews that one piece before it hands it on.                                     |
 | Build quality in         | The repository's own gates decide when a change is done. A second agent attacks the patch before it is committed, and the pull request is reviewed in six passes.               |
 | Stop the line            | A cycle that cannot finish stops, labels the issue `needs-human-attention` and says where it stopped. A cycle that touches `.pi/`, `.github/` or `CODEOWNERS` halts.            |
-| The andon cord           | A `tehas pause` on the host holds the whole queue: nothing new starts until `tehas resume` lifts it.                                                                            |
+| The andon cord           | Pause the host and the whole queue holds: nothing new starts until `tehas resume` lifts the flag.                                                                               |
 | Go and see               | The [plain dashboard](/dashboard) shows the queue and the console of every running cycle, live.                                                                                 |
 | Improve the line         | Every run is recorded. [Analytics](/analytics) and the [MCP server](/mcp-server) say where runs failed, per version, so the next release can fix the cause.                    |
 | No waste in the plant    | One host, one product repository, no GPU on the factory host. Inference runs on a model endpoint you already own. Tehas is shell scripts, Rust programs and a few containers. |

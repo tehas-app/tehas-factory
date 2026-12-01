@@ -79,7 +79,7 @@ short, and [Operating](/operating) covers the day-to-day.
 | The agent runs with your files and your keys | It runs in a container with memory and process limits and one bot token: no Docker socket, no SSH keys            |
 | You decide when it is done                   | The repository's own gates decide, and the cycle halts if its patch touches `.pi/`, `.github/`, `CODEOWNERS` or `agents.json`. An edit to `AGENTS.md` is not halted: it ships, and the cycle is judged against the doctrine at its base commit |
 | Output scrolls past in your terminal         | The console streams to the dashboard with tokens and passwords masked, and usage is posted on the pull request |
-| A stalled session waits for you to notice    | A stopped cycle labels the issue and says why; `tehas pause` on the host holds the queue                      |
+| A stalled session waits for you to notice    | A stopped cycle labels the issue and says why; pausing the host holds the queue                                |
 
 Running Pi by hand is still there, on the same host. A person with an account
 on it types `tehas dev` and gets an interactive session with pi-rukas in the
