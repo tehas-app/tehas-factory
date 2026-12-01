@@ -425,7 +425,11 @@ no link, at most 16 files and 4 MB together, and listed in
 `plugin-files/manifest.json` with each file's size and sha256. A line no such
 record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
-`plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. No plugin files records yet:
+`plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. A
+`state/account-ids` that is there but cannot be read stops the start too,
+with a comment on the issue, so no cycle starts without the files a person
+filed; a file that is not there records no id, and its lines give nothing.
+No plugin files records yet:
 plugins are still being built.
 
 When the record has a `retry_context`, `tehas work` writes it to
