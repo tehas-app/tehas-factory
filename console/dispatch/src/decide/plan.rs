@@ -377,6 +377,9 @@ impl Poll<'_> {
             if !room.slice_ok {
                 break;
             }
+            if self.unread(n) {
+                continue;
+            }
             if self.control_ask(n, &format!("`{label}`")) {
                 continue;
             }
@@ -581,6 +584,9 @@ impl Poll<'_> {
                 break;
             }
             self.mesh_ok()?;
+            if self.unread(n) {
+                continue;
+            }
             if self.park_ticked.contains(&n) {
                 self.log(format!(
                     "skip #{n}: not refined: a choice was made on its park question"
@@ -610,11 +616,9 @@ impl Poll<'_> {
             } else {
                 let view = match self.owed_view(n) {
                     None => {
-                        if !self.unread(n) {
-                            self.log(format!(
-                                "skip #{n}: its refine waits: its issue could not be read this poll"
-                            ));
-                        }
+                        self.log(format!(
+                            "skip #{n}: its refine waits: its issue could not be read this poll"
+                        ));
                         continue;
                     }
                     Some(View::Failed) => {

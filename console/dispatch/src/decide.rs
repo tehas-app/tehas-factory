@@ -651,7 +651,8 @@ impl<'a> Poll<'a> {
     /// The view of issue `n` for a rule that spends what is owed of it: the
     /// page's, or, for an issue the page left out, that of an issue read
     /// closed by itself this poll, closed with no labels. None for one
-    /// missing or unread: nothing owed of it is spent.
+    /// missing: nothing owed of it is spent. A loop skips an unread issue
+    /// before it asks.
     fn owed_view(&self, n: u64) -> Option<View> {
         if let Some(v) = self.s.issues.get(&n).and_then(|i| i.view.clone()) {
             return Some(v);
