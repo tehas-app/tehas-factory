@@ -2,6 +2,7 @@
 //! in docs/specs/2026-11-21-plugins-security.md, and each part here keeps one
 //! rule of it.
 
+mod conn;
 pub mod day;
 pub mod gate;
 pub mod host;
