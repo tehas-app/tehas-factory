@@ -234,7 +234,7 @@ Rules, in order:
 
 Instance settings (lib/config.sh; defaults in brackets):
   TEHAS_REPO                owner/name of the product repository, required
-  TEHAS_CONTROL_ISSUE       issue that carries tehas:pause, required
+  TEHAS_CONTROL_ISSUE       number of the control issue, required
   TEHAS_ALLOWED_LABELERS    space-separated logins, required
   TEHAS_MAX_AWAITING        open tehas:awaiting-merge issues plus running
                             cycles allowed [TEHAS_MAX_CYCLES + 2]
