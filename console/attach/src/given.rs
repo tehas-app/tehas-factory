@@ -377,38 +377,74 @@ impl Source {
     }
 }
 
+/// A source is read as `from_body` read it, whatever its shape: the shape
+/// is refused only when its line prints.
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Source, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::Null | Value::Bool(false) => Source::Body,
+            Value::String(source) if source == "body" => Source::Body,
+            Value::String(source) => Source::Named(source),
+            _ => Source::Other,
+        })
+    }
+}
+
+/// A field of an entry as `\(...)` printed it, whatever its shape.
+fn shown<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Value::deserialize(d).map(|v| v.jq_shown())
+}
+
 /// An entry of images, files or leftOut, read as the lines of `said` print
-/// it. The words are what the interpolation printed: a field of another
-/// shape prints as `\(...)` printed it, and an entry of another shape is the
-/// refusal of `.[]`.
-#[derive(Debug)]
+/// it. The words are what the interpolation printed: a field that is not
+/// there prints as null, a field of another shape prints as `\(...)` printed
+/// it, and keys it does not print are passed over. An entry of another shape
+/// is the refusal of `.key`, through [`Listed`].
+#[derive(Debug, Deserialize)]
+#[serde(default)]
 struct Entry {
     source: Source,
+    #[serde(deserialize_with = "shown")]
     link: String,
+    #[serde(deserialize_with = "shown")]
     file: String,
+    #[serde(rename = "sha256", deserialize_with = "shown")]
     sha: String,
+    #[serde(deserialize_with = "shown")]
     reason: String,
 }
 
-/// An entry is read from its value as the interpolation read it: `.source`
-/// first, with the objectness of the entry, then each field it prints.
-impl<'de> Deserialize<'de> for Entry {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Entry, D::Error> {
-        let entry = Value::deserialize(d)?;
-        let field = |key: &str| get(&entry, key).map_err(D::Error::custom);
-        let source = match field("source")? {
-            Value::Null | Value::Bool(false) => Source::Body,
-            Value::String(source) if source == "body" => Source::Body,
-            Value::String(source) => Source::Named(source.clone()),
-            _ => Source::Other,
-        };
-        Ok(Entry {
-            source,
-            link: field("link")?.jq_shown(),
-            file: field("file")?.jq_shown(),
-            sha: field("sha256")?.jq_shown(),
-            reason: field("reason")?.jq_shown(),
-        })
+/// The entry of null: every field null.
+impl Default for Entry {
+    fn default() -> Entry {
+        let null = || "null".to_string();
+        Entry {
+            source: Source::Body,
+            link: null(),
+            file: null(),
+            sha: null(),
+            reason: null(),
+        }
+    }
+}
+
+/// An entry as `.[]` gives it: an object reads into [`Entry`], null is the
+/// entry of nulls, and anything else, a list too, is the refusal of `.key`.
+struct Listed;
+
+impl<'de> Visitor<'de> for Listed {
+    type Value = Entry;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an object or null")
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Entry, E> {
+        Ok(Entry::default())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Entry, A::Error> {
+        Entry::deserialize(serde::de::value::MapAccessDeserializer::new(map))
     }
 }
 
@@ -514,7 +550,7 @@ impl Said {
                 .map(|e| {
                     // `.key` of what is no object is the one refusal of an
                     // entry's read.
-                    let e = Entry::deserialize(e).map_err(|_| NOT_OBJECT)?;
+                    let e = e.deserialize_any(Listed).map_err(|_| NOT_OBJECT)?;
                     Ok(format!("- {}{}: {}", e.link, e.place()?, e.reason))
                 })
                 .collect::<Result<Vec<_>, Why>>()?;
@@ -559,7 +595,10 @@ impl<'de> Deserialize<'de> for Said {
         };
         let entries = |list: &[&Value]| -> Result<Vec<Entry>, D::Error> {
             list.iter()
-                .map(|e| Entry::deserialize(*e).map_err(D::Error::custom))
+                .map(|e| {
+                    (*e).deserialize_any(Listed)
+                        .map_err(|_| D::Error::custom(NOT_OBJECT))
+                })
                 .collect()
         };
         // The images and the files are read first and in order: the first
