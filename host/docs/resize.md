@@ -156,10 +156,11 @@ What the guest does by itself, with nothing typed in it:
 
 Nothing in tehas has to be told about the new size. The slice's limit is a
 percentage of the machine and each container's ceiling is the slice's limit
-over `TEHAS_SLICE_CONTAINERS`, read when that container starts
-([`console slice`](/host#the-slice)), so the cycles that start after the growth
-are the ones that see it. A cycle, a planning turn or a session that is already
-running keeps the limits it began with; its memory does not grow under it.
+over `TEHAS_SLICE_CONTAINERS`, read again each time a container starts
+([`console slice`](/host#the-slice)). A container that runs keeps the limits
+it started with; its memory does not grow under it. A cycle that runs starts
+its next container at the new ceiling: the slice's new limit over the count
+the cycle started under.
 
 After a growth, check it from the guest and from the factory:
 
@@ -176,6 +177,25 @@ growth it can still show the old figures: the poll that updates it runs on its
 own within two minutes, or now with `tehas dispatch`. Ask the slice itself
 for the new ceiling with the `systemctl show` line above, which reads the slice
 and not the poll's record of it.
+
+### Changing the counts
+
+To run more cycles side by side on the bigger machine, change the counts after
+the growth, in this order:
+
+1. Grow the machine, and check that the slice's `MemoryMax` shows the new
+   size (above).
+2. Set the counts: `tehas config set TEHAS_SLICE_CONTAINERS=6
+   TEHAS_MAX_CYCLES=5`. The command prints the new container ceiling; check
+   it is the size you meant. A count raised before the growth gives small
+   ceilings on the old machine.
+
+A raise of `TEHAS_SLICE_CONTAINERS` makes each ceiling smaller, and a cycle
+that runs would size its next container with its old count, so the command
+refuses it with 75 while cycles run. Run `tehas drain --wait 3600`, set the
+counts, then `tehas limit clear`. Lowering the counts, and changing
+`TEHAS_MAX_CYCLES` alone, pass while cycles run; nothing running is stopped.
+See [tehas config](/tools-control#tehas-config).
 
 ## Restart the hypervisor without a drain
 

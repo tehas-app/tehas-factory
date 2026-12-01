@@ -33,6 +33,45 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
+## tehas config
+
+```
+tehas config set NAME=VALUE [NAME=VALUE...]
+```
+
+```
+TEHAS_SLICE_CONTAINERS 2 -> 4: the next poll takes it
+container ceiling 12288 MiB, was 24576 MiB, for each container started from now
+```
+
+Changes `TEHAS_MAX_CYCLES` or `TEHAS_SLICE_CONTAINERS` in `instance.env`
+while the factory runs. `tehas limit` only caps below `TEHAS_MAX_CYCLES`, in
+a file of its own; this changes the settings themselves, up or down. Any
+other name is 64: change it in the file and run `tehas setup`.
+
+The command checks everything before it writes: each value by its rule, the
+file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
+`TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
+container ceiling. A refusal is 78. It then rewrites those lines, keeps
+every other line as it was, puts the file in place whole at mode 600, and
+asks for a poll. The next poll takes the counts, and `capacity` in
+`tehas status --json` shows them. Nothing is stopped: a lower count only
+holds new starts.
+
+Each container's ceiling is the slice's memory over
+`TEHAS_SLICE_CONTAINERS`. A running cycle sizes its next container with the
+count it started under, so while cycles run, a change that would make the
+ceiling smaller is 75 and writes nothing; `tehas drain` waits for them. A
+change of `TEHAS_MAX_CYCLES` alone always passes. When another writer, such
+as `tehas setup`, changes the file while the command runs, it is 75 too.
+On a machine that grows, grow it and reload the slice first
+([Resize](/resize#changing-the-counts)), then set the counts.
+
+A program that renders `instance.env` for the factory writes its own counts
+at its next push. See [the factory API](/api#tehas-config). Exit 0 written;
+1 the file could not be read or written; 64 a bad argument or a name it does
+not set; 75 nothing written, try again later; 78 a setting refused it.
+
 ## tehas drain
 
 ```
