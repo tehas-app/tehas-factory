@@ -7,26 +7,6 @@ mod common;
 use common::*;
 use tehas_core::home::Live;
 
-/// The answers of gh for these cases: the search of the open issues and the
-/// closed tickets from the fixtures, the control issue unlabelled, the
-/// epics read empty, and the count saying none. A file `closed-once` fails
-/// the next read of the closed tickets, which in a run is the events' one,
-/// as a call that failed with no word the retry asks again on.
-const GH: &str = r####"case "$*" in
-  "api -X POST repos/"*"/labels "*) ;;
-  "api repos/"*"/events"*) echo "[]" ;;
-  "api repos/acme/widget/issues/"[0-9]*)
-    echo '{"number":1,"title":"control","body":"","state":"open","html_url":"https://github.com/acme/widget/issues/1","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","labels":[]}' ;;
-  "api graphql"*"filterBy: {states: [CLOSED], since: "*)
-    if [ -e "$T/closed-once" ]; then rm "$T/closed-once"; exit 1
-    else cat "$T/shipped.json"; fi ;;
-  "api graphql"*subIssues*) echo "{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}}}" ;;
-  "api graphql"*"sort:updated-desc"*) cat "$T/issues-page.json" ;;
-  "api graphql"*"number parent { number repository"*)
-    echo '{"data":{"repository":{"databaseId":7001,"n1":{"number":1,"parent":null}}}}' ;;
-  "api graphql"*) echo "{\"data\":{\"search\":{\"issueCount\":0}}}" ;;
-esac"####;
-
 /// The analytics of every run: the sessions and the outcomes answered, every
 /// event taken.
 const ANALYTICS: &str = r####"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && echo "{\"api\":1,\"days\":30}" >"$3/sessions.jsonl"; }
@@ -43,7 +23,6 @@ struct Ev {
 impl Ev {
     fn new(name: &str) -> Ev {
         let w = World::new(&format!("events-{name}"));
-        w.gh_stub(GH);
         w.stub(SYSTEMCTL_BIN, "");
         let ev = Ev {
             w,
@@ -85,9 +64,12 @@ impl Ev {
     }
 
     /// The closed tickets the port's read answers: the events' candidates
-    /// and the shipped ones, one page.
+    /// and the shipped ones, one page in both files the built-in gh reads,
+    /// so the two reads see the same bytes as the one file they shared.
     fn done(&self, list: &[String]) {
-        self.w.shipped(list);
+        let page = closed_page(list);
+        self.w.fx("shipped.json", &page);
+        self.w.fx("closed.json", &page);
     }
 
     /// An issue a merged pull request closed `ago` seconds ago.
@@ -323,10 +305,11 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     e.open(&[e.issue(3, "tehas:ready")]);
     e.w.status();
     e.open(&[e.issue(3, "tehas:awaiting-merge")]);
-    e.w.fx(
-        "shipped.json",
-        r#"{"errors": [{"message": "rate limited"}]}"#,
-    );
+    // Both reads take the errors page: the events' one from closed.json and
+    // the shipped one from shipped.json, as before.
+    let errors = r#"{"errors": [{"message": "rate limited"}]}"#;
+    e.w.fx("shipped.json", errors);
+    e.w.fx("closed.json", errors);
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     let v = e.w.live_json("status.json");
@@ -345,13 +328,19 @@ fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on
     e.w.status();
     e.open(&[]);
     e.done(&[e.closed(3, READY, 120)]);
-    e.w.fx("closed-once", "");
+    // The built-in fails the events' read (the first of the two, after the
+    // queue read set the events-next marker) while the file stands. The
+    // shipped read of the same run goes on to shipped.json, as before.
+    e.w.touch("closed-down");
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "its part of the snapshot is stale");
     let v = e.w.live_json("status.json");
     assert_eq!(v["stale"], serde_json::json!(["queue"]));
     assert_eq!(e.events(), "");
+    // The marker is what the deleted stub removed on the failed read: the
+    // next run's events read must succeed, so the case takes it away.
+    e.w.rm_fx("closed-down");
     e.again();
     assert_eq!(e.events(), format!("event 3 closed --at {}", e.at(120)));
 }
