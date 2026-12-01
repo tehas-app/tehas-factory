@@ -276,7 +276,7 @@ fn env_names_sorted(lines: &[String]) -> Vec<String> {
     let flush = |out: &mut Vec<String>, run: &mut Vec<String>| {
         if !run.is_empty() {
             run.sort();
-            out.extend(run.drain(..));
+            out.append(run);
         }
     };
     for l in lines {
