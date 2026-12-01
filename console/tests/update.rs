@@ -22,11 +22,22 @@ const UNITS: &str = "tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.sock
 /// The pi-rukas head of the image cases: forty b.
 const IMAGE_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// Say that install.sh ran the carry and had its read: the once marker
+/// goes on, so `--pending` passes the carry's gate. A re-call of
+/// `platform` removes the home with the marker; the case does it again.
+fn carry_marker(h: &Host) {
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
+}
+
 /// A host with the minimal instance and a checkout `behind` its remote.
+/// The stub of install.sh does not run the carry, so the host starts with
+/// the carry's once marker. The guard's own case removes it.
 fn host(name: &str, behind: u32, body: &str) -> Host {
     let mut h = Host::new(name);
     h.instance();
     h.platform(behind, body);
+    carry_marker(&h);
     h
 }
 
@@ -147,8 +158,7 @@ fn real(name: &str) -> Host {
     h.instance_models();
     h.env("CYCLE_BIN", &s(&cycle_bin()));
     h.real_platform();
-    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
-    fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
+    carry_marker(&h);
     h
 }
 
@@ -982,6 +992,58 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     lacks(&r.out, "Login:");
 }
 
+/// The files under `dir`, each as its relative name and its bytes, sorted.
+fn file_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap().display().to_string();
+                out.push((rel, fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
+    // An update the carry cannot get past: the control issue's read has
+    // no answer, so install.sh stops with 69 at the carry, before the
+    // first copy of a program. The programs already on the host keep
+    // serving unchanged, the carry's fail flag holds the host, and no
+    // unit is restarted or enabled. The real install.sh and the real
+    // console make the run: where [ -x ] finds no built console,
+    // install.sh carries with the test console itself.
+    let h = real("carry-halt");
+    installed_once(&h);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let libexec = h.home.join("libexec");
+    let before = file_tree(&libexec);
+    assert!(!before.is_empty(), "the install made no programs");
+    h.clear_calls();
+    // The once is spent no more: the carry must read, and nothing on the
+    // host answers the read.
+    fs::remove_file(Home::new(&h.home).state(State::PauseCarried)).unwrap();
+    h.push_one("change 2");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "is not carried");
+    has(&r.out, "nothing was installed, no unit is started");
+    assert_eq!(file_tree(&libexec), before, "a program changed");
+    let flag = fs::read_to_string(Home::new(&h.home).state(State::Pause))
+        .expect("the carry wrote its fail flag");
+    has(&flag, "could not be read");
+    lacks(&h.calls(SYSTEMCTL_BIN), "restart");
+    lacks(&h.calls(SYSTEMCTL_BIN), "enable");
+}
+
 #[test]
 fn changed_unit_files_are_not_reported_as_applied_when_systemd_did_not_reload() {
     let h = real("reload");
@@ -1630,6 +1692,7 @@ fn the_labels_step_runs_after_the_other_steps_and_a_failing_one_keeps_it_owed() 
     assert_eq!(h.calls("tehas"), "labels");
     assert_eq!(h.owed_steps(), "");
     h.platform(0, "");
+    carry_marker(&h);
     h.labels_fail();
     h.record(&["labels"]);
     let r = h.update(&["--pending"]);

@@ -536,3 +536,60 @@ fn install_script_runs_the_carry_under_the_hold_before_the_first_program() {
     // neither reads the issue, as the carry's own cases here prove.
     assert!(script.find(r#"if [ "$check" = 1 ]; then"#).unwrap() < carry);
 }
+
+#[test]
+fn an_issue_which_was_deleted_is_marked_and_reads_nothing_again() {
+    // The issue is gone: GitHub answers the read with a 404, which says
+    // the same nothing as an issue that wears no mark. The once is spent:
+    // the marker goes on, no flag is written, and the events are not
+    // asked for. The next run reads nothing of the dead issue.
+    let h = host("deleted");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    fs::write(h.join("events.json"), unlabeled(Some("alice"))).unwrap();
+    h.gh(&body(true, true));
+    h.gh_fail(1, 1, "gh: Not Found (HTTP 404)");
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert_eq!(events_calls(&h), 0, "calls:\n{}", calls(&h));
+    lacks(&r.out, "carried");
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+}
+
+#[test]
+fn pending_runs_no_follow_up_until_the_carry_has_had_its_one() {
+    // --pending restarts units without running install.sh, so it may not
+    // outrun the carry: with no marker and no flag the gate stops it with
+    // 69 and the follow-up stays owed. With the marker of the carry's once
+    // the same run goes on to its warning.
+    let h = host("pending-guard");
+    h.platform(1, "echo \"next: renew-dashboard --now\"");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "WARN: 1 step line(s) name no step this command knows",
+    );
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "has not been carried");
+    lacks(&h.calls(SYSTEMCTL_BIN), "restart");
+    lacks(&h.calls(SYSTEMCTL_BIN), "enable");
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+    // The carry having had its once opens the gate: the follow-up runs
+    // again, and the warning of the unknown step is its own.
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(marker(&h), "").unwrap();
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "WARN: 1 step line(s) name no step this command knows",
+    );
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+}
