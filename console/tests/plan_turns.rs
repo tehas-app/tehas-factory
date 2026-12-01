@@ -535,7 +535,7 @@ impl Plan {
     fn refused(&self, r: &Run) {
         assert_eq!(r.rc, 78, "{}", r.out);
         assert_eq!(self.containers(), 0, "{}", r.out);
-        lacks("docker calls", &self.w.calls("docker"), "run ");
+        lacks("docker calls", &self.w.calls(DOCKER_BIN), "run ");
         let made = under(&self.w.home.join("work"))
             + under(&self.w.home.join("logs"))
             + usize::from(self.t().join("out.json").exists());
