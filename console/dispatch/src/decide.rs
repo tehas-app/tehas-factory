@@ -543,6 +543,12 @@ pub(crate) fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x == l)
 }
 
+/// The line that ends a poll on a failed read of issue `n`, one form for
+/// every step: `step` says what the read was for.
+fn issue_unread(n: u64, step: &str) -> String {
+    format!("ERROR: the issue #{n} could not be read {step}")
+}
+
 fn or_unknown(who: &str) -> &str {
     if who.is_empty() {
         UNKNOWN_ACTOR
@@ -2355,10 +2361,7 @@ impl<'a> Poll<'a> {
             return Ok(false);
         }
         let Some(w) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-            return Err(self.fail(
-                format!("ERROR: whether #{n} is still open could not be read"),
-                1,
-            ));
+            return Err(self.fail(issue_unread(n, "to see that it is still open"), 1));
         };
         let kind = match w {
             Work::Unreadable => "unreadable",
