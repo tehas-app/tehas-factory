@@ -3,17 +3,18 @@
 //!
 //! 2.0 makes pause the host flag alone: `tehas pause` and `tehas resume`.
 //! A pause mark left on the control issue holds no cycle of itself, so
-//! install.sh reads that issue once, before any unit starts, and carries a
-//! live pause into the host flag: the mark on the issue, its last pause
-//! event one that left the host paused, or a read which cannot be answered
-//! (fail closed: a bad minute cannot silently un-pause a factory). The
-//! flag is carried once: a flag already there holds every start, and a
-//! name beside it, the marker of the carry, says the carry has run once on
-//! this host: a person who resumed made their choice, and a later run
-//! reads nothing. `tehas resume` lifts what the carry wrote. A flag or a
-//! marker which cannot be written ends install.sh with 69, before it
-//! enables a unit and before the update's finish runs a follow-up: a
-//! pause must never be dropped silently, and the next run carries again.
+//! install.sh reads that issue before any unit starts and carries a live
+//! pause into the host flag: the mark on the issue, or its last pause
+//! event one that left the host paused. The reads have their once per
+//! host: a flag already there holds every start, and the marker of the
+//! carry, `state/pause-carried`, says the issue was read once, whether or
+//! not a pause was found: a person who resumed made their choice, and a
+//! later run reads nothing. `tehas resume` lifts what the carry wrote.
+//! An issue which cannot be read, and a flag or a marker which cannot be
+//! written, stop the run with 69 before install.sh enables a unit and
+//! before the update's finish restarts one, writing nothing: the units in
+//! place are the old ones and keep holding what they hold, so a bad
+//! minute drops no pause, and the next run reads again.
 //!
 //! install.sh runs this by `console update carry`, the newly installed
 //! console and not the one the update started from: on a host's first
@@ -48,17 +49,19 @@ pub enum Why {
     RemovedBy(String),
     /// The last pause event applied the mark: nothing took it back.
     Applied,
-    /// The issue, or its events, could not be read.
+    /// No answer could be had: the issue, or its events, could not be
+    /// read, or the issue is not there. `run` stops the carry with it,
+    /// writing nothing: the next run reads again.
     Read,
 }
 
-/// What the reads of the control issue say about pausing: `Some` when the
-/// host is held and the flag must be carried, `None` when nothing pauses.
-/// Who lifted the mark decides (AGENTS.md rule 5), through
-/// [`pause_holds_marks`]; an answer which cannot be read, and an issue
-/// which is not there, hold the host. A `control` of no number names no
-/// issue to read and returns `None` of itself: the setting is judged
-/// before the ask, by [`run`]'s `judge`.
+/// What the reads of the control issue say about pausing: `Some` with a
+/// [`Why`] when the host is held and the flag must be carried, `None`
+/// when nothing pauses, and `Some(Why::Read)` when no answer could be
+/// had: the issue or its events could not be read, or the issue is not
+/// there. Who lifted the mark decides (AGENTS.md rule 5), through
+/// [`pause_holds_marks`]. The setting itself is judged before the ask, by
+/// [`run`]'s `judge`.
 pub fn decide(
     tickets: &mut dyn Tickets,
     control: u64,
@@ -86,12 +89,15 @@ pub fn decide(
 
 /// The carry, run by install.sh under the update's lock before any unit
 /// starts. `tickets` reads the control issue, or is `None` when the
-/// instance names no repository to ask: a live pause is then as
-/// unanswerable as a read which failed, and carries. Nothing pauses, no
-/// control issue is named, a flag is there already and the marker of an
-/// earlier carry all keep the run as it was; a setting of no number
-/// carries like a read which failed. Err says a flag which cannot be
-/// written: the caller ends the run, so a pause is never dropped silently.
+/// instance names no repository to ask: the setting cannot be read then,
+/// as it cannot when the issue, or its events, cannot. A flag already
+/// there holds every start and nothing is asked; a clean read leaves the
+/// flag alone, and the marker says the once is spent, pause found or not.
+/// No control issue is named and a marker of an earlier carry both keep
+/// the run as it was. Err says the run must stop before any unit: no
+/// answer could be had, or the flag or the marker could not be written.
+/// The caller ends the run, so a pause is never dropped silently, and
+/// the next run reads again.
 pub fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), String> {
     let home = Home::new(home);
     let file = home.state(State::Pause);
@@ -103,32 +109,44 @@ pub fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), String>
         return Ok(());
     };
     let (name, control) = judge(&raw);
-    let why = match control {
-        Some(control) => {
-            let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
-            let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
-            match tickets {
-                Some(mut tickets) => match decide(&mut *tickets, control, &allowed) {
-                    Some(why) => why,
-                    None => return Ok(()),
-                },
-                // No repository to ask: the issue cannot be read, which is
-                // as good as a read which failed.
-                None => Why::Read,
-            }
-        }
-        // A setting of no number is as good as a read which failed.
-        None => Why::Read,
+    let Some(control) = control else {
+        // A setting of no number names no issue to read: no answer, as
+        // there is none when no repository is named to ask.
+        return Err(no_answer(&name));
     };
-    write_flag(&file, &marker, &name, why)
+    let Some(mut tickets) = tickets else {
+        return Err(no_answer(&name));
+    };
+    let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+    let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
+    let line = match decide(&mut *tickets, control, &allowed) {
+        // The read was had: the once is spent, pause or no pause.
+        None => return write_marker(&marker),
+        Some(Why::Read) => return Err(no_answer(&name)),
+        Some(Why::On) => format!(
+            "update: the pause mark is on issue #{name}, which no longer pauses: the pause is carried to the host flag; tehas resume lifts it"
+        ),
+        Some(Why::RemovedBy(_)) | Some(Why::Applied) => format!(
+            "update: the last pause event on issue #{name} leaves it paused: the pause is carried to the host flag; tehas resume lifts it"
+        ),
+    };
+    write_flag(&file, &marker, &name, line)
+}
+
+/// The words for a read which gave no answer: the run stops on them, the
+/// units in place keep holding what they hold, and the next run reads
+/// again.
+fn no_answer(name: &str) -> String {
+    format!("issue #{name} could not be read: the pause is not carried; the next run reads again")
 }
 
 /// `console update carry`: the one call install.sh makes before it enables
-/// a unit, by the newly installed console. 69 says the flag of a live
-/// pause could not be written, or the host's own settings are refused:
-/// install.sh stops there, before the first install enables anything and
-/// before the update's finish runs a follow-up, and the next run carries
-/// again. 0 says this host needed no carry, or got one.
+/// a unit, by the newly installed console. 69 says the carry had no
+/// answer, or could not write what a live pause asks for, or the host's
+/// own settings are refused: install.sh stops there, before the first
+/// install enables anything and before the update's finish runs a
+/// follow-up, and the next run reads again. 0 says this host needed no
+/// read, or had its one.
 pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
     let host = match super::host_or_refuse() {
         Ok(host) => host,
@@ -152,11 +170,11 @@ fn judge(raw: &str) -> (String, Option<u64>) {
     }
 }
 
-/// The flag, its bytes, the marker which says the carry has run, and the
-/// words which say it is there. Err is the words of the failure for the
-/// caller: the flag and the marker are written before anything is said, so
-/// what is said is what is true.
-fn write_flag(file: &Path, marker: &Path, name: &str, why: Why) -> Result<(), String> {
+/// The flag, its bytes, and the marker which says the read has had its
+/// once; then the words which say the flag is there. Err is the words of
+/// the failure for the caller: the flag and the marker are written before
+/// anything is said, so what is said is what is true.
+fn write_flag(file: &Path, marker: &Path, name: &str, line: String) -> Result<(), String> {
     let at = iso(now());
     // The word of the label belongs to the adapter's table (R1): the
     // reason of the ruling quotes it, so this builds it from its halves.
@@ -189,22 +207,32 @@ fn write_flag(file: &Path, marker: &Path, name: &str, why: Why) -> Result<(), St
             marker.display()
         ));
     }
-    match why {
-        Why::On => say(&format!(
-            "update: the pause mark is on issue #{name}, which no longer pauses: the pause is carried to the host flag; tehas resume lifts it"
-        )),
-        Why::RemovedBy(_) | Why::Applied => say(&format!(
-            "update: the last pause event on issue #{name} leaves it paused: the pause is carried to the host flag; tehas resume lifts it"
-        )),
-        Why::Read => tell(&format!(
-            "update: issue #{name} could not be read: the pause is carried to the host flag so nothing starts; tehas resume lifts it"
-        )),
-    }
+    say(&line);
     say(&format!(
         "no new cycle starts on this host: {}",
         file.display()
     ));
     Ok(())
+}
+
+/// The marker alone: the read was had and found nothing to carry. Err is
+/// the words of the failure for the caller: with no marker the next run
+/// reads again, which is the lesser harm but is said.
+fn write_marker(marker: &Path) -> Result<(), String> {
+    if let Some(dir) = marker.parent() {
+        if let Err(e) = fs::create_dir_all(dir) {
+            return Err(format!(
+                "could not create {}: {e}; the read is not marked, the next run reads again",
+                dir.display()
+            ));
+        }
+    }
+    tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable).map_err(|e| {
+        format!(
+            "could not write {}: {e}; the read is not marked, the next run reads again",
+            marker.display()
+        )
+    })
 }
 
 /// The raw `TEHAS_CONTROL_ISSUE`: what the load left in the environment,

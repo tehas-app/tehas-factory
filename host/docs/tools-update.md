@@ -583,7 +583,7 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 | 0    | Updated, or already up to date                                                 |
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
-| 69   | install.sh stopped on the carry of the old control issue's pause: no unit was started or restarted, and the next update carries again |
+| 69   | install.sh stopped on the carry of the old control issue's pause: the issue could not be read, or the flag or its marker could not be written; no unit was started or restarted, and the next update reads again |
 | 78   | The instance settings are missing or malformed, or there is no platform checkout |
 
 ## install.sh

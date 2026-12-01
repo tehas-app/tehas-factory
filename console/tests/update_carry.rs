@@ -1,11 +1,13 @@
 //! The carry of a live pause from the old control issue, end to end at its
 //! own door: `console update carry`, the one call install.sh makes before
-//! any unit starts, reads the issue once, carries the pause to the host
-//! flag and says so, and `tehas resume` lifts it. install.sh runs the
-//! console of the tree it installs, so this file runs the same verb the
-//! script does; where the script must stop on a failed carry, its own
-//! words and its exit are of the shell (test/install_carry_test.sh). The
-//! deciding rules are on the ports' fake in console/ops/tests/update_carry.rs.
+//! any unit starts, reads the issue once and marks the read done, carrying
+//! a live pause to the host flag and saying so when it finds one, and
+//! `tehas resume` lifts a carried pause. An issue which cannot be read
+//! stops the run with 69, writing nothing. install.sh runs the console of
+//! the tree it installs, so this file runs the same verb the script does;
+//! where the script must stop on a failed carry, its own words and its
+//! exit are of the shell (test/install_first_test.sh). The deciding rules
+//! are on the ports' fake in console/ops/tests/update_carry.rs.
 
 #[path = "update/mod.rs"]
 mod common;
@@ -188,36 +190,70 @@ fn an_allowed_account_which_took_the_mark_off_needs_no_carry() {
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "carried");
     assert!(!flag(&h).exists());
-    assert!(!marker(&h).exists());
-    // Both reads happened.
+    // The read was had: the marker makes it the host's one.
+    assert!(marker(&h).exists());
     assert_eq!(digest_calls(&h), 1);
     assert_eq!(events_calls(&h), 1);
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert_eq!(events_calls(&h), 1, "calls:\n{}", calls(&h));
 }
 
 #[test]
-fn an_unreadable_digest_carries_the_pause_too() {
-    // Fail closed: a read which cannot be answered cannot un-pause a host.
+fn a_host_with_nothing_to_carry_is_marked_and_never_read_again() {
+    // Nothing pauses: the issue wears no mark and never had one. The read
+    // was had, so the once is spent: the marker is written, no flag is,
+    // and the next run asks nothing. Once means once per host, whether or
+    // not a pause was found (the PM's ruling, 2026-12-01).
+    let h = host("never-paused");
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    assert_eq!(events_calls(&h), 1);
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert_eq!(events_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert!(!flag(&h).exists());
+}
+
+#[test]
+fn an_unreadable_digest_stops_the_carry_with_69_and_reads_again() {
+    // No answer, no start: with no flag and no marker written the run
+    // ends with 69, so install.sh stops before any unit starts, and the
+    // once was never spent: the next run reads again.
     let h = host("no-digest");
     fs::write(h.join("digest.json"), digest(true)).unwrap();
     h.gh(&body(false, false));
     let r = carry(&h);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(flag_field(&h, "by"), "tehas update");
-    assert_eq!(flag_field(&h, "reason"), carried("7"));
+    assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
-    has(&r.out, "carried to the host flag");
+    assert!(!flag(&h).exists());
+    assert!(!marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(digest_calls(&h), 2, "calls:\n{}", calls(&h));
 }
 
 #[test]
-fn an_unreadable_event_list_carries_the_pause_too() {
+fn an_unreadable_event_list_stops_the_carry_with_69() {
     let h = host("no-events");
     fs::write(h.join("digest.json"), digest(false)).unwrap();
     h.gh(&body(true, false));
     let r = carry(&h);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(flag_field(&h, "by"), "tehas update");
-    assert_eq!(flag_field(&h, "reason"), carried("7"));
+    assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
+    assert!(!flag(&h).exists());
+    assert!(!marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    assert_eq!(events_calls(&h), 1);
 }
 
 #[test]
@@ -244,9 +280,9 @@ fn an_instance_without_the_line_reads_nothing() {
 }
 
 #[test]
-fn a_host_that_names_no_repository_carries_like_a_read_which_failed() {
-    // Fail closed the same way: no repository to ask, the live setting
-    // cannot be read, and the flag is carried.
+fn a_host_that_names_no_repository_stops_like_a_read_which_failed() {
+    // No repository to ask: no answer, and the run stops the same way a
+    // read which cannot be answered does, with nothing written.
     let h = host("no-repo");
     fs::write(h.join("digest.json"), digest(true)).unwrap();
     h.gh(&body(true, false));
@@ -255,9 +291,10 @@ fn a_host_that_names_no_repository_carries_like_a_read_which_failed() {
          exec '{}' update carry",
         h.console().display()
     ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(flag_field(&h, "reason"), carried("7"));
+    assert_eq!(r.rc, 69, "{}", r.out);
     has(&r.out, "could not be read");
+    assert!(!flag(&h).exists());
+    assert!(!marker(&h).exists());
     lacks(&calls(&h), "issues/");
 }
 
@@ -322,7 +359,7 @@ fn after_a_resume_the_next_carry_reads_nothing_and_carries_no_again() {
 }
 
 #[test]
-fn a_setting_of_no_number_carries_like_a_read_which_failed() {
+fn a_setting_of_no_number_stops_the_carry_like_a_read_which_failed() {
     let mut h = Host::new("not-a-number");
     h.instance_with(&[
         "TEHAS_GITHUB_APP_ID=1",
@@ -340,10 +377,11 @@ fn a_setting_of_no_number_carries_like_a_read_which_failed() {
          exec '{}' update carry",
         h.console().display()
     ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // End to end: the value is judged without asking, and the host is held.
-    assert_eq!(flag_field(&h, "by"), "tehas update");
-    assert_eq!(flag_field(&h, "reason"), carried("?"));
+    assert_eq!(r.rc, 69, "{}", r.out);
+    // End to end: the value is judged without asking, and the run stops
+    // before any unit, with nothing written and no call of GitHub.
+    assert!(!flag(&h).exists());
+    assert!(!marker(&h).exists());
     has(&r.out, "could not be read");
     lacks(&calls(&h), "issues/");
 }
@@ -408,7 +446,7 @@ fn an_install_which_stopped_at_69_finishes_with_no_unit_restarted() {
     // with 69 before enabling a unit, and the finish on that status runs
     // no follow-up, so no unit is restarted. The stub of install.sh is
     // the script's documented status here; where the script takes that
-    // status is of the shell (test/install_carry_test.sh).
+    // status is of the shell (test/install_first_test.sh).
     let mut h = Host::new("finish-69");
     h.instance_with(&[
         "TEHAS_GITHUB_APP_ID=1",

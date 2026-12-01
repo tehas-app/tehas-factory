@@ -2337,13 +2337,15 @@ the `Adopter action` of each release between, do what they ask, then run
 `tehas update`. `tehas update --to <version>` goes back (see
 [Rolling back tehas](/host#rolling-back-tehas)). While the instance still
 sets `TEHAS_CONTROL_ISSUE`, install.sh reads that issue before any unit
-starts, and only when the host flag and the marker of an earlier carry are
-both absent: if the pause mark is on it, if its last pause event left it
-paused, or if the read fails, install.sh carries the pause to
-`state/pause.json` with by `tehas update` and says so; the marker makes the
-carry a once-per-host act, and `tehas resume` lifts it. A flag it cannot
-write stops install.sh with 69 before a unit starts or restarts, and the
-next run carries again. An update does not wait for
+starts, and only when the host flag and the marker of an earlier read are
+both absent: if the pause mark is on it, or its last pause event left it
+paused, install.sh carries the pause to `state/pause.json` with by
+`tehas update` and says so; the marker makes the read a once-per-host act,
+whether or not a pause was found, and `tehas resume` lifts a carried pause.
+An issue it cannot read, and a flag or a marker it cannot write, stop
+install.sh with 69 before a unit starts or restarts, writing nothing: the
+units in place are the old ones and keep holding what they hold, and the
+next run reads again. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).

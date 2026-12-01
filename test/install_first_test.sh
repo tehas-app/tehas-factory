@@ -51,7 +51,7 @@ for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
 mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/github-app.pem"
 t_stub openssl '[ "$1" != dgst ] || { cat >/dev/null; printf signature; }'
 t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"ghs_minted\",\"expires_at\":\"%s\"}" "$(date -u -d "+1 hour" +%FT%TZ)" ;; */installation*) printf "{\"id\":174742089}" ;; */app*) printf "{\"slug\":\"tehas-app-bot\"}" ;; esac'
-t_stub gh '[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
+t_stub gh '[ -n "${GH_TOKEN:-}" ] || { case "$*" in *"parent {"*|*"/events"*|*"issues/"*[0-9]) exit 0 ;; *) echo "gh: not logged in" >&2; exit 4 ;; esac; }
 [ "$1 $2" != "api users/alice" ] || printf "%s\n" "$GH_TOKEN" >"$T/gh-token"'
 rm -f "$T/gh-token"
 t_run "$install"

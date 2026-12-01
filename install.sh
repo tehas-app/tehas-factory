@@ -155,7 +155,9 @@
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's or --lab-build was given a release tree (nothing was
 # changed), 69 the pause of the old control issue could not be carried to
-# the host flag (no unit was started, and the next run carries again),
+# the host flag: the issue could not be read, or the flag or its marker
+# could not be written (no unit was started or restarted, and the next run
+# reads again),
 # 64 an argument it does not take (nothing was changed).
 set -euo pipefail
 
@@ -1316,10 +1318,13 @@ done
 # The one carry of a live pause left on the old control issue, run by the
 # newly installed console before any unit can start: the console of this
 # run is read from the home and may be the old one, which knows no carry,
-# while this script is always the new one. A flag it cannot write ends the
+# while this script is always the new one. The read has its once: the
+# marker says the issue was read, whether or not a pause was found. An
+# issue it cannot read, and a flag or a marker it cannot write, end the
 # run here, before the first install enables a unit and before update
-# finish restarts one, so a pause is never dropped silently; the next run
-# carries again. No control issue, and a flag or a carry-marker already
+# finish restarts one, so a pause is never dropped silently: the units in
+# place are the old ones and keep holding what they hold, and the next run
+# reads again. No control issue, and a flag or a carry-marker already
 # there, read nothing. See console/ops/src/update/carry.rs.
 export "${!TEHAS_@}"; "$loaded_console" update carry || {
   carry_rc=$?

@@ -79,9 +79,10 @@ fn of_two_events_in_one_second_the_application_is_read_last() {
 }
 
 #[test]
-fn an_answer_which_cannot_be_read_holds_the_host() {
-    // A bad minute cannot silently un-pause a factory: both reads carry,
-    // the digest's and the events'.
+fn an_answer_which_cannot_be_read_is_no_answer() {
+    // Both reads answer Read, the digest's and the events': the carry has
+    // then no word to carry, stops the run with 69 and asks again on the
+    // next run, as the e2e file proves.
     let w = control(&[]);
     let labels = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Several), Fault::Timeout);
     assert_eq!(decided_on(&labels), Some(Why::Read));
