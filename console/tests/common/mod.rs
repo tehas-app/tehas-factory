@@ -1426,6 +1426,7 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
         .to_string()
 }
 
+#[allow(dead_code)] // each test file uses a part of this module
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
 pub fn git(dir: &Path, args: &[&str]) -> String {
