@@ -6,7 +6,7 @@
 //!   console tidy run [--dry-run]
 //!     tehas-dispatch runs this once a poll, after the rest of the poll, and
 //!     passes on --dry-run, which says what would change and changes nothing.
-//!     It reads TEHAS_REPO, TEHAS_CONTROL_ISSUE, TEHAS_HOME and TEHAS_TIDY_WAIT
+//!     It reads TEHAS_REPO, TEHAS_HOME and TEHAS_TIDY_WAIT
 //!     from the environment tehas_load left. Each gh call may take
 //!     TEHAS_TIDY_WAIT seconds [60], the read through the tickets port too.
 //!     A read that failed on a bad minute (a 5xx, a bare 403, or its bound)
@@ -274,14 +274,13 @@ fn arguments(given: &[String]) -> Result<Option<bool>, &str> {
 
 struct Settings {
     repo: String,
-    control: u64,
     wait: u64,
     home: String,
 }
 
-/// What `tehas_require TEHAS_REPO TEHAS_CONTROL_ISSUE` says of the two settings,
-/// and the rule of the bound. `lib/config.sh` loaded them; a run with none of
-/// them stops here before it calls anything.
+/// What `tehas_require TEHAS_REPO` says of the setting, and the rule of the
+/// bound. `lib/config.sh` loaded it; a run without it stops here before it
+/// calls anything.
 fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let file = format!(
         "{}/instance.env",
@@ -300,17 +299,6 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
             "TEHAS_REPO is not valid: expected owner/name (see {file})"
         ));
     }
-    let control = set("TEHAS_CONTROL_ISSUE")?;
-    let Some(control) = number(&control) else {
-        let why = if control.starts_with('0') || !control.bytes().all(|b| b.is_ascii_digit()) {
-            "expected a positive whole number"
-        } else {
-            "expected at most 9 digits"
-        };
-        return Err(format!(
-            "TEHAS_CONTROL_ISSUE is not valid: {why} (see {file})"
-        ));
-    };
     let wait = match get("TEHAS_TIDY_WAIT").filter(|w| !w.is_empty()) {
         None => WAIT,
         Some(w) => tehas_core::grammar::digits(&w, 5, false)
@@ -320,17 +308,7 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let home = get("TEHAS_HOME")
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| format!("{}/tehas", get("HOME").unwrap_or_default()));
-    Ok(Settings {
-        repo,
-        control,
-        wait,
-        home,
-    })
-}
-
-/// A control issue's number: one to nine digits with no leading zero.
-fn number(word: &str) -> Option<u64> {
-    u64::try_from(tehas_core::grammar::digits(word, 9, false)?).ok()
+    Ok(Settings { repo, wait, home })
 }
 
 /// The two passes of one poll: `running` says whose cycle holds its lock, and
@@ -399,7 +377,7 @@ fn tidy(
     };
     // The locked issues go after the plan's page is counted: an issue that waits
     // keeps its place among the page, and the read is not asked about it.
-    let rows: Vec<Row> = plan(&items, &[settings.control], PAGE, labels)
+    let rows: Vec<Row> = plan(&items, PAGE, labels)
         .into_iter()
         .filter(|row| !running(row.number))
         .collect();
@@ -523,12 +501,12 @@ struct Row {
 }
 
 /// What the poll does, one row per issue. Never on the list: an open issue or
-/// one the answer gives no state for, a control issue, an issue with no state
-/// label, and the second naming of an issue. The read is asked about an issue
+/// one the answer gives no state for, an issue with no state label, and the
+/// second naming of an issue. The read is asked about an issue
 /// that lacks the label and is among the first `page` such issues: past the
 /// ceiling of a search GitHub answers nothing at all, so the rest keep their
 /// labels for a later poll.
-fn plan(items: &[Value], controls: &[u64], page: usize, labels: &Labels) -> Vec<Row> {
+fn plan(items: &[Value], page: usize, labels: &Labels) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut asked = 0;
     let mut seen: Vec<u64> = Vec::new();
@@ -539,7 +517,7 @@ fn plan(items: &[Value], controls: &[u64], page: usize, labels: &Labels) -> Vec<
         let Some(number) = issue_of(item) else {
             continue;
         };
-        if controls.contains(&number) || seen.contains(&number) {
+        if seen.contains(&number) {
             continue;
         }
         seen.push(number);
@@ -661,12 +639,12 @@ mod tests {
 
     /// The plan of an answer written out by a case: nothing when the answer is
     /// no list of issues at all.
-    fn planned(found: &str, controls: &[u64], page: usize) -> Option<Vec<Row>> {
-        answer_of(found).map(|items| plan(&items, controls, page, &labels()))
+    fn planned(found: &str, page: usize) -> Option<Vec<Row>> {
+        answer_of(found).map(|items| plan(&items, page, &labels()))
     }
 
     fn rows(items: &[String], page: usize) -> Vec<Row> {
-        planned(&found(items), &[], page).unwrap_or_default()
+        planned(&found(items), page).unwrap_or_default()
     }
 
     fn numbers(rows: &[Row]) -> Vec<u64> {
@@ -882,9 +860,9 @@ mod tests {
     }
 
     #[test]
-    fn the_control_issue_is_left_out_of_the_plan() {
+    fn every_closed_issue_with_a_state_label_is_on_the_plan() {
         let items = [closed_with(1, &RUNNING), closed_with(23, &RUNNING)];
-        assert_eq!(numbers(&planned(&found(&items), &[1], 100).unwrap()), [23]);
+        assert_eq!(numbers(&rows(&items, 100)), [1, 23]);
     }
 
     #[test]
@@ -1037,24 +1015,34 @@ mod tests {
         read(names).err().expect("settings that must be refused")
     }
 
-    const GOOD: [(&str, &str); 2] = [("TEHAS_REPO", "acme/widget"), ("TEHAS_CONTROL_ISSUE", "1")];
+    const GOOD: [(&str, &str); 1] = [("TEHAS_REPO", "acme/widget")];
 
     #[test]
     fn the_settings_default_as_the_shell_defaulted_them() {
-        let s = read(&[GOOD[0], GOOD[1], ("HOME", "/h")]).unwrap();
+        let s = read(&[GOOD[0], ("HOME", "/h")]).unwrap();
         assert_eq!(s.repo, "acme/widget");
-        assert_eq!(s.control, 1);
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/h/tehas");
         let s = read(&[
             GOOD[0],
-            GOOD[1],
             ("TEHAS_TIDY_WAIT", ""),
             ("TEHAS_HOME", "/t"),
         ])
         .unwrap();
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/t");
+    }
+
+    #[test]
+    fn the_settings_ask_for_nothing_but_the_repository() {
+        let s = read(&[("TEHAS_REPO", "acme/widget")]).unwrap();
+        assert_eq!(s.repo, "acme/widget");
+        let s = read(&[
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_CONTROL_ISSUE", "soon"),
+        ])
+        .unwrap();
+        assert_eq!(s.repo, "acme/widget");
     }
 
     #[test]
@@ -1069,23 +1057,9 @@ mod tests {
             fails(&[dir, ("TEHAS_REPO", "widget")]),
             "TEHAS_REPO is not valid: expected owner/name (see /i/instance.env)"
         );
-        assert_eq!(
-            fails(&[dir, GOOD[0]]),
-            "TEHAS_CONTROL_ISSUE is not set (see /i/instance.env)"
-        );
-        for bad in ["0", "09", "1.0", "-1", "1e2"] {
-            assert_eq!(
-                fails(&[dir, GOOD[0], ("TEHAS_CONTROL_ISSUE", bad)]),
-                "TEHAS_CONTROL_ISSUE is not valid: expected a positive whole number (see /i/instance.env)"
-            );
-        }
-        assert_eq!(
-            fails(&[dir, GOOD[0], ("TEHAS_CONTROL_ISSUE", "1234567890")]),
-            "TEHAS_CONTROL_ISSUE is not valid: expected at most 9 digits (see /i/instance.env)"
-        );
         for bad in ["0", "007", "soon", "100000", "-1"] {
             assert_eq!(
-                fails(&[GOOD[0], GOOD[1], ("TEHAS_TIDY_WAIT", bad)]),
+                fails(&[GOOD[0], ("TEHAS_TIDY_WAIT", bad)]),
                 format!("TEHAS_TIDY_WAIT is not a number of seconds: {bad}")
             );
         }
@@ -1465,18 +1439,19 @@ mod tests {
     }
 
     #[test]
-    fn the_control_issue_is_neither_edited_nor_asked_about() {
-        // 1 is not on the site: a read that asked about it would fail whole.
+    fn the_former_control_issue_is_edited_and_asked_about_like_any_other() {
+        // The instance's TEHAS_CONTROL_ISSUE names 1, which tidy no longer
+        // needs: the poll edits and asks about it as it does about 23.
         let mut gh = Stub::new(&[closed_with(1, &RUNNING), closed_with(23, &RUNNING)]);
-        poll(&mut gh, &closed(&[23], &[]), false, &[]);
-        assert_eq!(
-            gh.edits(),
-            [format!(
-                "issue edit 23 --repo acme/widget --remove-label {} --add-label {}",
+        let edit = |n: u64| {
+            format!(
+                "issue edit {n} --repo acme/widget --remove-label {} --add-label {}",
                 label(&STATES[0]),
                 shipped()
-            )]
-        );
+            )
+        };
+        poll(&mut gh, &closed(&[1, 23], &[]), false, &[]);
+        assert_eq!(gh.edits(), [edit(1), edit(23)]);
     }
 
     #[test]
