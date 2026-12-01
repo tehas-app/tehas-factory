@@ -108,7 +108,7 @@ t_case "the real workspace: a core change selects every shell test"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/core/src/settings/load.rs 2>&1)
 for f in refresh_test.sh login_test.sh \
   config_test.sh sandbox_argv_test.sh \
-  shim_writes_test.sh; do
+  shim_writes_log_test.sh; do
   t_contains "$picked" "est test/$f"
 done
 [ "$(grep -cE '^(test|omit) test/' <<<"$picked")" = "$(find "$T_ROOT/test" -maxdepth 1 -name '*_test.sh' | wc -l)" ] ||
