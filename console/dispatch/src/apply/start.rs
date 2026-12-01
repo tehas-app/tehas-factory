@@ -40,6 +40,7 @@ const CLAIMED_1X: &str = "claimed whole";
 const FROM_POLL: (&str, &str) = ("TEHAS_FROM_POLL", "1");
 
 /// What a start reads off the host and the settings.
+#[derive(Default)]
 pub struct Host {
     /// hostname, for the comments.
     pub name: String,
