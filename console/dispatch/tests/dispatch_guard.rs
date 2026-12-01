@@ -50,7 +50,10 @@ fn question() -> &'static str {
 }
 
 fn pause() -> &'static str {
-    label_of("Act::Pause")
+    // The label is no row of the table: `tehas labels` makes it no more, and
+    // the 2.0 port freeze keeps only its word. This case goes with the
+    // control issue.
+    "tehas:pause"
 }
 
 fn awaiting() -> &'static str {

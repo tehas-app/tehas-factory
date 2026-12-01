@@ -301,7 +301,11 @@ mod tests {
 
     #[test]
     fn every_label_a_program_names_is_in_the_table() {
-        let table = names();
+        // The names of the table, beside the words the adapter's table keeps
+        // for the 2.0 port freeze though `tehas labels` makes their label no
+        // more.
+        let mut table = names();
+        table.extend(tehas_github::table::words().into_iter().map(|(l, _)| l));
         let mut named = Vec::new();
         walk(Path::new(env!("CARGO_MANIFEST_DIR")), &mut named);
         named.sort_unstable();
@@ -313,7 +317,17 @@ mod tests {
             .filter(|n| *n != tehas_core::label_pins::PLUGIN_PHASE)
             .filter(|n| !table.contains(&n.as_str()))
             .collect();
-        assert!(missing.is_empty(), "not in host/labels.tsv: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "not in host/labels.tsv nor a kept word: {missing:?}"
+        );
+    }
+
+    // The label grants nothing: `tehas labels` makes it no more, and the
+    // adapter's table test holds the kept word to its mark.
+    #[test]
+    fn the_pause_label_is_made_no_more() {
+        assert!(!names().contains(&"tehas:pause"));
     }
 
     #[test]
