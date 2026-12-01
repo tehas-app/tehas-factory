@@ -1837,7 +1837,7 @@ error, when its reader goes away, as in `tehas status | head -1`.
 
 | Status | When |
 | --- | --- |
-| 0 | Written; a poll is asked for |
+| 0 | Written, and a poll is asked for; or instance.env already said so, and nothing is written |
 | 1 | instance.env could not be read or written; it is as it was |
 | 64 | A bad argument, or a name `tehas config set` does not set; nothing is written |
 | 75 | Nothing is written, and the same command may pass later: the container ceiling would fall while cycles run, or instance.env changed while the command ran |

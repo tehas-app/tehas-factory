@@ -67,13 +67,21 @@ Each container's ceiling is the slice's memory over
 `TEHAS_SLICE_CONTAINERS`. A running cycle sizes its next container with the
 count it started under, so while cycles run, a change that would make the
 ceiling smaller is 75 and writes nothing; `tehas drain` waits for them. A
-change of `TEHAS_MAX_CYCLES` alone always passes. When another writer, such
-as `tehas setup`, changes the file while the command runs, it is 75 too.
+change of `TEHAS_MAX_CYCLES` alone always passes. The refusal sees only
+cycles that hold their lock: it does not count planning turns or sessions,
+or a cycle that is starting. So the safe order for a raise of
+`TEHAS_SLICE_CONTAINERS` is `tehas drain --wait 3600`, then
+`tehas config set`, then `tehas limit clear`.
+
+When another writer, such as `tehas setup`, changes the file while the
+command runs, it is 75 too. That check is best effort: the two share no
+lock, so do not run them at once.
 On a machine that grows, grow it and reload the slice first
 ([Resize](/resize#changing-the-counts)), then set the counts.
 
 A program that renders `instance.env` for the factory writes its own counts
-at its next push. See [the factory API](/api#tehas-config). Exit 0 written;
+at its next push. See [the factory API](/api#tehas-config). Exit 0 written,
+or already so and nothing written;
 1 the file could not be read or written; 64 a bad argument or a name it does
 not set; 75 nothing written, try again later; 78 a setting refused it.
 

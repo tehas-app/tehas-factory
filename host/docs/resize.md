@@ -192,8 +192,12 @@ the growth, in this order:
 
 A raise of `TEHAS_SLICE_CONTAINERS` makes each ceiling smaller, and a cycle
 that runs would size its next container with its old count, so the command
-refuses it with 75 while cycles run. Run `tehas drain --wait 3600`, set the
-counts, then `tehas limit clear`. Lowering the counts, and changing
+refuses it with 75 while cycles run. The refusal sees only cycles that hold
+their lock: it does not count planning turns or sessions, which keep their
+old ceiling too. So drain first, whatever runs: `tehas drain --wait 3600`,
+then `tehas config set`, then `tehas limit clear`. Do not run
+`tehas setup` at the same time: the check for a file changed under the
+command is best effort. Lowering the counts, and changing
 `TEHAS_MAX_CYCLES` alone, pass while cycles run; nothing running is stopped.
 See [tehas config](/tools-control#tehas-config).
 

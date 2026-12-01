@@ -21,19 +21,26 @@
 //! 6. a smaller container ceiling while a cycle runs is 75: such a cycle
 //!    reads the slice's memory again at its next container, but divides it
 //!    by the count it started under, so its containers would be bigger than
-//!    the new ones the slice is shared out for. A raise of
-//!    TEHAS_SLICE_CONTAINERS therefore waits until no cycle runs. A ceiling
-//!    that stays or grows passes, and so does any change of
-//!    TEHAS_MAX_CYCLES alone;
+//!    the new ones the slice is shared out for. A ceiling that stays or
+//!    grows passes, and so does any change of TEHAS_MAX_CYCLES alone. The
+//!    check sees only cycles that hold their lock: a cycle about to take
+//!    its lock, a planning turn and a session are not counted. The safe
+//!    order for a raise of TEHAS_SLICE_CONTAINERS is `tehas drain`, then
+//!    this command, then `tehas limit clear`;
 //! 7. the file is read again just before the write: changed since the
-//!    command read it, it is 75 and nothing is written.
+//!    command read it, it is 75 and nothing is written. This is best effort
+//!    against a `tehas setup` that writes at the same moment, as no lock is
+//!    shared with it: do not run the two at once.
 //!
 //! The file is then written whole, mode 0600, through a temporary file and a
 //! rename, every other line as it was. The command asks for a poll, as
 //! `tehas wake` does, and prints a line for each name and the new container
 //! ceiling. The next poll takes the counts; a cycle that runs keeps going.
 //!
-//! Exit: 0 written; 1 the file could not be read or written; 64 a bad
+//! When the file already holds the values, nothing is written and no poll
+//! is asked for.
+//!
+//! Exit: 0 written, or already so; 1 the file could not be read or written; 64 a bad
 //! argument; 75 nothing written, try again later (step 6 or 7); 78 a setting
 //! refused, nothing written.
 
@@ -567,6 +574,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), ENV);
         assert!(!again(&f).exists());
         assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn the_values_already_in_the_file_write_nothing_and_ask_for_no_poll() {
+        let f = factory("same", ENV);
+        let done = run(
+            &f,
+            &[("TEHAS_MAX_CYCLES", "2"), ("TEHAS_SLICE_CONTAINERS", "2")],
+            &slice_of(24 * GIB),
+        )
+        .unwrap();
+        assert_eq!(done.lines[2], "container ceiling 12288 MiB");
+        untouched(&f, ENV);
     }
 
     #[test]
