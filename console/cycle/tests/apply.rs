@@ -41,6 +41,8 @@ if [ -f "$d/../gh-fail" ]; then
     [ ! -f "$d/../gh-fail-once" ] || rm -f "$d/../gh-fail"
     cat "$d/../gh-says" >&2 2>/dev/null || echo "gh: HTTP 422" >&2; exit 1 ;; esac; done <"$d/../gh-fail"
 fi
+# What a ticket read asks beside the issue's: nothing beside it.
+case "$*" in *"subIssues(first: 100"*) sed "s/@N@/7/g" "$d/../ticket-beside.json"; exit ;; esac
 # The bot's pull requests on a branch, as the code host's list asks them:
 # prs.json as GitHub's GraphQL gives it.
 case "$*" in *"pullRequests(first: 100"*)
@@ -53,7 +55,7 @@ case "$1 $2" in
   "api repos/a/b/issues/7/comments?per_page=100") cat "$d/../comments.json" 2>/dev/null || exit 1 ;;
   "api repos/a/b/issues/7/comments") echo 4002 ;;
   "api repos/a/b/pulls/9") cat "$d/../pull.json" 2>/dev/null || exit 1 ;;
-  "api repos/a/b/issues/7") cat "$d/../issue.json" 2>/dev/null || echo '{"number":7,"body":"Words."}' ;;
+  "api repos/a/b/issues/7") cat "$d/../issue.json" 2>/dev/null || sed "s/@N@/7/g; s|acme/widget|a/b|" "$d/../issue-rest.json" ;;
 esac
 "#;
 
@@ -81,6 +83,10 @@ impl Host {
         exe(&dir.join("libexec/store"), STORE);
         exe(&dir.join("bin/gh"), GH);
         fs::write(dir.join("pulls.jq"), include_str!("fixtures/pulls.jq")).unwrap();
+        let issue = include_str!("fixtures/templates/issue-rest.json");
+        fs::write(dir.join("issue-rest.json"), issue).unwrap();
+        let beside = include_str!("fixtures/templates/ticket-beside.json");
+        fs::write(dir.join("ticket-beside.json"), beside).unwrap();
         exe(&dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
         exe(&dir.join("bin/systemctl"), "#!/bin/sh\nexit 0\n");
         Host { dir }
@@ -196,6 +202,14 @@ impl Host {
     }
 
     /// The calls that start with one of these, in order, by their index.
+    /// Issue 7 as GitHub's REST read answers it, carrying `labels`.
+    fn issue_labelled(&self, labels: &str) {
+        let rest = include_str!("fixtures/templates/issue-rest.json").replace("@N@", "7");
+        let mut v: Value = serde_json::from_str(&rest.replace("acme/widget", "a/b")).unwrap();
+        v["labels"] = serde_json::from_str(labels).unwrap();
+        fs::write(self.dir.join("issue.json"), v.to_string()).unwrap();
+    }
+
     fn at(&self, what: &str) -> usize {
         self.calls()
             .iter()
@@ -455,11 +469,7 @@ fn a_handoff_on_awaiting_human_merge_waits_for_a_merge() {
     let prs: Value = json!([{"url": "https://github.com/a/b/pull/9", "state": "OPEN",
         "body": "Fixes #7", "headRefName": "feature/issue-7-x", "createdAt": CREATED}]);
     fs::write(h.dir.join("prs.json"), prs.to_string()).unwrap();
-    fs::write(
-        h.dir.join("issue.json"),
-        json!({"number": 7, "labels": [{"name": "tehas:running"}]}).to_string(),
-    )
-    .unwrap();
+    h.issue_labelled(r#"[{"name": "tehas:running"}]"#);
     let o = h.report(10, false);
     assert!(o.status.success(), "{}", out(&o));
     // Its writes, the marks and the comment on the pull request, are
@@ -492,11 +502,7 @@ fn a_handoff_on_lens_fix_reposition_waits_for_a_merge() {
     let prs: Value = json!([{"url": "https://github.com/a/b/pull/9", "state": "OPEN",
         "body": "Fixes #7", "headRefName": "feature/issue-7-x", "createdAt": CREATED}]);
     fs::write(h.dir.join("prs.json"), prs.to_string()).unwrap();
-    fs::write(
-        h.dir.join("issue.json"),
-        json!({"number": 7, "labels": [{"name": "tehas:running"}]}).to_string(),
-    )
-    .unwrap();
+    h.issue_labelled(r#"[{"name": "tehas:running"}]"#);
     let o = h.report(10, false);
     assert!(o.status.success(), "{}", out(&o));
     h.at("store cycle-end 7 --attempt 1 --status handoff");

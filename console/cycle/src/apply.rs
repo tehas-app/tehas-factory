@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
-use tehas_core::call::{run_full, store_try, GH_BOUND, GRACE};
+use tehas_core::call::{store_try, GH_BOUND, GRACE};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -32,9 +32,6 @@ use tehas_ports::{
 
 /// The comment a park posts when its question's label could not be added.
 pub const BOXES: &str = "A reply to the choices above does nothing: the label `tehas:question` could not be added (run `tehas labels` on the host). To retry, apply `tehas:ready`.";
-
-/// The read of a develop timeout's issue and the write of its note.
-const NOTE_BOUND: Duration = Duration::from_secs(30);
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -82,42 +79,18 @@ fn stop_wait() -> u64 {
     }
 }
 
-/// GitHub asked with gh, and the code host through its port, with the
-/// report's tries.
+/// The report's questions of the issue and its branch, asked through the
+/// ports with the report's tries.
 struct Tried<'a> {
-    repo: String,
     issue: u64,
     gh: Gh,
     /// The handle the branch's changes are read through: None when the
     /// wiring made none, and the list is then unread.
     code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
-}
-
-impl Tried<'_> {
-    fn call(&self, args: &[String], bound: Duration, grace: Duration) -> Option<Value> {
-        let r = run_full("gh", args, None, bound, grace, &[]);
-        r.ok().then(|| serde_json::from_str(&r.out).ok()).flatten()
-    }
-
-    fn tried(&self, args: &[String], fit: fn(&Value) -> bool) -> Option<Value> {
-        for t in 1..=self.gh.tries {
-            let got = self.call(args, self.gh.bound, self.gh.grace).filter(fit);
-            if got.is_some() {
-                return got;
-            }
-            if t < self.gh.tries {
-                std::thread::sleep(self.gh.retry_wait);
-            }
-        }
-        None
-    }
-
-    fn issue_args(&self) -> Vec<String> {
-        vec![
-            "api".into(),
-            format!("repos/{}/issues/{}", self.repo, self.issue),
-        ]
-    }
+    /// The handles the issue's marks and its text are read through: None
+    /// when the wiring made none, and the issue is then unread.
+    tickets: Option<&'a mut dyn tehas_ports::Tickets>,
+    blueprints: Option<&'a mut dyn tehas_ports::Blueprints>,
 }
 
 /// What the post of a park question came to.
@@ -196,16 +169,30 @@ impl Ask for Tried<'_> {
         None
     }
 
+    /// The issue's marks, with the report's tries: a read that fails each
+    /// time is no answer.
     fn attention(&mut self) -> Option<bool> {
-        let v = self.tried(&self.issue_args(), Value::is_object)?;
-        Some(v.get("labels").and_then(Value::as_array).is_some_and(|l| {
-            l.iter()
-                .any(|x| x.get("name").and_then(Value::as_str) == Some("needs-human-attention"))
-        }))
+        let key = TicketKey::Number(std::num::NonZeroU64::new(self.issue)?);
+        let h = self.tickets.as_deref_mut()?;
+        for t in 1..=self.gh.tries {
+            match h.ticket(&key, Depth::Cut { notes: 0 }, None) {
+                Ok(ticket) => {
+                    let marks = &ticket.digest.marks;
+                    return Some(marks.contains(&Mark::State(State::NeedsPerson)));
+                }
+                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
+    /// The issue's text as the site holds it, one read.
     fn issue(&mut self) -> Option<Value> {
-        self.call(&self.issue_args(), NOTE_BOUND, GRACE)
+        let no = tehas_ports::BlueprintNo::new(self.issue)?;
+        let b = self.blueprints.as_deref_mut()?;
+        let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
+        Some(serde_json::json!({ "body": read.raw }))
     }
 }
 
@@ -1140,14 +1127,20 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     // changes through the code host's. With none, the list is unread, and
     // nothing is written below.
     let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
+    let (code_host, tickets, blueprints) = match ports.as_mut() {
+        Ok(p) => (
+            Some(p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
+            Some(p.tickets.as_mut() as &mut dyn tehas_ports::Tickets),
+            Some(p.blueprints.as_mut() as &mut dyn tehas_ports::Blueprints),
+        ),
+        Err(_) => (None, None, None),
+    };
     let mut ask = Tried {
-        repo: facts.repo.clone(),
         issue,
         gh,
-        code_host: ports
-            .as_mut()
-            .ok()
-            .map(|p| p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
+        code_host,
+        tickets,
+        blueprints,
     };
     let mut r = report(&facts, &mut ask);
     clear_notes(home, issue);
@@ -1259,10 +1252,11 @@ mod tests {
         };
         let by = Actor::Ours(Scope::Full);
         let tried = |h| Tried {
-            repo: "acme/widget".into(),
             issue: 7,
             gh,
             code_host: Some(h),
+            tickets: None,
+            blueprints: None,
         };
         let mut h = FakeSite::new(&w)
             .code_host(&by, Caller::new("test"))
@@ -1295,6 +1289,55 @@ mod tests {
         let f = Facts::from_json(&facts).expect("the facts read");
         let r = report(&f, &mut ask);
         assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
+    }
+
+    /// The report reads the issue through the ports: its marks for the
+    /// attention label, with the report's tries, and its text as the site
+    /// holds it for a develop timeout's note, once.
+    #[test]
+    fn the_issue_is_read_through_the_ports_for_its_marks_and_its_text() {
+        use super::{Gh, Tried};
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, State};
+        let gh = Gh {
+            tries: 3,
+            retry_wait: Duration::ZERO,
+            bound: Duration::from_secs(5),
+            grace: Duration::ZERO,
+        };
+        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<serde_json::Value>) {
+            let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+            let mut t = site.tickets(&by, c).unwrap();
+            let mut b = site.blueprints(&by, c).unwrap();
+            let mut tried = Tried {
+                issue: 7,
+                gh,
+                code_host: None,
+                tickets: Some(t.as_mut()),
+                blueprints: Some(b.as_mut()),
+            };
+            (tried.attention(), tried.issue())
+        }
+        let held = World::new().ticket(7, |t| {
+            t.text("Fix it.").mark(Mark::State(State::NeedsPerson))
+        });
+        let site = FakeSite::new(&held);
+        assert_eq!(
+            of(&site, gh),
+            (Some(true), Some(json!({"body": "Fix it."})))
+        );
+        let plain = World::new().ticket(7, |t| t.text("Fix it."));
+        assert_eq!(of(&FakeSite::new(&plain), gh).0, Some(false));
+        let down =
+            Faulty::new(FakeSite::new(&plain)).on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout);
+        assert_eq!(of(&down, gh).0, None);
+        assert_eq!(
+            down.requests(),
+            4,
+            "three tries of the marks and one of the text"
+        );
     }
 
     #[test]

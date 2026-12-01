@@ -155,13 +155,17 @@ fn with_nothing_given_an_answer_that_names_no_title_is_a_failed_read_exit_4_not_
     let w = world("title-none");
     w.images_off();
     w.issue_is("Words only.", "NONE", "");
+    let read = fs::read_to_string(w.fx.join("issue.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&read).unwrap();
+    v.as_object_mut().unwrap().remove("title");
+    w.fx("issue.json", format!("{v}\n"));
     w.record_is("alice", "Words only.", &[]);
     w.record_binds_title("Faster search");
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     has(
         &r.out,
-        "tehas work: the issue's text could not be read for its title, not starting a cycle",
+        "tehas work: the issue could not be read for its text, not starting a cycle",
     );
     lacks(&r.out, "changed after the approval");
 }

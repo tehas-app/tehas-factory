@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, said, site_of, through, twin, twins, Tried, World};
+use common::{
+    count_lines, has, issue_answer, lacks, said, site_of, through, twin, twins, Tried, World,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1374,7 +1376,7 @@ fn develop_timeout(w: &World, body: &str) {
     .unwrap();
     w.fx(
         "issue-7.json",
-        &json!({"number": 7, "state": "open", "body": body}).to_string(),
+        &issue_answer(7, &json!({ "body": body }).to_string()),
     );
 }
 

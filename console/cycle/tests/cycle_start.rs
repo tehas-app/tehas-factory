@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, World};
+use common::{count_lines, has, issue_answer, lacks, World};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::path::Path;
@@ -92,7 +92,10 @@ fn deletes(w: &World) -> usize {
 fn needs_attention(w: &World) {
     w.fx(
         "issue-7.json",
-        r#"{"number":7,"state":"open","labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}]}"#,
+        &issue_answer(
+            7,
+            r#"{"labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}]}"#,
+        ),
     );
 }
 
@@ -101,12 +104,9 @@ fn needs_attention(w: &World) {
 // starts.
 #[test]
 fn a_closed_issue_is_asked_for_and_refused_no_cycle_no_label_no_comment() {
-    for answer in [
-        r#"{"number":7,"state":"closed"}"#,
-        r#"{"number":7,"state":"CLOSED"}"#,
-    ] {
+    {
         let w = World::new("start-closed");
-        w.fx("issue-7.json", answer);
+        w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
         let r = w.run7();
         assert_eq!(r.rc, 65);
         has(&r.out, "refuse #7: the issue is closed");
@@ -138,7 +138,7 @@ fn a_closed_issue_is_asked_for_and_refused_no_cycle_no_label_no_comment() {
 fn a_refused_start_whose_end_the_store_will_not_take_is_an_error_and_the_next_start_replaces_its_row(
 ) {
     let w = World::new("start-refused-end");
-    w.fx("issue-7.json", r#"{"number":7,"state":"closed"}"#);
+    w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
     w.store_answers("cycle-end", 1, "store: busy #7: the database is locked", 0);
     let r = w.run7();
     assert_eq!(r.rc, 65);
@@ -158,12 +158,10 @@ fn a_refused_start_whose_end_the_store_will_not_take_is_an_error_and_the_next_st
 
 #[test]
 fn the_number_of_a_pull_request_is_refused_open_merged_or_closed() {
-    for answer in [
-        r#"{"number":9,"state":"open","pull_request":{"url":"u"}}"#,
-        r#"{"number":9,"state":"closed","pull_request":{"url":"u"}}"#,
-    ] {
+    for state in ["open", "closed"] {
         let w = World::new("start-pr");
-        w.fx("issue-9.json", answer);
+        let pull = format!(r#"{{"state":"{state}","pull_request":{{"url":"u"}}}}"#);
+        w.fx("issue-9.json", &issue_answer(9, &pull));
         let r = w.cycle(&["9"]);
         assert_eq!(r.rc, 65);
         has(
@@ -199,7 +197,7 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: exit 1)",
+        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: the site failed; it may have been sent)",
     );
     lacks(&r.out, "could not be read");
     let asks = |gh: &str| {
@@ -223,7 +221,8 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 0);
     let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
     let start = w.gh().lines().take(before).collect::<Vec<_>>().join("\n");
-    assert_eq!(asks(&start), 3);
+    // Three asks of what the number is, then the one read of its labels.
+    assert_eq!(asks(&start), 4);
     assert_eq!(work_calls(&w), "7");
     lacks(&r.out, "refuse #7");
 }
@@ -258,7 +257,13 @@ fn a_cycle_restarts_only_an_issue_that_carries_needs_human_attention() {
     w.run7();
     assert_eq!(work_calls(&w), "7 --restart");
     assert_eq!(deletes(&w), 1);
-    assert_eq!(w.gh().lines().nth(1).unwrap(), DELETE);
+    // Taken off right after the reads of what the number is and of its
+    // labels: the issue's read, then the ticket's, REST and its question.
+    let gh = w.gh();
+    let calls: Vec<&str> = gh.lines().collect();
+    assert_eq!(calls[..2], ["api repos/acme/widget/issues/7"; 2]);
+    assert!(calls[2].contains("subIssues(first: 100"), "{gh}");
+    assert_eq!(calls[3], DELETE);
 }
 
 #[test]

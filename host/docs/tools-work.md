@@ -117,11 +117,14 @@ approval of the issue's latest start counts, and with none the run is by hand.
 `tehas work` reads the issue once, whatever the instance gives the cycle, and
 holds its body to the approval's `body_sha256`.
 That one read is also the one its images are fetched from, so a
-start asks GitHub for the issue once.
+start asks GitHub for the issue once. It reads the issue through the tickets
+and blueprints ports, as the rest of the host does. A start on an issue changed
+since it was opened may ask GitHub a second question, for who last edited its
+text.
 The read may take `TEHAS_TEXT_WAIT` seconds (60), and every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
-said as a timeout and one GitHub refused is said as that, with gh's own words
-in `work-<issue>-<stamp>.jsonl.err`.
+said as a timeout and one GitHub refused is said as that. How the read failed is
+kept in the ports' words, one line, in `work-<issue>-<stamp>.jsonl.err`.
 A body that is not the approved one, a record that cannot be read,
 an answer that is a pull request or a closed issue, and an issue that cannot be
 read each stop the start with 4, and the issue is

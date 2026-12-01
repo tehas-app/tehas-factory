@@ -89,23 +89,20 @@ impl Refusal {
     }
 }
 
-/// Hold the issue, as GitHub answers for it, to what the record approved. A
-/// record that names a title is held to that title as it is to the body; an
-/// answer that names no title is then a failed read. A record that names no
-/// title is checked on the body alone.
-pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
+/// Hold the issue's text and title, as the site holds them (our markers in
+/// the text, None for none), to what the record approved. A record that names
+/// a title is held to that title as it is to the body; an issue read with no
+/// title is then a failed read. A record that names no title is checked on
+/// the body alone.
+pub fn hold(
+    record: Option<&Value>,
+    body: Option<&str>,
+    title: Option<&str>,
+) -> Result<(), Refusal> {
     let Some(r) = record.filter(|r| record_ok(r)) else {
         return Err(Refusal::Record);
     };
-    if !matches!(
-        issue.get("body"),
-        None | Some(Value::Null | Value::String(_))
-    ) {
-        return Err(Refusal::Text(
-            "the issue's text could not be read for its hash",
-        ));
-    }
-    if r.get("body_sha256").and_then(Value::as_str) != Some(&body_sha256(issue)) {
+    if r.get("body_sha256").and_then(Value::as_str) != Some(&body_sum(body.unwrap_or(""))) {
         return Err(Refusal::Text(
             "the issue's text is not the text that was approved: it changed after the approval",
         ));
@@ -113,7 +110,7 @@ pub fn hold(record: Option<&Value>, issue: &Value) -> Result<(), Refusal> {
     let Some(bound) = r.get("title_sha256").and_then(Value::as_str) else {
         return Ok(());
     };
-    let Some(title) = title_sha256(issue) else {
+    let Some(title) = title_sum(title) else {
         return Err(Refusal::Text(
             "the issue's text could not be read for its title",
         ));
@@ -189,10 +186,10 @@ mod tests {
     #[test]
     fn the_approved_text_passes_and_another_does_not() {
         let r = approved("Words.", None);
-        assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
-        assert_eq!(hold(Some(&r), &json!({"body": "Words.\r"})), Ok(()));
+        assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
+        assert_eq!(hold(Some(&r), Some("Words.\r"), None), Ok(()));
         assert_eq!(
-            hold(Some(&r), &json!({"body": "Other words."})),
+            hold(Some(&r), Some("Other words."), None),
             Err(Refusal::Text(
                 "the issue's text is not the text that was approved: it changed after the approval"
             ))
@@ -202,14 +199,13 @@ mod tests {
     #[test]
     fn a_record_with_a_title_holds_the_title_too() {
         let r = approved("Words.", Some("A title"));
-        let ok = json!({"body": "Words.", "title": "A title"});
-        assert_eq!(hold(Some(&r), &ok), Ok(()));
-        let other = hold(Some(&r), &json!({"body": "Words.", "title": "Another"}));
+        assert_eq!(hold(Some(&r), Some("Words."), Some("A title")), Ok(()));
+        let other = hold(Some(&r), Some("Words."), Some("Another"));
         assert_eq!(
             other.unwrap_err().why(),
             "the issue's title is not the title that was approved: it changed after the approval"
         );
-        let none = hold(Some(&r), &json!({"body": "Words."}));
+        let none = hold(Some(&r), Some("Words."), None);
         assert_eq!(
             none.unwrap_err().why(),
             "the issue's text could not be read for its title"
@@ -219,8 +215,8 @@ mod tests {
     #[test]
     fn a_record_of_another_shape_is_no_record() {
         let good = approved("Words.", None);
-        let issue = json!({"body": "Words."});
-        assert_eq!(hold(None, &issue), Err(Refusal::Record));
+        let issue = (Some("Words."), None);
+        assert_eq!(hold(None, issue.0, issue.1), Err(Refusal::Record));
         let bad: [(&str, Value); 8] = [
             ("at", json!("2026\n")),
             ("by", json!("two words")),
@@ -234,9 +230,16 @@ mod tests {
         for (k, v) in bad {
             let mut r = good.clone();
             r[k] = v;
-            assert_eq!(hold(Some(&r), &issue), Err(Refusal::Record), "{k}");
+            assert_eq!(
+                hold(Some(&r), issue.0, issue.1),
+                Err(Refusal::Record),
+                "{k}"
+            );
         }
-        assert_eq!(hold(Some(&json!([])), &issue), Err(Refusal::Record));
+        assert_eq!(
+            hold(Some(&json!([])), issue.0, issue.1),
+            Err(Refusal::Record)
+        );
     }
 
     #[test]
@@ -244,7 +247,7 @@ mod tests {
         for held in [json!([{"link": "L"}]), json!("x")] {
             let mut r = approved("Words.", None);
             r["comment_links"] = held;
-            assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
+            assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
         }
     }
 
@@ -260,14 +263,11 @@ mod tests {
         ] {
             let mut r = approved("Words.", None);
             r["how"] = json!(how);
-            assert_eq!(hold(Some(&r), &json!({"body": "Words."})), Ok(()));
+            assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
         }
         // The millwright's old name is no way of approving.
         let mut r = approved("Words.", None);
         r["how"] = json!("fixer");
-        assert_eq!(
-            hold(Some(&r), &json!({"body": "Words."})),
-            Err(Refusal::Record)
-        );
+        assert_eq!(hold(Some(&r), Some("Words."), None), Err(Refusal::Record));
     }
 }
