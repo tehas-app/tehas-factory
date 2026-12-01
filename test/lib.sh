@@ -374,7 +374,9 @@ if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
     "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     # A label's node id (src/labels.rs) is LA_ and its name after tehas:; the labels read before they are made are none; the repository asked before a write is the configured one.
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-    "api "*) case "$*" in *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;; *"{ databaseId nameWithOwner } }") jq -cn --arg r "${4#owner=}/${6#name=}" '{data: {repository: {databaseId: 7001, nameWithOwner: $r}}}' >"$t_got" ;; esac ;;
+    "api "*) case "$*" in *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;; *"{ databaseId nameWithOwner } }") jq -cn --arg r "${4#owner=}/${6#name=}" '{data: {repository: {databaseId: 7001, nameWithOwner: $r}}}' >"$t_got" ;;
+      # The update carry's gh api reads of the old control issue: a no-pause answer, so an ordinary install carries nothing; a case plants $T/gh-issue to make the digest say otherwise. The line goes when the carry goes in 2.1.
+      *"parent {"*) echo '{"data":{"repository":{"n1":{"number":1,"parent":null}}}}' >"$t_got" ;; *"/events"*) echo '[]' >"$t_got" ;; *"issues/"*[0-9]) if [ -e "$T/gh-issue" ]; then cat "$T/gh-issue" >"$t_got"; else echo '{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[]}' >"$t_got"; fi ;; esac ;;
   esac
 fi
 if command -p grep -q '"login"' "$t_got" &&

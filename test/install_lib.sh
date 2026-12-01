@@ -169,15 +169,15 @@ next_steps() {
     edge/router.compose.yaml labels.tsv
 }
 
-# A checkout of its own, so a case can change the source.
-checkout() {
-  part=$T/part
-  rm -rf "$part"
-  mkdir -p "$part"
+# The fixture's files at <dir>, ready to install from.
+checkout_body() { # <dir>
+  rm -rf "$1"
+  mkdir -p "$1"
   cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-    "$fixture/libexec" "$part/"
-  t_console_source "$part" "$fixture"
+    "$fixture/libexec" "$1/"
 }
+# A checkout of its own, so a case can change the source. $part names it.
+checkout() { part=${1:-$T/part}; checkout_body "$part"; t_console_source "$part" "$fixture"; }
 # A home installed from such a checkout, which owes no build.
 installed_checkout() { fresh; instance; checkout; t_run "$part/install.sh"; }
 
