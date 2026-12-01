@@ -132,6 +132,25 @@ fn a_branch_check_costs_an_idle_poll_one_call() {
     assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
 }
 
+/// An idle poll makes six gh calls (was 8). The control issue is on the
+/// open issues' page, and its labels and events are read from there: the
+/// control ticket is not read again whole, by REST or by GraphQL.
+#[test]
+fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
+    let w = World::new("cost");
+    w.ready(&[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    let gh = w.gh();
+    assert!(
+        !gh.lines().any(|l| l == "api repos/acme/widget/issues/1"),
+        "{gh}"
+    );
+    lacks(&gh, "-F number=1 ");
+    assert_eq!(gh_calls(&w), 6, "{gh}");
+}
+
 #[test]
 fn without_a_write_log_the_writes_are_not_on_record_and_the_calls_still_are() {
     let w = World::new("cost");

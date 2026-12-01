@@ -746,40 +746,6 @@ fn change_no(pr: &str) -> Option<ChangeNo> {
     ChangeNo::new(n.parse().ok()?)
 }
 
-/// The driver word of an approval row: the store writes a row with its inputs
-/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
-/// `approval_json`), and `approval-view` writes one with the word on its own.
-fn driver_of(a: &Value) -> Option<&str> {
-    a.get("driver")
-        .and_then(Value::as_str)
-        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
-}
-
-/// Whether the cycle's approval bound the lean driver: the store keeps the
-/// driver with the approval's inputs, and writes it only for lean, so a record
-/// with none anywhere is classic. The copy of the driver's record is kept for a
-/// lean run alone.
-///
-/// The facts hold the raw answer of `approval-current`, which names the two
-/// rows of the issue's latest start: `approval`, an unused one, and `current`,
-/// the one a run took. Either may be the row that bound the driver, so both are
-/// read. The `view` shape is that of `approval-view`, `{at, how, driver}`, which
-/// a reader of the published approval holds instead. An answer that is none of
-/// these - null, or one that holds the store's error - is classic: the cycle
-/// keeps no record rather than guessing at one.
-fn approved_lean(facts: &Value) -> bool {
-    let approval = facts.get("approval");
-    [
-        approval,
-        approval.and_then(|a| a.get("approval")),
-        approval.and_then(|a| a.get("current")),
-        approval.and_then(|a| a.get("view")),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|a| driver_of(a) == Some("lean"))
-}
-
 /// The driver's record of a lean run, copied out of its workspace beside the
 /// cycle's other notes, before anything of the workspace is removed. The copy is
 /// made by the one rule the protocol's files have: the file is a plain file of
@@ -1105,13 +1071,13 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     let issue = s.issue;
     let workdir = host::workdir(s);
     let now = s.now.unwrap_or_else(tehas_core::time::now);
-    let facts_json = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
+    let facts = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
     // The driver's record goes with the run before the workspace is cleared of
     // what only its container wrote: the record is the only account of the
     // driver's own steps, and nothing else reads it later.
-    keep_lean_state(home, &workdir, issue, approved_lean(&facts_json));
+    keep_lean_state(home, &workdir, issue, facts.approved_lean());
     clear_workspace(&workdir);
-    let facts = match Facts::from_json(&facts_json) {
+    let facts = match facts.checked() {
         Ok(f) => f,
         Err(e) => {
             log(&format!("ERROR: the end of #{issue} cannot be read: {e}"));
@@ -1197,7 +1163,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::{approved_lean, carries_handoff, pull_number};
+    use super::{carries_handoff, pull_number};
     use serde_json::json;
 
     #[test]
@@ -1338,51 +1304,6 @@ mod tests {
             4,
             "three tries of the marks and one of the text"
         );
-    }
-
-    #[test]
-    fn the_approval_of_the_start_says_whether_the_run_went_lean() {
-        // The raw answer of `approval-current`: the row of the latest start
-        // under `current`, its inputs under `input`, the driver only for lean.
-        let current = |driver: Option<&str>| {
-            let input = match driver {
-                Some(d) => json!({"driver": d}),
-                None => json!({}),
-            };
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "current": {"at": "900", "how": "approved", "input": input}
-            }})
-        };
-        assert!(approved_lean(&current(Some("lean"))));
-        assert!(!approved_lean(&current(Some("classic"))));
-        assert!(!approved_lean(&current(None)));
-        // An approval taken by a run: the same row under `approval`, which is
-        // what the facts hold when the start's row is still unused.
-        let unused = |driver: &str| {
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "approval": {"at": "900", "how": "approved", "input": {"driver": driver}}
-            }})
-        };
-        assert!(approved_lean(&unused("lean")));
-        assert!(!approved_lean(&unused("classic")));
-        // The approval-view's shape, which holds the word on its own.
-        assert!(approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved", "driver": "lean"}}})
-        ));
-        assert!(!approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved"}}})
-        ));
-        // No answer at all, or one of the store's errors, is classic: no record
-        // is kept on a guess.
-        assert!(!approved_lean(&json!({})));
-        assert!(!approved_lean(&json!({"approval": null})));
-        assert!(!approved_lean(&json!({"approval": {"error": "store"}})));
-        // A word of another type, or of another shape, is no driver.
-        assert!(!approved_lean(
-            &json!({"approval": {"input": {"driver": true}}})
-        ));
     }
 }
 

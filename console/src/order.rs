@@ -175,9 +175,9 @@ fn starts_of(r: &Reading, record: &(String, Record)) -> Option<serde_json::Value
         .map(|n| match record.verdict(*n) {
             Some(None) => serde_json::json!({"issue": n, "start": true}),
             Some(Some(why)) => {
-                serde_json::json!({"issue": n, "start": false, "reason": why.to_value()})
+                serde_json::json!({"issue": n, "start": false, "reason": why})
             }
-            None => serde_json::json!({"issue": n, "start": false, "reason": unseen.to_value()}),
+            None => serde_json::json!({"issue": n, "start": false, "reason": unseen}),
         })
         .collect();
     Some(serde_json::json!({"at": at, "issues": issues}))

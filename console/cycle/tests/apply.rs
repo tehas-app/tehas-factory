@@ -396,6 +396,35 @@ fn a_lean_cycle_keeps_the_driver_record_before_it_clears_the_workspace() {
 }
 
 #[test]
+fn a_cycle_whose_facts_name_no_repo_still_keeps_the_lean_record_and_ends_70() {
+    let h = Host::new("lean-no-repo");
+    h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");
+    let work = h.dir.join("work");
+    fs::write(work.join(".tehas-workspaces"), "").unwrap();
+    fs::create_dir_all(work.join("widget-7/.pi/lean-state")).unwrap();
+    fs::write(
+        work.join("widget-7/.pi/lean-state/7.json"),
+        r#"{"schema":1,"issue":7,"steps":[{"state":"ready","startedAt":1}]}"#,
+    )
+    .unwrap();
+    h.approve_lean();
+    exe(&h.dir.join("libexec/analytics"), "#!/bin/sh\nexit 0\n");
+    let o = h
+        .report_cmd(10, false, &["--status-cmd", "true"])
+        .env("TEHAS_ANALYTICS", "on")
+        .env("TEHAS_REPO", "")
+        .output()
+        .unwrap();
+    // The facts are refused, but only after the driver's record went with the
+    // run: the copy comes before anything can refuse them.
+    assert_eq!(o.status.code(), Some(70), "{}", out(&o));
+    assert!(out(&o).contains("the facts name no repo"), "{}", out(&o));
+    assert!(Home::new(h.dir.path())
+        .cycle_note(7, "lean-state.json")
+        .exists());
+}
+
+#[test]
 fn a_classic_cycle_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
     let h = Host::new("lean-none");
     h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");

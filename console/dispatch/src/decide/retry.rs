@@ -663,6 +663,9 @@ impl Poll<'_> {
                 ));
                 continue;
             };
+            if self.unread(n) {
+                continue;
+            }
             let Some(started) = p.started_at.filter(|t| *t <= TIME_MAX) else {
                 self.log(format!(
                     "skip #{n}: its retry after a provider outage is not started: its park record has no time its cycle began (started_at={})",
@@ -682,9 +685,7 @@ impl Poll<'_> {
             }
             let view = match self.owed_view(n) {
                 None => {
-                    if !self.unread(n) {
-                        self.log(format!("skip #{n}: its retry after a provider outage waits: its issue could not be read this poll"));
-                    }
+                    self.log(format!("skip #{n}: its retry after a provider outage waits: its issue could not be read this poll"));
                     continue;
                 }
                 Some(View::Failed) => {

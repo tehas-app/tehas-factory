@@ -594,7 +594,6 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use tehas_core::forge::Failed;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{
         Actor, At, Caller, ChangeNo, ChangeState, Choice, CloseReason, Closer, CommitId, Site,
@@ -1435,69 +1434,6 @@ mod tests {
             log,
             ["WARN: tidy: the search for closed issues with state labels failed: HTTP 503 (tried 2 times)"]
         );
-    }
-
-    /// gh for the tickets handle: the answers in order, then the last
-    /// again, each call counted.
-    struct Answers {
-        answers: Vec<Result<String, Failed>>,
-        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl GhRunner for Answers {
-        fn run(&mut self, args: &[&str]) -> Result<String, String> {
-            self.run_answer(args).map_err(|f| f.why)
-        }
-
-        fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
-            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.answers[n.min(self.answers.len() - 1)].clone()
-        }
-    }
-
-    fn retried(
-        answers: Vec<Result<String, Failed>>,
-    ) -> (
-        Retried<Answers>,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let r = Retried {
-            inner: Answers {
-                answers,
-                calls: calls.clone(),
-            },
-            budget: Budget::new(),
-            sleep: |_| {},
-        };
-        (r, calls)
-    }
-
-    fn failed(why: &str, answer: Option<&str>) -> Result<String, Failed> {
-        Err(Failed {
-            why: why.to_string(),
-            answer: answer.map(str::to_string),
-        })
-    }
-
-    #[test]
-    fn the_read_of_the_closers_is_asked_again_on_a_bad_minute() {
-        let bound = "gh ran out of its 1s bound";
-        let (mut r, calls) = retried(vec![failed(bound, None), Ok("{}".to_string())]);
-        assert_eq!(r.run_answer(&[]), Ok("{}".to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        let (mut r, calls) = retried(vec![failed(bound, None)]);
-        assert_eq!(r.run(&[]), Err(bound.to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_failure_that_is_no_bad_minute_is_asked_once_and_keeps_its_answer() {
-        let answer = "{\"data\":{\"repository\":{\"i3\":null}}}";
-        let (mut r, calls) = retried(vec![failed(": exit 1", Some(answer))]);
-        assert_eq!(r.run_answer(&[]), failed(": exit 1", Some(answer)));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

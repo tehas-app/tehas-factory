@@ -15,8 +15,9 @@
 //! no merge whatever is listed. Any other closer, or none, lets the merged
 //! changes listed decide: GitHub sometimes records the close with a commit
 //! as the closer while it lists the merged pull request as closing the
-//! issue (#947). tehasbot status reads with `since`, over
-//! `Tickets::closed_since`; tidy reads by number with
+//! issue (#947). tehasbot status takes `of` its run's one read of the
+//! closed tickets, over `Tickets::closed_since`, and reads with `since` on
+//! its own only when that read did not answer; tidy reads by number with
 //! `Tickets::several_with_closers`. Both carry the same closer and the same
 //! merged changes, so the two answer alike for one ticket; a poll can still
 //! disagree with a poll, since each reads at its own instant.
@@ -31,8 +32,8 @@
 use std::num::NonZeroU32;
 
 use tehas_ports::{
-    At, Bound, ChangeDigest, ChangeState, ClosedTicket, Closer, Got, Mark, State, TicketKey,
-    Tickets,
+    At, Bound, ChangeDigest, ChangeState, ClosedTicket, Closer, Got, Mark, Outcome, State,
+    TicketKey, Tickets, Unread,
 };
 
 // How many issues one read names: the bound of `since` and the most tidy
@@ -77,12 +78,30 @@ pub fn since(
     since: At,
     controls: &[TicketKey],
 ) -> Got<Vec<ClosedTicket>> {
-    let mut kept: Vec<ClosedTicket> = tickets
-        .closed_since(since, Bound::from(BOUND))?
-        .into_items()
+    of(
+        &tickets
+            .closed_since(since, Bound::from(BOUND))?
+            .into_items(),
+        since,
+        controls,
+    )
+}
+
+/// `since`'s answer taken from a read of the closed tickets that started
+/// at or before `since`: the tickets closed at or after it, by the same
+/// rule. More of them than `PAGE` is `Unread(Cut)`, as the read of `since`
+/// alone would be, so the slice and that read answer alike. tehasbot status
+/// takes its shipped tickets so from the run's one read of the closed ones.
+pub fn of(closed: &[ClosedTicket], since: At, controls: &[TicketKey]) -> Got<Vec<ClosedTicket>> {
+    let after: Vec<&ClosedTicket> = closed.iter().filter(|t| t.closed >= since).collect();
+    if after.len() > PAGE {
+        return Err(Outcome::Unread(Unread::Cut));
+    }
+    let mut kept: Vec<ClosedTicket> = after
         .into_iter()
         .filter(|t| by_merge(t.closer.as_ref(), &t.merged))
         .filter(|t| !controls.contains(&t.digest.key))
+        .cloned()
         .collect();
     kept.sort_by_key(|t| std::cmp::Reverse(t.closed));
     Ok(kept)
@@ -259,10 +278,43 @@ mod tests {
             for n in 1..=PAGE as u64 + 1 {
                 w = w.ticket(n, |t| t.closed(CloseReason::Done));
             }
+            let site = FakeSite::new(&w);
             assert_eq!(
-                read(&FakeSite::new(&w), At::new(0), &[]),
+                read(&site, At::new(0), &[]),
                 Err(Outcome::Unread(Unread::Cut))
             );
+            assert_eq!(
+                of(&wide(&site), At::new(0), &[]),
+                Err(Outcome::Unread(Unread::Cut))
+            );
+        }
+
+        /// Every closed ticket of the site, in one read wider than a page.
+        fn wide(site: &impl Site) -> Vec<ClosedTicket> {
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("shipped"))
+                .unwrap();
+            let bound = Bound::from(NonZeroU32::new(1_000).unwrap());
+            t.closed_since(At::new(0), bound).unwrap().into_items()
+        }
+
+        #[test]
+        fn a_slice_of_a_wider_read_is_the_read_of_its_own_time() {
+            let w = World::new();
+            let first = w.now();
+            let w = shipped_at(w, 1);
+            w.advance(10);
+            let middle = w.now();
+            let w = shipped_at(w, 7).ticket(9, |t| t.closed(CloseReason::Done));
+            w.advance(10);
+            let end = w.now();
+            let w = shipped_at(w, 11);
+            let site = FakeSite::new(&w);
+            let controls = [w.key(1)];
+            for since in [first, middle, end, At::new(end.secs() + 1)] {
+                let slice = of(&wide(&site), since, &controls);
+                assert_eq!(slice, read(&site, since, &controls), "{since:?}");
+            }
         }
 
         #[test]
