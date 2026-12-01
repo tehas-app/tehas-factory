@@ -353,7 +353,7 @@ argument lists (rule 4), the App's shell side, the harness's own gh
 failure, install, bootstrap and setup, the settings library
 and the release script.
 
-Not in this floor. The other 27 matches of tests-stub-gh in 21 files of
+Not in this floor. The other 4 matches of tests-stub-gh in 3 files of
 `test/`, `update_test.sh` among them, stub `gh` for a behaviour of Rust
 code: ports spec T4.12 moves them into Rust over the fake, with the
 crate they test, and the plan's T15 ports the shell tests to Rust. Its 36
@@ -838,7 +838,7 @@ Empty since #2890. A T15 pull request that raises a count narrows the check in t
 
 ### Fork values
 
-Each check's count at the fork (v1.4.0, a0aa16a5), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
+Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
 
 | Check | Fork value |
 | --- | --- |
@@ -863,7 +863,7 @@ Each check's count at the fork (v1.4.0, a0aa16a5), measured fresh on 2026-12-01:
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (489, 368 below), gh-argv (128, 280 below), label-words (1097, 781 below), home-layout (35, 1321 below), untyped-signatures (917, 504 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (179, 129 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (485, 372 below), gh-argv (125, 283 below), label-words (1095, 783 below), home-layout (35, 1321 below), untyped-signatures (916, 505 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 
