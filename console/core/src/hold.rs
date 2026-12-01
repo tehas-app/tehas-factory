@@ -373,6 +373,11 @@ mod tests {
             json!({"issue": "7", "why": "parked", "text": "t", "clear": "c"}),
             json!({"issue": 7, "why": null, "text": "t", "clear": "c"}),
             json!({"issue": 7, "text": "t", "clear": "c"}),
+            json!({"issue": 0, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": true, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": 7, "why": "parked", "text": "t", "clear": null}),
+            json!({"issue": 7, "why": "parked", "text": ["t"], "clear": "c"}),
+            json!("7"),
         ] {
             assert_eq!(entry(&bad), None, "{bad}");
         }

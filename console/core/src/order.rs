@@ -350,6 +350,13 @@ mod tests {
             json!({"state": "ok", "issues": [-1], "only": false}),
             json!({"state": "ok", "issues": 1, "only": false}),
             json!({"state": "ok", "issues": [1], "only": "false"}),
+            json!({"state": null, "issues": [1], "only": false}),
+            json!({"state": "ok", "issues": null, "only": false}),
+            json!({"state": "ok", "issues": [1], "only": null}),
+            json!({"state": "ok", "issues": [1], "only": false, "until": 5}),
+            json!({"state": "ok", "issues": [[1]], "only": false}),
+            json!({"state": "expired"}),
+            json!(["ok", [1], false]),
         ] {
             assert_eq!(ok(bad.clone()), Reading::Unreadable, "{bad}");
         }
