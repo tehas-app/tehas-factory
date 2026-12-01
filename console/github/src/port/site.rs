@@ -11,6 +11,7 @@ use super::people::{People, PeopleClient, Trade};
 use super::unsupported;
 use crate::tickets::{Bot, NOT_STARTED};
 use crate::{table, AuthorisedCurl, Curl, GitHub};
+use tehas_core::accounts::Accounts;
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
@@ -40,6 +41,9 @@ pub struct GitHubSite {
     /// curl, the ledger and the notice sink of anonymous reads, if the
     /// wiring asked for them.
     public: Option<Public>,
+    /// The accounts its handles vouch the list of pull requests by, if the
+    /// wiring gave them.
+    accounts: Option<Arc<Accounts>>,
 }
 
 impl GitHubSite {
@@ -69,6 +73,17 @@ impl GitHubSite {
             now: tehas_core::time::now,
             people: None,
             public: None,
+            accounts: None,
+        }
+    }
+
+    /// The same site vouching the logins of its list of pull requests by
+    /// `accounts`, the ones its caller counts, and not by the process's
+    /// settings: one source of the recorded ids for a caller and its reads.
+    pub fn with_accounts(self, accounts: Accounts) -> GitHubSite {
+        GitHubSite {
+            accounts: Some(Arc::new(accounts)),
+            ..self
         }
     }
 
@@ -192,6 +207,7 @@ impl GitHubSite {
         gh.as_bot = matches!(by, Actor::Ours(_));
         gh.fetch_only = *by == Actor::Ours(Scope::Read);
         gh.people = self.people.clone();
+        gh.accounts = self.accounts.clone();
         Ok(gh)
     }
 }

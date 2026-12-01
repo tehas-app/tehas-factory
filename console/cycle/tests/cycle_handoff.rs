@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, through, twin, write_methods, World, PRS_ASKED};
+use common::{
+    count_lines, has, issue_answer, lacks, through, twin, write_methods, World, PRS_ASKED,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -262,7 +264,7 @@ fn an_issue_that_carries_needs_human_attention_at_the_end_is_not_also_labelled_a
         pr9(w);
         w.fx(
             "issue-7.json",
-            r#"{"number":7,"state":"open","labels":[{"name":"needs-human-attention"}]}"#,
+            &issue_answer(7, r#"{"labels":[{"name":"needs-human-attention"}]}"#),
         );
     });
     lacks(&said, "State(AwaitingMerge)");
@@ -555,5 +557,6 @@ fn the_handoff_of_the_binary_writes_through_the_adapter() {
     let r = w.run7();
     assert_eq!(r.rc, 0);
     assert!(!w.history0().is_null(), "the end is on record");
-    assert_eq!(write_methods(&w), ["DELETE", "POST"]);
+    // The running label off, the next one on, and the comment.
+    assert_eq!(write_methods(&w), ["DELETE", "POST", "POST"], "{}", w.gh());
 }

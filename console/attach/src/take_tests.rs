@@ -42,16 +42,20 @@ impl Net for Fake {
         0
     }
 
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure> {
-        if verb == "sniff" {
-            let mut s = Sniffer::default();
-            s.write_all(&fs::read(&args[0]).unwrap()).unwrap();
-            let s = s.finish();
-            return Ok(
-                json!({"bytes": s.bytes, "sha256": s.sha256, "image": s.image,
-                "zip": s.zip, "text": s.text}),
-            );
-        }
+    /// The answer of the program's sniff, as its line holds it.
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        let mut s = Sniffer::default();
+        s.write_all(&fs::read(file).unwrap()).unwrap();
+        let s = s.finish();
+        sniffed(
+            &json!({"api": 1, "verb": "sniff", "ok": true, "bytes": s.bytes, "sha256": s.sha256,
+                "image": s.image, "zip": s.zip, "text": s.text})
+            .to_string(),
+        )
+    }
+
+    /// The answer of the program's unpack, as its line holds it.
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
         if let Some(Failure2(word)) = self.unpack {
             return Err(Failure {
                 word,
@@ -65,7 +69,7 @@ impl Net for Fake {
         })?;
         let (bytes, files) = (args[3].parse().unwrap(), args[5].parse().unwrap());
         let entries = unpack::unpack(&archive, Path::new(&args[1]), bytes, files).unwrap();
-        Ok(json!({"entries": entries}))
+        unpacked(&json!({"api": 1, "verb": "unpack", "ok": true, "entries": entries}).to_string())
     }
 }
 
@@ -301,6 +305,84 @@ fn a_program_that_is_not_there_is_absent() {
         f.why,
         "attach: absent: /no/such/attach is not an executable file"
     );
+}
+
+/// The lines the program answers are read for the fields of their verb, as
+/// the shell read them; one without them is a failure that says so.
+#[test]
+fn an_answer_is_read_for_the_fields_of_its_verb() {
+    let sha = "a".repeat(64);
+    let line = json!({"api": 1, "verb": "sniff", "ok": true, "bytes": 3, "sha256": sha,
+        "image": "png", "zip": false, "text": 1})
+    .to_string();
+    assert!(sniffed(&line).is_ok());
+    for bad in [
+        json!({"bytes": -1, "sha256": sha}),
+        json!({"bytes": 3, "sha256": "A".repeat(64)}),
+        json!({"bytes": "3", "sha256": sha}),
+        json!({"sha256": sha}),
+    ] {
+        assert_eq!(
+            sniffed(&bad.to_string()).err(),
+            Some(Failure {
+                word: "",
+                why: "attach: sniff answered without its fields".to_string()
+            }),
+            "{bad}"
+        );
+    }
+    let line = json!({"api": 1, "verb": "unpack", "ok": true, "entries": [
+        {"bytes": 5, "image": null, "kind": "text", "name": "a.md", "sha256": "s", "text": true},
+        {"bytes": 2, "image": "gif", "kind": "image", "name": "b.gif", "sha256": "t", "text": false},
+        {"reason": "Not a type the host serves.", "skip": "c.exe"},
+        {"skip": 7},
+        7
+    ]})
+    .to_string();
+    assert_eq!(
+        unpacked(&line).unwrap(),
+        [
+            Unzipped::Written {
+                name: "a.md".to_string(),
+                bytes: 5,
+                sha256: "s".to_string(),
+                image: false,
+                text: true
+            },
+            Unzipped::Written {
+                name: "b.gif".to_string(),
+                bytes: 2,
+                sha256: "t".to_string(),
+                image: true,
+                text: false
+            },
+            Unzipped::Left {
+                name: "c.exe".to_string(),
+                reason: "Not a type the host serves.".to_string()
+            },
+            Unzipped::Left {
+                name: String::new(),
+                reason: String::new()
+            },
+            Unzipped::Written {
+                name: String::new(),
+                bytes: 0,
+                sha256: String::new(),
+                image: false,
+                text: false
+            },
+        ]
+    );
+    for bad in ["{}", "[]", "", r#"{"entries":{}}"#] {
+        assert_eq!(
+            unpacked(bad),
+            Err(Failure {
+                word: "",
+                why: "attach answered what cannot be read".to_string()
+            }),
+            "{bad}"
+        );
+    }
 }
 
 // --- Names ---------------------------------------------------------------------
@@ -682,16 +764,18 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
             fs::write(file, zip_of(&[("a.md", b"x")])).unwrap();
             0
         }
-        fn attach(&self, verb: &str, _: &[String]) -> Result<Value, Failure> {
-            if verb == "sniff" {
-                let sha = "0".repeat(64);
-                return Ok(
-                    json!({"bytes": 1, "sha256": sha, "image": null, "zip": true, "text": false}),
-                );
-            }
+        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
+            let sha = "0".repeat(64);
+            sniffed(
+                &json!({"bytes": 1, "sha256": sha, "image": null, "zip": true, "text": false})
+                    .to_string(),
+            )
+        }
+        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
             let e = |name: &str| json!({"name": name, "kind": "part", "bytes": 1, "sha256": "aa", "image": null, "text": true});
-            Ok(
-                json!({"entries": [e("../../secret.md"), e("/etc/passwd.md"), e("a/../b.md"), e("gone.md")]}),
+            unpacked(
+                &json!({"entries": [e("../../secret.md"), e("/etc/passwd.md"), e("a/../b.md"), e("gone.md")]})
+                    .to_string(),
             )
         }
     }
@@ -846,6 +930,69 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     assert_eq!(m["approval"], Value::Null);
     assert_eq!(m["files"], json!([]));
     assert_eq!(m["leftOut"][0]["source"], "body");
+}
+
+/// The host reads the issue through its port and gives this crate only the
+/// two fields it reads: the same bytes in the manifest, and the same refusals,
+/// as GitHub's whole answer.
+#[test]
+fn the_hosts_two_field_input_gives_the_same_manifest_as_githubs_answer() {
+    let (_scratch, base) = scratch();
+    let net = Fake::default();
+    let bodies = [
+        Some("Words only.".to_string()),
+        Some(format!("![a]({})", file(1, "a.png"))),
+        Some(file(2, "notes.md")),
+        None,
+    ];
+    for body in &bodies {
+        for word in ["OWNER", "MEMBER", "COLLABORATOR", "NONE", ""] {
+            let whole = json!({"number": 7, "title": "T", "state": "open", "user": {"login": "a"},
+                "author_association": word, "body": body, "comments": 0});
+            let mut seen = Vec::new();
+            for (n, data) in [whole.to_string(), issue_input(body.as_deref(), word)]
+                .iter()
+                .enumerate()
+            {
+                let dir = format!("{base}/images-{n}");
+                let mut run = run_of(&dir, data, "");
+                run.approved = "";
+                let got = issue(&run, &net);
+                let manifest = fs::read(format!("{dir}/manifest.json")).ok();
+                seen.push((got, manifest));
+            }
+            assert_eq!(seen[0], seen[1], "{body:?} {word}");
+        }
+    }
+    let none: Value = serde_json::from_str(&issue_input(None, "NONE")).unwrap();
+    assert_eq!(none, json!({"author_association": "NONE", "body": null}));
+}
+
+/// What the children answered of each link and of each entry of an archive,
+/// as the manifest holds it, byte for byte.
+#[test]
+fn the_answers_of_sniff_and_unpack_give_this_manifest_byte_for_byte() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    let zip = file(1, "a.zip");
+    let mut net = Fake::default();
+    net.bytes.insert(
+        zip.clone(),
+        zip_of(&[
+            ("a.png", PNG),
+            ("notes.md", b"hello"),
+            ("run.exe", b"x"),
+            ("x.svg", b"<svg/>"),
+            ("inner.zip", &zip_of(&[("b.md", b"b")])),
+        ]),
+    );
+    net.bytes.insert(file(2, "c.txt"), b"text".to_vec());
+    net.bytes.insert(file(3, "d.png"), [PNG, b"d"].concat());
+    let body = format!("{zip} {} {}", file(2, "c.txt"), file(3, "d.png"));
+    let data = json!({"author_association": "OWNER", "body": body}).to_string();
+    issue(&run_of(&dir, &data, ""), &net).unwrap();
+    let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
+    assert_eq!(text, "{\n  \"version\": 1,\n  \"images\": [\n    {\n      \"file\": \"image-1.png\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"type\": \"image/png\",\n      \"bytes\": 15,\n      \"sha256\": \"b47b2ab453968cbd0c5244b3ac63140adc8c2019c5e4a1bfffe401e46835469f\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"a.png\"\n    },\n    {\n      \"file\": \"image-2.png\",\n      \"link\": \"https://github.com/user-attachments/files/3/d.png\",\n      \"type\": \"image/png\",\n      \"bytes\": 16,\n      \"sha256\": \"1cd5a4d41baa4d463dcc3ea8934362f0630d1a5d47c9c7129b582f2524e665d9\",\n      \"source\": \"body\"\n    }\n  ],\n  \"files\": [\n    {\n      \"file\": \"file-1.md\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"name\": \"notes.md\",\n      \"type\": \"text/markdown\",\n      \"bytes\": 5,\n      \"sha256\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"notes.md\"\n    },\n    {\n      \"file\": \"file-2.txt\",\n      \"link\": \"https://github.com/user-attachments/files/2/c.txt\",\n      \"name\": \"c.txt\",\n      \"type\": \"text/plain\",\n      \"bytes\": 4,\n      \"sha256\": \"982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1\",\n      \"source\": \"body\"\n    }\n  ],\n  \"leftOut\": [\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"run.exe\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file.\",\n      \"source\": \"body\",\n      \"path\": \"x.svg\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"inner.zip\"\n    }\n  ],\n  \"linksUnavailable\": null,\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n");
 }
 
 #[test]
@@ -1177,4 +1324,105 @@ fn an_image_of_an_archive_is_held_to_what_is_left_of_the_10_mb() {
     assert!(t.images.is_empty());
     assert_eq!(reasons(&t), ["Over the 10 MB limit of an issue."]);
     assert_eq!(listing(&dir), Vec::<String>::new());
+}
+
+/// Each field of an answer reads as the shell read it, whatever its shape:
+/// a field that is not there, null or of another type, a key written twice
+/// and a key it does not read.
+#[test]
+fn an_answer_reads_each_field_as_the_shell_did() {
+    let sha = "a".repeat(64);
+    let shown = |line: &str| format!("{:?}", sniffed(line).unwrap());
+    assert_eq!(
+        shown(&json!({"bytes": 3, "sha256": sha, "zeta": 1}).to_string()),
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+    );
+    assert_eq!(
+        shown(
+            &json!({"bytes": 0, "sha256": sha, "image": 7, "zip": "true", "text": 1}).to_string()
+        ),
+        format!("Sniffed {{ bytes: 0, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+    );
+    assert_eq!(
+        shown(
+            &json!({"bytes": 3, "sha256": sha, "image": null, "zip": true, "text": true})
+                .to_string()
+        ),
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: true, text: true }}")
+    );
+    // A key written twice is read at its last value.
+    let twice =
+        format!(r#"{{"bytes":"x","bytes":4,"sha256":"{sha}","image":"png","image":"gif"}}"#);
+    assert_eq!(
+        shown(&twice),
+        format!("Sniffed {{ bytes: 4, sha256: \"{sha}\", image: Some(\"gif\"), zip: false, text: false }}")
+    );
+    // A size that is no whole number of i64, or a line that is no object, is
+    // an answer without its fields.
+    for bad in [
+        json!({"bytes": 3.0, "sha256": sha}).to_string(),
+        json!({"bytes": 9223372036854775808u64, "sha256": sha}).to_string(),
+        json!({"bytes": 3, "sha256": null}).to_string(),
+        json!([sha, 3]).to_string(),
+        json!([3, sha]).to_string(),
+        "null".to_string(),
+        format!(r#"{{"bytes":3,"sha256":"{sha}"}} 1"#),
+    ] {
+        assert_eq!(
+            sniffed(&bad).err().map(|f| f.why),
+            Some("attach: sniff answered without its fields".to_string()),
+            "{bad}"
+        );
+    }
+    let written =
+        |name: &str, bytes: i64, sha256: &str, image: bool, text: bool| Unzipped::Written {
+            name: name.to_string(),
+            bytes,
+            sha256: sha256.to_string(),
+            image,
+            text,
+        };
+    let left = |name: &str, reason: &str| Unzipped::Left {
+        name: name.to_string(),
+        reason: reason.to_string(),
+    };
+    let line = json!({"zeta": 1, "entries": [
+        {"skip": null, "reason": 7},
+        {"skip": "a", "reason": null, "name": "n", "bytes": 1},
+        {"name": 7, "bytes": 1.5, "sha256": ["s"], "image": 1, "text": "true", "zeta": 2},
+        {"name": "b", "bytes": -2, "sha256": "s", "image": "", "text": true},
+        null,
+        ["c", 1],
+        "d"
+    ]})
+    .to_string();
+    assert_eq!(
+        unpacked(&line).unwrap(),
+        [
+            left("", ""),
+            left("a", ""),
+            written("", 0, "", false, false),
+            written("b", -2, "s", true, true),
+            written("", 0, "", false, false),
+            written("", 0, "", false, false),
+            written("", 0, "", false, false),
+        ]
+    );
+    // A key written twice is read at its last value, in the answer and in an
+    // entry.
+    let twice = r#"{"entries":7,"entries":[{"name":"x","name":"y","skip":"s","skip":"t"}]}"#;
+    assert_eq!(unpacked(twice).unwrap(), [left("t", "")]);
+    for bad in [
+        r#"{"entries":null}"#,
+        r#"[[]]"#,
+        r#"{"entries":[]} 1"#,
+        "null",
+    ] {
+        assert_eq!(
+            unpacked(bad).err().map(|f| f.why),
+            Some("attach answered what cannot be read".to_string()),
+            "{bad}"
+        );
+    }
+    assert_eq!(unpacked(r#"{"entries":[]}"#).unwrap(), []);
 }

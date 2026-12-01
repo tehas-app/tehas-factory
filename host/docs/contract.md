@@ -12,8 +12,7 @@ it does not name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
-adopter does. What is still to land before 2.0 is tagged is in
-Pending for 2.0, and moves to the first list as it lands.
+adopter does.
 
 ## Public and internal
 
@@ -81,8 +80,10 @@ A program answers a question an issue waits on for a person with
 [tehas question](/api#tehas-question).
 
 No other path starts work for a person. The millwright's own `tehas:ready`
-starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`; on any
-other issue the poll takes it off, as it does an outsider's.
+starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`, and only
+when the millwright is a second app (`TEHAS_MILLWRIGHT_APP`): a `tehas:ready`
+the factory's own bot applies is never the millwright's. On any other issue
+the poll takes it off, as it does an outsider's.
 
 ## What is frozen and how
 
@@ -721,7 +722,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   wrote: the poll takes the label off as it does an outsider's. The
   millwright still answers planning questions in a session a person
   started, asks for a finish on a person's approval of the text as it is,
-  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`. Its
+  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on` when it
+  is a second app (`TEHAS_MILLWRIGHT_APP`). Its
   `action=retry` and `action=change` comments do nothing; `action=answer`
   and `action=finish` work as before. `TEHAS_MILLWRIGHT_MAX_RETRIES`,
   `TEHAS_MILLWRIGHT_FEED` and `TEHAS_MILLWRIGHT_MAX_FEEDS` are dropped with a
@@ -734,6 +736,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   them. A program that applied `tehas:ready` as the millwright to start or
   retry work for a person runs `tehas start` for a signed-in person
   instead; one that checks `features` for `millwright-grant` finds it gone.
+  A host with `TEHAS_MILLWRIGHT_EPICS=on` and no `TEHAS_MILLWRIGHT_APP` sets
+  it to a second app's login, or the bot's labels on an epic's parts start
+  nothing.
 - **Four work-run ends move.**
   #2903.
   One function, `tehas_core::outcome::end`, decides a work run's end, and
@@ -1076,7 +1081,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   ports' outcomes: `not found, or not visible to this actor`, `the
   credential is no longer good`, `this actor may not do this`, `the site
   could not be reached`, `the site failed`, `timed out before sending`, and
-  the like. They no longer pass on curl's words or `HTTP <status>`.
+  the like. They no longer pass on curl's words or `HTTP <status>`. A 403
+  whose rate headers say the budget is spent, or that names a time to wait,
+  reads `the budget is spent until later`, not `this actor may not do this`.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched curl's words or `HTTP <status>` in
   those lines matches the fixed lines.
@@ -1236,7 +1243,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   seconds: the factory asks again after a minute. 1.x held it until now
   and asked again at once. A reset time or `retry-after` GitHub gives is kept, but
   never past an hour from the answer; one at or before the answer (a
-  skewed clock, a negative `retry-after`) holds the minute.
+  skewed clock, a negative `retry-after`) holds the minute. tehas's own
+  curl calls (`tehas setup`, `tehasbot github-token`, `console pins`) read a
+  403 with the budget spent or a `retry-after` as a limit too, by the same
+  headers. They hold no budget: they stop and say it once.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories, the end-to-end suite.
   Adopter action: none.
@@ -1448,14 +1458,6 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
 
-## Pending for 2.0
-
-Planned or in review, not merged. Each moves to
-[Changed in 2.0](#changed-in-20) when it lands, with its readers and
-adopter action as the pull request states them.
-
-Nothing is pending: every 2.0 change has landed and is listed there.
-
 ## Features still being built
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
@@ -1559,8 +1561,8 @@ What 2.0 holds for 2.1's plugins:
   wins. 2.0 refuses the word as reserved, like the other words of 2.1, and
   reserves `how` `plugin` and the field `plugin` in `api/answer.schema.json`
   ([the rules for 2.x](#the-rules-for-2x)).
-- **The events a plugin can see.** The events of the
-  [list under Pending](#pending-for-20) and their gates, by the names and
+- **The events a plugin can see.** The events named in
+  `api/events.txt` and their gates, by the names and
   schemas in `api/` ([the rules for 2.x](#the-rules-for-2x)). A listener's
   answer to a gate is an answer by `api/gate-answer.schema.json`; where a
   listener writes it, and how a plugin is granted an event, are 2.1's

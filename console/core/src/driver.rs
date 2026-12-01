@@ -61,8 +61,9 @@ impl Driver {
         }
     }
 
-    /// The driver a record binds: none is classic. None for one this tehas
-    /// does not know, which never runs as classic.
+    /// The driver a record binds: none is classic, and so is a record that
+    /// is no object. None for one this tehas does not know, which never runs
+    /// as classic.
     pub fn of_record(record: &Value) -> Option<Driver> {
         match record.get("driver") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Classic),
@@ -138,5 +139,26 @@ mod tests {
         ] {
             assert_eq!(Driver::of_record(&odd), None, "{odd}");
         }
+    }
+
+    #[test]
+    fn a_record_of_an_odd_shape_is_read_as_before() {
+        // A record that is no object names no driver; a driver of no word is
+        // none, never classic.
+        for no in [json!(null), json!(["lean"]), json!("lean"), json!(7)] {
+            assert_eq!(Driver::of_record(&no), Some(Driver::Classic), "{no}");
+        }
+        for odd in [
+            json!({"driver": 0}),
+            json!({"driver": []}),
+            json!({"driver": {"word": "lean"}}),
+            json!({"driver": 1.5}),
+        ] {
+            assert_eq!(Driver::of_record(&odd), None, "{odd}");
+        }
+        assert_eq!(
+            Driver::of_record(&json!({"driver": "lean", "how": 7})),
+            Some(Driver::Lean)
+        );
     }
 }

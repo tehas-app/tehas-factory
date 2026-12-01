@@ -1265,6 +1265,67 @@ fn the_words_of_a_run_name_its_workspace_its_scratch_and_its_branch() {
     assert_eq!(p.workspace_name(), "widget");
 }
 
+/// A finish counts accounts by the ids recorded under its own `--home`, not
+/// the environment's, and a plan that allows no account is refused before
+/// any handle, the millwright set or not.
+#[test]
+fn a_finish_counts_accounts_by_the_ids_of_its_own_home() {
+    use super::plan::accounts_of;
+    use tehas_core::home::{Home, State};
+    let home = root("own-home");
+    let ids = Home::new(home.to_path_buf()).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, "code-host alice 1001\n").unwrap();
+    let p = Plan {
+        issue: 7,
+        repo: "acme/widget".to_string(),
+        home: home.to_path_buf(),
+        work_dir: home.join("work/widget"),
+        default: "main".to_string(),
+        reason: "the gate's time bound".to_string(),
+        remote: None,
+        bot: String::new(),
+        allowed: vec!["alice".to_string()],
+    };
+    let a = accounts_of(&p, "").unwrap();
+    let alice = |l: &str| l == "alice";
+    assert!(a.own_change(&change_by("alice", "1001"), alice));
+    assert!(!a.own_change(&change_by("alice", "1002"), alice));
+    for millwright in ["", "mill"] {
+        let none = Plan {
+            allowed: vec![],
+            ..p.clone()
+        };
+        let Err(why) = accounts_of(&none, millwright) else {
+            panic!("a plan of no allowed account must be refused");
+        };
+        assert_eq!(why, "TEHAS_ALLOWED_LABELERS names no account");
+    }
+}
+
+/// An open change of this project by a person `login` carrying `id`.
+fn change_by(login: &str, id: &str) -> tehas_ports::ChangeDigest {
+    use tehas_ports::{
+        Account, AccountId, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CommitId,
+        Login, Realm, WebLink,
+    };
+    let mut c = ChangeDigest::new(
+        ChangeNo::new(9).unwrap(),
+        ChangeState::Open,
+        Branch::new("feature/issue-7-a").unwrap(),
+        CommitId::new("a".repeat(40)).unwrap(),
+        Branch::new("main").unwrap(),
+        CommitId::new("b".repeat(40)).unwrap(),
+        At::new(1),
+        At::new(1),
+        WebLink::new("https://site.example/c/9").unwrap(),
+    );
+    let mut a = Account::new(Realm::CodeHost, Login::new(login), AccountKind::Person);
+    a.id = Some(AccountId::new(id));
+    c.author = Some(a);
+    c
+}
+
 #[test]
 fn the_issue_s_branch_among_the_names_git_answers() {
     let names = "main\nfeature/issue-70-default\nfeature/issue-7-default\nfinish/issue-7\n";

@@ -96,6 +96,15 @@ pub(crate) fn account_refusal(why: Refused, by: &str) -> bool {
     ) || (why == Refused::NoId && (by.is_empty() || by.contains('#')))
 }
 
+/// What the comment approval says of an issue's start: start it on the
+/// comment, wait for a later poll since a read failed, or leave the start to
+/// the label.
+enum CommentStart {
+    Go(String, String, String),
+    Wait,
+    No,
+}
+
 /// What a refusal that is not about the account says.
 pub(crate) fn refusal_words(why: Refused) -> &'static str {
     match why {
@@ -124,6 +133,14 @@ pub(crate) fn refusal_words(why: Refused) -> &'static str {
         Refused::NotAllowed | Refused::Factory | Refused::Millwright => {
             "the account that applied it may not approve"
         }
+        Refused::CommentUnread => "its comments could not be read",
+        Refused::CommentCapped => "this poll read the comments of as many issues as it may",
+        Refused::CommentMarkUnread => {
+            "whether its approval comment started a cycle could not be read"
+        }
+        Refused::CommentEdited => "its approval comment was edited after it was written",
+        Refused::CommentUsed => "its approval comment started a cycle already",
+        Refused::CommentAuthor => "the account that wrote its approval comment may not approve",
     }
 }
 
@@ -543,6 +560,12 @@ pub(crate) fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x == l)
 }
 
+/// The line that ends a poll on a failed read of issue `n`, one form for
+/// every step: `step` says what the read was for.
+fn issue_unread(n: u64, step: &str) -> String {
+    format!("ERROR: the issue #{n} could not be read {step}")
+}
+
 fn or_unknown(who: &str) -> &str {
     if who.is_empty() {
         UNKNOWN_ACTOR
@@ -651,7 +674,8 @@ impl<'a> Poll<'a> {
     /// The view of issue `n` for a rule that spends what is owed of it: the
     /// page's, or, for an issue the page left out, that of an issue read
     /// closed by itself this poll, closed with no labels. None for one
-    /// missing or unread: nothing owed of it is spent.
+    /// missing: nothing owed of it is spent. A loop skips an unread issue
+    /// before it asks.
     fn owed_view(&self, n: u64) -> Option<View> {
         if let Some(v) = self.s.issues.get(&n).and_then(|i| i.view.clone()) {
             return Some(v);
@@ -2109,6 +2133,82 @@ impl<'a> Poll<'a> {
         Ok(true)
     }
 
+    /// The comment approval, when the setting is on: the account and time
+    /// of the newest comment that names the sum of the issue's title and
+    /// text as written, with the id the start marks used, from this poll's
+    /// credits.
+    /// Wait when the comments or the marks of the used ones could not be
+    /// read: the issue waits with its label on, and the log says so. No when
+    /// no comment approves and the label is judged as any other: the setting
+    /// off, the label itself crediting, no comment naming the sum, or a
+    /// comment state holding it back. A state a person can answer is said
+    /// once on the issue.
+    fn comment_start(&mut self, n: u64) -> CommentStart {
+        if !self.c.comment_approval {
+            return CommentStart::No;
+        }
+        match self.credits.start_credit(n) {
+            Credit::Credited(c) if c.proof() == tehas_core::credit::Proof::Comment => {
+                CommentStart::Go(c.by().to_string(), when(&c), c.event_id().to_string())
+            }
+            // A read that failed decides nothing: the issue waits with its
+            // label on, as a label whose events could not be read waits.
+            Credit::Not(
+                why
+                @ (Refused::CommentUnread | Refused::CommentMarkUnread | Refused::CommentCapped),
+            ) => {
+                self.comment_said(n, why);
+                CommentStart::Wait
+            }
+            Credit::Not(why) => {
+                self.comment_said(n, why);
+                CommentStart::No
+            }
+            Credit::Credited(_) => CommentStart::No,
+        }
+    }
+
+    /// One line of the log for a comment that does not approve, none for a
+    /// label refusal the label's own line says, and, where
+    /// a person's next step answers it, a comment written once for the
+    /// issue and the state. It ends on the one line a new comment must
+    /// hold, `Start #<n> on <sum>` with the issue's own sum filled in: the
+    /// author's account is what gates the start, not the sum.
+    fn comment_said(&mut self, n: u64, why: Refused) {
+        let (key, ask) = match why {
+            Refused::CommentEdited => (
+                "edited",
+                "An edited approval comment approves nothing, and tehas will not start this issue on one. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, write a new comment that holds only this line and nothing else: {line}",
+            ),
+            Refused::CommentUsed => (
+                "used",
+                "Tehas started a cycle on this issue's approval comment already, and a used comment approves nothing again. The sum in the line at the end is of the issue's title and text as they stand now. To start the issue again with a comment, write a new comment that holds only this line and nothing else: {line}",
+            ),
+            Refused::CommentAuthor => (
+                "author",
+                "Tehas will not start this issue on that approval comment: the account that wrote it may not approve. Only an account on the list of accounts that may approve can, and never the factory's bot or millwright. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, an account on the list writes a new comment that holds only this line and nothing else: {line}",
+            ),
+            // A read of the comments that failed is said here alone. Any
+            // other refusal is the label's, and the label's own line says it.
+            Refused::CommentUnread | Refused::CommentMarkUnread | Refused::CommentCapped => {
+                self.log(format!("wait #{n}: {}", refusal_words(why)));
+                return;
+            }
+            _ => return,
+        };
+        self.log(format!("skip #{n}: {}", refusal_words(why)));
+        // The sum of the text as written: with none read, there is no line
+        // to give, and no reply.
+        let Some(sum) = text::approval_sum(&self.text(n)) else {
+            return;
+        };
+        self.act(Action::SayOnce {
+            issue: n,
+            key: format!("approval-comment-{key}"),
+            say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
+        });
+    }
+
     /// approval: who applied the label, and whether it approves the issue.
     /// Returns the account and time, or the login refused for not being
     /// allowed (empty for no account; `None` for every other refusal). A
@@ -2359,10 +2459,7 @@ impl<'a> Poll<'a> {
             return Ok(false);
         }
         let Some(w) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-            return Err(self.fail(
-                format!("ERROR: whether #{n} is still open could not be read"),
-                1,
-            ));
+            return Err(self.fail(issue_unread(n, "to see that it is still open"), 1));
         };
         let kind = match w {
             Work::Unreadable => "unreadable",
@@ -3099,6 +3196,7 @@ impl<'a> Poll<'a> {
             };
             let mut epic: Option<EpicGrant> = None;
             let mut planned = false;
+            let mut comment_id: Option<String> = None;
             let (who, at) = if let Some(h) = &host {
                 match self.host_ok(n, h) {
                     Some(at) => (HOST.to_string(), at),
@@ -3111,36 +3209,43 @@ impl<'a> Poll<'a> {
                         planned = true;
                         (who, at)
                     }
-                    Planned::No => match self.approval(n, ask)? {
-                        Ok(a) => a,
-                        Err(Some(refused))
-                            if ask == "tehas:ready"
-                                && !refused.is_empty()
-                                && self.millwright_applied(n, ask) =>
-                        {
-                            self.events(n)?;
-                            let at = self.applied_at(n, READY);
-                            match self.epic_ready(n, &refused, &at)? {
-                                Some(Some(g)) => {
-                                    let by = g.by.clone();
-                                    epic = Some(g);
-                                    (by, at)
-                                }
-                                Some(None) => continue,
-                                None => {
-                                    self.deny("skip", n, "tehas:ready", &refused);
-                                    self.clear_unauthorised(n, "tehas:ready", &refused);
-                                    continue;
+                    Planned::No => match self.comment_start(n) {
+                        CommentStart::Go(who, at, id) => {
+                            comment_id = Some(id);
+                            (who, at)
+                        }
+                        CommentStart::Wait => continue,
+                        CommentStart::No => match self.approval(n, ask)? {
+                            Ok(a) => a,
+                            Err(Some(refused))
+                                if ask == "tehas:ready"
+                                    && !refused.is_empty()
+                                    && self.millwright_applied(n, ask) =>
+                            {
+                                self.events(n)?;
+                                let at = self.applied_at(n, READY);
+                                match self.epic_ready(n, &refused, &at)? {
+                                    Some(Some(g)) => {
+                                        let by = g.by.clone();
+                                        epic = Some(g);
+                                        (by, at)
+                                    }
+                                    Some(None) => continue,
+                                    None => {
+                                        self.deny("skip", n, "tehas:ready", &refused);
+                                        self.clear_unauthorised(n, "tehas:ready", &refused);
+                                        continue;
+                                    }
                                 }
                             }
-                        }
-                        Err(Some(refused)) => {
-                            if ask == "tehas:ready" {
-                                self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
+                            Err(Some(refused)) => {
+                                if ask == "tehas:ready" {
+                                    self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        Err(None) => continue,
+                            Err(None) => continue,
+                        },
                     },
                 }
             };
@@ -3236,6 +3341,10 @@ impl<'a> Poll<'a> {
                 st.verb = "planned".into();
                 st.how = "`tehas:plan` label, on a plan with no open points".into();
                 st.extra.approved_label = Some("tehas:plan".into());
+            }
+            if comment_id.is_some() {
+                st.verb = "approved by comment".into();
+                st.how = format!("approval comment at {}", st.given_at);
             }
             if ask != HOST {
                 st.extra.credit = self.credit_ref(n, planned, epic.as_ref().map(|g| g.epic));
@@ -3543,22 +3652,22 @@ mod millwright_tests {
     #[test]
     fn a_base_is_the_persons_approval_a_record_rests_on() {
         let want = json!({"at": "2026-10-01T00:00:00Z", "by": "alice", "how": "approved", "body_sha256": SUM});
-        assert_eq!(record_base(&person("alice")), Some(want.clone()));
+        assert_eq!(record_base(&person("alice"), true), Some(want.clone()));
         assert_eq!(
-            record_base(&by_millwright(person("alice"))),
+            record_base(&by_millwright(person("alice")), true),
             Some(want.clone())
         );
-        assert_eq!(record_base(&by_refresh()), Some(want));
+        assert_eq!(record_base(&by_refresh(), true), Some(want));
     }
 
     #[test]
     fn a_millwrights_record_that_rests_on_no_person_is_no_base() {
-        assert_eq!(record_base(&by_millwright(Value::Null)), None);
+        assert_eq!(record_base(&by_millwright(Value::Null), true), None);
         let twice = by_millwright(by_millwright(person("alice")));
-        assert_eq!(record_base(&twice), None);
+        assert_eq!(record_base(&twice, true), None);
         let mut own = person("alice");
         own["how"] = json!("millwright");
-        assert_eq!(record_base(&own), None);
+        assert_eq!(record_base(&own, true), None);
     }
 
     /// #1967: the host's approval is a base the millwright and a finish may rest
@@ -3568,11 +3677,17 @@ mod millwright_tests {
         let c = crate::Settings::parse(&json!({"TEHAS_ALLOWED_LABELERS": "alice"}));
         let mut host = person("host");
         host["how"] = json!("host");
-        let base = record_base(&by_millwright(host)).unwrap();
+        let base = record_base(&by_millwright(host), true).unwrap();
         assert_eq!(base["how"], "host");
         assert!(base_stands(&c, &base));
-        assert!(base_stands(&c, &record_base(&person("alice")).unwrap()));
-        assert!(!base_stands(&c, &record_base(&person("host")).unwrap()));
+        assert!(base_stands(
+            &c,
+            &record_base(&person("alice"), true).unwrap()
+        ));
+        assert!(!base_stands(
+            &c,
+            &record_base(&person("host"), true).unwrap()
+        ));
     }
 
     /// #2571: the host's approval names no account, so a change in its second
@@ -3581,7 +3696,7 @@ mod millwright_tests {
     fn the_hosts_approval_has_no_approver_to_excuse_a_change_in_its_second() {
         let mut host = person("host");
         host["how"] = json!("host");
-        let base = record_base(&host).unwrap();
+        let base = record_base(&host, true).unwrap();
         assert_eq!(base_approver(&base), "");
         let at = base["at"].as_str().unwrap();
         assert!(tehas_core::events::changed_after(
@@ -3590,7 +3705,7 @@ mod millwright_tests {
             at,
             base_approver(&base)
         ));
-        let own = record_base(&person("host")).unwrap();
+        let own = record_base(&person("host"), true).unwrap();
         assert_eq!(base_approver(&own), "host");
         assert!(!tehas_core::events::changed_after(
             at,
@@ -3602,7 +3717,7 @@ mod millwright_tests {
 
     #[test]
     fn an_approval_whose_account_has_a_newline_on_the_end_is_no_base() {
-        assert_eq!(record_base(&person("alice\n")), None);
+        assert_eq!(record_base(&person("alice\n"), true), None);
     }
 }
 

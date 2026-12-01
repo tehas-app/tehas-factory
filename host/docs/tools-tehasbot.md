@@ -128,9 +128,19 @@ so what it works on is what the caller named. It asks no authorisation: who aske
 is what [the poll's finish step](/operating#finishing-a-stopped-cycle) checks
 before it calls this.
 
+When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
+setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
+account` on standard error. It says so before it asks GitHub anything, and
+`TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
+from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
+check and its list of open pull requests both use these ids. When that file
+cannot be read it also exits 78, with the file's line on standard error,
+before it asks GitHub anything. A readable file under `TEHAS_HOME` does not
+stand in for it.
+
 It refuses with one line on standard error and exit 1, and changes nothing,
-when: `TEHAS_ALLOWED_LABELERS` names no account, `state/account-ids` records
-no id for the bot's account or cannot be read (then it cannot tell the
+when: `state/account-ids` under `--home` records
+no id for the bot's account (then it cannot tell the
 factory's own pull requests), the workspace or the branch
 is missing or is no git repository, the
 working tree holds work that was never committed (nobody has checked it), the
@@ -227,9 +237,11 @@ approval the dispatcher recorded and uses it; without one it runs nothing.
 Typed by hand, with neither, the start is on record as one by hand: it uses no
 approval, and its history says `hand` and names no account. When the store
 will not start the record, the cycle exits before any label, comment or
-container: 75 when the store stayed busy through three tries, 77 when it
-refused the start (no approval waiting, or the issue's lock not held as the
-store sees it), 78 when the store is not installed or cannot be used. The
+container: 75 when the store stayed busy through three tries, 77 when no
+approval is waiting, when the approval on record is a comment and comment
+approval is off (in both, the store is then not asked to start), or when the
+store refused the start (the issue's lock not held as the store sees it), 78
+when the store is not installed or cannot be used. The
 dispatcher's wait then finds no new attempt, finds the lock free and gives the
 start up. `tehas work` is run with `TEHAS_CYCLE_ATTEMPT`, the attempt.
 

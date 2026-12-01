@@ -964,7 +964,7 @@ fn body(
     w.host.refused_labels = refused;
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
-    let credits = credits(home, settings, &mut src, &pins);
+    let credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
     w.credits = Some(credits.clone());
     // An issue a read of which fails during the decision is held, and the
     // rest decided again (`decide_held`).
@@ -1051,12 +1051,15 @@ fn body(
 
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
 /// the lines of the issues that wait said. A poll that read nothing to
-/// judge credits nothing.
+/// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
+/// the comments of the issues it would start, which the judge weighs when
+/// no label event credits a start; off, it reads none.
 fn credits(
     home: &Path,
     settings: &Settings,
     src: &mut Sources,
     pins: &tehas_core::credit::PinState,
+    snap: &Snapshot,
 ) -> tehas_core::credit::Credits {
     use crate::read::credit;
     let approvers = credit::approvers(home, settings);
@@ -1069,6 +1072,31 @@ fn credits(
     if consumed.is_none() {
         say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
     }
+    let approves = if settings.comment_approval {
+        let used = crate::read::store::approval_used(&mut src.calls);
+        if used.is_none() {
+            say("tehas: the state store's mark of the approval comments already used could not be read, so no comment starts work this poll");
+        }
+        let s = snap;
+        match src.blueprints.as_mut() {
+            Some(bp) => {
+                let (map, lines) = credit::approves(
+                    &mut **bp,
+                    &inputs.work,
+                    &src.mark_name,
+                    &|n| crate::text::approval_sum(s.issues.get(&n)?.edit.as_ref()?),
+                    used.as_ref(),
+                );
+                for line in &lines {
+                    say(line);
+                }
+                Some(map)
+            }
+            None => Some(std::collections::BTreeMap::new()),
+        }
+    } else {
+        None
+    };
     let Some(tickets) = src.tickets.as_mut() else {
         return credit::nothing(pins, &approvers);
     };
@@ -1081,6 +1109,7 @@ fn credits(
         &approvers,
         &src.mark_name,
         consumed.as_ref(),
+        approves.as_ref(),
     );
     for line in &j.lines {
         say(line);
@@ -1450,7 +1479,7 @@ fn demand_again(home: &Path, w: &Writer, d: &crate::Decision) {
 /// the last one.
 fn write_starts(home: &Path, d: &crate::Decision) {
     let file = tehas_core::starts::path(home);
-    let v = d.starts.to_value(&iso_now());
+    let v = json!(d.starts.written(&iso_now()));
     if tehas_core::file::write_atomic(
         &file,
         format!("{v}\n").as_bytes(),
@@ -1469,8 +1498,8 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
     let Some(report) = &d.report else {
         return;
     };
-    let mut v = report.to_value();
-    v[tehas_core::hold::KEY_TIME] = json!(iso_now());
+    let now = iso_now();
+    let v = json!(report.written(Some(&now)));
     let file = Home::new(home).live(Live::Dispatch);
     let made = w.scratch("dispatch").and_then(|p| {
         let mut f: File = OpenOptions::new()

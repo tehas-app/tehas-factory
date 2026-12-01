@@ -309,6 +309,19 @@
       "reason": "expected on or off"
     },
     {
+      "name": "TEHAS_COMMENT_APPROVAL",
+      "rule": "one-of",
+      "when": "always",
+      "default": "off",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off"
+    },
+    {
       "name": "TEHAS_REFRESH_MAX_PER_PR",
       "rule": "count",
       "when": "always",

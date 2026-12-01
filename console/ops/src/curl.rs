@@ -4,9 +4,14 @@
 
 use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent, Unread};
 
+/// The `-w` text that has curl write GitHub's rate headers to standard error
+/// after any answer, `-f` included: an absent header is written empty, and
+/// `retry-after` goes last, since a date holds spaces.
+pub(crate) const LIMIT_OUT: &str = "%{stderr}\\ntehas-limit: %header{x-ratelimit-remaining} %header{x-ratelimit-reset} %header{retry-after}\\n";
+
 /// The outcome of a curl run that did not end 0: `code` is its exit status,
-/// `said` its standard error, read for the status `-f` names and nothing
-/// else. `sent` is whether a request that went out and got no answer may
+/// `said` its standard error, read for the status `-f` names and the rate
+/// headers [`LIMIT_OUT`] writes, nothing else. `sent` is whether a request that went out and got no answer may
 /// have reached the site: `Sent::Maybe` for a write. `now` is the whole
 /// second the answer is read at: the 429 names no time of its own, and
 /// `tehas_core::retry` holds it from there for its floor.
@@ -17,7 +22,7 @@ pub fn failed(code: Option<i32>, said: &str, sent: Sent, now: i64) -> Outcome {
         .and_then(|s| s.parse::<u16>().ok());
     match (status, code) {
         (Some(401), _) => Outcome::SignedOut,
-        (Some(403), _) => Outcome::Forbidden,
+        (Some(403), _) => limit_of(said, now).unwrap_or(Outcome::Forbidden),
         (Some(404 | 410), _) => Outcome::NotFound,
         // A limit that named no reset time: core's floor holds it, so the
         // budget is not asked again at once.
@@ -48,6 +53,23 @@ pub fn failed(code: Option<i32>, said: &str, sent: Sent, now: i64) -> Outcome {
     }
 }
 
+/// A spent budget when the last line [`LIMIT_OUT`] wrote says a limit, held
+/// until the time its headers name or core's floor; None when no line says
+/// one, and the 403 is a refusal.
+fn limit_of(said: &str, now: i64) -> Option<Outcome> {
+    let line = said
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("tehas-limit: "))?;
+    let mut field = line
+        .splitn(3, ' ')
+        .map(|f| Some(f).filter(|f| !f.is_empty()));
+    let mut next = || field.next().flatten();
+    let (remaining, reset, after) = (next(), next(), next());
+    let until = tehas_core::retry::header_limit(remaining, reset, after, now)?;
+    Some(tehas_core::retry::spent(Pool::Calls, now, until))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +94,35 @@ mod tests {
             ),
             o => panic!("{o:?} is no spent budget"),
         }
+    }
+
+    /// What `LIMIT_OUT` makes curl write after a 403.
+    fn limited(rem: &str, reset: &str, after: &str) -> String {
+        format!("{}\ntehas-limit: {rem} {reset} {after}\n", status(403))
+    }
+
+    #[test]
+    fn a_403_whose_rate_headers_say_the_budget_is_spent_is_a_spent_budget() {
+        assert!(LIMIT_OUT.starts_with("%{stderr}"));
+        assert!(LIMIT_OUT.contains("tehas-limit: "));
+        let read = |said: &str| failed(Some(22), said, Sent::No, NOW);
+        let until = |secs| Outcome::Spent {
+            pool: Pool::Calls,
+            until: tehas_ports::At::new(secs),
+        };
+        let reset = (NOW + 600).to_string();
+        let floor = NOW + tehas_core::retry::SPENT_FLOOR;
+        assert_eq!(read(&limited("0", &reset, "")), until(NOW + 600));
+        assert_eq!(read(&limited("0", "", "")), until(floor));
+        assert_eq!(read(&limited("", "", "30")), until(NOW + 30));
+        let date = "Wed, 21 Oct 2026 07:28:00 GMT";
+        assert_eq!(read(&limited("", "", date)), until(floor));
+        let first = format!("tehas-limit: 0 {reset} \n{}", status(403));
+        assert_eq!(read(&first), until(NOW + 600));
+        assert_eq!(read(&limited("57", &reset, "")), Outcome::Forbidden);
+        assert_eq!(read(&status(403)), Outcome::Forbidden);
+        let signed_out = format!("{}tehas-limit: 0 {reset} \n", status(401));
+        assert_eq!(read(&signed_out), Outcome::SignedOut);
     }
 
     #[test]
