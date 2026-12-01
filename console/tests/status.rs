@@ -125,21 +125,6 @@ fn done_part(w: &World) -> String {
     sc(w, "[.completedAt, .completed, .completedCount]")
 }
 
-/// One tehas:pause event on the control issue, by `login` or by no account.
-fn pause_events(w: &World, event: &str, login: &str) {
-    let actor = if login.is_empty() {
-        Value::Null
-    } else {
-        json!({"login": login})
-    };
-    write_json(
-        w,
-        "events.json",
-        &json!([{"event": event, "label": {"name": "tehas:pause"}, "actor": actor,
-            "created_at": "2026-01-02T00:00:00Z"}]),
-    );
-}
-
 /// A lock file under the state, held until the File is dropped.
 fn hold(p: &Path) -> File {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -377,12 +362,11 @@ fn a_closed_issue_is_not_in_line_being_worked_on_or_stopped_whatever_label_it_ca
     assert_eq!(hr(&w, ".status"), "pass");
 }
 
-// The control issue holds the pause switch and no outcome: whoever labels it,
-// it is not work, so it is not counted in line, worked on, stopped or awaiting.
+// Every open issue counts: no number is left out of the lists, whatever
+// labels it carries.
 #[test]
-fn the_control_issue_is_not_counted_in_line_worked_on_stopped_or_awaiting_whatever_label_it_carries(
-) {
-    let w = World::new("control");
+fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_label_it_carries() {
+    let w = World::new("counts");
     issues(
         &w,
         &[
@@ -398,34 +382,12 @@ fn the_control_issue_is_not_counted_in_line_worked_on_stopped_or_awaiting_whatev
     ok(&w.status());
     assert_eq!(
         sc(&w, "[.queued, .running, .stopped, .awaiting] | map(length)"),
-        "[1,0,1,1]"
+        "[2,1,2,2]"
     );
-    assert_eq!(sr(&w, "[.running[]?.number] | join(\",\")"), "");
-    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "3");
-    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "6");
-    assert_eq!(sr(&w, "[.awaiting[].number] | join(\",\")"), "3");
-}
-
-// The same numbers with the switch labelled tehas:pause, which is how the
-// control issue is normally seen: the pause is reported, the issue is not.
-#[test]
-fn and_it_stays_out_of_the_counts_while_the_factory_is_paused_by_its_label() {
-    let w = World::new("control-paused");
-    issues(
-        &w,
-        &[
-            issue(1, "tehas:ready", "OPEN"),
-            issue(3, "tehas:ready", "OPEN"),
-        ],
-    );
-    w.fx("paused", "true\n");
-    w.status();
-    assert_eq!(sr(&w, ".paused"), "true");
-    assert_eq!(
-        sc(&w, "[.queued, .running, .stopped, .awaiting] | map(length)"),
-        "[1,0,0,0]"
-    );
-    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "3");
+    assert_eq!(sr(&w, "[.running[]?.number] | join(\",\")"), "1");
+    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "1,3");
+    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "1,6");
+    assert_eq!(sr(&w, "[.awaiting[].number] | join(\",\")"), "1,3");
 }
 
 // A cycle starts with --restart and pi-rukas takes needs-human-attention off
@@ -460,9 +422,8 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
         ],
     );
     ok(&w.status());
-    assert_eq!(sr(&w, ".planning"), "2");
-    // 1 is the control issue.
-    assert_eq!(sc(&w, ".planned | map(.number)"), "[7,8]");
+    assert_eq!(sr(&w, ".planning"), "3");
+    assert_eq!(sc(&w, ".planned | map(.number)"), "[1,7,8]");
     assert_eq!(sr(&w, ".queued | length"), "1");
     assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
     let search: String = w
@@ -562,9 +523,9 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
     assert_eq!(sr(&w, ".completedCount"), "138");
     // The two searches that answer with `q` (the list of issues in work and
     // the count), the tickets port's one read of closed tickets (the events'
-    // candidates and the shipped ones its slice), the read of the epics, the
-    // control issue's parent, and the repository's name asked once before
-    // the shipped marks are put on.
+    // candidates and the shipped ones its slice), the read of the epics,
+    // and the repository's name asked once before the shipped marks are put
+    // on.
     assert_eq!(gh_count(&w, "api graphql -f q="), 2);
     assert_eq!(gh_count(&w, "filterBy: {states: [CLOSED], since: "), 1);
     let named = w
@@ -573,7 +534,7 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
         .filter(|l| l.ends_with("{ databaseId nameWithOwner } }"))
         .count();
     assert_eq!(named, 1);
-    assert_eq!(gh_count(&w, "api graphql"), 6);
+    assert_eq!(gh_count(&w, "api graphql"), 5);
 }
 
 // The figure is published as a whole number of issues, or no key at all: an
@@ -760,16 +721,15 @@ fn an_answer_that_does_not_give_an_issues_labels_marks_nothing_and_keeps_the_com
 }
 
 #[test]
-fn the_control_issue_is_not_listed_as_shipped_and_not_given_the_label_whatever_the_read_answers() {
-    // It holds the pause switch and is not work: tehasbot status leaves the
-    // number TEHAS_CONTROL_ISSUE names out of every list and every count, and
-    // tehas tidy follows the same rule when it puts the label on.
-    let w = World::new("label-control");
+fn issue_one_is_shipped_and_given_the_label_like_any_other_issue() {
+    // No number is exempt: an issue a merged pull request closed is listed
+    // as shipped and given the mark, whatever its number.
+    let w = World::new("label-issue-one");
     w.shipped(&[merged_node(1, ""), merged_node(20, "")]);
     w.status();
-    assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
-    assert_eq!(gh_count(&w, MARKS), 1);
-    lacks(&w.gh(), "issues/1/labels");
+    assert_eq!(sc(&w, "[.completed[].number] | sort"), "[1,20]");
+    assert_eq!(gh_count(&w, MARKS), 2);
+    has(&w.gh(), "issues/1/labels");
 }
 
 #[test]
@@ -849,7 +809,10 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     // The stub answers the search of the issues in work from
     // issues-page.json, which is gone here, so the read of the lists fails.
     w.rm_fx("issues-page.json");
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"waiting for the gate\"}\n",
+    );
     let r = w.status();
     ok(&r);
     has(&w.gh(), "sort:updated-desc");
@@ -857,7 +820,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
     assert_eq!(sr(&w, ".queueAt"), read_at);
-    // What was read is fresh: the pause on the control issue.
+    // What was read is fresh: the pause, which is this host's own flag.
     assert_eq!(sr(&w, ".paused"), "true");
     let failures: Vec<String> = w
         .read_home(w.at().state(State::GithubFailures))
@@ -951,17 +914,17 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     let r = status_and_summary(&w);
     ok(&r);
     assert_eq!(lists(&w), lists_before);
-    assert_eq!(sc(&w, ".stale"), r#"["queue","completed","pause"]"#);
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
     assert_eq!(hr(&w, ".status"), "warn");
     has(
         &hr(&w, ".output"),
-        "GitHub failed 6 calls in the last 10 min, the last: GitHub failed with a server error",
+        "GitHub failed 4 calls in the last 10 min, the last: GitHub failed with a server error",
     );
     has(
         &r.out,
-        "queue     stale: queue and completed and pause kept from an earlier read, GitHub did not answer",
+        "queue     stale: queue and completed kept from an earlier read, GitHub did not answer",
     );
-    has(&r.out, "github    6 failed calls in the last 10 min");
+    has(&r.out, "github    4 failed calls in the last 10 min");
 }
 
 #[test]
@@ -1182,7 +1145,10 @@ fn summary_a_parked_cycle_is_not_a_failure() {
 #[test]
 fn summary_a_paused_factory_says_so_exit_0() {
     let w = World::new("paused");
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"waiting for the gate\"}\n",
+    );
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "factory   warn: The factory is paused.");
@@ -1202,6 +1168,7 @@ fn status_writes_the_pause_switch_the_flag_with_its_time_and_reason_never_who_wr
     assert_eq!(sr(&w, ".pause.flag | keys | join(\",\")"), "at,reason");
     assert_eq!(sr(&w, ".pause.flag.reason"), "waiting for the gate");
     assert_eq!(sr(&w, ".pause.label"), "false");
+    assert_eq!(sr(&w, ".pause.lifted"), "false");
     lacks(&sc(&w, ".pause"), "boss");
     assert_eq!(hr(&w, ".status"), "warn");
     assert_eq!(hr(&w, ".output"), "The factory is paused.");
@@ -1215,19 +1182,7 @@ fn status_writes_the_pause_switch_the_flag_with_its_time_and_reason_never_who_wr
 }
 
 #[test]
-fn the_label_alone_is_a_pause_the_health_file_names_with_no_flag() {
-    let w = World::new("pause-label");
-    w.fx("paused", "true\n");
-    let r = status_and_summary(&w);
-    assert_eq!(sc(&w, ".pause.flag"), "null");
-    assert_eq!(sr(&w, ".pause.label"), "true");
-    assert_eq!(hc(&w, ".checks.pause.flag"), "null");
-    has(&r.out, "pause     label: tehas:pause on the control issue");
-    lacks(&r.out, "pause     flag");
-}
-
-#[test]
-fn neither_switch_set_no_pause_line_and_a_pause_object_that_says_so() {
+fn no_flag_no_pause_line_and_a_pause_object_that_says_so() {
     let w = World::new("pause-none");
     let r = status_and_summary(&w);
     assert_eq!(sr(&w, ".paused"), "false");
@@ -1241,88 +1196,6 @@ fn neither_switch_set_no_pause_line_and_a_pause_object_that_says_so() {
     );
     lacks(&r.out, "pause     ");
     assert_eq!(hr(&w, ".status"), "pass");
-}
-
-// The label works one way: its absence is a resume only when an allowed
-// account took it off. The reporting says what the poll acts on.
-#[test]
-fn a_pause_a_stranger_took_off_is_published_as_paused_with_a_line_of_its_own() {
-    let w = World::new("pause-stranger");
-    pause_events(&w, "unlabeled", "tehas-bot");
-    let r = status_and_summary(&w);
-    assert_eq!(sr(&w, ".paused"), "true");
-    assert_eq!(
-        sc(&w, ".pause"),
-        r#"{"flag":null,"label":false,"lifted":true}"#
-    );
-    assert_eq!(
-        hc(&w, ".checks.pause"),
-        r#"{"flag":null,"label":false,"lifted":true}"#
-    );
-    assert_eq!(hr(&w, ".status"), "warn");
-    assert_eq!(hr(&w, ".output"), "The factory is paused.");
-    has(
-        &r.out,
-        "pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off",
-    );
-    lacks(&r.out, "pause     label: tehas:pause on the control issue");
-}
-
-#[test]
-fn a_pause_an_allowed_account_took_off_is_not_a_pause_and_a_pause_event_with_no_account_is() {
-    let w = World::new("pause-allowed");
-    pause_events(&w, "unlabeled", "alice");
-    w.status();
-    assert_eq!(sr(&w, ".pause.lifted"), "false");
-    for actor in ["", "mallory"] {
-        pause_events(&w, "unlabeled", actor);
-        w.status();
-        assert_eq!(sr(&w, ".pause.lifted"), "true", "{actor:?}");
-    }
-}
-
-// The label is gone and the last pause event only applied it: the label
-// object was deleted or renamed, and no account was asked to lift the pause.
-#[test]
-fn a_pause_no_event_took_off_is_published_as_paused() {
-    let w = World::new("pause-labeled");
-    pause_events(&w, "labeled", "mallory");
-    let r = status_and_summary(&w);
-    assert_eq!(sr(&w, ".paused"), "true");
-    assert_eq!(sr(&w, ".pause.lifted"), "true");
-    assert_eq!(hr(&w, ".status"), "warn");
-    has(
-        &r.out,
-        "pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off",
-    );
-}
-
-#[test]
-fn labels_that_cannot_be_read_take_the_pause_from_its_events_then_from_the_file_before() {
-    let w = World::new("pause-unread");
-    let on = r#"{"flag":null,"label":true,"lifted":false}"#;
-    w.fx("paused", "true\n");
-    w.status();
-    assert_eq!(sc(&w, ".pause"), on);
-    w.touch("control-down");
-    pause_events(&w, "labeled", "alice");
-    w.status();
-    assert_eq!(sc(&w, ".pause"), on);
-    assert_eq!(sc(&w, ".stale"), "null");
-    w.rm_fx("events.json");
-    let r = status_and_summary(&w);
-    assert_eq!(sr(&w, ".paused"), "true");
-    assert_eq!(sc(&w, ".pause"), on);
-    assert_eq!(sc(&w, ".stale"), r#"["pause"]"#);
-    assert_eq!(hr(&w, ".checks.pause.label"), "true");
-    has(&r.out, "pause     label: tehas:pause on the control issue");
-    // A run that reads the labels again says what it read.
-    w.rm_fx("control-down");
-    w.fx("paused", "false\n");
-    w.fx("events.json", "[]\n");
-    w.status();
-    assert_eq!(sr(&w, ".paused"), "false");
-    assert_eq!(sc(&w, ".stale"), "null");
 }
 
 #[test]
