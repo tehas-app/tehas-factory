@@ -1,0 +1,10 @@
+# Public 2.x names the product no longer makes. Each block is one line of
+# api/surface-2.0.txt whose name stays public to 3.0: reading it warns once
+# and drops it, the manual says it goes in 3.0, and console/tests/surface.rs
+# adds the line to the surface it builds. A lane that takes a name out
+# lists it here; within 2.x a public name is never removed.
+
+# --control-issue <n> told setup which control issue to use. Setup makes no
+# control issue since 2.0; the flag is parsed, warned of once and ignored.
+# Ignored from 2.0, goes in 3.0.
+flag setup --control-issue
