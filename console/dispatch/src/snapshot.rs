@@ -5,7 +5,7 @@
 use crate::decide::known::{read_entry as read_known, Known};
 use crate::decide::HOST;
 use crate::settings::Settings;
-use crate::slice::{Probed, Reading, Scope};
+use crate::slice::{Probed, Reading, Scope, Show};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
@@ -1503,7 +1503,7 @@ fn issues(v: Option<&Value>) -> Issues {
 pub(crate) fn reading(v: &Value) -> Probed {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let reading = Reading {
-        show: v.get("show").and_then(Value::as_object).cloned(),
+        show: v.get("show").and_then(Show::of_answer),
         docker: s("docker"),
         controllers: s("controllers"),
         cpus: v.get("cpus").map(|c| match c {
@@ -2249,6 +2249,33 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_of_systemctl_is_read_as_before() {
+        let show = |v: Value| reading(&json!({ "show": v })).show;
+        let given = |f: &str, a: &str, m: &str| Show {
+            fragment_path: f.into(),
+            active_state: a.into(),
+            memory_max: m.into(),
+        };
+        assert_eq!(
+            show(
+                json!({"FragmentPath": "/etc/tehas.slice", "ActiveState": "active", "MemoryMax": "4096"})
+            ),
+            Some(given("/etc/tehas.slice", "active", "4096"))
+        );
+        // A field of no string is empty; an answer of other keys alone is
+        // still an answer; an empty one, or one of no object, is none.
+        assert_eq!(
+            show(json!({"FragmentPath": 7, "ActiveState": null, "MemoryMax": ["1"], "Id": "x"})),
+            Some(given("", "", ""))
+        );
+        assert_eq!(show(json!({"Id": "tehas.slice"})), Some(given("", "", "")));
+        for none in [json!({}), json!([]), json!("x"), json!(null)] {
+            assert_eq!(show(none.clone()), None, "{none}");
+        }
+        assert_eq!(reading(&json!({})).show, None);
+    }
 
     #[test]
     fn parts_are_read_only_from_a_list_of_numbers() {

@@ -573,10 +573,13 @@ cycle, and a cycle it started gets no refresh, outage retry, refine or
 automatic finish: each stops and waits for a person. Approve again each
 issue you want worked. A start by hand with `tehas start` is exempt.
 
+With the default settings the millwright is the factory's own app, and its
+own `tehas:ready` or `tehas:plan` is never the millwright's. An epic grant
+through the millwright (`TEHAS_MILLWRIGHT_EPICS=on`) now needs a second app
+as the millwright: set `TEHAS_MILLWRIGHT_APP` to its login.
+
 If the log says there are no label pins, or that a label has no pin, run
 tehas labels.
-
-With the default settings, an epic grant through the millwright needs its own app (`TEHAS_MILLWRIGHT_APP`), because the bot's own ready never grants epic parts.
 
 A host built by hand, without bootstrap.sh, needs Rust 1.100 or newer; a bootstrapped host has nothing to do.
 

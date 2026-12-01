@@ -62,6 +62,15 @@
 //! was cut or does not read keeps nothing, as it fails the same way on
 //! every run: it is a WARN line alone, and the run names no closed events.
 //!
+//! One read of the issues closed in the events' window serves both the
+//! events and the shipped issues, which take their slice of it. The
+//! shipped issues are read on their own only when that read failed or was
+//! cut, or when the last completed read is older than the window. An issue
+//! that leaves the lists of work during a run whose closed read was cut or
+//! did not read has no closed event: the next run compares with a snapshot
+//! that no longer lists it. A closed read that failed otherwise keeps the
+//! lists, so that issue's event comes on the next run.
+//!
 //! Prints nothing but analytics warnings and WARN lines, on standard error. Exit 0 even when GitHub is down. Exit 78, before
 //! GitHub is asked or anything is written, when a setting it needs is not set,
 //! however it was started.
@@ -103,9 +112,11 @@ const BEFORE_KEEP: i64 = 3600;
 /// The window of issue events, in seconds: an older close or merge is not one.
 const EVENT_WINDOW: i64 = 864_000;
 /// The most issues the read of the queue names: the ceiling the lists of
-/// work hold. Past it the read failed and the lists are kept, as the poll
-/// bounds the whole run as well. `CLOSED_MOST` is the same ceiling for the
-/// closed issues the events read.
+/// work hold. Past it the read is still an answer: the lists hold the
+/// `QUEUE_MOST` most recently changed issues, and the rest wait for a later
+/// run. `CLOSED_MOST` is the ceiling of the closed issues the events read:
+/// past it that read is cut. It holds more than a page of shipped issues,
+/// so the shipped slice of that read sees its own cut.
 const QUEUE_MOST: u32 = 200;
 const CLOSED_MOST: u32 = 1_000;
 const MOST: NonZeroU32 = match NonZeroU32::new(QUEUE_MOST) {
@@ -116,6 +127,7 @@ const CLOSED_BOUND: NonZeroU32 = match NonZeroU32::new(CLOSED_MOST) {
     Some(n) => n,
     None => panic!("CLOSED_MOST is above 0"),
 };
+const _: () = assert!(CLOSED_MOST as usize > shipped::PAGE);
 
 /// The marks whose tickets the snapshot lists and counts: the states and
 /// acts a person acts on. Their labels are the adapter's to name (its
@@ -824,6 +836,64 @@ fn health() {
         .status();
 }
 
+/// The run's one read of the closed tickets, since `events_since`: the
+/// candidates of the closed events, and the shipped tickets closed since
+/// `shipped_since`, by shipped.rs's rule, the one tehas tidy reads too.
+///
+/// The events are the tickets carrying one of the `watched` marks, the
+/// newest moved first, as the search did. None when the read failed: the
+/// lists are kept and the run records no events, so the next run still
+/// sees the issue leave them. A cut or unreadable answer comes back the
+/// same on every run, so it keeps nothing: the events are none, and the
+/// lists are this run's.
+///
+/// The shipped are the slice of the same read, as `shipped::of` takes it.
+/// None when this read cannot serve them: it did not answer, or
+/// `shipped_since` is older than the events' window. The caller then reads
+/// them on their own, so a failure of this read costs the shipped part
+/// nothing it did not cost before.
+fn closed_read(
+    home: &Path,
+    reads: &mut dyn Tickets,
+    events_since: At,
+    shipped_since: At,
+    controls: &[TicketKey],
+    watched: &[Mark],
+) -> (Option<Vec<ClosedTicket>>, Option<Got<Vec<ClosedTicket>>>) {
+    match reads.closed_since(events_since, Bound::from(CLOSED_BOUND)) {
+        Ok(whole) => {
+            let whole = whole.into_items();
+            let shipped = (shipped_since >= events_since)
+                .then(|| shipped::of(&whole, shipped_since, controls));
+            let mut kept: Vec<ClosedTicket> = whole
+                .into_iter()
+                .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
+                .collect();
+            kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
+            (Some(kept), shipped)
+        }
+        Err(outcome @ Outcome::Unread(_)) => {
+            log(&format!(
+                "WARN status: the issues closed since {} were not read: {}, no closed events this run",
+                time::iso(events_since.secs()),
+                outcome.line()
+            ));
+            (Some(Vec::new()), None)
+        }
+        Err(outcome) => {
+            let line = format!(
+                "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
+                time::iso(events_since.secs()),
+                outcome.line()
+            );
+            let line = tehas_core::text::trim(&line);
+            log(&line);
+            github_fails::note_outcome(home, time::now(), &outcome);
+            (None, None)
+        }
+    }
+}
+
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -840,10 +910,12 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     platform::write(home, live);
     rukas::write(home, live);
 
-    // The writes of the run and the read of what closed the issues stay on
-    // one plain handle: a write is never tried twice. The four reads of the
-    // snapshot go on a handle whose runner asks a failed call once more on
-    // a bad minute, from the one budget, as the poll's reads are.
+    // The writes of the run stay on one plain handle: a write is never tried
+    // twice. The reads of the snapshot, the one read of the closed issues
+    // included, go on a handle whose runner asks a failed call once more on
+    // a bad minute, from the one budget, as the poll's reads are. A second
+    // read of the shipped issues, made only when that one did not serve
+    // them, takes the plain handle, as their only read did before.
     let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
@@ -867,65 +939,36 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
-    // The closed tickets of the events' window, the candidates of the
-    // closed-but-not-completed events. As the search did, only tickets
-    // carrying one of the watched marks count, and the newest moved first.
-    let since = time::now() - EVENT_WINDOW;
-    let closed = match reads.closed_since(At::new(since), Bound::from(CLOSED_BOUND)) {
-        Ok(whole) => {
-            let mut kept: Vec<ClosedTicket> = whole
-                .into_items()
-                .into_iter()
-                .filter(|t| t.digest.marks.iter().any(|m| watched.contains(m)))
-                .collect();
-            kept.sort_by_key(|t| std::cmp::Reverse(t.digest.updated));
-            Some(kept)
-        }
-        // A cut or unreadable answer comes back the same on every run, so it
-        // keeps nothing: the lists are this run's and it names no closed
-        // events.
-        Err(outcome @ Outcome::Unread(_)) => {
-            log(&format!(
-                "WARN status: the issues closed since {} were not read: {}, no closed events this run",
-                time::iso(since),
-                outcome.line()
-            ));
-            Some(Vec::new())
-        }
-        // Any other failure passes: the lists are kept and the run records
-        // no events, so the next run still sees the issue leave them.
-        Err(outcome) => {
-            let line = format!(
-                "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
-                time::iso(since),
-                outcome.line()
-            );
-            let line = tehas_core::text::trim(&line);
-            log(&line);
-            github_fails::note_outcome(home, time::now(), &outcome);
-            None
-        }
-    };
+    let previous = fs::read_to_string(live.join("status.json"))
+        .ok()
+        .and_then(|t| J::parse(&t))
+        .unwrap_or(J::Null);
+    // One read of the closed issues of the events' window serves the events
+    // and the shipped issues closed since the last read, `closed_read` above.
+    // The shipped issues are read on their own only when that read did not
+    // serve them. A read that named none is a whole answer; one that failed
+    // or was cut is none, and `completed` is kept from the file before, its
+    // `completedAt` with it, so the next run asks from the same time.
+    let now = time::now();
+    let since = shipped_since(&previous, now);
+    let (closed, slice) = closed_read(
+        home,
+        &mut *reads,
+        At::new(now - EVENT_WINDOW),
+        since,
+        &controls,
+        &watched,
+    );
     if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
     if stopped() {
         return;
     }
-    let previous = fs::read_to_string(live.join("status.json"))
-        .ok()
-        .and_then(|t| J::parse(&t))
-        .unwrap_or(J::Null);
-    // The shipped tickets closed since the last read, on the tickets port, by
-    // shipped.rs's rule, the one tehas tidy reads too. A read that named none
-    // is a whole answer; one that failed or was cut is none, and `completed`
-    // is kept from the file before, its `completedAt` with it, so the next
-    // run asks from the same time.
-    if stopped() {
-        return;
-    }
-    let since = shipped_since(&previous, time::now());
-    let read = shipped::since(&mut *handle, since, &controls);
+    let read = match slice {
+        Some(read) => read,
+        None => shipped::since(&mut *handle, since, &controls),
+    };
     let nodes: Option<Vec<J>> = match &read {
         Ok(shipped) => Some(completed_of(shipped, &previous)),
         Err(outcome) => {
@@ -966,6 +1009,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
+    // The control issue's marks go through `several`, which asks the REST
+    // read and one question of the parents: two calls, once per run. The
+    // port has no read of a ticket without its parent.
     let marks = (!controls.is_empty())
         .then(|| {
             attempt(
@@ -1139,17 +1185,29 @@ mod tests {
         tehas_core::testing::write_exe(
             &gh,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$4 ${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" \"${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
                 d.join("args").display()
             ),
         )
         .unwrap();
         let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
         let _ = reads.count(&Filter::default());
-        assert_eq!(
-            std::fs::read_to_string(d.join("args")).unwrap(),
-            "q=repo:o/r is:issue 0\n"
-        );
+        // The words the adapter gives for the same read, kept by a runner.
+        struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
+        impl tehas_core::forge::GhRunner for Kept {
+            fn run(&mut self, args: &[&str]) -> Result<String, String> {
+                self.0.lock().unwrap().push(args.join("\n"));
+                Err(String::new())
+            }
+        }
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut over = crate::wiring::tickets_over("o/r", Box::new(Kept(kept.clone())));
+        let _ = over.count(&Filter::default());
+        let kept = kept.lock().unwrap();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let args = std::fs::read_to_string(d.join("args")).unwrap();
+        assert_eq!(args, format!("{}\n0\n", kept[0]));
+        assert!(args.lines().any(|l| l == "q=repo:o/r is:issue"), "{args}");
     }
 
     #[test]
@@ -1837,20 +1895,9 @@ mod tests {
     /// Tickets `numbers`, each closed with a change of this project merged
     /// that closes it, read as tehasbot status reads them.
     fn shipped_now(numbers: &[u64]) -> Vec<tehas_ports::ClosedTicket> {
-        let mut w = World::new();
+        let w = World::new();
         w.clock().set(At::new(1_800_000_000));
-        for n in numbers {
-            let merged = ChangeState::Merged {
-                at: w.now(),
-                by: None,
-                commit: None,
-            };
-            w = w.ticket(*n, |t| t.closed(CloseReason::Done)).change(
-                n + 1000,
-                &format!("work/{n}"),
-                |c| c.closes(*n).state(merged),
-            );
-        }
+        let w = numbers.iter().copied().fold(w, ship);
         let site = FakeSite::new(&w);
         let mut t = site
             .tickets(&Actor::Operator, Caller::new("status"))
@@ -1896,5 +1943,153 @@ mod tests {
         assert_eq!(got[0].get("number").text(), "150");
         assert_eq!(got[99].get("number").text(), "51");
         assert!(completed_of(&[], &j("null")).is_empty());
+    }
+
+    /// Ticket `n` closed now, with a change of this project merged that
+    /// closes it.
+    fn ship(w: World, n: u64) -> World {
+        let merged = ChangeState::Merged {
+            at: w.now(),
+            by: None,
+            commit: None,
+        };
+        w.ticket(n, |t| t.closed(CloseReason::Done))
+            .change(n + 1000, &format!("work/{n}"), |c| {
+                c.closes(n).state(merged)
+            })
+    }
+
+    /// Ticket 3, in work, closed by hand; a minute on the control issue 1
+    /// and ticket 20 shipped; an hour on ticket 21 shipped and ticket 4,
+    /// waiting for its approval, closed by hand. The clock reads the end.
+    fn closed_world() -> World {
+        let w = World::new().ticket(3, |t| {
+            t.mark(Mark::State(State::Running))
+                .closed(CloseReason::Done)
+        });
+        w.advance(60);
+        let w = ship(ship(w, 1), 20);
+        w.advance(3600);
+        ship(w, 21).ticket(4, |t| {
+            t.mark(Mark::Act(Act::Approve)).closed(CloseReason::Done)
+        })
+    }
+
+    /// The run's one closed read over `site`, the control issue 1 left out.
+    fn read_closed(
+        site: &impl Site,
+        home: &Path,
+        events: At,
+        shipped: At,
+    ) -> (Option<Vec<ClosedTicket>>, Option<Got<Vec<ClosedTicket>>>) {
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        closed_read(home, &mut *t, events, shipped, &[key(1)], &WATCHED)
+    }
+
+    /// The shipped tickets read on their own, as shipped.rs reads them.
+    fn shipped_alone(w: &World, since: At) -> Got<Vec<ClosedTicket>> {
+        let site = FakeSite::new(w);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        shipped::since(&mut *t, since, &[key(1)])
+    }
+
+    fn keys_of(tickets: &[ClosedTicket]) -> Vec<TicketKey> {
+        tickets.iter().map(|t| t.digest.key.clone()).collect()
+    }
+
+    #[test]
+    fn one_closed_read_gives_the_events_theirs_and_the_shipped_their_slice() {
+        let w = closed_world();
+        let d = temp("closed-once");
+        let half = At::new(w.now().secs() - 1800);
+        for from in [At::new(0), half] {
+            let site = Faulty::new(FakeSite::new(&w));
+            let (events, shipped) = read_closed(&site, d.path(), At::new(0), from);
+            assert_eq!(site.requests(), 1);
+            assert_eq!(keys_of(&events.unwrap()), [key(4), key(3)]);
+            assert_eq!(shipped, Some(shipped_alone(&w, from)));
+        }
+        assert_eq!(keys_of(&shipped_alone(&w, half).unwrap()), [key(21)]);
+    }
+
+    #[test]
+    fn a_cut_closed_read_names_no_events_and_leaves_the_shipped_to_their_own_read() {
+        let d = temp("closed-cut");
+        let site = Faulty::new(FakeSite::new(&closed_world()))
+            .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut);
+        let got = read_closed(&site, d.path(), At::new(0), At::new(0));
+        assert_eq!(got, (Some(Vec::new()), None));
+        assert_eq!(site.requests(), 1);
+        assert!(!github_fails::path(d.path()).exists());
+    }
+
+    #[test]
+    fn a_failed_closed_read_keeps_the_lists_and_leaves_the_shipped_to_their_own_read() {
+        let d = temp("closed-failed");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let site = Faulty::new(FakeSite::new(&closed_world()))
+            .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Unreachable);
+        assert_eq!(read_closed(&site, h, At::new(0), At::new(0)), (None, None));
+        assert_eq!(site.requests(), 1);
+        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_shipped_time_before_the_window_is_left_to_its_own_read() {
+        let w = closed_world();
+        let d = temp("closed-window");
+        let window = At::new(w.now().secs() - 1800);
+        let site = Faulty::new(FakeSite::new(&w));
+        let (events, shipped) = read_closed(&site, d.path(), window, At::new(window.secs() - 1));
+        assert_eq!((keys_of(&events.unwrap()), shipped), (vec![key(4)], None));
+        assert_eq!(site.requests(), 1);
+    }
+
+    #[test]
+    fn more_shipped_than_a_page_in_the_slice_is_cut_with_no_second_read() {
+        let w = (2..=shipped::PAGE as u64 + 2).fold(World::new(), ship);
+        let d = temp("closed-page");
+        let site = Faulty::new(FakeSite::new(&w));
+        let got = read_closed(&site, d.path(), At::new(0), At::new(0));
+        let cut = Some(Err(Outcome::Unread(tehas_ports::Unread::Cut)));
+        assert_eq!(got, (Some(Vec::new()), cut));
+        assert_eq!(site.requests(), 1);
+    }
+
+    /// Past `QUEUE_MOST` the read of the queue is still an answer: the lists
+    /// hold the most recently changed, and the read says there is more.
+    #[test]
+    fn past_its_ceiling_the_queue_lists_the_newest_and_is_not_cut() {
+        let running = Mark::State(State::Running);
+        let w = (2..=u64::from(QUEUE_MOST) + 2).fold(World::new(), |w, n| {
+            w.ticket(n, |t| t.mark(running.clone()))
+        });
+        let site = FakeSite::new(&w);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let d = temp("queue-most");
+        let filter = Filter {
+            open: Some(true),
+            carrying_any: WATCHED.to_vec(),
+            ..Default::default()
+        };
+        let took = attempt(
+            d.path(),
+            "the list of issues",
+            Some("queue"),
+            &mut *t,
+            |t| t.recent(&filter, MOST),
+        )
+        .unwrap();
+        assert_eq!((took.items.len(), took.more), (QUEUE_MOST as usize, true));
+        let s = snapshot(&facts(&took.items, Vec::new()));
+        assert_eq!(numbers(&s, "running").len(), QUEUE_MOST as usize);
     }
 }

@@ -106,8 +106,9 @@ fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
     let w = world("events");
     w.status();
     // The built-in's sort case cats this page and sets the events-next
-    // marker, so the events read of the run is the one that takes
-    // closed.json: empty, as the page the deleted stub echoed.
+    // marker, so the run's closed read follows it; with no closed.json it
+    // takes shipped.json: empty, from reset(), as the page the deleted stub
+    // echoed.
     w.fx(
         "issues-page.json",
         &search_page(&[common::issue(5, "tehas:awaiting-merge", "OPEN")]),
