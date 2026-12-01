@@ -263,7 +263,11 @@ impl State {
         if name.is_empty() {
             return None;
         }
-        if let Some((_, id)) = self.mark_ids.iter().find(|(n, _)| super::same_label(n, &name)) {
+        if let Some((_, id)) = self
+            .mark_ids
+            .iter()
+            .find(|(n, _)| super::same_label(n, &name))
+        {
             return Some(id.clone());
         }
         let id = MarkId::new(format!("mark-{}", self.mark_ids.len() + 1));
