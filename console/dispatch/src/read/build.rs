@@ -124,7 +124,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(health_line(&o));
+        faults.push(tehas_core::github_fails::line_of(&o));
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
@@ -286,27 +286,6 @@ fn control_labels(
     (got.ok()?.marks.iter())
         .map(|m| Some(mark_name(m)).filter(|l| !l.is_empty()))
         .collect()
-}
-
-/// The kind of a port failure as the host's health record names it: the
-/// class the old gh words carried, read off the outcome instead.
-fn health_line(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_core::retry::Fault;
-    use tehas_ports::{Outcome as O, Passing as P};
-    let fault = match o {
-        O::Spent { .. } => Fault::Limit,
-        O::Unavailable {
-            why: P::Timeout, ..
-        } => Fault::Slow,
-        O::Unavailable {
-            why: P::Unreachable,
-            ..
-        } => Fault::Down,
-        O::Unavailable { .. } => Fault::Server,
-        O::Forbidden | O::Refused(_) => Fault::Refused,
-        _ => Fault::Unread,
-    };
-    tehas_core::github_fails::line(fault)
 }
 
 /// A read the queue owes a retry to: the ports' words for the bad minute
