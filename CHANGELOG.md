@@ -17,6 +17,36 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
+## v2.0.0-beta.4 (2026-12-01)
+
+The fourth beta of tehas 2.0. The poll holds an issue it cannot read in more places. Three reads that fail closed and a cheaper idle poll may join it. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+- The outage retry, refine and planning loops skip an issue the poll could not read and decide the rest.
+- `tehasbot status` reads the closed issues once per run, not twice.
+- A cycle's start, supervision and report read the issue through the ports. Supervision refuses at once when the issue is not found or not allowed, and still asks up to 3 times when GitHub fails.
+- A failed read of one issue ends the poll with one form of line, `ERROR: the issue #N could not be read`, then the step that needed it. Before, there were three forms.
+- An idle poll reads the control issue from the queue page alone. It makes 6 GitHub calls, where beta.3 made 8. With `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set it makes 7, and 8 with both, where beta.3 made 9 and 10.
+- The manual now says the bot is the millwright by default. Its own labels never start an epic's parts.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An idle poll reads the repository's labels a second time when no history was read in between (#3821).
+
+### Adopter action
+
+Coming from beta.3:
+
+- Nothing is needed for the changes that have landed.
+- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads gh's words from `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:` instead.
+- A log alert on `whether #N is still open could not be read`, `whether the issue #N is closed could not be read` or a bare `the issue #N could not be read` must match the new form. An alert on `could not be read` still catches each one.
+- A host that planned its rate limit for the beta.3 counts needs no change.
+
+Coming from beta.2 or earlier, read the beta.3 notes first. Coming from 1.4.x, stay on 1.4.x until 2.0.0.
+
 ## v2.0.0-beta.3 (2026-12-01)
 
 The third beta of tehas 2.0. Approvals carry proof, the poll holds what it cannot read, and GitHub failures say what happened. Betas are a development step and are not recommended for anyone to run.
@@ -175,7 +205,7 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - `TEHAS_SPEC_PIPE` is no longer read. A line of it still loads, with one warning line that names it, and the setting is dropped.
 - The state store moves to schema 32 (`tehas update` migrates it): the new table `links` holds the links of a ticket to its blueprints, one row a blueprint with who made it, in which realm, when and how (`opened` or `linked`), written only by the store's new `link-record`. On every setup 2.0 runs, ticket and blueprint are one item and the table stays empty. `tehas state check --json` counts it in `rows`.
 - `state/account-ids` names each pair's realm: one `<realm> <login> <id>` a line, the realm `code-host` or `tickets`. A 1.x line, `<login> <id>`, is read as the code host's, and `tehas update` writes the file once in the new form; every later write is in it. A line of any other shape stops `tehas update` with 78 naming the line, and no listed login counts until it is fixed.
-- The contract describes 2.x. `host/docs/contract.md` names what is public through every 2.x release, and lists every change 2.0 makes, each with its pull request, its readers and what an adopter does, under "Changed in 2.0". What is still to land before 2.0 is tagged is under "Pending for 2.0".
+- The contract describes 2.x. `host/docs/contract.md` names what is public through every 2.x release, and lists every change 2.0 makes, each with its pull request, its readers and what an adopter does, under "Changed in 2.0".
 - The contract names `tehas start`, called by a program for a person signed in to it, as the one way a program starts work for a person, now that the millwright's grant is gone (#2894).
 - The update to 2.0 is supported from 1.4.x only, and a host upgrades its factories and the programs that run them together.
 - `tehasbot refresh --pr N` is no longer public: `tehasbot` is internal, every verb of it. `tehas refresh --pr N` is the command.
@@ -471,6 +501,65 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - The pinned Pi npm tree no longer ships cross-spawn 7.0.6, which
   carries a published advisory with a critical score (GHSA-ghv9-86vm-4v8m,
   fixed upstream in 7.1.0). Its lockfile now fixes cross-spawn 7.1.0.
+- A failed read of one issue now ends the poll with one form of line,
+  `ERROR: the issue #N could not be read`, then the step that needed
+  it: `to see that it is still open`, `to see whether its cycle is
+  done`, `before it is parked` or `before its planning turn`. Before,
+  the poll printed three forms, and the one used at two steps did not
+  say which read failed.
+- `tehasbot status` reads the closed issues once per run, not twice. The
+  shipped issues come from that read. A second read is made only when the
+  first one fails or is cut, or when the last shipped read is older than
+  the closed read's window (#3605).
+- The cycle's end now builds the facts of an ended cycle as typed values in
+  the same process, instead of writing them as JSON and reading that back.
+  What the report decides is unchanged, and `tehas-cycle report
+  <facts.json>` reads the same file shape as before (#3662).
+- A cycle's start, its supervision and its report read the issue through the
+  tickets and blueprints ports, as the rest of the host does. The attach
+  program is given the same two fields it reads, the text and how its author
+  stands to the project (#3678).
+- When an issue has changed since it was opened, each read of it asks GitHub
+  one more question, for who last edited its text. A label, a comment, or an
+  edit of the title or body changes an issue, so in practice this is every
+  real issue. The question is asked at supervision, at the start's read of the
+  text, at the start's fallback read for images when it is run by hand with no
+  attach program, which has no text read, and at the report's read of the
+  text for a develop timeout's note. An issue never changed since it was opened skips it. On a
+  changed issue supervision asks GitHub at least 4 questions, the start's text
+  read 2, the fallback read 2 and the report's text read 2. A failed question
+  fails the read it is part of.
+- Before a cycle starts, it reads the issue's labels once more, through the
+  tickets port, after the issue is found open. A read that fails refuses the
+  start, as a read of the number that fails does.
+- A cycle that could not ask GitHub what its number is now names the failure
+  in the ports' words in its journal line, such as `the site failed; it may
+  have been sent`, where it named gh's exit status before. A time-out still
+  reads `no answer within 60s`.
+- Supervision no longer asks again when the read of the issue's number is
+  not found, signed out, forbidden or refused. It refuses after one try, with
+  `refuse #<issue>: GitHub's answer for it could not be read` in its journal
+  line, or `refuse #<issue>: it is a pull request, not an issue the factory
+  works on` for a pull request. It still asks up to 3 times when GitHub fails
+  or does not answer in time. Before, every failed read was asked 3 times and
+  then refused with `GitHub could not be asked what the number is`.
+- Run by hand with no attach program, a start on a pull request's number now
+  fails its fallback read for images. It stops with `the issue could not be
+  read for its images`.
+- An answer that gives the issue's state in capitals, `OPEN` or `CLOSED`, is
+  now an answer that could not be read. GitHub's REST read never gives one.
+- With no attach program, a start run by hand looks for attachment links in
+  the issue's text alone, no longer in its title too.
+- A number that names nothing is still refused as a read GitHub refused: the
+  start asks what the number is before it says so, and a pull request is
+  still said as one.
+- A failed read of the issue at a start is kept as one line in
+  `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of the issue:`
+  and the outcome's words, in place of gh's own words. An
+  answer that names no title is said as a failed read of the issue's text.
+- An idle poll makes six GitHub calls, not eight. It no longer reads the
+  control issue again beside the open issues, where the poll already reads
+  it (#3792).
 
 ### Adopter action
 
@@ -588,6 +677,25 @@ prints `later: <checkout>/bootstrap.sh user` because versions.env
 changed with the lockfile: that run moves the installed pi tree to the
 new one. Until it runs, `tehas update --check` says Dependencies: NOT
 OK.
+
+This covers only the lines for a failed read of one issue. A log alert
+that matched one of these old lines must match the new form instead:
+
+- `ERROR: whether #N is still open could not be read`
+- `ERROR: whether the issue #N is closed could not be read`
+- `ERROR: the issue #N could not be read`, with nothing after it
+
+An alert on `could not be read` still catches every such line.
+
+- If an alert or a script matches `GitHub could not be asked what the number
+  is` to find an issue number that was not found or not allowed, match
+  `GitHub's answer for it could not be read` too.
+- If an alert or a script reads gh's words from
+  `work-<issue>-<stamp>.jsonl.err`, match the line `tehas work: the read of
+  the issue:` instead.
+- If a script runs `tehas work` by hand on a pull request's number with no
+  attach program, expect it to stop with `the issue could not be read for its
+  images`.
 
 ## v1.4.1 (2026-11-23)
 
