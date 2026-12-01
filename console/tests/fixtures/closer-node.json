@@ -1,0 +1,8 @@
+{"number": @N@, "title": "t", "body": "", "state": "CLOSED", "stateReason": "COMPLETED",
+ "url": "https://github.com/acme/widget/issues/@N@",
+ "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+ "author": null, "issueType": null, "milestone": null,
+ "labels": {"totalCount": 0, "nodes": []},
+ "parent": null,
+ "closes": {"nodes": [{"__typename": "ClosedEvent", "actor": null,
+   "stateReason": "COMPLETED", "closer": @CLOSER@}]}}

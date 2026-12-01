@@ -1,6 +1,6 @@
 //! Who reports a cycle: tehas-cycle, in the process that ran it. What the
 //! report says for each end is the other cycle_* tests; the console in front
-//! of it is test/cycle_front_test.sh.
+//! of it is console/tests/cycle_front.rs.
 
 mod common;
 
