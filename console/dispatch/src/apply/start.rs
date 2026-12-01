@@ -144,6 +144,10 @@ struct Term {
     grace: Duration,
 }
 
+/// Why a start on an approval comment did not run when its used mark could
+/// not be posted.
+const USED_MARK_FAILED: &str = "the mark that its approval comment is used could not be posted";
+
 impl Term {
     /// A host command of the poll: the same bound the status is run under.
     const HOST: Term = Term {
@@ -181,6 +185,14 @@ enum Then {
     Unusable,
 }
 
+/// What `approval` takes: the row's time, what the person last acted on the
+/// ticket, and the comment id when the start rests on an approval comment.
+type ApprovalTaken = (
+    i64,
+    Option<tehas_ports::events::TicketActed>,
+    Option<String>,
+);
+
 /// The proof a person's label start is recorded with: the label event, its
 /// label and the label's id, and how far the start uses up the issue's
 /// applications.
@@ -190,6 +202,10 @@ struct Claim {
     event_id: String,
     label_id: String,
     through: Option<i64>,
+    /// The word of the proof when the credit rests on something but a
+    /// label event: the comment approval's word. None lets the store
+    /// derive the proof, as a label start always does.
+    proof: Option<&'static str>,
 }
 
 /// What a start's action names of its credit: the query, its issue and the
@@ -658,8 +674,8 @@ impl Writer {
             }
         }
         let mut left_out = Vec::new();
-        let (recorded, pending_act) = match self.approval(n, a, &mut left_out, log) {
-            Ok((at, pending)) => (at, pending),
+        let (recorded, pending_act, used_comment) = match self.approval(n, a, &mut left_out, log) {
+            Ok((at, pending, used)) => (at, pending, used),
             Err((w, line)) => {
                 return match w.as_str() {
                     "refused" => {
@@ -819,7 +835,20 @@ impl Writer {
                 say(&line);
             }
         }
-        let why = match self.unit_start(n, before, log) {
+        // The comment that approved this start is marked used where a person
+        // can see it before the cycle starts: a copy of the store put back
+        // finds the mark beside the row. A mark that cannot be posted, asked
+        // twice, starts nothing.
+        let marked = used_comment.as_ref().is_none_or(|id| {
+            let mark = tehas_core::approval::used_mark_text(id);
+            self.say(n, &mark, log) || self.say(n, &mark, log)
+        });
+        let started = if marked {
+            self.unit_start(n, before, log)
+        } else {
+            Err(USED_MARK_FAILED.to_string())
+        };
+        let why = match started {
             Ok(()) => {
                 self.analytics(&["event".into(), n.to_string(), "started".into()], log);
                 return Then::Started;
@@ -850,7 +879,11 @@ impl Writer {
         } else {
             "apply `tehas:ready`".to_string()
         };
-        self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        if marked {
+            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        } else {
+            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: {why}. See `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        }
         Then::Failed
     }
 
@@ -883,21 +916,31 @@ impl Writer {
                 "the label event credited now is not the one its start was decided on".to_string(),
             );
         }
+        let proof = matches!(c.proof(), tehas_core::credit::Proof::Comment)
+            .then_some(tehas_core::approval::PROOF_COMMENT);
         let through = credits.used_through(n);
-        if through.is_none() && on == Some(n) {
+        // A comment start uses up no label application: its own id is what
+        // it uses up once, and the store keeps that mark. Only a label
+        // row carries the mark of the applications the start used up; the
+        // store refuses `--consumed-through` on a comment row, as it names
+        // no label event a consumption could belong to.
+        if through.is_none() && on == Some(n) && proof.is_none() {
             return Err("its label history gives no mark of what the start uses up".to_string());
         }
         Ok(Claim {
             label: c.label(),
             event_id: c.event_id().to_string(),
             label_id: c.label_id().to_string(),
-            through,
+            through: proof.map(|_| None).unwrap_or(through),
+            proof,
         })
     }
 
-    /// approved_record: the approval on record with its inputs. Its time and
-    /// the act its record would raise, once the start takes the issue, or
-    /// the store's word and line; an empty word is a read that failed.
+    /// approved_record: the approval on record with its inputs. Its time,
+    /// the act its record would raise once the start takes the issue, and
+    /// the id of the approval comment the claim used when the start rests
+    /// on one, which the reply that marks it used names; or the store's
+    /// word and line, an empty word being a read that failed.
     /// `left_out` gets the authors of a comments retry whose permission on
     /// the repository could not be read, so the start comment can name them.
     fn approval(
@@ -906,7 +949,7 @@ impl Writer {
         a: &Value,
         left_out: &mut Vec<String>,
         log: &mut Vec<String>,
-    ) -> Result<(i64, Option<tehas_ports::events::TicketActed>), (String, String)> {
+    ) -> Result<ApprovalTaken, (String, String)> {
         let none = || (String::new(), String::new());
         if a.get("text") != Some(&json!(true)) {
             return Err(none());
@@ -1080,6 +1123,7 @@ impl Writer {
             event: claim
                 .as_ref()
                 .map(|c| (c.event_id.clone(), c.label_id.clone())),
+            proof: claim.as_ref().and_then(|c| c.proof),
             consumed_through: claim
                 .as_ref()
                 .and_then(|c| c.through)
@@ -1101,7 +1145,11 @@ impl Writer {
                 let pending = (given == "approved" && label_at.is_some())
                     .then(|| tehas_core::raise::approved(&v.to_string()))
                     .flatten();
-                Ok((at, pending))
+                let comment_used = claim
+                    .as_ref()
+                    .filter(|c| c.proof.is_some())
+                    .map(|c| c.event_id.clone());
+                Ok((at, pending, comment_used))
             }
             Err(f) => {
                 let w = word(&f);

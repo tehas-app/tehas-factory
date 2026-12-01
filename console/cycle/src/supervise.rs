@@ -156,16 +156,29 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
 /// The start on record, or the status to exit with.
 fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value, i32> {
     let n = issue.to_string();
-    // An approval starts a cycle only while the person it rests on stands
-    // on the list the unit's environment holds now: the row's own account,
-    // or for a derived row the root's, as gives.rs reads a base. The store
-    // checks the proof, which it keeps; the list lives here, in the settings.
-    // No row at all is the store's to refuse.
-    if !by_hand() {
+    // A person's approval starts a cycle only while the person it rests on
+    // stands on the list the unit's environment holds now: the row's own
+    // account, or for a derived row the root's, as gives.rs reads a base.
+    // The store checks the proof, which it keeps; the list lives here, in
+    // the settings. The store re-reads the newest unused row in its own
+    // transaction, so the start names the row this check read: the row the
+    // list was checked against is the row that starts.
+    let hand = by_hand();
+    let mut approval_at = None;
+    if !hand {
         match host::store_try(home, 3, &Verb::ApprovalCurrent { issue }) {
-            Ok(v) if v["approval"].is_null() => {}
             Ok(v) => {
                 let row = &v["approval"];
+                approval_at = row["at"].as_i64().map(|t| t.to_string());
+                // The start always names the row checked here. With no row
+                // the store would take whatever unused row it finds in its
+                // own transaction, one whose account nothing checked.
+                if approval_at.is_none() {
+                    log(&format!(
+                        "refuse #{n}: there is no approval on record to start on"
+                    ));
+                    return Err(77);
+                }
                 let list = std::env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
                 let Some(root) = crate::gives::root(row, &v["rests_on"]) else {
                     log(&format!(
@@ -173,6 +186,22 @@ fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value
                     ));
                     return Err(77);
                 };
+                // A row, or the root it rests on, whose proof is an approval
+                // comment starts a cycle only while the instance has comment
+                // approval on now, read as gives.rs reads it: a row recorded
+                // while it was on is no approval once it is off.
+                let comment_approval = tehas_core::settings::rules::switch(
+                    &std::env::var("TEHAS_COMMENT_APPROVAL").unwrap_or_default(),
+                )
+                .unwrap_or(false);
+                let comment =
+                    |r: &Value| r["proof"].as_str() == Some(tehas_core::approval::PROOF_COMMENT);
+                if (comment(row) || comment(root)) && !comment_approval {
+                    log(&format!(
+                        "refuse #{n}: the approval on record is a comment, and comment approval is off"
+                    ));
+                    return Err(77);
+                }
                 let by = root["by"].as_str().unwrap_or_default();
                 if !crate::gives::stands(root["how"].as_str().unwrap_or_default(), by, &list) {
                     let whose = match std::ptr::eq(root, row) {
@@ -197,7 +226,8 @@ fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value
     let call = Verb::CycleStart {
         issue,
         rukas: rukas_commit(),
-        by_hand: by_hand(),
+        by_hand: hand,
+        approval_at,
     };
     // A busy store committed nothing, so the start is asked again. A store that
     // timed out may have committed it. It is then ended as refused and nothing

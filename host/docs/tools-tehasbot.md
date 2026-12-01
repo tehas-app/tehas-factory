@@ -237,9 +237,11 @@ approval the dispatcher recorded and uses it; without one it runs nothing.
 Typed by hand, with neither, the start is on record as one by hand: it uses no
 approval, and its history says `hand` and names no account. When the store
 will not start the record, the cycle exits before any label, comment or
-container: 75 when the store stayed busy through three tries, 77 when it
-refused the start (no approval waiting, or the issue's lock not held as the
-store sees it), 78 when the store is not installed or cannot be used. The
+container: 75 when the store stayed busy through three tries, 77 when no
+approval is waiting, when the approval on record is a comment and comment
+approval is off (in both, the store is then not asked to start), or when the
+store refused the start (the issue's lock not held as the store sees it), 78
+when the store is not installed or cannot be used. The
 dispatcher's wait then finds no new attempt, finds the lock free and gives the
 start up. `tehas work` is run with `TEHAS_CYCLE_ATTEMPT`, the attempt.
 

@@ -245,6 +245,7 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
             carried: (!short.carried.contains(n)).then(|| carried[n].as_slice()),
             history,
             consumed: tehas_core::credit::Consumed::Never,
+            approve: None,
         })
         .collect();
     let marks: Got<Whole<MarkHeld>> = if short.marks {
