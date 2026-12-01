@@ -21,12 +21,21 @@ use serde_json::Value;
 use std::cmp::Ordering;
 pub use tehas_core::forge::{says_not_found, why};
 
-/// The host's own gh: the program the cycle runs under, named once here.
-/// It is found on `PATH`, where `host/env.sh` puts the instance's shim
-/// first and a person's shell without one asks their own gh. A caller
-/// builds a runner or a read from this word and never spells it.
+/// The host's own gh: the host-side word for the program, the `console gh`
+/// subcommand of `console/src/main.rs` and the program the host's commands
+/// run. Inside a cycle the gh is the sandbox's, not this one. What picks the
+/// program of a host run is `gh_program`: with the instance's home set it
+/// runs the home's own `shim/gh`, and a shim that cannot be run is a stop
+/// that names it; only a run with no home asks the gh on `PATH`. A caller
+/// builds a runner or a read from this word and never spells it. Until
+/// T4.11 moves core's runners, two callers still spell it for the host:
+/// `tehas_core::forge::is_gh`, which decides the retry by the name, and the
+/// words of `tehas labels`.
+const GH: &str = "gh";
+
+/// [`GH`] as the word the callers ask with.
 pub fn host_gh() -> &'static str {
-    "gh"
+    GH
 }
 
 /// One label event, as the REST list gives it. `at` is None for an event with

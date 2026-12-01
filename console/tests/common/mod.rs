@@ -94,13 +94,17 @@ pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 
+/// The name of the systemctl program the tests stub and read the calls of.
+/// The harness owns the name; a case says `SYSTEMCTL_BIN`.
+pub const SYSTEMCTL_BIN: &str = "systemctl";
+
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.
     (DOCKER_BIN, "exit 1"),
     // The failed tehas units: $T/failed-units, and SYSTEMCTL_RC.
     (
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"cat "$T/failed-units" 2>/dev/null; exit "${SYSTEMCTL_RC:-0}""#,
     ),
 ];

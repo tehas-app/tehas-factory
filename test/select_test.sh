@@ -95,10 +95,9 @@ t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
 
 # The tests that run a built program take it from the run, so a change under
 # console/ needs them. A helper of test/lib.sh that copies a program in
-# (t_cycle) is enough to be one, as in cycle_front_test.sh.
+# (t_cycle) is enough to be one, as in sandbox_argv_test.sh.
 t_case "the real workspace: a cycle change selects the shell tests that run a built program"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/cycle/src/main.rs 2>&1 | grep '^test ')
-t_contains "$picked" "test test/cycle_front_test.sh"
 t_contains "$picked" "test test/sandbox_argv_test.sh"
 
 # Every shell test loads the settings through the console beside it, so a path
@@ -108,7 +107,7 @@ t_contains "$picked" "test test/sandbox_argv_test.sh"
 t_case "the real workspace: a core change selects every shell test"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/core/src/settings/load.rs 2>&1)
 for f in refresh_test.sh login_test.sh \
-  config_test.sh cycle_front_test.sh sandbox_argv_test.sh \
+  config_test.sh sandbox_argv_test.sh \
   shim_writes_test.sh; do
   t_contains "$picked" "est test/$f"
 done
