@@ -637,7 +637,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: whether #7 is still open could not be read"
+     "ERROR: the issue #7 could not be read to see that it is still open"
     ]
    }
   },
