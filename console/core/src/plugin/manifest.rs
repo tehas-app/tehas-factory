@@ -1305,9 +1305,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
 
 /// A list of [`is_word`] names, of which there is at least one.
 fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<String>> {
-    let Some(v) = v else {
-        return None;
-    };
+    let v = v?;
     let Some(list) = v.as_array() else {
         // There but no list is said, not read as missing.
         out.say(format!("{field}: expected a list of names"));
