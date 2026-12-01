@@ -15,6 +15,22 @@ fn removed(w: &World) -> String {
     jq_r(".removed", &pdir(w).join("sweep.json"))
 }
 
+/// How many live processes name this world in their command line: a late
+/// process of the run is one, and it would write into the world after the
+/// Drop of its TestDir (the leak of #3682). The gh stub is not seen here, its
+/// command line names the resolved program alone: the case waits it out by
+/// its own pids. This is the guard for the rest. pgrep leaves itself out.
+fn stray_writers(w: &World) -> usize {
+    let out = std::process::Command::new("pgrep")
+        .args(["-f", &w.t().display().to_string()])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+}
+
 /// The commit the shell gave a leftover of `n`: 38 zeros and the number.
 fn leftover_sha(n: u64) -> String {
     format!("{}{n}", "0".repeat(38))
@@ -422,8 +438,14 @@ fn the_sweep_leaves_no_temporary_file_of_its_own_behind() {
 }
 
 // The sweep is stopped while it waits on the call about one pull request:
-// fx/slow holds that call until fx/go is there, and fx/held is what the wait
-// looks for.
+// fx/slow holds that call, and fx/held is what the wait looks for. The stub
+// holding it was started by the run in a group of its own (run_capped in
+// console/core/src/call.rs), so a kill of the run reaches neither it nor its
+// answer: released after the kill, it wrote into the world for some
+// microseconds after it, and a cleanup that raced that write was the leak of
+// #3682, the re-created stub.log holding the root. The case therefore waits
+// the stub out before it returns: fx/holders names it and its answer, and
+// the `live=` line names whoever outlived ten seconds of the wait.
 #[test]
 fn a_sweep_that_is_stopped_partway_leaves_no_temporary_file_either() {
     let w = host("killed-sweep");
@@ -446,6 +468,26 @@ kill -TERM "$sweep" 2>/dev/null
 : >"{fx}/go"
 wait "$sweep" 2>/dev/null
 printf 'rc=%s\n' "$?"
+sp=$(head -n1 "{fx}/holders" 2>/dev/null)
+if [ -n "$sp" ]; then
+  for _ in $(seq 200); do
+    if [ -d "/proc/$sp" ] || pgrep -g "$sp" >/dev/null 2>&1; then
+      /bin/sleep 0.05
+    else
+      break
+    fi
+  done
+fi
+rest=""
+for p in $(cat "{fx}/holders" 2>/dev/null); do
+  [ -d "/proc/$p" ] && rest="$rest $p"
+done
+if [ -n "$sp" ]; then
+  for p in $(pgrep -g "$sp" 2>/dev/null); do
+    rest="$rest $p"
+  done
+fi
+if [ -n "$rest" ]; then printf 'live=%s\n' "$rest"; else printf 'live=none\n'; fi
 "#,
             bot = bot.display(),
             fx = fx(&w).display()
@@ -455,6 +497,14 @@ printf 'rc=%s\n' "$?"
     unput(&w, "go");
     unput(&w, "held");
     has(&r.out, "rc=143");
+    // The world is on its way to being removed when the case returns: no
+    // process of the stopped run may be alive to write into it then.
+    has(&r.out, "live=none");
+    assert_eq!(
+        stray_writers(&w),
+        0,
+        "process of the stopped run still alive"
+    );
     assert_eq!(count(&pdir(&w), "sweep.json"), 0);
     assert_eq!(home_tmp_count(&w), 0);
     assert_eq!(state_of(&w, "12"), "serving");

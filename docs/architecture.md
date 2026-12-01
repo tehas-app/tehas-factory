@@ -289,7 +289,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 6, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 4, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, the keys of the row above. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 274, 414 and 257 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
-| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 479) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. A written departure from R2's actor choice, `Actor::Operator` (`console/ports/src/account.rs` line 105); it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
+| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
 ### The bash that stays (T8)
 
@@ -600,12 +600,11 @@ The causes, per area:
   not yet on the ports' fakes (`apply_tests.rs` 10 and 38,
   `dispatch/tests/`).
 - **ops.** The App's installation token and the shipped search
-  (`github.rs` 4, `shipped.rs` 15), the pinned tools' release reads
+  (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
   (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (14 in `gh-argv`). Two written floors,
+  the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
   counted inside github-rest as written floors, not `allowed` in
-  `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654,
-  the same as Floor A and #3664): `health.rs`'s 24 are tehas's own
+  `architecture.toml` (PM tehas-3a's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
   fixtures) in the sort and project entries, tehas's own state words
   shared with the cycle-runtime writers, which the private set holds

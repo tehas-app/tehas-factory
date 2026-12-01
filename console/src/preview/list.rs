@@ -310,7 +310,8 @@ fn read_pull(file: &Path) -> Option<PullDoc> {
 }
 
 /// sweep.json, as the list wants it: the row, or nothing when the file is
-/// empty or says null or false. None when it cannot be read, or is no row.
+/// empty or says null or false. None when it cannot be read, or is no row:
+/// a `time` that is not text is no row, where the old code printed it.
 fn read_sweep(file: &Path) -> Option<Sweep> {
     let text = fs::read_to_string(file).ok()?;
     let found = serde_json::Deserializer::from_str(&text)
@@ -800,6 +801,12 @@ mod tests {
         assert!(text.contains("\"removed\": 3"), "{text}");
         fs::write(preview.root.join("sweep.json"), "{\"removed\":3}\nxx").unwrap();
         assert!(!preview.write_list(), "junk after the value refuses");
+        fs::write(
+            preview.root.join("sweep.json"),
+            "{\"time\":5,\"removed\":1}\n",
+        )
+        .unwrap();
+        assert!(!preview.write_list(), "a time that is not text is no row");
     }
 
     #[test]
