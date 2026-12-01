@@ -16,6 +16,8 @@ use crate::given::{self, AsLeaf, Linked, Ordered};
 use crate::link;
 use crate::manifest::{self, Given};
 use crate::unpack;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::fs;
 use std::io;
@@ -311,24 +313,87 @@ pub struct Sniffed {
     text: bool,
 }
 
+// --- The answer lines, read as the shell read them -------------------------------
+//
+// Each field is read whatever its shape: one that is not there, null or of
+// another type reads as empty, none or false, as `.field` of jq read it.
+
+/// Text, or empty.
+fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Text, or none.
+fn text_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().map(String::from))
+}
+
+/// A whole number of i64, or none.
+fn whole_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Ok(Value::deserialize(d)?.as_i64())
+}
+
+/// True only of true.
+fn is_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)? == true)
+}
+
+/// Whether it is text.
+fn is_text<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?.is_string())
+}
+
+/// There, whatever its shape: text, or empty. A key that is not there is none.
+fn there<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    text_or_empty(d).map(Some)
+}
+
+/// The answer's line read into its type. The line is read as a document
+/// first, so a key written twice keeps its last value as it did. A line that
+/// is no object, or no JSON at all, reads every field as not there.
+fn answer_line<T: DeserializeOwned + Default>(line: &str) -> T {
+    match serde_json::from_str(line) {
+        Ok(doc @ Value::Object(_)) => T::deserialize(doc).unwrap_or_default(),
+        _ => T::default(),
+    }
+}
+
+/// The fields of an answer of `attach sniff`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SniffAnswer {
+    #[serde(deserialize_with = "whole_or_none")]
+    bytes: Option<i64>,
+    #[serde(deserialize_with = "text_or_empty")]
+    sha256: String,
+    #[serde(deserialize_with = "text_or_none")]
+    image: Option<String>,
+    #[serde(deserialize_with = "is_true")]
+    zip: bool,
+    #[serde(deserialize_with = "is_true")]
+    text: bool,
+}
+
 /// The answer of `attach sniff`, or a failure when it holds no size or no
 /// sum of 64 hex digits. A field of another shape is read as the shell read
 /// it: an image that is not text is none, a zip or a text that is not true
 /// is false.
 pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
-    let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-    let sha256 = v["sha256"].as_str().unwrap_or_default().to_string();
-    let hex = sha256.len() == 64
-        && sha256
+    let a: SniffAnswer = answer_line(line);
+    let hex = a.sha256.len() == 64
+        && a.sha256
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    match v["bytes"].as_i64() {
+    match a.bytes {
         Some(bytes) if bytes >= 0 && hex => Ok(Sniffed {
             bytes,
-            sha256,
-            image: v["image"].as_str().map(String::from),
-            zip: v["zip"] == true,
-            text: v["text"] == true,
+            sha256: a.sha256,
+            image: a.image,
+            zip: a.zip,
+            text: a.text,
         }),
         _ => Err(Failure {
             word: "",
@@ -355,32 +420,76 @@ pub enum Unzipped {
     },
 }
 
+/// The fields of an answer of `attach unpack`: its entries when they are a
+/// list.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnpackAnswer {
+    #[serde(deserialize_with = "entries_or_none")]
+    entries: Option<Vec<UnpackEntry>>,
+}
+
+/// The fields of one entry of the answer. An entry that is no object reads
+/// every field as not there, so it is one written, of nothing.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnpackEntry {
+    #[serde(deserialize_with = "there")]
+    skip: Option<String>,
+    #[serde(deserialize_with = "text_or_empty")]
+    reason: String,
+    #[serde(deserialize_with = "text_or_empty")]
+    name: String,
+    #[serde(deserialize_with = "whole_or_none")]
+    bytes: Option<i64>,
+    #[serde(deserialize_with = "text_or_empty")]
+    sha256: String,
+    #[serde(deserialize_with = "is_text")]
+    image: bool,
+    #[serde(deserialize_with = "is_true")]
+    text: bool,
+}
+
+/// A list of entries, or none.
+fn entries_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<UnpackEntry>>, D::Error> {
+    let Value::Array(list) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        list.into_iter()
+            .map(|e| match e {
+                Value::Object(_) => UnpackEntry::deserialize(e).unwrap_or_default(),
+                _ => UnpackEntry::default(),
+            })
+            .collect(),
+    ))
+}
+
 /// The entries of an answer of `attach unpack`, or a failure when it holds
 /// no list of them. An entry with a `skip` is one left out; any other is
 /// one written, and a field of another shape is read as empty, zero or
 /// false, as the shell read it.
 pub fn unpacked(line: &str) -> Result<Vec<Unzipped>, Failure> {
-    let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-    let Some(entries) = v["entries"].as_array() else {
+    let a: UnpackAnswer = answer_line(line);
+    let Some(entries) = a.entries else {
         return Err(Failure {
             word: "",
             why: "attach answered what cannot be read".to_string(),
         });
     };
-    let text = |e: &Value, key: &str| e[key].as_str().unwrap_or_default().to_string();
     Ok(entries
-        .iter()
-        .map(|e| match e.get("skip") {
-            Some(skip) => Unzipped::Left {
-                name: skip.as_str().unwrap_or_default().to_string(),
-                reason: text(e, "reason"),
+        .into_iter()
+        .map(|e| match e.skip {
+            Some(name) => Unzipped::Left {
+                name,
+                reason: e.reason,
             },
             None => Unzipped::Written {
-                name: text(e, "name"),
-                bytes: e["bytes"].as_i64().unwrap_or(0),
-                sha256: text(e, "sha256"),
-                image: e["image"].is_string(),
-                text: e["text"] == true,
+                name: e.name,
+                bytes: e.bytes.unwrap_or(0),
+                sha256: e.sha256,
+                image: e.image,
+                text: e.text,
             },
         })
         .collect())
