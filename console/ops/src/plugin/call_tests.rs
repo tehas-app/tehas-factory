@@ -13,7 +13,7 @@ use super::super::exec::{Called, Cmd, Done, Exec};
 use super::super::prepare::tests::{good, C, ID, URL};
 use super::super::ready::ready;
 use super::*;
-use tehas_core::access::{AccountId, Permission, Person};
+use tehas_core::access::{AccountId, Permission};
 use tehas_core::lock::try_lock;
 use tehas_core::plugin::manifest::Tool;
 use tehas_core::plugin::state::{State, Word};
