@@ -365,7 +365,8 @@ impl World {
             issue(6, "needs-human-attention", "OPEN"),
         ];
         self.fx("issues-page.json", &search_page(&issues));
-        // tests/pause.rs' own stub cats this; the label is not read.
+        // tests/pause.rs cats this file through its own stub; the console
+        // reads no label events.
         self.fx("events.json", "[]\n");
     }
 
