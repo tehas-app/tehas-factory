@@ -224,9 +224,9 @@ impl Plan {
         // a turn says (console/src/plan.rs), with tehas-cycle beside it for
         // the container limits.
         symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
-        link_exe(
-            built("tehas-cycle", &CYCLE),
-            t.join("tree/libexec/tehas-cycle"),
+        tehas_core::testing::link_exe(
+            &built("tehas-cycle", &CYCLE),
+            &t.join("tree/libexec/tehas-cycle"),
         )
         .unwrap();
         w.fx(
@@ -245,7 +245,8 @@ impl Plan {
         // stubbed run ends.
         w.stub("sleep", r#"exec "$(command -pv sleep)" 0.05"#);
         // An issue's attachments are read by the real attachment checker.
-        link_exe(built("attach", &ATTACH), w.home.join("libexec/attach")).unwrap();
+        tehas_core::testing::link_exe(&built("attach", &ATTACH), &w.home.join("libexec/attach"))
+            .unwrap();
         let tree = w.home.join("work/widget-plan-7");
         let ws = w.home.join("work/widget");
         let p = Plan {
@@ -542,15 +543,15 @@ impl Plan {
 }
 
 fn commit(dir: &Path, args: &[&str]) {
-    let mut a = vec![
-        "-c".to_string(),
-        "user.name=t".to_string(),
-        "-c".to_string(),
-        "user.email=t@example.com".to_string(),
-        "commit".to_string(),
-        "-q".to_string(),
+    let mut a: Vec<&str> = vec![
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
     ];
-    a.extend(args.iter().cloned());
+    a.extend(args.iter().copied());
     git(dir, &a);
 }
 
@@ -1474,7 +1475,8 @@ fn a_later_turn_past_the_depth_is_still_at_the_session_s_commit() {
         .trim_end_matches('\n')
         .to_string();
     for n in 1..=3 {
-        commit(&p.upstream, &["--allow-empty", "-m", &format!("moved {n}")]);
+        let msg = format!("moved {n}");
+        commit(&p.upstream, &["--allow-empty", "-m", msg.as_str()]);
     }
     git(&p.checkout, &["fetch", "-q"]);
     p.w.minimal(&["TEHAS_CLONE_DEPTH=1"]);
