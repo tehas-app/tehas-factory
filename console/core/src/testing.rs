@@ -25,7 +25,12 @@ pub const SYSTEMCTL_BIN: &str = "systemctl";
 
 /// The outside programs a test stubs to fail and record, to show that a
 /// command that must reach nothing called none of them.
-pub const UNREACHED: [&str; 3] = ["gh", "docker", "git"];
+pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
+
+/// The name of the git program the tests run directly and stub.
+/// One owner here; the update harness re-exports it, every other test
+/// imports it from here.
+pub const GIT_BIN: &str = "git";
 
 /// Make `path` an executable (mode 0755) that holds `body`.
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {

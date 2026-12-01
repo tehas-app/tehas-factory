@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::{self, Home};
 use tehas_core::label_pins::GRANTING;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{copy_exe, write_exe};
 use tehas_ports::{Act, Mark, State};
 
@@ -81,7 +82,7 @@ fn wake(w: &World, words: &str) -> common::Run {
 }
 
 fn set_origin(w: &World, url: &str) {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(w.checkout())
         .args(["remote", "set-url", "origin", url])

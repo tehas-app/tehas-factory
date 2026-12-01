@@ -10,6 +10,7 @@ use common::root;
 use regex::bytes::Regex;
 use std::fs;
 use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// Where the old name stays, and why. A path ending in `/` is a directory.
 const KEPT: [(&str, &str); 12] = [
@@ -57,7 +58,7 @@ fn kept(path: &str) -> bool {
 }
 
 fn tracked() -> Vec<String> {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(root())
         .arg("ls-files")
