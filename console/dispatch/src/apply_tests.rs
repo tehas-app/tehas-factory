@@ -140,7 +140,7 @@ impl tehas_ports::Writes for Logged {
                         sent: Sent::Maybe,
                     },
                     // What the adapter answers for a gh that exits 4, its
-                    // "authentication required" (tehas-68, 2026-11-25).
+                    // "authentication required" (the merge train, 2026-11-25).
                     "signed-out" => Outcome::SignedOut,
                     _ => Outcome::Refused(Refusal::Invalid),
                 });
@@ -1482,7 +1482,7 @@ fn a_write_the_site_may_have_taken_is_unknown() {
 
 #[test]
 fn a_write_gh_could_not_sign_in_for_is_said_once_and_never_read_again() {
-    // Before tehas-68's ruling of 2026-11-25 a gh with no credential (exit 4)
+    // Before the merge train's ruling of 2026-11-25 a gh with no credential (exit 4)
     // was answered as one that may have been sent, so every poll read the
     // row again (the case above). Signed out, nothing was taken: one line,
     // the row settled, and the next poll has nothing of it to read.
