@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "console": "line one of the console\nline two: ünïcödé ✓\nlast line\n",
+  "issue": 7,
+  "startedAt": 1792483801,
+  "status": "running",
+  "statusText": "[pi-rukas] slow-notice: developer level 1",
+  "step": "develop",
+  "updatedAt": 1792486058
+}

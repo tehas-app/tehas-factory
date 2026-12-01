@@ -8,7 +8,7 @@ use crate::logs::{self, Unopened};
 use crate::snapshot::{Loose, Many, Scalar, Session, Snapshot};
 use crate::tools::{self, Dirs, ToolError};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::sync::LazyLock;
@@ -253,7 +253,90 @@ fn checks(e: &ResultEntry) -> (Vec<String>, bool) {
     (out, cut)
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_park`: the stopped run's fields from the snapshot,
+/// masked words kept as the snapshot wrote them and numbers and flags as the
+/// line held them, and what the run's result log said.
+#[derive(Serialize)]
+pub(crate) struct ParkAnswer {
+    days: i64,
+    stale: bool,
+    issue: u64,
+    latest: bool,
+    #[serde(rename = "latestOutcome", skip_serializing_if = "Option::is_none")]
+    latest_outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+    #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
+    exit_code: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Scalar>,
+    #[serde(rename = "failedStep", skip_serializing_if = "Option::is_none")]
+    failed_step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cap: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<Scalar>,
+    #[serde(rename = "forksRefused", skip_serializing_if = "Option::is_none")]
+    forks_refused: Option<u64>,
+    #[serde(rename = "oomKills", skip_serializing_if = "Option::is_none")]
+    oom_kills: Option<u64>,
+    sig: String,
+    result: String,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(rename = "causeReason", skip_serializing_if = "Option::is_none")]
+    cause_reason: Option<String>,
+    #[serde(rename = "userAction", skip_serializing_if = "Option::is_none")]
+    user_action: Option<String>,
+    #[serde(rename = "causeClass", skip_serializing_if = "Option::is_none")]
+    cause_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<Vec<String>>,
+    #[serde(rename = "checksCut", skip_serializing_if = "Option::is_none")]
+    checks_cut: Option<bool>,
+}
+
+impl From<ParkAnswer> for Map<String, Value> {
+    fn from(answer: ParkAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+/// The word a snapshot line holds at `key`, masked, or the number or flag it
+/// holds as the line wrote it.
+fn held_word(s: &Session, key: &str) -> Option<Scalar> {
+    match s.field(key) {
+        Some(Scalar::Text(t)) => Some(Scalar::Text(mask(t))),
+        Some(f @ (Scalar::Count(_) | Scalar::Big(_) | Scalar::Decimal(..) | Scalar::Flag(_))) => {
+            Some(f.clone())
+        }
+        None => None,
+    }
+}
+
+pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ToolError> {
     let issue = asked.issue;
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
     let mut latest = true;
@@ -295,87 +378,59 @@ pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<Map<String, Value>, 
         word("failureCause"),
     );
 
-    let mut out = Map::new();
-    out.insert("days".into(), json!(snap.days));
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("issue".into(), json!(issue));
-    out.insert("latest".into(), json!(latest));
-    if let Some(o) = newest {
-        out.insert("latestOutcome".into(), json!(o));
-    }
-    for (from, to) in [
-        ("id", "id"),
-        ("started", "started"),
-        ("ended", "ended"),
-        ("outcome", "outcome"),
-        ("status", "status"),
-        ("exitCode", "exitCode"),
-        ("lastStep", "step"),
-        ("failedStep", "failedStep"),
-        ("failureKind", "kind"),
-        ("cap", "cap"),
-        ("parkReason", "reason"),
-        ("failureCause", "cause"),
-        ("providerOutage", "provider"),
-    ] {
-        // The word masked; a number or a flag travels as the line wrote it.
-        let v = match s.field(from) {
-            Some(Scalar::Text(t)) => Some(json!(mask(t))),
-            Some(
-                f @ (Scalar::Count(_) | Scalar::Big(_) | Scalar::Decimal(..) | Scalar::Flag(_)),
-            ) => Some(serde_json::to_value(f).expect("a scalar serialises")),
-            None => None,
-        };
-        if let Some(v) = v {
-            out.insert(to.into(), v);
-        }
-    }
-    // What the park comment states of the container, when it happened.
-    for k in ["forksRefused", "oomKills"] {
-        if let Some(n) = s.whole(k).filter(|n| *n > 0) {
-            out.insert(k.into(), json!(n));
-        }
-    }
-    out.insert("sig".into(), json!(sig));
+    let mut answer = ParkAnswer {
+        days: snap.days,
+        stale: snap.stale,
+        issue,
+        latest,
+        latest_outcome: newest,
+        id: held_word(&s, "id"),
+        started: held_word(&s, "started"),
+        ended: held_word(&s, "ended"),
+        outcome: held_word(&s, "outcome"),
+        status: held_word(&s, "status"),
+        exit_code: held_word(&s, "exitCode"),
+        step: held_word(&s, "lastStep"),
+        failed_step: held_word(&s, "failedStep"),
+        kind: held_word(&s, "failureKind"),
+        cap: held_word(&s, "cap"),
+        reason: held_word(&s, "parkReason"),
+        cause: held_word(&s, "failureCause"),
+        provider: held_word(&s, "providerOutage"),
+        // What the park comment states of the container, when it happened.
+        forks_refused: s.whole("forksRefused").filter(|n| *n > 0),
+        oom_kills: s.whole("oomKills").filter(|n| *n > 0),
+        sig,
+        result: String::new(),
+        error_code: None,
+        error: None,
+        message: None,
+        cause_reason: None,
+        user_action: None,
+        cause_class: None,
+        checks: None,
+        checks_cut: None,
+    };
 
     match entry(dirs, &s, issue) {
         Err(why) => {
-            out.insert("result".into(), json!(why));
+            answer.result = why.to_string();
         }
         Ok((e, error)) => {
-            out.insert("result".into(), json!("read"));
-            if let Some(c) = word_of(error.code.get().map(String::as_str)) {
-                out.insert("errorCode".into(), json!(c));
-            }
-            if let Some(t) = text_of(error.message.get().map(String::as_str)) {
-                out.insert("error".into(), json!(t));
-            }
+            answer.result = "read".to_string();
+            answer.error_code = word_of(error.code.get().map(String::as_str));
+            answer.error = text_of(error.message.get().map(String::as_str));
             let failure = e.failure.get();
-            for (k, t) in [
-                (
-                    "message",
-                    failure.and_then(|f| f.message.get().map(String::as_str)),
-                ),
-                ("causeReason", e.cause_reason.get().map(String::as_str)),
-                ("userAction", e.user_action.get().map(String::as_str)),
-            ] {
-                if let Some(t) = text_of(t) {
-                    out.insert(k.into(), json!(t));
-                }
-            }
-            if let Some(c) = word_of(e.cause_class.get().map(String::as_str)) {
-                out.insert("causeClass".into(), json!(c));
-            }
+            answer.message = text_of(failure.and_then(|f| f.message.get().map(String::as_str)));
+            answer.cause_reason = text_of(e.cause_reason.get().map(String::as_str));
+            answer.user_action = text_of(e.user_action.get().map(String::as_str));
+            answer.cause_class = word_of(e.cause_class.get().map(String::as_str));
             let (lines, cut) = checks(&e);
-            if !lines.is_empty() {
-                out.insert("checks".into(), json!(lines));
-            }
-            if cut {
-                out.insert("checksCut".into(), json!(true));
-            }
+            answer.checks = (!lines.is_empty()).then_some(lines);
+            answer.checks_cut = cut.then_some(true);
         }
     }
-    Ok(out)
+    Ok(answer)
 }
 
 #[cfg(test)]
