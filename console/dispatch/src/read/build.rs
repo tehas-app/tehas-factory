@@ -2352,6 +2352,39 @@ esac"#,
         );
     }
 
+    /// A queue read the site fails leaves the kind the health record names
+    /// on `faults`, from core's one mapping of an answer to its line.
+    #[test]
+    fn a_failed_queue_read_leaves_its_kind_for_the_health_record() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        for (fault, kind) in [
+            (Fault::Forbidden, "GitHub refused the call"),
+            (Fault::Unreachable, "GitHub could not be reached"),
+        ] {
+            let mut src = sources(&dir);
+            src.tickets = Some(
+                Faulty::new(FakeSite::new(&blocked()))
+                    .on(Op::Tickets(TicketsOp::Marks), fault)
+                    .tickets(&by, caller)
+                    .unwrap(),
+            );
+            let Err(f) = snapshot(&mut src, &settings()) else {
+                panic!("a failed read of the marks must end the poll");
+            };
+            assert!(
+                f.line
+                    .starts_with("ERROR: the repository's marks of the queue could not be read"),
+                "{}",
+                f.line
+            );
+            assert_eq!(src.faults, [kind]);
+        }
+    }
+
     /// The states of the blockers a case expects, as `Issue::blockers` holds
     /// them.
     fn states(want: &[(u64, &str)]) -> BTreeMap<u64, String> {
