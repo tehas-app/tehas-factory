@@ -441,37 +441,11 @@ mod tests {
 
     /// `TicketDigest.labels` is for display alone, never a decision input
     /// (ports Decided 130): this seam is the dispatcher's one reader of a
-    /// digest, and `decide` reads only what it maps. A digest whose label
-    /// names say what its marks do not maps the same as one with none.
+    /// digest, and `decide` reads only what it maps. A world whose tickets
+    /// carry label names their marks do not give maps the same as one
+    /// without them.
     #[test]
     fn the_label_names_of_a_digest_are_never_read() {
-        let world = blocked();
-        let site = FakeSite::new(&world);
-        let mut board = site
-            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap();
-        let work = board
-            .open_work(&ask(None), Bound::new(100).unwrap())
-            .unwrap();
-        let name = |m: &Mark| site.mark_name(m);
-        let words = Words {
-            repo: REPO,
-            mark: &name,
-        };
-        let with_labels = |labels: &[&str]| {
-            let items = (work.items.items().iter().cloned())
-                .map(|(k, item)| {
-                    let item = item.map(|mut i| {
-                        i.ticket.digest.labels = labels.iter().map(|l| l.to_string()).collect();
-                        i
-                    });
-                    (k, item)
-                })
-                .collect();
-            let mut w = work.clone();
-            w.items = tehas_ports::Whole::new(items);
-            queue(&w, None, None, &words)
-        };
         let page = |m: &Mapped| {
             m.queue
                 .open
@@ -479,8 +453,15 @@ mod tests {
                 .map(|o| (o.number, o.labels.clone(), o.node.clone()))
                 .collect::<Vec<_>>()
         };
-        let none = with_labels(&[]);
-        let named = with_labels(&["act:approve", "state:running", "anything"]);
+        let named_world = blocked();
+        for n in [21, 22, 23] {
+            let key = TicketKey::Number(n.try_into().unwrap());
+            for name in ["act:approve", "state:running", "anything"] {
+                named_world.label(&key, name);
+            }
+        }
+        let none = mapped(&blocked(), None);
+        let named = mapped(&named_world, None);
         assert_eq!(numbers(&none), [21, 22, 23]);
         assert_eq!(page(&named), page(&none));
         assert_eq!(named.unread.len(), none.unread.len());
