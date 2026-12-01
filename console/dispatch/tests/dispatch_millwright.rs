@@ -184,8 +184,14 @@ fn planning_world(answers: Value) -> World {
 
 /// One comment by the millwright, as the comments after the question.
 fn freply(body: &str, id: u64) -> Value {
-    json!([{"databaseId": id, "author": {"login": "tehas-bot"}, "body": body,
-        "createdAt": "2026-01-01T02:00:00Z"}])
+    serde_json::from_str(&words::render(
+        include_str!("fixtures/templates/freply.json"),
+        &[
+            ("@ID@", &id.to_string()),
+            ("@BODY@", &json!(body).to_string()),
+        ],
+    ))
+    .unwrap()
 }
 
 fn marked(text: &str) -> String {
@@ -333,10 +339,10 @@ fn an_app_millwright_set_with_bot_answers_as_graphql_names_it_and_the_store_has_
 #[test]
 fn a_person_s_reply_wins_over_a_newer_reply_of_the_millwright_s_and_a_person_s_tick_wins_too() {
     let w = planning_world(json!([]));
-    let mut after = vec![
-        json!({"databaseId": 4003, "author": {"login": "alice"}, "body": "mine",
-        "createdAt": "2026-01-01T01:30:00Z"}),
-    ];
+    let mut after = vec![serde_json::from_str::<Value>(
+        include_str!("fixtures/templates/alice-comment-mine.json").trim_end(),
+    )
+    .unwrap()];
     after.extend(
         freply(&marked("Adopt all."), 4004)
             .as_array()
@@ -404,8 +410,10 @@ fn and_a_person_s_answer_then_runs_the_turn() {
         .unwrap()
         .clone();
     after.push(
-        json!({"databaseId": 4005, "author": {"login": "alice"}, "body": "go",
-        "createdAt": "2026-01-01T03:00:00Z"}),
+        serde_json::from_str::<Value>(
+            include_str!("fixtures/templates/alice-comment-go.json").trim_end(),
+        )
+        .unwrap(),
     );
     w.comments(7, &unticked(), "", Value::Array(after));
     w.poll();

@@ -718,13 +718,14 @@ impl World {
         self.fx("shipped.json", &closed_page(nodes));
     }
 
-    /// The one page of open issues the read of the epics answers.
+    /// The one page of open issues the read of the epics answers, from
+    /// `tests/fixtures/epics-page.json`.
     pub fn epics_page(&self, nodes: &[String]) {
         self.fx(
             "epics-page.json",
-            &format!(
-                r#"{{"data":{{"repository":{{"issues":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
-                nodes.join(",")
+            &render(
+                include_str!("../fixtures/epics-page.json"),
+                &[("@NODES@", &nodes.join(","))],
             ),
         );
     }
@@ -1274,12 +1275,34 @@ exit "$t_rc"
 "####;
 
 #[allow(dead_code)] // each test file uses a part of this module
+/// A template of `tests/fixtures/` rendered: the trailing newline trimmed,
+/// each `@TOKEN@` replaced with its value in order, then a check that no
+/// token is left. A token with no pair names itself in the panic.
+pub fn render(tpl: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = tpl.trim_end().to_string();
+    for (token, value) in pairs {
+        out = out.replace(token, value);
+    }
+    let mut at = 0;
+    while let Some(i) = out[at..].find('@') {
+        let name = &out[at + 1 + i..];
+        let len = name.bytes().take_while(|b| b.is_ascii_uppercase()).count();
+        if len > 0 && name.as_bytes().get(len) == Some(&b'@') {
+            panic!("token @{}@ left in a template", &name[..len]);
+        }
+        at += i + 1;
+    }
+    out
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
 /// One page of the adapter's read of the closed tickets of `acme/widget`
 /// (GitHub's id 7001), from `tests/fixtures/closed-page.json`.
 pub fn closed_page(nodes: &[String]) -> String {
-    include_str!("../fixtures/closed-page.json")
-        .trim_end()
-        .replace("@NODES@", &nodes.join(","))
+    render(
+        include_str!("../fixtures/closed-page.json"),
+        &[("@NODES@", &nodes.join(","))],
+    )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -1288,20 +1311,20 @@ pub fn closed_page(nodes: &[String]) -> String {
 /// question of what closed the issue. The closer is the only part a case
 /// chooses.
 pub fn closer_node(n: u64, closer: &str) -> String {
-    include_str!("../fixtures/closer-node.json")
-        .trim_end()
-        .replace("@N@", &n.to_string())
-        .replace("@CLOSER@", closer)
+    render(
+        include_str!("../fixtures/closer-node.json"),
+        &[("@N@", &n.to_string()), ("@CLOSER@", closer)],
+    )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// A pull request of this project as a closer, from
 /// `tests/fixtures/closer-pull.json`, merged when `merged`.
 pub fn closer_pull(pr: u64, merged: bool) -> String {
-    include_str!("../fixtures/closer-pull.json")
-        .trim_end()
-        .replace("@PR@", &pr.to_string())
-        .replace("@MERGED@", &merged.to_string())
+    render(
+        include_str!("../fixtures/closer-pull.json"),
+        &[("@PR@", &pr.to_string()), ("@MERGED@", &merged.to_string())],
+    )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -1323,30 +1346,38 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
         _ => None,
     };
     let by = match merged {
-        Some(m) => include_str!("../fixtures/closer-pull.json")
-            .trim_end()
-            .replace("@PR@", &pr)
-            .replace("@MERGED@", m),
+        Some(m) => render(
+            include_str!("../fixtures/closer-pull.json"),
+            &[("@PR@", &pr), ("@MERGED@", m)],
+        ),
         None => "null".to_string(),
     };
     let refs = match merged {
-        Some("true") => include_str!("../fixtures/merged-change.json")
-            .trim_end()
-            .replace("@HEAD@", &format!("{:040x}", n + 1000))
-            .replace("@COMMIT@", &format!("{:040x}", n + 1001))
-            .replace("@PR@", &pr),
+        Some("true") => render(
+            include_str!("../fixtures/merged-change.json"),
+            &[
+                ("@HEAD@", &format!("{:040x}", n + 1000)),
+                ("@COMMIT@", &format!("{:040x}", n + 1001)),
+                ("@PR@", &pr),
+                ("@N@", &n.to_string()),
+                ("@AT@", closed_at),
+            ],
+        ),
         _ => String::new(),
     };
     let refs_count = if refs.is_empty() { "0" } else { "1" };
-    include_str!("../fixtures/closed-node.json")
-        .trim_end()
-        .replace("@CLOSER@", &by)
-        .replace("@REFS@", &refs)
-        .replace("@REFS_COUNT@", refs_count)
-        .replace("@LABELS@", &labels)
-        .replace("@LABELS_COUNT@", &count.to_string())
-        .replace("@N@", &n.to_string())
-        .replace("@AT@", closed_at)
+    render(
+        include_str!("../fixtures/closed-node.json"),
+        &[
+            ("@CLOSER@", &by),
+            ("@REFS@", &refs),
+            ("@REFS_COUNT@", refs_count),
+            ("@LABELS@", &labels),
+            ("@LABELS_COUNT@", &count.to_string()),
+            ("@N@", &n.to_string()),
+            ("@AT@", closed_at),
+        ],
+    )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -1358,17 +1389,23 @@ pub fn issue(n: u64, label: &str, state: &str) -> String {
     } else {
         (json!({"name": label}).to_string(), 1)
     };
-    format!(
-        r#"{{"__typename":"Issue","number":{n},"title":"t","body":"","state":"{state}","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2025-12-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{count},"nodes":[{labels}]}},"parent":null}}"#
+    render(
+        include_str!("../fixtures/issue-node.json"),
+        &[
+            ("@N@", &n.to_string()),
+            ("@STATE@", state),
+            ("@COUNT@", &count.to_string()),
+            ("@LABELS@", &labels),
+        ],
     )
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// The search's page of these nodes, one page, no next.
 pub fn search_page(nodes: &[String]) -> String {
-    format!(
-        r#"{{"data":{{"search":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}"#,
-        nodes.join(",")
+    render(
+        include_str!("../fixtures/search-page.json"),
+        &[("@NODES@", &nodes.join(","))],
     )
 }
 
