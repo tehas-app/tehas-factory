@@ -25,7 +25,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 use tehas_core::home::{Live, State, TokenDir};
-use tehas_core::testing::link_exe;
+use tehas_core::testing::{link_exe, GIT_BIN};
 
 const GIB: u64 = 1 << 30;
 /// The container path of the session's cargo build output: the mount, the
@@ -1132,7 +1132,7 @@ fn a_clone_that_could_not_be_finished_is_not_left_to_pass_for_one() {
         .unwrap();
     let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
     d.w.stub(
-        "git",
+        GIT_BIN,
         &format!(r#"case " $* " in *' fetch '*) exit 1 ;; esac; exec {real} "$@""#),
     );
     let r = d.dev(&["carol"]);

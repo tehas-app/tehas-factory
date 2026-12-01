@@ -10,6 +10,7 @@ use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// What a host must not read, as regular expressions.
 const INTERNALS: &[&str] = &[
@@ -35,7 +36,7 @@ fn root() -> PathBuf {
 
 /// Every tracked file that is installed or run.
 fn code() -> Vec<String> {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(root())
         .args(["ls-files", "--"])

@@ -16,6 +16,7 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{link_exe, write_exe};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
@@ -840,7 +841,7 @@ impl Host {
     }
 
     fn git_cmd(&self, dir: &str, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        let mut c = Command::new(GIT_BIN);
         c.arg("-C")
             .arg(dir)
             .args(args)

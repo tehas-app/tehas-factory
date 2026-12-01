@@ -14,7 +14,7 @@ use common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::home::State;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
 use tehas_core::time::{iso, now};
 
 /// A host as the shell's reset() left it: gh and git stubs that answer
@@ -22,7 +22,7 @@ use tehas_core::time::{iso, now};
 fn host(name: &str) -> World {
     let w = World::new(&format!("api-{name}"));
     w.gh_stub("");
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     instance_env(&w, MINIMAL);
     fs::remove_dir_all(&w.home).unwrap();
     w
@@ -248,7 +248,7 @@ fn json_the_version_the_release_the_repository_and_the_features() {
         lacks(&manual, old);
     }
     assert_eq!(raw(r#"has("refreshScan")"#, o), "false");
-    assert_eq!(format!("{}{}", w.gh(), w.calls("git")), "");
+    assert_eq!(format!("{}{}", w.gh(), w.calls(GIT_BIN)), "");
 }
 
 #[test]
