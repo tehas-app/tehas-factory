@@ -19,7 +19,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.0.0-beta.4 (2026-12-01)
 
-The fourth beta of tehas 2.0. The poll holds an issue it cannot read in more places. Three reads that fail closed and a cheaper idle poll may join it. Betas are a development step and are not recommended for anyone to run.
+The fourth beta of tehas 2.0. The poll holds an issue it cannot read in more places, a cycle reads its issue through the ports, and an idle poll makes fewer GitHub calls. Betas are a development step and are not recommended for anyone to run.
 
 ### Changes
 
@@ -40,7 +40,6 @@ The fourth beta of tehas 2.0. The poll holds an issue it cannot read in more pla
 
 Coming from beta.3:
 
-- Nothing is needed for the changes that have landed.
 - An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads gh's words from `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:` instead.
 - A log alert on `whether #N is still open could not be read`, `whether the issue #N is closed could not be read` or a bare `the issue #N could not be read` must match the new form. An alert on `could not be read` still catches each one.
 - A host that planned its rate limit for the beta.3 counts needs no change.
