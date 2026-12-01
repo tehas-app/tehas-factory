@@ -25,8 +25,8 @@ requests the tickets port reads, so the two commands cannot disagree on what a
 merge closed. `tehasbot status` reads from the same answer which shipped
 issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
-`console tidy run` is the one that logs the read, and both leave the control issue
-unlabelled. Each read goes under the same 60 seconds as the count
+`console tidy run` is the one that logs the read, and `tehasbot status` leaves the
+control issue unlabelled. Each read goes under the same 60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
@@ -70,8 +70,9 @@ out of the snapshot. The key is absent whenever the search gave no such number, 
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists. The control
-issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list and every
-count: it holds the pause label and is not work, whatever label it carries.
+issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list status
+writes: it holds the pause label and is not work, whatever label it carries.
+`console tidy run` tidies it like any other issue.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
