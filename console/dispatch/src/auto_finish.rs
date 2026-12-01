@@ -198,7 +198,7 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
                 ));
                 continue;
             }
-            Ok(Some(rec)) => rec.base(),
+            Ok(Some(rec)) => rec.base(settings.comment_approval),
             Ok(None) => None,
         };
         if !root.is_some_and(|b| b.stands(settings)) {
@@ -585,7 +585,7 @@ mod tests {
         for approval in [
             Ok(Some(approval("alice", None))),
             Ok(Some(approval("mallory", Some("event")))),
-            Ok(Some(approval("alice", Some("comment")))),
+            Ok(Some(approval("alice", Some("wordy")))),
             Ok(None),
         ] {
             let mut f = Fake::default();

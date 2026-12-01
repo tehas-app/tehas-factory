@@ -54,7 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tehas_ports::{Got, Happened, Mark, MarkHeld, TicketEvent, Took, Whole};
+use tehas_ports::{Comment, Got, Happened, Mark, MarkHeld, TicketEvent, Took, Whole};
 
 use crate::accounts::factorys;
 use crate::label_pins::{Record, Unreadable, GRANTING};
@@ -251,6 +251,136 @@ struct Issue {
     history: History,
     transfer: Transfer,
     consumed: Consumed,
+    /// What the comment read says, when the poll gave one.
+    approve: Option<Approval>,
+}
+
+/// What the comment read says of an issue, as [`judge`] weighed it against
+/// the sum of the issue's title and text as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Approval {
+    /// The comments could not be read whole.
+    Unread,
+    /// The poll read no comments of the issue, past its cap.
+    Capped,
+    /// The mark of the comments that already started something could not be
+    /// read, and the factory's own marks do not name the comment.
+    MarkUnread,
+    /// No comment names the issue and the sum of its text.
+    None,
+    /// The newest comment that names them, and why it may not stand.
+    Failed(CommentNote, Why),
+    /// The newest comment that names them stands as proof.
+    Stands(CommentNote),
+}
+
+/// The comment a verdict is about. `by` is None where the site names
+/// nobody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommentNote {
+    id: String,
+    by: Option<Account>,
+    at: i64,
+}
+
+/// A comment in credit's terms: the author as an [`Account`].
+fn comment_account(a: &tehas_ports::Account) -> Account {
+    Account {
+        login: a.login.as_str().to_string(),
+        id: a.id.as_ref().map(|i| i.as_str().to_string()),
+    }
+}
+
+/// Whether a comment's author may approve: a named account on the allowed
+/// list, neither the bot nor the millwright.
+fn may_approve(by: Option<&Account>, approvers: &Approvers) -> bool {
+    let Some(by) = by else {
+        return false;
+    };
+    let Some(id) = by.id.as_deref().filter(|i| !i.is_empty()) else {
+        return false;
+    };
+    !approvers.is_bot(by) && !approvers.is_millwright(by) && approvers.allowed.contains(id)
+}
+
+/// The newest comment that names the issue and the sum, and what it says.
+/// The newest among authors who may approve is weighed; only when none of
+/// them wrote one is the newest from anyone weighed, to say its author may
+/// not approve.
+/// A comment written at or before the issue's last start is not weighed,
+/// unless it is a used one.
+/// An author that may not approve, an edit after it was written and a
+/// comment that already started something all refuse, the author first,
+/// so a stranger is told that only an account on the list may approve;
+/// the factory's own used marks count beside the store's.
+fn approval_of(a: &Approves, number: u64, approvers: &Approvers) -> Approval {
+    if a.capped {
+        return Approval::Capped;
+    }
+    let Ok(whole) = &a.comments else {
+        return Approval::Unread;
+    };
+    let mut used: BTreeSet<String> = a.used.clone().unwrap_or_default();
+    for c in whole.items() {
+        if c.author
+            .as_ref()
+            .is_some_and(|x| approvers.is_bot(&comment_account(x)))
+        {
+            if let Some(id) = crate::approval::used_mark_of(&c.body) {
+                used.insert(id);
+            }
+        }
+    }
+    let naming: Vec<&Comment> = whole
+        .items()
+        .iter()
+        // A used comment is still weighed, to say it is used.
+        .filter(|c| {
+            a.last_start.is_none_or(|t| c.created.secs() > t) || used.contains(c.id.as_str())
+        })
+        .filter(|c| written(c).is_some_and(|t| crate::approval::names_approval(t, number, &a.sum)))
+        .collect();
+    let newest = |may: bool| {
+        naming
+            .iter()
+            .copied()
+            .filter(|c| {
+                !may || may_approve(c.author.as_ref().map(comment_account).as_ref(), approvers)
+            })
+            .max_by_key(|c| (c.created.secs(), c.id.as_str().to_string()))
+    };
+    let Some(c) = newest(true).or_else(|| newest(false)) else {
+        return Approval::None;
+    };
+    let note = CommentNote {
+        id: c.id.as_str().to_string(),
+        by: c.author.as_ref().map(comment_account),
+        at: c.created.secs(),
+    };
+    if !may_approve(note.by.as_ref(), approvers) {
+        return Approval::Failed(note, Why::CommentAuthor);
+    }
+    if c.edited.is_some() {
+        return Approval::Failed(note, Why::CommentEdited);
+    }
+    if used.contains(&note.id) {
+        return Approval::Failed(note, Why::CommentUsed);
+    }
+    if a.used.is_none() {
+        return Approval::MarkUnread;
+    }
+    Approval::Stands(note)
+}
+
+/// The text a person wrote, as the site shows it: the text as it was
+/// read, markers and all, since lines a marker wrapper holds still show.
+/// A comment read without it is weighed on its text only when it held no
+/// marker; otherwise there is nothing to weigh.
+fn written(c: &Comment) -> Option<&str> {
+    match &c.raw {
+        Some(raw) => Some(raw),
+        None => c.markers.is_empty().then_some(c.body.as_str()),
+    }
 }
 
 /// The ports' reads [`judge`] takes.
@@ -276,13 +406,40 @@ pub struct IssueRead<'a> {
     pub history: &'a Got<Took<TicketEvent>>,
     /// How far a start used up its applications.
     pub consumed: Consumed,
+    /// What the poll read for the comment approval of this issue, given
+    /// only when the setting is on. A comment credits a start when no
+    /// label event does.
+    pub approve: Option<&'a Approves>,
 }
 
-/// What kind of event a [`Credited`] rests on.
+/// What the poll read of the issue's comments for the approval they may
+/// carry: the comments as one read, the sum of the issue's title and text
+/// as written as this poll read them, and the comment ids that started something
+/// already. `used` is None when that read failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approves {
+    pub comments: Got<Whole<Comment>>,
+    pub sum: String,
+    pub used: Option<BTreeSet<String>>,
+    /// When the issue last started, as the store records it; None for an
+    /// issue that never started. A comment written then or before approves
+    /// nothing: every start spends the comments written before it.
+    pub last_start: Option<i64>,
+    /// The poll read no comments of the issue, past its cap of comment
+    /// reads: the issue waits for a later poll.
+    pub capped: bool,
+}
+
+/// What kind of event a [`Credited`] rests on. The words of the proof a
+/// row carries have one owner, [`crate::approval::proven`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Proof {
     LabelEvent,
+    /// A person's comment that names the sum of the issue's title and text
+    /// as written.
+    /// Its `event_id` holds the comment's id.
+    Comment,
 }
 
 /// A credited approval: an allowed account, not the factory's, applied the
@@ -400,6 +557,22 @@ pub enum Why {
     Factory,
     /// The millwright applied the label.
     Millwright,
+    /// The issue's comments could not be read whole: none can be trusted.
+    CommentUnread,
+    /// The poll read no comments of the issue, past its cap of comment
+    /// reads: the issue waits for a later poll.
+    CommentCapped,
+    /// The mark of the approval comments that started something could not
+    /// be read: none can be proved unused.
+    CommentMarkUnread,
+    /// The approval comment was edited after it was written.
+    CommentEdited,
+    /// The approval comment has already started something.
+    CommentUsed,
+    /// The comment is not by an account that may approve here: nobody, an
+    /// id the store does not record, the factory's own account, the
+    /// millwright's, or one outside the list.
+    CommentAuthor,
 }
 
 /// The verdicts of one [`judge`].
@@ -422,6 +595,8 @@ struct Judged {
     /// The newest time of a granting label's event in the whole history,
     /// None when the history is not whole or holds none.
     newest_grant: Option<i64>,
+    /// What the comment read says, when the poll gave one.
+    approve: Option<Approval>,
 }
 
 /// One label of one issue: its pin, checked against the pins and the marks,
@@ -484,6 +659,7 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
             },
             transfer: Transfer::NoneSeen,
             consumed: i.consumed,
+            approve: i.approve.map(|a| approval_of(a, i.number, read.approvers)),
         })
         .collect();
     judge_issues(read.pins, &marks, read.approvers, &issues)
@@ -563,6 +739,7 @@ fn judged(pins: &PinState, marks: &MarksRead, issue: &Issue) -> Judged {
         transfer: issue.transfer,
         consumed: issue.consumed,
         newest_grant: newest_grant(pins, issue),
+        approve: issue.approve.clone(),
     }
 }
 
@@ -967,16 +1144,57 @@ impl Credits {
 
     /// What credits a start: the ready label, or the blocked label when the
     /// issue does not carry ready. Ready carried and not credited credits
-    /// nothing, with ready's reason.
+    /// nothing, with ready's reason. With no label event crediting, a
+    /// person's comment that names the sum of the issue's title and text as
+    /// written credits the start, when the poll read the comments for it.
     pub fn start_credit(&self, issue: u64) -> Credit {
         let Some(j) = self.issues.get(&issue) else {
             return Credit::Not(Why::NotJudged);
         };
         let ready = self.standing(issue, GrantLabel::Ready);
-        if ready.credited().is_some() || j.ready_carried {
-            return ready;
+        let (label, credit) = if ready.credited().is_some() || j.ready_carried {
+            (GrantLabel::Ready, ready)
+        } else {
+            (
+                GrantLabel::Blocked,
+                self.standing(issue, GrantLabel::Blocked),
+            )
+        };
+        if credit.credited().is_some() {
+            return credit;
         }
-        self.standing(issue, GrantLabel::Blocked)
+        // The comment path, when the poll read the comments of this issue.
+        // It needs the label's pin and that the issue carries it: the
+        // events are what a comment stands in for.
+        match &j.approve {
+            Some(Approval::Stands(n)) => match (self.pin_only(issue, label), &n.by) {
+                (Some(pin), Some(by)) if by.id.is_some() => Credit::Credited(Credited {
+                    proof: Proof::Comment,
+                    by: by.login.clone(),
+                    by_id: by.id.clone().unwrap_or_default(),
+                    at: n.at,
+                    event_id: n.id.clone(),
+                    label,
+                    label_id: pin.to_string(),
+                }),
+                _ => credit,
+            },
+            Some(Approval::Failed(_, w)) => Credit::Not(*w),
+            Some(Approval::Unread) => Credit::Not(Why::CommentUnread),
+            Some(Approval::Capped) => Credit::Not(Why::CommentCapped),
+            Some(Approval::MarkUnread) => Credit::Not(Why::CommentMarkUnread),
+            _ => credit,
+        }
+    }
+
+    /// The pin of a label of an issue, when the issue carries it and the
+    /// pin stands: the comment path needs the pin alone, where a label
+    /// start needs the events beside it.
+    fn pin_only(&self, issue: u64, label: GrantLabel) -> Option<&str> {
+        let j = self.issues.get(&issue)?;
+        let pin = j.labels.get(&label)?.pin.as_deref().ok()?;
+        j.carries(label).ok()?;
+        Some(pin)
     }
 }
 
@@ -1040,6 +1258,7 @@ mod tests {
             history: History::Whole(history),
             transfer: Transfer::NoneSeen,
             consumed: Consumed::Never,
+            approve: None,
         }
     }
 
@@ -1832,6 +2051,17 @@ mod tests {
             carried: Option<&[Mark]>,
             history: &Got<Took<TicketEvent>>,
         ) -> Credits {
+            credit_on(marks_after, carried, history, None)
+        }
+
+        /// As [`credit`], with what the poll read of the issue's comments
+        /// for the comment approval.
+        pub(super) fn credit_on(
+            marks_after: &Got<Whole<MarkHeld>>,
+            carried: Option<&[Mark]>,
+            history: &Got<Took<TicketEvent>>,
+            approve: Option<&Approves>,
+        ) -> Credits {
             let pins = PinState::of(&Ok(Record::Kept(pinned())));
             judge(CreditRead {
                 pins: &pins,
@@ -1844,6 +2074,7 @@ mod tests {
                     carried,
                     history,
                     consumed: Consumed::Never,
+                    approve,
                 }],
             })
         }
@@ -1894,6 +2125,7 @@ mod tests {
                 carried: Some(&ready),
                 history: &one,
                 consumed: Consumed::Never,
+                approve: None,
             }],
         });
         assert_eq!(why(c.standing(7, Ready)), Some(Why::NoPin));
@@ -2282,6 +2514,7 @@ mod tests {
                     carried: Some(&ready),
                     history: &h,
                     consumed,
+                    approve: None,
                 }],
             })
             .start_credit(7)
@@ -2302,5 +2535,344 @@ mod tests {
         let j = c.issues.get(&7).expect("judged");
         assert_eq!(j.transfer, Transfer::NoneSeen);
         assert_eq!(j.consumed, Consumed::Never);
+    }
+
+    // --- the comment approval -------------------------------------------------
+
+    /// The sum the comment names, as one sha256 hex of title and text as written.
+    const SUM: &str = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b";
+
+    fn said(id: &str, login: Option<&str>, acct: Option<&str>, at: i64, edited: bool) -> Comment {
+        use tehas_ports::{AccountKind, At, CommentId, Login, Realm, Revision, WebLink};
+        let mut c = Comment::new(
+            CommentId::new(id),
+            At::new(at),
+            Revision::new("r"),
+            WebLink::new("https://site.example/i/7").unwrap(),
+        );
+        if let (Some(l), Some(i)) = (login, acct) {
+            let mut a =
+                tehas_ports::Account::new(Realm::CodeHost, Login::new(l), AccountKind::Person);
+            a.id = Some(tehas_ports::AccountId::new(i));
+            c.author = Some(a);
+        }
+        c.edited = edited.then(|| At::new(at + 10));
+        c.body = format!("Start #7 on {SUM}.");
+        c
+    }
+
+    fn approves_of(items: Vec<Comment>, used: Option<&[&str]>) -> Approves {
+        Approves {
+            comments: Ok(Whole::new(items)),
+            sum: SUM.to_string(),
+            used: used.map(|u| u.iter().map(|s| s.to_string()).collect()),
+            last_start: None,
+            capped: false,
+        }
+    }
+
+    /// A comment of an allowed account that names the issue and the sum
+    /// credits the start, when no label event does: the proof is the
+    /// comment's, and its id is the row's event id.
+    #[test]
+    fn a_comment_of_an_allowed_account_credits_the_start_it_names() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![], false);
+        let ap = approves_of(
+            vec![said("C1", Some("ann"), Some("U_ann"), 200, false)],
+            Some(&[]),
+        );
+        let c = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+        let c = c.credited().expect("the comment credits the start");
+        assert_eq!(c.proof(), Proof::Comment);
+        assert_eq!((c.by(), c.event_id(), c.at()), ("ann", "C1", 200));
+    }
+
+    /// The newest comment that names them stands: two comments, the later
+    /// one's id and author are the credit's.
+    #[test]
+    fn the_newest_comment_that_names_them_is_the_one_that_stands() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![], false);
+        let ap = approves_of(
+            vec![
+                said("C1", Some("ann"), Some("U_ann"), 200, false),
+                said("C2", Some("bob"), Some("U_bob"), 300, false),
+            ],
+            Some(&[]),
+        );
+        let got = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+        let c = got.credited().expect("the newest stands");
+        assert_eq!((c.by(), c.event_id()), ("bob", "C2"));
+    }
+
+    /// A newer comment of the same form from an account that may not
+    /// approve does not block an allowed account's approval: the newest
+    /// comment of an allowed author stands.
+    #[test]
+    fn a_strangers_newer_comment_does_not_block_an_allowed_one() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![], false);
+        for edited in [false, true] {
+            let ap = approves_of(
+                vec![
+                    said("C1", Some("ann"), Some("U_ann"), 200, false),
+                    said("C2", Some("mallory"), Some("U_mallory"), 300, edited),
+                ],
+                Some(&[]),
+            );
+            let got = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+            let c = got.credited().expect("ann's approval stands");
+            assert_eq!((c.by(), c.event_id()), ("ann", "C1"));
+        }
+    }
+
+    /// A comment that names them says no once it was edited, once it
+    /// started something, and when its author may not approve. A used mark
+    /// the factory itself posted counts beside the store's list.
+    #[test]
+    fn an_edited_used_or_stranger_comment_credits_nothing() {
+        let h = port::took(vec![], false);
+        let not = |items: Vec<Comment>, used: Option<&[&str]>| {
+            let ap = approves_of(items, used);
+            why(port::credit_on(&port::held(), None, &h, Some(&ap)).start_credit(7))
+        };
+        assert_eq!(
+            not(
+                vec![said("C1", Some("ann"), Some("U_ann"), 200, true)],
+                Some(&[])
+            ),
+            Some(Why::CommentEdited)
+        );
+        assert_eq!(
+            not(
+                vec![said("C1", Some("ann"), Some("U_ann"), 200, false)],
+                Some(&["C1"])
+            ),
+            Some(Why::CommentUsed)
+        );
+        // The factory's own used-mark comment says the same without the store.
+        let mut mark = said("C9", Some("factory-bot"), Some("U_factory-bot"), 250, false);
+        mark.body = crate::approval::used_mark_text("C1");
+        assert_eq!(
+            not(
+                vec![said("C1", Some("ann"), Some("U_ann"), 200, false), mark],
+                Some(&[])
+            ),
+            Some(Why::CommentUsed)
+        );
+        assert_eq!(
+            not(
+                vec![said("C1", Some("mallory"), Some("U_mallory"), 200, false)],
+                Some(&[])
+            ),
+            Some(Why::CommentAuthor)
+        );
+        assert_eq!(
+            not(vec![said("C1", None, None, 200, false)], Some(&[])),
+            Some(Why::CommentAuthor)
+        );
+        assert_eq!(
+            not(vec![said("C1", Some("ann"), None, 200, false)], Some(&[])),
+            Some(Why::CommentAuthor)
+        );
+        // The bot's own comment names no approval, whatever it says.
+        assert_eq!(
+            not(
+                vec![said(
+                    "C1",
+                    Some("factory-bot"),
+                    Some("U_factory-bot"),
+                    200,
+                    false
+                )],
+                Some(&[])
+            ),
+            Some(Why::CommentAuthor)
+        );
+        // The millwright's does not either.
+        assert_eq!(
+            not(
+                vec![said("C1", Some("mill"), Some("U_mill"), 200, false)],
+                Some(&[])
+            ),
+            Some(Why::CommentAuthor)
+        );
+    }
+
+    /// A stranger's comment is refused for its author first, even when it
+    /// was also edited or used, so the reply tells the stranger that only
+    /// an account on the list may approve, not to write a new comment.
+    #[test]
+    fn a_stranger_s_edited_or_used_comment_is_refused_for_its_author() {
+        let h = port::took(vec![], false);
+        let not = |items: Vec<Comment>, used: Option<&[&str]>| {
+            let ap = approves_of(items, used);
+            why(port::credit_on(&port::held(), None, &h, Some(&ap)).start_credit(7))
+        };
+        let mallory = |edited| said("C1", Some("mallory"), Some("U_mallory"), 200, edited);
+        assert_eq!(
+            not(vec![mallory(true)], Some(&[])),
+            Some(Why::CommentAuthor)
+        );
+        assert_eq!(
+            not(vec![mallory(false)], Some(&["C1"])),
+            Some(Why::CommentAuthor)
+        );
+        assert_eq!(
+            not(vec![mallory(true)], Some(&["C1"])),
+            Some(Why::CommentAuthor)
+        );
+        assert_eq!(not(vec![mallory(false)], None), Some(Why::CommentAuthor));
+    }
+
+    /// The line is read in the text as it was written, markers and all,
+    /// not in the text the markers were taken out of: a person on the site
+    /// sees the lines a marker wrapper or an unclosed opener holds.
+    #[test]
+    fn a_comment_is_read_as_it_was_written() {
+        use crate::text::tables::{close, marker, word};
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![], false);
+        let credits = |c: Comment| {
+            let ap = approves_of(vec![c], Some(&[]));
+            port::credit_on(&port::held(), Some(&ready), &h, Some(&ap))
+                .start_credit(7)
+                .credited()
+                .is_some()
+        };
+        let line = format!("Start #7 on {SUM}.");
+        let written = |raw: String| {
+            let mut c = said("C1", Some("ann"), Some("U_ann"), 200, false);
+            c.raw = Some(raw);
+            c
+        };
+        assert!(credits(written(line.clone())));
+        // The markers as host/markers.tsv writes them, and an opener of a
+        // word no row has.
+        let attempt = marker("LastAttempt", &[("base", "abc")]);
+        let end = close("LastAttempt");
+        let finish = marker("Finish", &[("issue", "7"), ("result", "opened")]);
+        let unknown = format!("<!-- {}zzz", word());
+        for raw in [
+            format!("{attempt}\nDo not start this.\n{end}\n{line}"),
+            format!("{line}\n{attempt}\nDo not start this.\n{end}"),
+            format!("Start #7 on {unknown} do NOT start this\n\n--> {SUM}."),
+            format!("{line}{unknown} do NOT start\n{finish}"),
+            format!("{finish}{line}"),
+        ] {
+            assert!(!credits(written(raw.clone())), "{raw:?}");
+        }
+        // Without the written text, a comment that held a marker approves
+        // nothing.
+        let mut marked = said("C1", Some("ann"), Some("U_ann"), 200, false);
+        marked.markers = vec![tehas_ports::Marker::HoldCleared];
+        assert!(!credits(marked));
+    }
+
+    /// What could not be read approves nothing and waits: the comments
+    /// whole, or the mark of the comments already used.
+    #[test]
+    fn a_comment_read_that_failed_approves_nothing() {
+        let h = port::took(vec![], false);
+        let unread = Approves {
+            comments: Err(port::unread()),
+            sum: SUM.to_string(),
+            used: Some(Default::default()),
+            last_start: None,
+            capped: false,
+        };
+        assert_eq!(
+            why(port::credit_on(&port::held(), None, &h, Some(&unread)).start_credit(7)),
+            Some(Why::CommentUnread)
+        );
+        let mark_unread = Approves {
+            comments: Ok(Whole::new(vec![said(
+                "C1",
+                Some("ann"),
+                Some("U_ann"),
+                200,
+                false,
+            )])),
+            sum: SUM.to_string(),
+            used: None,
+            last_start: None,
+            capped: false,
+        };
+        assert_eq!(
+            why(port::credit_on(&port::held(), None, &h, Some(&mark_unread)).start_credit(7)),
+            Some(Why::CommentMarkUnread)
+        );
+        // An issue past the poll's cap of comment reads waits as well: its
+        // comments were not read this poll.
+        let mut capped = approves_of(
+            vec![said("C1", Some("ann"), Some("U_ann"), 200, false)],
+            Some(&[]),
+        );
+        capped.capped = true;
+        assert_eq!(
+            why(port::credit_on(&port::held(), None, &h, Some(&capped)).start_credit(7)),
+            Some(Why::CommentCapped)
+        );
+    }
+
+    /// A label that credits the start stands on its own: the comment is
+    /// never weighed against a credited application, and a comment that
+    /// names no sum leaves the label's verdict as it was.
+    #[test]
+    fn a_label_that_credits_the_start_is_weighed_alone() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![port::marked("E1", "ann", "U_ann", 100)], false);
+        let ap = approves_of(
+            vec![said("C1", Some("mallory"), Some("U_mallory"), 200, false)],
+            Some(&[]),
+        );
+        let got = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+        let c = got.credited().expect("the label still credits the start");
+        assert_eq!(c.proof(), Proof::LabelEvent);
+        assert_eq!((c.by(), c.event_id()), ("ann", "E1"));
+    }
+
+    /// A start spends every comment written before it: an allowed
+    /// account's comment and its label start a cycle, and a later label of
+    /// a stranger, the text unchanged, finds the old comment spent and
+    /// starts nothing.
+    #[test]
+    fn a_comment_written_before_the_last_start_starts_nothing() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(
+            vec![
+                port::marked("E1", "ann", "U_ann", 100),
+                port::marked("E2", "eve", "U_eve", 300),
+            ],
+            false,
+        );
+        let mut ap = approves_of(
+            vec![said("C1", Some("ann"), Some("U_ann"), 90, false)],
+            Some(&[]),
+        );
+        ap.last_start = Some(110);
+        let got = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+        assert_eq!(why(got), Some(Why::NotAllowed));
+        // One written after that start still stands.
+        ap.comments = Ok(Whole::new(vec![said(
+            "C2",
+            Some("ann"),
+            Some("U_ann"),
+            120,
+            false,
+        )]));
+        let got = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+        assert_eq!(got.credited().map(Credited::event_id), Some("C2"));
+    }
+
+    /// With no comment read given, a start is credited by label alone, as
+    /// it was before the comment approval: nothing a comment could have
+    /// said changes it.
+    #[test]
+    fn with_no_comment_read_no_comment_credits_a_start() {
+        let h = port::took(vec![], false);
+        let c = port::credit_on(&port::held(), None, &h, None).start_credit(7);
+        assert_eq!(why(c), Some(Why::CarriedUnknown));
     }
 }
