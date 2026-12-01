@@ -22,7 +22,6 @@ pub mod events;
 pub mod exit;
 pub mod features;
 pub mod file;
-#[cfg(feature = "mask")]
 pub mod forge;
 #[cfg(feature = "mask")]
 pub mod github_fails;
@@ -32,7 +31,6 @@ pub mod hold;
 pub mod home;
 pub mod hostnet;
 pub mod install;
-#[cfg(feature = "mask")]
 pub mod issue_feed;
 pub mod issue_pull;
 #[cfg(feature = "mask")]
