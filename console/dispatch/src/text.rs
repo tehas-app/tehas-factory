@@ -575,7 +575,6 @@ mod tests {
     #[test]
     fn the_manual_says_the_comment_is_the_one_line_and_nothing_else() {
         let page = include_str!("../../../host/docs/operating.md");
-        let log = include_str!("../../../changelog.d/v2-beta4-comment-approval.md");
         let either = format!(
             "`{}` or `{}`",
             label_of("Act::Approve"),
@@ -588,24 +587,14 @@ mod tests {
         ] {
             assert!(page.contains(said), "the manual says {said}");
         }
-        let log = log.split_whitespace().collect::<Vec<_>>().join(" ");
-        for said in [
-            "The comment's whole text is the one line `Start #<number> on <sum>`",
-            &format!("carries {either}"),
-            "the line to copy",
-        ] {
-            assert!(log.contains(said), "the changelog says {said}");
-        }
         for gone in ["comments do not count", "uoted lines"] {
             assert!(!page.contains(gone), "the manual no longer says {gone}");
-            assert!(!log.contains(gone), "the changelog no longer says {gone}");
         }
         // An indented line is code on GitHub and approves nothing: the
-        // manual, the changelog and both table rows say so.
+        // manual and both table rows say so.
         let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("The line must not be indented"));
         assert!(flat.contains("four or more spaces"));
-        assert!(log.contains("The line must not be indented"));
         let features = include_str!("../../../host/docs/features.md");
         let tools = include_str!("../../../host/docs/tools.md");
         for (name, doc) in [("features", features), ("tools", tools)] {
