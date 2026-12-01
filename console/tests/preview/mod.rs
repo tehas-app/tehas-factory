@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use tehas_core::testing::GIT_BIN;
 
 /// One test per value of a shell loop of cases, each named as its case.
 #[allow(unused_macros)] // not every test file has such a loop

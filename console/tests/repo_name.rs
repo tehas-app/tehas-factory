@@ -6,10 +6,11 @@
 
 mod common;
 
-use common::{root, GIT_BIN};
+use common::root;
 use regex::bytes::Regex;
 use std::fs;
 use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// Where the old name stays, and why. A path ending in `/` is a directory.
 const KEPT: [(&str, &str); 12] = [

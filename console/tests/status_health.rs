@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::{Live, State};
+use tehas_core::testing::GIT_BIN;
 
 /// tehasbot status, then tehas status with `words`, joined by `sep`.
 fn then_summary(w: &World, sep: &str, words: &str) -> Run {

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, GIT_BIN};
 
 /// A tree as install.sh leaves it, a scratch home and the stubs. The
 /// instance names no GitHub App of its own (the shell's T_APP_WORLD=0): the

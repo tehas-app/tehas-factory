@@ -8,6 +8,7 @@ mod common;
 
 use common::*;
 use std::fs;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 
 /// The cursors below name these seconds, so a case says what it means.

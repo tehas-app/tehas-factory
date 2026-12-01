@@ -98,10 +98,6 @@ pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
 pub use tehas_core::testing::SYSTEMCTL_BIN;
 
-/// The name of the git program the tests run directly and stub.
-/// Owned by `tehas_core::testing`; a case says `GIT_BIN`.
-pub use tehas_core::testing::GIT_BIN;
-
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.

@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::State;
+use tehas_core::testing::GIT_BIN;
 
 /// git with a name and a branch of its own, quiet.
 fn g(args: &[&str], date: Option<&str>) {

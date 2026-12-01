@@ -25,7 +25,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 use tehas_core::home::{Live, State, TokenDir};
-use tehas_core::testing::link_exe;
+use tehas_core::testing::{link_exe, GIT_BIN};
 
 const GIB: u64 = 1 << 30;
 /// The container path of the session's cargo build output: the mount, the

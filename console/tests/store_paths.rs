@@ -30,10 +30,11 @@
 
 mod common;
 
-use common::{has, root, GIT_BIN};
+use common::{has, root};
 use regex::Regex;
 use std::fs;
 use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// Every tracked file that is installed or run and could name a record.
 fn code() -> Vec<String> {

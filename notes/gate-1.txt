@@ -1,4 +1,6 @@
-head b9c1fc3e60a1d990e45c0bab1a01c4da86e3438d
+head 6af162d8057dc9d8120872af3ed492f982f997f8
+waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
+waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
 slot-exit=0
 warning: unused import: `tehas_core::testing::GIT_BIN`
    --> tests/common/mod.rs:103:9
@@ -8,3 +10,78 @@ warning: unused import: `tehas_core::testing::GIT_BIN`
     |
     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
+no-run-exit=0
+waiting for a build slot: 5 builds host-wide, 0 held for serial chains, 2 of this group's 2
+waiting for a build slot: 6 builds host-wide, 0 held for serial chains, 2 of this group's 2
+slot-2-exit=0
+skip  the names in platform files (no names list)
+ok    the bash under its ceiling (scripts/bash-lines.max)
+ok    the shell of test/ under its ceiling (scripts/test-lines.max)
+ok    shellcheck and the shell tests
+ok    the workspace's tests (9051 passed, 6 ignored, 270 test binaries)
+ok    nothing left in the TMPDIR of cargo test
+ok    the front page's tests
+ok    the workspace's format
+FAIL  the workspace's lints
+      error: unused import: `tehas_core::testing::GIT_BIN`
+         --> tests/common/mod.rs:103:9
+          |
+      103 | pub use tehas_core::testing::GIT_BIN;
+          |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+          |
+          = note: `-D unused-imports` implied by `-D warnings`
+          = help: to override `-D warnings` add `#[allow(unused_imports)]`
+      
+      error: could not compile `console` (test "host_message") due to 1 previous error
+log: /tmp/tehas-verify/plain-20261201T030958Z-1819683.log
+verify-exit=1
+## Architecture test
+
+| Check | Rule | Base max | Max | Now | |
+| --- | --- | --- | --- | --- | --- |
+| `github-rest` | R1 | 538 | 538 | 538 | holds |
+| `gh-argv` | R2 | 130 | 130 | 130 | holds |
+| `label-words` | R1 | 1159 | 1159 | 1159 | holds |
+| `home-layout` | R1 | 36 | 36 | 36 | holds |
+| `untyped-signatures` | R4 | 948 | 948 | 948 | holds |
+| `untyped-fields` | R4 | 22 | 22 | 22 | holds |
+| `core-effects` | R3 | 0 | 0 | 0 | holds |
+| `core-inward` | R8 | 0 | 0 | 0 | holds |
+| `raw-statuses` | R6 | 181 | 181 | 181 | holds |
+| `tests-stub-gh` | R7 | 160 | 160 | 160 | holds |
+| `ports-deps` | R8 | 0 | 0 | 0 | holds |
+| `ports-words` | R1 | 0 | 0 | 0 | holds |
+| `ports-effects` | R3 | 0 | 0 | 0 | holds |
+| `digest-labels` | R1 | 2 | 2 | 2 | holds |
+| `event-names` | R1 | 0 | 0 | 0 | holds |
+| `adapter-link-rule` | R1 | 1 | 1 | 1 | holds |
+| `adapter-wiring` | R8 | 0 | 0 | 0 | holds |
+| `git-argv` | R2 | 274 | 229 | 229 | holds |
+| `docker-argv` | R2 | 407 | 407 | 407 | holds |
+| `systemd-calls` | R2 | 198 | 198 | 198 | holds |
+
+**public-items** (R5, reported, not checked): public items per file, pub(crate) and pub use included: a rise is a question in review. 5144 in all.
+- `console/ports/src/laws.rs`: 129
+- `console/dispatch/src/snapshot.rs`: 98
+- `console/store/src/db.rs`: 81
+- `console/ports/src/fake/world.rs`: 75
+- `console/core/src/lib.rs`: 66
+- `console/store/src/verbs.rs`: 62
+- `console/ports/src/fake/spec.rs`: 55
+- `console/core/src/sandbox.rs`: 51
+- `console/github/src/ticket.rs`: 48
+- `console/ports/src/fake/state.rs`: 48
+- `console/ports/src/fake/site.rs`: 46
+- `console/core/src/plugin.rs`: 45
+- `console/core/src/question.rs`: 45
+- `console/core/src/starts.rs`: 44
+- `console/ports/src/code_host.rs`: 43
+- `console/cycle/src/runner.rs`: 38
+- `console/core/src/accounts.rs`: 37
+- `console/mcp/src/snapshot.rs`: 37
+- `console/mcp/src/tools.rs`: 37
+- `console/mcp/src/sessions.rs`: 35
+
+Review the pull request against the questions in `docs/architecture-review.md`.
+
+arch-exit=0

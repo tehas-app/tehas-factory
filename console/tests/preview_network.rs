@@ -11,6 +11,7 @@ use common::*;
 use preview::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use tehas_core::testing::GIT_BIN;
 
 /// With that one thing wrong, nothing is built or run, GitHub is not asked,
 /// and the line names what is wrong (the shell's `unsafe`).

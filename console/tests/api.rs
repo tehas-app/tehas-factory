@@ -14,7 +14,7 @@ use common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::home::State;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
 use tehas_core::time::{iso, now};
 
 /// A host as the shell's reset() left it: gh and git stubs that answer

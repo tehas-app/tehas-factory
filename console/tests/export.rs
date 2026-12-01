@@ -12,6 +12,7 @@ use common::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 
 const T0: i64 = 1760700000;
