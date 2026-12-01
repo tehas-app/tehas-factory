@@ -898,7 +898,11 @@ fn a_poll_that_fails_after_the_bots_login_still_tidies_and_keeps_its_exit_status
     let w = World::new("guard");
     // The open sessions read answers, and a later read of them fails: the
     // poll reaches the rules and ends there, with its exit status 1.
-    w.store_refuses("plan-show --open", 1, "store: busy #0: the database is locked");
+    w.store_refuses(
+        "plan-show --open",
+        1,
+        "store: busy #0: the database is locked",
+    );
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
     assert_eq!(tidy_calls(&w), 1);
