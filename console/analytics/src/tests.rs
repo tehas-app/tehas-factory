@@ -1618,10 +1618,11 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
     drop(made);
     let lock_file = h(&home).state(State::AnalyticsLock);
     let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
-    let wait = std::time::Duration::from_millis(600);
-    // The holder commits twenty times under one wait and stays on the file
-    // for about four waits: an opener that did not restart its deadline on
-    // progress would time out while the queue is still held.
+    let wait = std::time::Duration::from_secs(2);
+    // The holder commits dozens of times under one wait and stays on the
+    // file for about four waits: an opener that did not restart its deadline
+    // on progress would time out while the queue is still held. The wait is
+    // long enough that a loaded runner cannot starve the holder past it.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let holder_file = db::path(&home);
     let holder = std::thread::spawn(move || {
@@ -1657,7 +1658,7 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
             })
         })
         .collect();
-    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    std::thread::sleep(std::time::Duration::from_secs(8));
     stop_s.send(()).unwrap();
     holder.join().unwrap();
     drop(held);
