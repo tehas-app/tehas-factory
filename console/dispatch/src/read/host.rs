@@ -90,7 +90,9 @@ pub fn turn(home: &Path, n: u64, systemctl: &str) -> (bool, bool) {
 /// reader in tehas_core. Null for none, "unreadable" for something at the name
 /// that is no flag.
 pub fn pause(home: &Path) -> Value {
-    tehas_core::pause::read(&Home::new(home).state(State::Pause)).value()
+    json!(tehas_core::pause::read(
+        &Home::new(home).state(State::Pause)
+    ))
 }
 
 /// How long a push fault stands before the poll asks the sandbox again
@@ -135,7 +137,10 @@ pub fn push_fault_aged_out(fault: &Value, now: i64) -> bool {
 
 /// The limit, as `flags limit read` reads it: the one reader in tehas_core.
 pub fn limit(home: &Path, now: i64) -> Value {
-    tehas_core::limit::read(&Home::new(home).state(State::Limit), now).value()
+    json!(tehas_core::limit::read(
+        &Home::new(home).state(State::Limit),
+        now
+    ))
 }
 
 /// The first bytes of a file as text, empty when it cannot be read.

@@ -366,7 +366,7 @@ pub fn sessions(calls: &mut Calls) -> Value {
 /// does not answer gives an unreadable order, which orders nothing.
 pub fn order(calls: &mut Calls) -> Value {
     match calls.store(&Verb::OrderShow) {
-        Ok(v) => tehas_core::order::Reading::of(&get(&v, "order")).value(),
+        Ok(v) => json!(tehas_core::order::Reading::of(get(&v, "order"))),
         Err(_) => json!({"state": "unreadable"}),
     }
 }

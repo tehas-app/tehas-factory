@@ -1450,7 +1450,7 @@ fn demand_again(home: &Path, w: &Writer, d: &crate::Decision) {
 /// the last one.
 fn write_starts(home: &Path, d: &crate::Decision) {
     let file = tehas_core::starts::path(home);
-    let v = d.starts.to_value(&iso_now());
+    let v = json!(d.starts.written(&iso_now()));
     if tehas_core::file::write_atomic(
         &file,
         format!("{v}\n").as_bytes(),
@@ -1469,8 +1469,8 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
     let Some(report) = &d.report else {
         return;
     };
-    let mut v = report.to_value();
-    v[tehas_core::hold::KEY_TIME] = json!(iso_now());
+    let now = iso_now();
+    let v = json!(report.written(Some(&now)));
     let file = Home::new(home).live(Live::Dispatch);
     let made = w.scratch("dispatch").and_then(|p| {
         let mut f: File = OpenOptions::new()
