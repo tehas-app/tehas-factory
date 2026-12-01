@@ -5,8 +5,7 @@
 //! bash through `console slice` (console/ops/src/slice.rs). A fault is never read
 //! as "no limit" or "an empty slice": the answer is then "not ok" or "no room".
 
-use crate::loose;
-use serde::Deserializer;
+use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -54,9 +53,14 @@ pub struct Show {
 impl Show {
     /// systemctl's answer as the dispatcher's snapshot holds it, an object of
     /// its three fields: None when it is empty or no object.
-    pub fn of_answer<'de, D: Deserializer<'de>>(answer: D) -> Option<Show> {
-        let keys = loose::keys(answer).filter(|k| !k.is_empty())?;
-        let field = |k: &str| loose::text(&keys, k).unwrap_or_default();
+    pub fn of_answer(answer: &Value) -> Option<Show> {
+        let keys = answer.as_object().filter(|m| !m.is_empty())?;
+        let field = |k: &str| {
+            keys.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
         Some(Show {
             fragment_path: field("FragmentPath"),
             active_state: field("ActiveState"),

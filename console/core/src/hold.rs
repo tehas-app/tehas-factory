@@ -14,8 +14,8 @@
 //! the poll stamps one, so the fixtures of the dispatcher stay byte-for-byte
 //! the same for two polls that decide the same thing.
 
-use crate::loose::{self, Loose};
-use serde::{Deserializer, Serialize};
+use crate::loose;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// `why`: the one word of the hold, empty when nothing holds.
 pub const KEY_WHY: &str = "why";
@@ -77,14 +77,20 @@ impl Held {
     /// An entry of the file back, None for one that is not the four keys of
     /// their types: a reader drops it rather than guess.
     pub fn parse<'de, D: Deserializer<'de>>(entry: D) -> Option<(u64, String, String, String)> {
-        let keys = loose::keys(entry)?;
-        let issue = match keys.get("issue") {
-            Some(Some(Loose::Whole(n))) if *n > 0 => *n,
-            _ => return None,
-        };
-        let s = |k: &str| loose::text(&keys, k);
-        Some((issue, s("why")?, s("text")?, s("clear")?))
+        let e: Entry = loose::object(entry).ok()?;
+        (e.issue > 0).then_some((e.issue, e.why, e.text, e.clear))
     }
+}
+
+/// A held entry as the file holds it: the four keys, each of its type. A
+/// key of another type, or one that is missing, is no entry; other keys are
+/// not read.
+#[derive(Deserialize)]
+struct Entry {
+    issue: u64,
+    why: String,
+    text: String,
+    clear: String,
 }
 
 /// The reason a poll starts nothing, as `why` writes it. A word is stable

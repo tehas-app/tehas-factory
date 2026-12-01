@@ -17,7 +17,7 @@
 use crate::limit::oneline;
 use crate::loose::{self, Loose};
 use crate::time::{from_iso_jq, iso};
-use serde::{Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The most issues an order holds.
 pub const MAX_ISSUES: usize = 200;
@@ -77,45 +77,7 @@ impl Reading {
 
     /// The reading of an object `json` made. Anything else is unreadable.
     pub fn of<'de, D: Deserializer<'de>>(doc: D) -> Reading {
-        let Some(keys) = loose::keys(doc) else {
-            return Reading::Unreadable;
-        };
-        let state = loose::text(&keys, "state");
-        if state.as_deref() == Some("none") {
-            return Reading::None;
-        }
-        let order = || -> Option<Order> {
-            let issues = match keys.get("issues")? {
-                Some(Loose::Wholes(n)) => n.clone(),
-                _ => return None,
-            };
-            let until = match keys.get("until") {
-                None => None,
-                Some(Some(Loose::Text(u))) => Some(from_iso_jq(u)?),
-                Some(_) => return None,
-            };
-            let reason = match keys.get("reason") {
-                None => None,
-                Some(Some(Loose::Text(r))) => Some(r.clone()),
-                Some(_) => return None,
-            };
-            let only = match keys.get("only")? {
-                Some(Loose::Flag(b)) => *b,
-                _ => return None,
-            };
-            let o = Order {
-                issues,
-                only,
-                until,
-                reason,
-            };
-            o.check().ok().map(|()| o)
-        };
-        match (state.as_deref(), order()) {
-            (Some("ok"), Some(o)) => Reading::Ok(o),
-            (Some("expired"), Some(o)) => Reading::Expired(o),
-            _ => Reading::Unreadable,
-        }
+        loose::object(doc).map_or(Reading::Unreadable, Doc::reading)
     }
 
     /// The words `tehas order` and `tehas status` print.
@@ -152,6 +114,57 @@ impl Reading {
             }
         };
         format!("order     {words}")
+    }
+}
+
+/// A reading as the store answers it, each field in the one shape it takes:
+/// a field of null or of another type is no value. `until` and `reason` may
+/// be left out, but one that is there and null is no order.
+#[derive(Deserialize)]
+struct Doc {
+    #[serde(default)]
+    state: Loose<String>,
+    #[serde(default)]
+    issues: Loose<Vec<u64>>,
+    #[serde(default)]
+    only: Loose<bool>,
+    #[serde(default, deserialize_with = "loose::present")]
+    until: Option<Loose<String>>,
+    #[serde(default, deserialize_with = "loose::present")]
+    reason: Option<Loose<String>>,
+}
+
+impl Doc {
+    /// The reading: `none` whatever else is there, `ok` or `expired` with an
+    /// order that may be kept, and anything else unreadable.
+    fn reading(self) -> Reading {
+        let state = self.state.0.clone();
+        if state.as_deref() == Some("none") {
+            return Reading::None;
+        }
+        match (state.as_deref(), self.order()) {
+            (Some("ok"), Some(o)) => Reading::Ok(o),
+            (Some("expired"), Some(o)) => Reading::Expired(o),
+            _ => Reading::Unreadable,
+        }
+    }
+
+    fn order(self) -> Option<Order> {
+        let until = match self.until {
+            None => None,
+            Some(Loose(u)) => Some(from_iso_jq(&u?)?),
+        };
+        let reason = match self.reason {
+            None => None,
+            Some(Loose(r)) => Some(r?),
+        };
+        let o = Order {
+            issues: self.issues.0?,
+            only: self.only.0?,
+            until,
+            reason,
+        };
+        o.check().ok().map(|()| o)
     }
 }
 

@@ -2,8 +2,7 @@
 //! the `driver` of an approval record, the labels that choose a driver for one
 //! issue and the runner's verb, so these cannot drift apart.
 
-use crate::loose::{self, Loose};
-use serde::Deserializer;
+use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
@@ -65,15 +64,12 @@ impl Driver {
     /// The driver a record binds: none is classic, and so is a record that
     /// is no object. None for one this tehas does not know, which never runs
     /// as classic.
-    pub fn of_record<'de, D: Deserializer<'de>>(record: D) -> Option<Driver> {
-        let Some(keys) = loose::keys(record) else {
-            return Some(Driver::Classic);
-        };
-        match keys.get("driver") {
-            None | Some(None) | Some(Some(Loose::Flag(false))) => Some(Driver::Classic),
-            Some(Some(Loose::Text(s))) if s.is_empty() => Some(Driver::Classic),
-            Some(Some(Loose::Text(s))) => Driver::named(s),
-            Some(Some(_)) => None,
+    pub fn of_record(record: &Value) -> Option<Driver> {
+        match record.get("driver") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Classic),
+            Some(Value::String(s)) if s.is_empty() => Some(Driver::Classic),
+            Some(Value::String(s)) => Driver::named(s),
+            Some(_) => None,
         }
     }
 }
@@ -120,11 +116,11 @@ mod tests {
     #[test]
     fn a_record_with_no_driver_is_classic_and_an_unknown_one_is_none() {
         assert_eq!(
-            Driver::of_record(json!({"driver": "lean"})),
+            Driver::of_record(&json!({"driver": "lean"})),
             Some(Driver::Lean)
         );
         assert_eq!(
-            Driver::of_record(json!({"driver": "classic"})),
+            Driver::of_record(&json!({"driver": "classic"})),
             Some(Driver::Classic)
         );
         for no in [
@@ -161,7 +157,7 @@ mod tests {
             assert_eq!(Driver::of_record(&odd), None, "{odd}");
         }
         assert_eq!(
-            Driver::of_record(json!({"driver": "lean", "how": 7})),
+            Driver::of_record(&json!({"driver": "lean", "how": 7})),
             Some(Driver::Lean)
         );
     }
