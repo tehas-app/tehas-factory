@@ -30,8 +30,6 @@ Approvals and starts:
 - A plan with no open points starts only on a credited planning label.
 - A start on an issue with `needs-human-attention` refuses until the issue is answered and approved again.
 - `console label allowed` reads the issue's timeline, as the poll does, and answers 2 when it cannot judge.
-- A driver label, `tehas:lean` or `tehas:classic`, chooses the driver for every start, not only the first (#3781).
-- A start from the unit checks the allowed list for every kind of approval, including answers, replies and the approval a refresh or retry rests on (#3782).
 
 The poll:
 
@@ -62,6 +60,7 @@ Running and building:
 - `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
 - Read-only mode is not yet seen on a host.
 - Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An issue whose edit history cannot be read can still fail the whole poll during an outage retry or a refine (#3786).
 
 ### Adopter action
 
