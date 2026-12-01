@@ -10,17 +10,25 @@
 //! 2. the settings in force load and instance.env is a regular file, not a
 //!    link the rename would replace, or 78;
 //! 3. each value holds its rule, or 78;
-//! 4. each line that sets a given name is a plain top-level `NAME=value`,
-//!    or 78: a cheap first refusal of a line the command would not rewrite
-//!    well, such as `export NAME=` or one with a `;`. It looks at the line
-//!    alone, so it does not see a block around it or a line before it that
-//!    runs on into it. Then the new file, every other line as it was, is
-//!    written to a temporary file in the instance directory, mode 0600, and
-//!    loaded from there as the factory loads instance.env: sourced by bash
-//!    and checked. The temporary file is removed whatever the outcome. A file
-//!    bash cannot source, such as an `if` left with no `fi`, is 78, and so is
-//!    what one setting refuses with another, such as TEHAS_WORKSTREAMS above
-//!    1 with TEHAS_MAX_CYCLES above 1;
+//! 4. each given name is assigned on exactly one plain line, or none: a line
+//!    that sets it, read alone as [`env_file::with_line`] reads it, must be
+//!    a top-level `NAME=value` from its first byte, with no `export ` and no
+//!    `;`, or 78; and a name set on more than one such line is 78, because
+//!    the rewrite would take the later lines out, and one of them may sit in
+//!    an `if` or inside the quoted value of another name. With one line, the
+//!    rewrite replaces it in place and takes nothing out. These checks read
+//!    each line alone, so they do not see a block around it or a line before
+//!    it that runs on into it. Then the new file, every other line as it
+//!    was, is written to a copy in the instance directory,
+//!    `.instance.env.<pid>.<i>.check`, mode 0600, and loaded from there as
+//!    the factory loads instance.env: sourced by bash and checked. It is
+//!    sourced in the environment of this command, not in that of the units.
+//!    The copy is removed whatever the outcome; a kill during the check can
+//!    leave it behind. It is mode 0600, holds no token (a token in
+//!    instance.env is refused) and is safe to delete. A file bash cannot source, such as an
+//!    `if` left with no `fi`, is 78, and so is what one setting refuses with
+//!    another, such as TEHAS_WORKSTREAMS above 1 with TEHAS_MAX_CYCLES
+//!    above 1;
 //! 5. the new file gives each name the value asked for, or 78: a later line
 //!    such as `B=2 ; TEHAS_MAX_CYCLES=3`, an open quote or a backslash that
 //!    swallows the line would leave another value in force;
@@ -260,6 +268,11 @@ fn set(
         if !env_file::plain(&text, name) {
             return Err(refused(format!(
                 "{file} sets {name} in a line this command does not rewrite; edit instance.env and run tehas setup"
+            )));
+        }
+        if env_file::assignments(&text, name) > 1 {
+            return Err(refused(format!(
+                "{file} sets {name} on more than one line; edit instance.env and run tehas setup"
             )));
         }
     }
@@ -591,7 +604,10 @@ mod tests {
 
     #[test]
     fn what_another_setting_refuses_is_78_and_writes_nothing() {
-        let text = format!("{ENV}TEHAS_WORKSTREAMS=2\nTEHAS_MAX_CYCLES=1\n");
+        let text = ENV.replace(
+            "TEHAS_MAX_CYCLES=2\n",
+            "TEHAS_WORKSTREAMS=2\nTEHAS_MAX_CYCLES=1\n",
+        );
         let f = factory("together", &text);
         let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
         assert_eq!(got.0, 78);
@@ -651,6 +667,33 @@ mod tests {
             let f = factory("sourced", &text);
             let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
             assert_eq!(got.0, 78, "{text}: {}", got.1);
+            untouched(&f, &text);
+        }
+    }
+
+    #[test]
+    fn a_name_set_on_more_than_one_line_is_78_and_writes_nothing() {
+        let rest = ENV.replace("TEHAS_MAX_CYCLES=2\n", "");
+        for counts in [
+            // Taking out the later line would leave the block's value.
+            "if [ -n \"$SSH_TTY\" ]; then\nTEHAS_MAX_CYCLES=1\n:\nfi\nTEHAS_MAX_CYCLES=2\n",
+            // Taking out the line in the quote would change NOTE.
+            "TEHAS_MAX_CYCLES=2\nNOTE='a\nTEHAS_MAX_CYCLES=9\nb'\n",
+        ] {
+            let text = format!("{rest}{counts}");
+            let f = factory("twice", &text);
+            let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(
+                got,
+                Refused(
+                    78,
+                    format!(
+                        "{} sets TEHAS_MAX_CYCLES on more than one line; edit instance.env and run tehas setup",
+                        f.file.display()
+                    )
+                ),
+                "{text}"
+            );
             untouched(&f, &text);
         }
     }

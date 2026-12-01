@@ -52,11 +52,16 @@ other name is 64: change it in the file and run `tehas setup`.
 The command checks everything before it writes: each value by its rule, the
 file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
 `TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
-container ceiling. Each line that sets one of the two names must be a plain
-`NAME=value` from the start of the line: one that is indented, starts with
-`export`, or shares its line with another command is 78, and you edit the
-file and run `tehas setup`. The file as it will be is then sourced by bash
-from a temporary copy beside it, mode 600, removed afterwards. A file bash
+container ceiling. Each of the two names it sets must be assigned on
+exactly one plain line, or not at all: a `NAME=value` from the start of the
+line. A line that is indented, starts with `export`, or shares its line with
+another command is 78, and so is a name set on more than one line, even
+inside an `if` or inside the quoted value of another setting; you edit the
+file and run `tehas setup`. The one line is then replaced in place. The
+file as it will be is sourced by bash, in the environment of the command and
+not of the units, from a copy beside it, `.instance.env.<pid>.<i>.check`,
+mode 600, removed afterwards. A kill during the check can leave the copy
+behind; it holds no token and is safe to delete. A file bash
 cannot source, such as an `if` left without its `fi`, is 78, and so is one
 that does not end up with the values asked for, as when a later line sets
 the name again or an open quote or a trailing backslash on the line before

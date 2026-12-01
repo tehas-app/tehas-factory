@@ -87,13 +87,22 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 /// later one taken out; at the end when the text has none. Every other line
 /// keeps its bytes, its line end included. The one rewrite of a line of
 /// `instance.env`, for `tehas setup` and `tehas config set`.
+///
+/// A line is taken for `name` as [`assignments`] counts it, each line alone.
+/// Taking out a later one can change what the file means, as when it sits in
+/// an `if` or inside the quoted value of another name, so a caller that must
+/// keep the meaning first checks that there is at most one: then the line is
+/// replaced in place and nothing is taken out. `tehas config set` refuses a
+/// name unless it is assigned on exactly one plain line, or on none, and then
+/// sources the new text, in its own environment and not the units', from a
+/// `.instance.env.<pid>.<i>.check` copy beside the file: mode 0600, no token,
+/// safe to delete when a kill leaves it behind.
 pub fn with_line(text: &str, name: &str, line: &str) -> String {
     let prefix = format!("{name}=");
-    let assigns = |l: &str| statement(l).is_some_and(|s| s.starts_with(&prefix));
     let mut out = String::with_capacity(text.len() + line.len() + 1);
     let mut done = false;
     for l in text.split_inclusive('\n') {
-        if !assigns(l) {
+        if !assigns(l, &prefix) {
             out.push_str(l);
         } else if !done {
             out.push_str(line);
@@ -111,6 +120,19 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
     out
 }
 
+/// How many lines of `text` [`with_line`] takes for `name`: each that, read
+/// alone, blanks and `export ` taken off, starts `NAME=`.
+pub fn assignments(text: &str, name: &str) -> usize {
+    let prefix = format!("{name}=");
+    text.split_inclusive('\n')
+        .filter(|l| assigns(l, &prefix))
+        .count()
+}
+
+fn assigns(line: &str, prefix: &str) -> bool {
+    statement(line).is_some_and(|s| s.starts_with(prefix))
+}
+
 /// Whether every line of `text` that [`with_line`] takes for `name` is a
 /// plain top-level `NAME=value`: from the line's first byte, no `export `, and
 /// a value with no `;`, `&`, `|`, `$(`, backtick or unquoted blank. It reads
@@ -120,7 +142,7 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
 pub fn plain(text: &str, name: &str) -> bool {
     let prefix = format!("{name}=");
     text.lines()
-        .filter(|l| statement(l).is_some_and(|s| s.starts_with(&prefix)))
+        .filter(|l| assigns(l, &prefix))
         .all(|l| l.strip_prefix(&prefix).is_some_and(plain_value))
 }
 
@@ -211,6 +233,17 @@ mod tests {
         ] {
             assert!(!plain(bad, "A"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn assignments_counts_the_lines_with_line_takes() {
+        assert_eq!(assignments("", "A"), 0);
+        assert_eq!(assignments("# A=0\nAB=1\nB=2 ; A=3\n", "A"), 0);
+        assert_eq!(assignments("A=1\n", "A"), 1);
+        assert_eq!(
+            assignments("if x; then\nA=1\nfi\n  export A=2\nN='a\nA=3\nb'\n", "A"),
+            3
+        );
     }
 
     #[test]
