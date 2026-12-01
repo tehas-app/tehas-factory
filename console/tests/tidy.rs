@@ -113,18 +113,19 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
 /// answer adds no label, so a case would pass for the wrong reason. A marker
 /// file makes a call fail or hang.
 fn tidy_gh() -> String {
-    r#"case "$*" in
-  "issue list "*)
+    format!(
+        r#"case "$*" in
+  "{list} "*)
     [ ! -e "$T/fx/search-fails" ] || exit 1
     [ ! -e "$T/fx/search-hangs" ] || exec sleep 20
     cat "$T/fx/closed.json" ;;
-  "issue edit "*)
+  "{edit} "*)
     [ "$3" != "$(cat "$T/fx/edit-fails-on" 2>/dev/null)" ] || exit 1 ;;
-  "api graphql "*)
+  "{graphql} "*)
     [ ! -e "$T/fx/graphql-fails" ] || exit 1
     [ ! -e "$T/fx/graphql-hangs" ] || exec sleep 20
     query=""
-    for a in "$@"; do case $a in query=*) query=${a#query=} ;; esac; done
+    for a in "$@"; do case $a in query=*) query=${{a#query=}} ;; esac; done
     nodes=""
     for n in $(printf "%s" "$query" | grep -o "issue(number: [0-9]*)" | tr -dc "0-9\n"); do
       if [ ! -e "$T/fx/closer-$n.json" ]; then
@@ -133,9 +134,12 @@ fn tidy_gh() -> String {
       fi
       nodes=$nodes,\"i$n\":$(cat "$T/fx/closer-$n.json")
     done
-    echo "{\"data\":{\"repository\":{\"databaseId\":7001$nodes}}}" ;;
-esac"#
-        .to_string()
+    echo "{{\"data\":{{\"repository\":{{\"databaseId\":7001$nodes}}}}}}" ;;
+esac"#,
+        list = GH_ISSUE_LIST,
+        edit = GH_ISSUE_EDIT,
+        graphql = GH_API_GRAPHQL,
+    )
 }
 
 /// A host with the minimal instance and the home's shim, the poll's own
@@ -188,15 +192,15 @@ fn pull(n: u64, merged: bool) -> String {
 }
 
 fn merged(w: &World, n: u64) {
-    w.fx(&format!("closer-{n}.json"), &node(n, &pull(n, true)));
+    w.fx(&format!("fx/closer-{n}.json"), &node(n, &pull(n, true)));
 }
 
 fn unmerged(w: &World, n: u64) {
-    w.fx(&format!("closer-{n}.json"), &node(n, &pull(n, false)));
+    w.fx(&format!("fx/closer-{n}.json"), &node(n, &pull(n, false)));
 }
 
 fn by_hand(w: &World, n: u64) {
-    w.fx(&format!("closer-{n}.json"), &node(n, "null"));
+    w.fx(&format!("fx/closer-{n}.json"), &node(n, "null"));
 }
 
 /// The line of a read that answered and named no merged closer.
@@ -222,15 +226,15 @@ fn calls_begin(w: &World, words: &str) -> String {
 }
 
 fn edits(w: &World) -> String {
-    calls_begin(w, "issue edit ")
+    calls_begin(w, GH_ISSUE_EDIT)
 }
 
 fn reads(w: &World) -> String {
-    calls_begin(w, "api graphql ")
+    calls_begin(w, GH_API_GRAPHQL)
 }
 
 fn search(w: &World) -> String {
-    calls_begin(w, "issue list ")
+    calls_begin(w, GH_ISSUE_LIST)
 }
 
 fn count_lines(hay: &str, needle: &str) -> usize {
@@ -260,7 +264,7 @@ fn page_count(w: &World) -> u64 {
 fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipped() {
     let w = poll_host("keep");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             194,
             Some("CLOSED"),
@@ -275,11 +279,11 @@ fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipp
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 194 --repo acme/widget --remove-label tehas:awaiting-merge"
+        format!("{GH_ISSUE_EDIT} 194 --repo acme/widget --remove-label tehas:awaiting-merge")
     );
     has(&r.out, "tidy #194: removed tehas:awaiting-merge");
     lacks(&r.out, "needs-human-attention");
-    assert_eq!(count_with(&w.gh(), &["issue edit 194", "--add-label"]), 0);
+    assert_eq!(count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label"]), 0);
     lacks(&r.out, "added tehas:shipped");
     lacks(&r.out, "was not added");
 }
@@ -288,7 +292,7 @@ fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipp
 fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
     let w = poll_host("all-labels");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             5,
             Some("CLOSED"),
@@ -344,7 +348,7 @@ fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
 #[test]
 fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
     let w = poll_host("search-words");
-    w.fx("closed.json", "[]");
+    w.fx("fx/closed.json", "[]");
     let r = tidy(&w, "");
     rc(&r, 0);
     let s = search(&w);
@@ -373,7 +377,7 @@ fn an_answer_that_is_no_list_of_issues_is_the_failed_search_exit_1() {
     // number - is the failed search, and not the empty list of a poll with
     // nothing to tidy.
     let w = poll_host("no-list");
-    w.fx("closed.json", r#"{"data":{}}"#);
+    w.fx("fx/closed.json", r#"{"data":{}}"#);
     let r = tidy(&w, "");
     rc(&r, 1);
     has(
@@ -390,7 +394,7 @@ fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
     let w = poll_host("plan");
     by_hand(&w, 7);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(7, Some("CLOSED"), &["tehas:running"]),
             closed_row(8, Some("CLOSED"), &["tehas:question", "tehas:shipped"]),
@@ -400,7 +404,9 @@ fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 7 --repo acme/widget --remove-label tehas:running\nissue edit 8 --repo acme/widget --remove-label tehas:question"
+        format!(
+            "{GH_ISSUE_EDIT} 7 --repo acme/widget --remove-label tehas:running\n{GH_ISSUE_EDIT} 8 --repo acme/widget --remove-label tehas:question"
+        )
     );
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
@@ -413,10 +419,10 @@ fn one_search_a_poll_for_the_closed_issues_of_the_repository() {
     // The search is the one call of a poll that found nothing to tidy, and
     // no poll that found nothing makes a call about a closer.
     let w = poll_host("one-search");
-    w.fx("closed.json", "[]");
+    w.fx("fx/closed.json", "[]");
     let r = tidy(&w, "");
     rc(&r, 0);
-    assert_eq!(count_lines(&w.gh(), "issue list"), 1);
+    assert_eq!(count_lines(&w.gh(), GH_ISSUE_LIST), 1);
     has(&search(&w), "--repo acme/widget --state closed");
     assert_eq!(reads(&w), "");
     assert_eq!(r.out, "");
@@ -426,7 +432,7 @@ fn one_search_a_poll_for_the_closed_issues_of_the_repository() {
 fn an_issue_that_already_carries_shipped_gets_no_second_add_and_no_read() {
     let w = poll_host("had-shipped");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             44,
             Some("CLOSED"),
@@ -437,7 +443,7 @@ fn an_issue_that_already_carries_shipped_gets_no_second_add_and_no_read() {
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 44 --repo acme/widget --remove-label tehas:awaiting-merge"
+        format!("{GH_ISSUE_EDIT} 44 --repo acme/widget --remove-label tehas:awaiting-merge")
     );
     assert_eq!(reads(&w), "");
     lacks(&r.out, "added tehas:shipped");
@@ -449,7 +455,7 @@ fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
     let w = poll_host("two-issues");
     merged(&w, 45);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(45, Some("CLOSED"), &["tehas:awaiting-merge"]),
             closed_row(46, Some("CLOSED"), &["tehas:running", "tehas:shipped"]),
@@ -459,7 +465,9 @@ fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 45 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped\nissue edit 46 --repo acme/widget --remove-label tehas:running"
+        format!(
+            "{GH_ISSUE_EDIT} 45 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped\n{GH_ISSUE_EDIT} 46 --repo acme/widget --remove-label tehas:running"
+        )
     );
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
@@ -474,7 +482,7 @@ fn an_open_issue_is_never_touched_whatever_the_answer_says() {
     merged(&w, 8);
     merged(&w, 9);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(8, Some("OPEN"), &["tehas:awaiting-merge"]),
             closed_row(9, None, &["tehas:question"]),
@@ -492,7 +500,7 @@ fn a_closed_issue_with_no_state_label_is_not_edited() {
     let w = poll_host("no-state-label");
     merged(&w, 10);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             10,
             Some("CLOSED"),
@@ -511,7 +519,7 @@ fn a_closed_issue_whose_cycle_still_holds_its_lock_waits_for_the_cycle() {
     merged(&w, 11);
     merged(&w, 12);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(11, Some("CLOSED"), &["tehas:running"]),
             closed_row(12, Some("CLOSED"), &["tehas:running"]),
@@ -524,7 +532,7 @@ fn a_closed_issue_whose_cycle_still_holds_its_lock_waits_for_the_cycle() {
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 12 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped"
+        format!("{GH_ISSUE_EDIT} 12 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped")
     );
     lacks(&r.out, "#11");
     // The issue that waits for its cycle is not asked about at all.
@@ -541,14 +549,14 @@ fn the_labels_come_off_an_issue_when_the_closer_was_merged() {
     let w = poll_host("closer-merged");
     merged(&w, 13);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(13, Some("CLOSED"), &["tehas:running"])]),
     );
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 13 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped"
+        format!("{GH_ISSUE_EDIT} 13 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped")
     );
     has(
         &reads(&w),
@@ -561,7 +569,7 @@ fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
     let w = poll_host("dry-run");
     merged(&w, 194);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             194,
             Some("CLOSED"),
@@ -571,7 +579,7 @@ fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
     let r = tidy(&w, "--dry-run");
     rc(&r, 0);
     assert_eq!(edits(&w), "");
-    assert_eq!(count_lines(&w.gh(), "issue list"), 1);
+    assert_eq!(count_lines(&w.gh(), GH_ISSUE_LIST), 1);
     has(
         &r.out,
         "tidy #194: would remove tehas:awaiting-merge tehas:question",
@@ -586,7 +594,7 @@ fn a_dry_run_of_an_issue_whose_closer_cannot_be_read_says_nothing_about_the_labe
     // calls the closer unmerged for an issue the read never answered.
     let w = poll_host("dry-no-closer");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(194, Some("CLOSED"), &["tehas:awaiting-merge"])]),
     );
     let r = tidy(&w, "--dry-run");
@@ -601,7 +609,7 @@ fn a_dry_run_of_an_issue_whose_closer_cannot_be_read_says_nothing_about_the_labe
 #[test]
 fn a_failed_search_is_logged_nothing_is_edited_exit_1() {
     let w = poll_host("search-fails");
-    w.fx("search-fails", "");
+    w.fx("fx/search-fails", "");
     let r = tidy(&w, "");
     rc(&r, 1);
     has(
@@ -617,7 +625,7 @@ fn an_answer_that_cannot_be_read_is_logged_exit_1() {
     // itself: the search of GitHub answered, so the line is the console's
     // and not the stub's.
     let w = poll_host("not-json");
-    w.fx("closed.json", "not json");
+    w.fx("fx/closed.json", "not json");
     let r = tidy(&w, "");
     rc(&r, 1);
     has(
@@ -629,7 +637,7 @@ fn an_answer_that_cannot_be_read_is_logged_exit_1() {
 #[test]
 fn a_search_that_hangs_is_cut_off_at_the_tidy_wait() {
     let w = poll_host("search-hangs");
-    w.fx("search-hangs", "");
+    w.fx("fx/search-hangs", "");
     w.set_env(&["TEHAS_TIDY_WAIT=1"]);
     let start = Instant::now();
     let r = tidy(&w, "");
@@ -651,7 +659,7 @@ fn an_issue_a_merged_pull_request_closed_gets_shipped_with_its_removals() {
     unmerged(&w, 31);
     by_hand(&w, 32);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(30, Some("CLOSED"), &["tehas:awaiting-merge"]),
             closed_row(31, Some("CLOSED"), &["tehas:running"]),
@@ -664,11 +672,13 @@ fn an_issue_a_merged_pull_request_closed_gets_shipped_with_its_removals() {
     assert_eq!(e.lines().count(), 3, "{e}");
     assert_eq!(
         e,
-        "issue edit 30 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped\nissue edit 31 --repo acme/widget --remove-label tehas:running\nissue edit 32 --repo acme/widget --remove-label tehas:ready"
+        format!(
+            "{GH_ISSUE_EDIT} 30 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped\n{GH_ISSUE_EDIT} 31 --repo acme/widget --remove-label tehas:running\n{GH_ISSUE_EDIT} 32 --repo acme/widget --remove-label tehas:ready"
+        )
     );
     has(&r.out, "tidy #30: added tehas:shipped");
     assert_eq!(
-        count_with(&w.gh(), &["issue edit", "--add-label tehas:shipped"]),
+        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label tehas:shipped"]),
         1
     );
     assert_eq!(count_lines(&r.out, "was not added"), 2);
@@ -679,14 +689,14 @@ fn the_label_is_still_given_when_the_search_forgot_to_list_it_so_a_race_adds_it_
     let w = poll_host("race");
     merged(&w, 33);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(33, Some("CLOSED"), &["tehas:awaiting-merge"])]),
     );
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 33 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped"
+        format!("{GH_ISSUE_EDIT} 33 --repo acme/widget --remove-label tehas:awaiting-merge --add-label tehas:shipped")
     );
     has(&r.out, "tidy #33: added tehas:shipped");
 }
@@ -694,9 +704,9 @@ fn the_label_is_still_given_when_the_search_forgot_to_list_it_so_a_race_adds_it_
 #[test]
 fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_failed() {
     let w = poll_host("read-fails");
-    w.fx("graphql-fails", "");
+    w.fx("fx/graphql-fails", "");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(40, Some("CLOSED"), &["tehas:question"]),
             closed_row(41, Some("CLOSED"), &["tehas:plan"]),
@@ -706,7 +716,9 @@ fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_f
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 40 --repo acme/widget --remove-label tehas:question\nissue edit 41 --repo acme/widget --remove-label tehas:plan"
+        format!(
+            "{GH_ISSUE_EDIT} 40 --repo acme/widget --remove-label tehas:question\n{GH_ISSUE_EDIT} 41 --repo acme/widget --remove-label tehas:plan"
+        )
     );
     has(&r.out, "tidy #40: removed tehas:question");
     // One line for the poll, not one per issue: a read that never answered
@@ -720,9 +732,9 @@ fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_f
 #[test]
 fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_goes_on() {
     let w = poll_host("read-hangs");
-    w.fx("graphql-hangs", "");
+    w.fx("fx/graphql-hangs", "");
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(42, Some("CLOSED"), &["tehas:question"])]),
     );
     w.set_env(&["TEHAS_TIDY_WAIT=1"]);
@@ -737,7 +749,7 @@ fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_go
     );
     assert_eq!(
         edits(&w),
-        "issue edit 42 --repo acme/widget --remove-label tehas:question"
+        format!("{GH_ISSUE_EDIT} 42 --repo acme/widget --remove-label tehas:question")
     );
     has(&r.out, "tidy #42: removed tehas:question");
     has(
@@ -753,14 +765,14 @@ fn a_read_that_answers_and_names_the_issue_with_no_merged_closer_is_logged_per_i
     let w = poll_host("no-closer");
     by_hand(&w, 48);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(48, Some("CLOSED"), &["tehas:question"])]),
     );
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 48 --repo acme/widget --remove-label tehas:question"
+        format!("{GH_ISSUE_EDIT} 48 --repo acme/widget --remove-label tehas:question")
     );
     has(&r.out, &no_closer());
     lacks(&r.out, "the read of what closed these issues failed");
@@ -774,7 +786,7 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
     let w = poll_host("forged-name");
     merged(&w, 55);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[closed_row(
             55,
             Some("CLOSED"),
@@ -786,7 +798,7 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
     let e = edits(&w);
     assert_eq!(
         e,
-        "issue edit 55 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped"
+        format!("{GH_ISSUE_EDIT} 55 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped")
     );
     lacks(&e, "fake");
     assert_eq!(count_lines(&r.out, "tidy #55"), 2);
@@ -803,7 +815,7 @@ fn the_control_issue_is_tidied_like_any_other_and_the_label_never_goes_on_it() {
     merged(&w, 1);
     merged(&w, 23);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(1, Some("CLOSED"), &["tehas:running"]),
             closed_row(23, Some("CLOSED"), &["tehas:running"]),
@@ -813,7 +825,7 @@ fn the_control_issue_is_tidied_like_any_other_and_the_label_never_goes_on_it() {
     rc(&r, 0);
     assert_eq!(
         edits(&w),
-        "issue edit 23 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped"
+        format!("{GH_ISSUE_EDIT} 23 --repo acme/widget --remove-label tehas:running --add-label tehas:shipped")
     );
     lacks(&r.out, "#1:");
     let reads = reads(&w);
@@ -835,7 +847,7 @@ fn the_candidates_past_the_page_of_the_read_are_left_to_a_later_poll() {
         merged(&w, n);
         rows.push(closed_row(n, Some("CLOSED"), &["tehas:running"]));
     }
-    w.fx("closed.json", &closed_answer(&rows));
+    w.fx("fx/closed.json", &closed_answer(&rows));
     let r = tidy(&w, "");
     rc(&r, 0);
     // The read is asked in questions of fifty, the ceiling the adapter
@@ -843,7 +855,7 @@ fn the_candidates_past_the_page_of_the_read_are_left_to_a_later_poll() {
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 2, "{reads}");
     assert_eq!(
-        count_with(&w.gh(), &["issue edit", "--add-label tehas:shipped"]),
+        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label tehas:shipped"]),
         page as usize
     );
     has(&reads, "i100: issue(number: 100)");
@@ -860,13 +872,13 @@ fn an_edit_that_fails_is_logged_and_the_next_issue_is_still_tidied() {
     merged(&w, 20);
     merged(&w, 21);
     w.fx(
-        "closed.json",
+        "fx/closed.json",
         &closed_answer(&[
             closed_row(20, Some("CLOSED"), &["tehas:question"]),
             closed_row(21, Some("CLOSED"), &["tehas:ready"]),
         ]),
     );
-    w.fx("edit-fails-on", "20");
+    w.fx("fx/edit-fails-on", "20");
     let r = tidy(&w, "");
     rc(&r, 1);
     has(&r.out, "WARN: tidy #20: could not remove tehas:question");

@@ -74,6 +74,15 @@ esac"####;
 /// The harness owns the name; a case says `DOCKER_BIN`.
 pub const DOCKER_BIN: &str = "docker";
 
+/// The calls of the tickets port, in the words the forge puts in them
+/// (console/ops/src/tidy.rs). The harness owns the words; a stub case and
+/// an assertion of a recorded call say `GH_ISSUE_LIST` and the like, so a
+/// verb renamed in the forge breaks the cases that pin it and a test file
+/// does not re-spell them.
+pub const GH_ISSUE_LIST: &str = "issue list";
+pub const GH_ISSUE_EDIT: &str = "issue edit";
+pub const GH_API_GRAPHQL: &str = "api graphql";
+
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.
