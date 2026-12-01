@@ -1,0 +1,51 @@
+{
+  "api": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ended": "2026-10-20T08:43:47Z",
+      "failedStep": "develop",
+      "failureCause": "the cause of a failure",
+      "failureKind": "model",
+      "how": "approved",
+      "id": "work-7-1792485767",
+      "kind": "work",
+      "outcome": "failed",
+      "seconds": 300,
+      "started": "2026-10-20T08:42:47Z"
+    },
+    {
+      "attempt": 2,
+      "ended": "2026-10-20T08:45:27Z",
+      "how": "reply",
+      "id": "work-7-1792485867",
+      "kind": "work",
+      "outcome": "offered",
+      "prUrl": "https://fake.test/a/b/c/21",
+      "seconds": 60,
+      "started": "2026-10-20T08:44:27Z"
+    },
+    {
+      "attempt": 3,
+      "ended": "2026-10-20T08:47:07Z",
+      "how": "refine",
+      "id": "plan-7-1792485967",
+      "kind": "plan",
+      "outcome": "handoff",
+      "parkReason": "loop",
+      "seconds": 60,
+      "started": "2026-10-20T08:46:07Z"
+    }
+  ],
+  "firstSeen": "2026-10-20T08:42:47Z",
+  "issue": 7,
+  "issueUrl": "https://fake.test/a/b/b/7",
+  "lastSeen": "2026-10-20T08:46:07Z",
+  "outcome": "handoff",
+  "running": {
+    "status": "running",
+    "step": "develop"
+  },
+  "stage": "running",
+  "title": "Issue 7"
+}
