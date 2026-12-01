@@ -1300,7 +1300,7 @@ fn an_answer_that_comes_late_is_still_the_answer() {
     // given, and the session starts on its answer.
     let d = Dev::new("late");
     d.w.env("TEHAS_SLICE_WAIT", "1");
-    d.w.stub("systemctl", "sleep 2\ncat \"$T/slice.show\"");
+    d.w.stub(SYSTEMCTL_BIN, "sleep 2\ncat \"$T/slice.show\"");
     let r = d.dev(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");

@@ -11,7 +11,7 @@
 mod common;
 mod releases;
 
-use common::{has, lacks, root, Host, MINIMAL};
+use common::{has, lacks, root, Host, MINIMAL, SYSTEMCTL_BIN};
 use releases::*;
 use std::collections::HashMap;
 use std::fs;
@@ -47,7 +47,7 @@ fn stubs(h: &Host) {
         "docker",
         r#"case "$1 $2" in "image inspect") exit 1 ;; esac"#,
     );
-    h.stub("systemctl", "");
+    h.stub(SYSTEMCTL_BIN, "");
 }
 
 /// The 0.30.x instance with each setting row of api/renames-1.0.tsv applied:

@@ -4,7 +4,7 @@
 #[path = "update/mod.rs"]
 mod common;
 
-use common::{git, github_words, has, lacks, s, uid, Host, Run};
+use common::{git, github_words, has, lacks, s, uid, Host, Run, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -408,7 +408,7 @@ fn a_step_line_whose_names_are_not_unit_names_never_reaches_systemctl() {
         "WARN: 1 step line(s) name no step this command knows",
     );
     has(&r.out, "next: units --help tehas-dispatch.timer");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn a_units_step_that_names_no_unit_is_not_run() {
         "WARN: 1 step line(s) name no step this command knows",
     );
     has(&r.out, "next: units");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
