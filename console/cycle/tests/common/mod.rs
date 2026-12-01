@@ -1002,10 +1002,25 @@ impl World {
         serde_json::from_str(&out.out).unwrap_or(Value::Null)
     }
 
+    /// The store's home, and the store clock pin when the case set one, so
+    /// the store calls of the case share the clock of `tehas-cycle`'s.
+    fn store_env<'c>(&self, c: &'c mut Command) -> &'c mut Command {
+        c.env("TEHAS_HOME", &self.home);
+        if let Some((_, at)) = self
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TEHAS_STORE_TEST_NOW")
+        {
+            c.env("TEHAS_STORE_TEST_NOW", at);
+        }
+        c
+    }
+
     /// A verb of the real store against this home.
     pub fn store(&self, args: &[&str]) -> Run {
         let mut c = Command::new(self.t.join("store-bin"));
-        c.env("TEHAS_HOME", &self.home).args(args);
+        self.store_env(&mut c).args(args);
         let out = c.output().unwrap();
         Run {
             rc: out.status.code().unwrap_or(-1),
@@ -1021,14 +1036,12 @@ impl World {
     /// The store verb run under the issue's lock, as a cycle holds it.
     pub fn store_locked(&self, args: &[&str]) {
         fs::create_dir_all(self.state()).unwrap();
-        let out = Command::new("flock")
-            .args(["-w", "5"])
+        let mut c = Command::new("flock");
+        c.args(["-w", "5"])
             .arg(self.state().join("7.lock"))
             .arg(self.t.join("store-bin"))
-            .args(args)
-            .env("TEHAS_HOME", &self.home)
-            .output()
-            .unwrap();
+            .args(args);
+        let out = self.store_env(&mut c).output().unwrap();
         assert!(out.status.success(), "store {args:?}: {out:?}");
     }
 
