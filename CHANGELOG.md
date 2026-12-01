@@ -23,7 +23,7 @@ The fourth beta of tehas 2.0. A person on the allowed list can approve a start w
 
 ### Changes
 
-- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and text. Any other text approves nothing, and tehas replies with the line to copy. The newest comment stands, an edited one approves nothing, and each starts at most one cycle.
+- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and text. Any other text approves nothing, and tehas replies with the line to copy. The newest such comment by a person on the list stands, an edited one approves nothing, and each starts at most one cycle.
 - The outage retry, refine and planning loops skip an issue the poll could not read.
 - A cycle's start, supervision and report read the issue through the ports. Supervision refuses at once when the issue is not found or not allowed.
 - A failed read of one issue ends the poll with one line, `ERROR: the issue #N could not be read`, then the step that needed it.
