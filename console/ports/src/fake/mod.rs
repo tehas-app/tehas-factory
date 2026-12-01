@@ -34,7 +34,7 @@ fn same_label(a: &str, b: &str) -> bool {
 
 /// Two marks the site would hold as one label: the same name whatever
 /// the case. A mark that names no word matches itself alone.
-pub(crate) fn same_mark(a: &crate::Mark, b: &crate::Mark) -> bool {
+fn same_mark(a: &crate::Mark, b: &crate::Mark) -> bool {
     let (na, nb) = (site::mark_name(a), site::mark_name(b));
     if na.is_empty() || nb.is_empty() {
         a == b
