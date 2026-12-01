@@ -8,6 +8,7 @@ pub mod approval;
 pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;
+pub mod credit;
 pub mod cycle_notes;
 pub mod depth;
 pub mod disk;
@@ -38,6 +39,7 @@ pub mod label_pins;
 pub mod ledger;
 pub mod limit;
 pub mod lock;
+mod loose;
 #[cfg(feature = "mask")]
 pub mod mask;
 pub mod models;
@@ -67,9 +69,13 @@ pub mod size;
 pub mod slice;
 pub mod snapshot;
 pub mod starts;
+#[cfg(feature = "mask")]
+pub mod sum;
 pub mod testdir;
 pub mod testing;
 pub mod text;
 pub mod textcheck;
 pub mod time;
+pub mod units;
+pub mod verb;
 pub mod version;

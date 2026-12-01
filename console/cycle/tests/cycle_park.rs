@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, said, site_of, through, twin, twins, Tried, World};
+use common::{
+    count_lines, has, issue_answer, lacks, said, site_of, through, twin, twins, Tried, World,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -361,7 +363,14 @@ fn an_outage_of_a_cycle_started_by_hand_owes_no_retry_and_says_it_waits_for_a_pe
 fn the_retry_tehas_made_on_its_own_parked_by_an_outage_again_waits_for_a_person() {
     let (w, _, said) = twin("park-retry", |w| {
         capped(w, "step-failed:adversarial", OUTAGE);
-        from_unit(w, "outage-retry", 1_760_000_000, &[]);
+        // The retry rests on the approval of the start it retries.
+        w.t_ended("alice", "approved", &[]);
+        from_unit(
+            w,
+            "outage-retry",
+            1_760_000_000,
+            &["--rests-issue-at", "1700000000"],
+        );
     });
     has(&said, "Tehas cycle parked by a provider outage");
     has(&said, "it waits for a person.");
@@ -1386,7 +1395,7 @@ fn develop_timeout(w: &World, body: &str) {
     .unwrap();
     w.fx(
         "issue-7.json",
-        &json!({"number": 7, "state": "open", "body": body}).to_string(),
+        &issue_answer(7, &json!({ "body": body }).to_string()),
     );
 }
 

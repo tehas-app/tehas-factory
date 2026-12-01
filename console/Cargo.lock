@@ -244,6 +244,7 @@ dependencies = [
  "libc",
  "regex",
  "rustix",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
@@ -252,6 +253,7 @@ dependencies = [
  "tehas-cycle",
  "tehas-dispatch",
  "tehas-github",
+ "tehas-mcp",
  "tehas-ops",
  "tehas-ports",
 ]

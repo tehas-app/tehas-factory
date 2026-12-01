@@ -7,7 +7,7 @@
 //!   console tehas limit [--json] | set ... | clear
 //!   console tehas blockers [--json]
 //!   console tehas pause [--reason TEXT]
-//!   console tehas analytics report | copy --to <file> [--json]
+//!   console tehas analytics copy --to <file> [--json]
 //!   console tehas top [--once | --json] [--every <seconds>]
 //!   console tehas api [--json]
 //!   console tehas labels
@@ -47,7 +47,6 @@ use crate::{
     host_message, labels, mcp, order, question, queue, start, state, status, stop, top, wake,
 };
 use std::env;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -98,7 +97,6 @@ fn analytics_words(given: &[String]) -> Result<(), u8> {
     let words: Vec<&str> = given.iter().map(String::as_str).collect();
     let file_ok = |f: &str| !f.is_empty() && !f.starts_with('-');
     let good = match words[..] {
-        ["report"] => true,
         ["copy", "--to", file]
         | ["copy", "--to", file, "--json"]
         | ["copy", "--json", "--to", file] => file_ok(file),
@@ -111,7 +109,7 @@ fn analytics_words(given: &[String]) -> Result<(), u8> {
         _ => false,
     };
     if !good {
-        eprintln!("usage: tehas analytics report | copy --to <file> [--json]");
+        eprintln!("usage: tehas analytics copy --to <file> [--json]");
         return Err(64);
     }
     Ok(())
@@ -139,10 +137,7 @@ fn analytics(given: &[String]) -> u8 {
         );
         exit::FAILED
     };
-    if !bin
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    {
+    if !tehas_core::file::runnable(&bin) {
         return not_installed();
     }
     let ran = Command::new(&bin)
@@ -194,7 +189,12 @@ pub fn tehas(given: &[String]) -> u8 {
         "top" => top::view(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
-        "plugin" => tehas_ops::plugin::main(rest, &crate::wiring::board, &crate::wiring::access),
+        "plugin" => tehas_ops::plugin::main(
+            rest,
+            &crate::wiring::board,
+            &crate::wiring::access,
+            crate::wiring::host_gh(),
+        ),
         "host-message" => host_message::main(rest),
         "resume" => holds::resume(rest, &mut *control_tickets()),
         "drain" => holds::drain(rest),
@@ -221,7 +221,7 @@ const GITHUB: &str = include_str!("usage/github.txt");
 /// `tehasbot github-token --check` (src/front.rs), so it is not met here.
 fn github_verb(given: &[String]) -> u8 {
     match given {
-        [verb] if verb == "writes" => crate::gh_writes::main(&[]),
+        [verb] if verb == "writes" => crate::wiring::github_writes(&[]),
         _ => {
             eprint!("{GITHUB}");
             64
@@ -235,7 +235,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
         Some("github-token") => github::main(&given[1..]),
-        Some("github-writes") => crate::gh_writes::main(&given[1..]),
+        Some("github-writes") => crate::wiring::github_writes(&given[1..]),
         _ => {
             eprintln!(
                 "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session] [--check] | github-writes"
@@ -479,10 +479,13 @@ fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
-/// `bound`. `host/env.sh` puts the shim first there where the instance has
-/// one, and a person's shell without it asks with their own gh.
+/// `bound`. `host/env.sh` puts the GitHub App shim first there on every
+/// host, so the handle asks as the factory's App: it fails with no App,
+/// and under `TEHAS_READ_ONLY=1` it does nothing yet reports success
+/// (known issue #3653). A person's shell that never sourced it asks with
+/// their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
-    crate::wiring::tickets(repo, "gh", bound)
+    crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
 }
 
 #[cfg(test)]
@@ -584,10 +587,9 @@ mod tests {
     }
 
     #[test]
-    fn analytics_takes_report_or_copy() {
+    fn analytics_takes_copy_alone() {
         for good in [
-            &["report"][..],
-            &["copy", "--to", "a"],
+            &["copy", "--to", "a"][..],
             &["copy", "--to", "a", "--json"],
             &["copy", "--json", "--to", "a"],
         ] {
@@ -595,6 +597,7 @@ mod tests {
         }
         for bad in [
             &[][..],
+            &["report"],
             &["report", "--json"],
             &["copy"],
             &["copy", "a"],

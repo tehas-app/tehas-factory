@@ -12,10 +12,12 @@
 
 use crate::comments;
 use crate::fetch::{self, Full};
-use crate::given::{self, Linked, Ordered};
+use crate::given::{self, AsLeaf, Linked, Ordered};
 use crate::link;
 use crate::manifest::{self, Given};
 use crate::unpack;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::fs;
 use std::io;
@@ -183,7 +185,8 @@ fn chmod(path: &str, mode: u32) -> io::Result<()> {
 }
 
 /// Why a child run of this program gave no answer. The word is its refusal
-/// (unreadable, unwritable), timeout, crashed or absent, or empty.
+/// (unreadable, unwritable), timeout, crashed or absent, or empty: also for
+/// an answer without the fields of its verb.
 #[derive(Debug, PartialEq)]
 pub struct Failure {
     pub word: &'static str,
@@ -194,8 +197,11 @@ pub struct Failure {
 pub trait Net {
     /// Download a link into a file of at most `most` bytes: curl's exit status.
     fn fetch(&self, link: &str, file: &str, most: i64) -> i32;
-    /// This program run as a child, for its answer.
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure>;
+    /// `attach sniff` run as a child on a file, for what its bytes say.
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure>;
+    /// `attach unpack` run as a child with these arguments, for each entry
+    /// of the archive.
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure>;
 }
 
 /// curl and this program as children.
@@ -209,17 +215,21 @@ impl Net for Children<'_> {
         fetch::fetch(link, Path::new(file), most, self.token).code
     }
 
-    fn attach(&self, verb: &str, args: &[String]) -> Result<Value, Failure> {
-        run_attach(self.program, verb, args)
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        sniffed(&run_attach(self.program, "sniff", &[file.to_string()])?)
+    }
+
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
+        unpacked(&run_attach(self.program, "unpack", args)?)
     }
 }
 
 /// One verb that fetches nothing, for a child that holds nothing: only
-/// PATH, to find timeout and the program.
-fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<Value, Failure> {
-    let can_run =
-        fs::metadata(program).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if !can_run {
+/// PATH, to find timeout and the program. Its answer is the one line it
+/// printed, once that says api 1, ok and the verb; [`sniffed`] and
+/// [`unpacked`] read the fields of their verb from it.
+fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<String, Failure> {
+    if !tehas_core::file::runnable(Path::new(program)) {
         return Err(Failure {
             word: "absent",
             why: format!("attach: absent: {program} is not an executable file"),
@@ -251,7 +261,7 @@ fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<Value, Failu
     if rc == 0 && !text.contains('\n') {
         let answer: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         if answer["api"] == 1 && answer["ok"] == true && answer["verb"] == verb {
-            return Ok(answer);
+            return Ok(text.to_string());
         }
     }
     Err(failed(verb, rc, &out))
@@ -288,16 +298,201 @@ pub fn failed_for_test(rc: i32, out: &[u8]) -> Failure {
 }
 
 #[cfg(test)]
-pub fn run_attach_for_test(program: &str) -> Result<Value, Failure> {
+pub fn run_attach_for_test(program: &str) -> Result<String, Failure> {
     run_attach(program, "sniff", &[])
 }
 
-struct Sniffed {
+/// What `attach sniff` answered of a file: its size, its sum, the image its
+/// first bytes say, and whether it starts an archive or is text.
+#[cfg_attr(test, derive(Debug))]
+pub struct Sniffed {
     bytes: i64,
     sha256: String,
     image: Option<String>,
     zip: bool,
     text: bool,
+}
+
+// --- The answer lines, read as the shell read them -------------------------------
+//
+// Each field is read whatever its shape: one that is not there, null or of
+// another type reads as empty, none or false, as `.field` of jq read it.
+
+/// Text, or empty.
+fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Text, or none.
+fn text_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().map(String::from))
+}
+
+/// A whole number of i64, or none.
+fn whole_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Ok(Value::deserialize(d)?.as_i64())
+}
+
+/// True only of true.
+fn is_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)? == true)
+}
+
+/// Whether it is text.
+fn is_text<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?.is_string())
+}
+
+/// There, whatever its shape: text, or empty. A key that is not there is none.
+fn there<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    text_or_empty(d).map(Some)
+}
+
+/// The answer's line read into its type. The line is read as a document
+/// first, so a key written twice keeps its last value as it did. A line that
+/// is no object, or no JSON at all, reads every field as not there.
+fn answer_line<T: DeserializeOwned + Default>(line: &str) -> T {
+    match serde_json::from_str(line) {
+        Ok(doc @ Value::Object(_)) => T::deserialize(doc).unwrap_or_default(),
+        _ => T::default(),
+    }
+}
+
+/// The fields of an answer of `attach sniff`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SniffAnswer {
+    #[serde(deserialize_with = "whole_or_none")]
+    bytes: Option<i64>,
+    #[serde(deserialize_with = "text_or_empty")]
+    sha256: String,
+    #[serde(deserialize_with = "text_or_none")]
+    image: Option<String>,
+    #[serde(deserialize_with = "is_true")]
+    zip: bool,
+    #[serde(deserialize_with = "is_true")]
+    text: bool,
+}
+
+/// The answer of `attach sniff`, or a failure when it holds no size or no
+/// sum of 64 hex digits. A field of another shape is read as the shell read
+/// it: an image that is not text is none, a zip or a text that is not true
+/// is false.
+pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
+    let a: SniffAnswer = answer_line(line);
+    let hex = a.sha256.len() == 64
+        && a.sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    match a.bytes {
+        Some(bytes) if bytes >= 0 && hex => Ok(Sniffed {
+            bytes,
+            sha256: a.sha256,
+            image: a.image,
+            zip: a.zip,
+            text: a.text,
+        }),
+        _ => Err(Failure {
+            word: "",
+            why: "attach: sniff answered without its fields".to_string(),
+        }),
+    }
+}
+
+/// One entry of what `attach unpack` answered: a file it wrote under the
+/// directory, or one it left out, by the archive's name for it and why.
+#[derive(Debug, PartialEq)]
+pub enum Unzipped {
+    Written {
+        name: String,
+        bytes: i64,
+        sha256: String,
+        /// The answer named an image format for its bytes.
+        image: bool,
+        text: bool,
+    },
+    Left {
+        name: String,
+        reason: String,
+    },
+}
+
+/// The fields of an answer of `attach unpack`: its entries when they are a
+/// list.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnpackAnswer {
+    #[serde(deserialize_with = "entries_or_none")]
+    entries: Option<Vec<UnpackEntry>>,
+}
+
+/// The fields of one entry of the answer. An entry that is no object reads
+/// every field as not there, so it is one written, of nothing.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnpackEntry {
+    #[serde(deserialize_with = "there")]
+    skip: Option<String>,
+    #[serde(deserialize_with = "text_or_empty")]
+    reason: String,
+    #[serde(deserialize_with = "text_or_empty")]
+    name: String,
+    #[serde(deserialize_with = "whole_or_none")]
+    bytes: Option<i64>,
+    #[serde(deserialize_with = "text_or_empty")]
+    sha256: String,
+    #[serde(deserialize_with = "is_text")]
+    image: bool,
+    #[serde(deserialize_with = "is_true")]
+    text: bool,
+}
+
+/// A list of entries, or none.
+fn entries_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<UnpackEntry>>, D::Error> {
+    let Value::Array(list) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        list.into_iter()
+            .map(|e| match e {
+                Value::Object(_) => UnpackEntry::deserialize(e).unwrap_or_default(),
+                _ => UnpackEntry::default(),
+            })
+            .collect(),
+    ))
+}
+
+/// The entries of an answer of `attach unpack`, or a failure when it holds
+/// no list of them. An entry with a `skip` is one left out; any other is
+/// one written, and a field of another shape is read as empty, zero or
+/// false, as the shell read it.
+pub fn unpacked(line: &str) -> Result<Vec<Unzipped>, Failure> {
+    let a: UnpackAnswer = answer_line(line);
+    let Some(entries) = a.entries else {
+        return Err(Failure {
+            word: "",
+            why: "attach answered what cannot be read".to_string(),
+        });
+    };
+    Ok(entries
+        .into_iter()
+        .map(|e| match e.skip {
+            Some(name) => Unzipped::Left {
+                name,
+                reason: e.reason,
+            },
+            None => Unzipped::Written {
+                name: e.name,
+                bytes: e.bytes.unwrap_or(0),
+                sha256: e.sha256,
+                image: e.image,
+                text: e.text,
+            },
+        })
+        .collect())
 }
 
 /// How much of each kind a directory holds so far.
@@ -381,25 +576,7 @@ impl Take<'_> {
 
     fn sniff(&self, link: &str) -> Result<Sniffed, String> {
         let why = |what: &str| format!("{link} could not be checked ({what})");
-        let v = self
-            .net
-            .attach("sniff", &[self.part()])
-            .map_err(|f| why(&f.why))?;
-        let sha256 = v["sha256"].as_str().unwrap_or_default().to_string();
-        let hex = sha256.len() == 64
-            && sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        match v["bytes"].as_i64() {
-            Some(bytes) if bytes >= 0 && hex => Ok(Sniffed {
-                bytes,
-                sha256,
-                image: v["image"].as_str().map(String::from),
-                zip: v["zip"] == true,
-                text: v["text"] == true,
-            }),
-            _ => Err(why("attach: sniff answered without its fields")),
-        }
+        self.net.sniff(&self.part()).map_err(|f| why(&f.why))
     }
 
     /// Move a checked file into the directory under the name made for it.
@@ -589,7 +766,7 @@ impl Take<'_> {
             "--max-files".to_string(),
             most_files.to_string(),
         ];
-        let unpacked = self.net.attach("unpack", &args);
+        let unpacked = self.net.unpack(&args);
         if unpacked.is_err() {
             let _ = rm_rf(&part);
             let _ = rm_rf(&zdir);
@@ -597,8 +774,10 @@ impl Take<'_> {
         // What the archive did is left out with a reason, so its author cannot
         // stop a cycle with it. A program that is missing or did not answer is
         // the host's fault, and nothing starts on it.
-        let answer = match unpacked {
-            Ok(answer) => answer,
+        // An answer without its list of entries is a failure of no word, and
+        // stops the start as a program that did not answer does.
+        let entries = match unpacked {
+            Ok(entries) => entries,
             Err(Failure {
                 word: "unreadable" | "crashed",
                 ..
@@ -616,34 +795,40 @@ impl Take<'_> {
             Err(f) => return Err(format!("{} could not be unpacked ({})", l.link, f.why)),
         };
         rm_f(&part);
-        let got = match answer["entries"].as_array() {
-            Some(entries) => self.entries(l, entries, &zdir),
-            None => Err(format!(
-                "{} could not be unpacked (attach answered what cannot be read)",
-                l.link
-            )),
-        };
+        let got = self.entries(l, &entries, &zdir);
         let _ = rm_rf(&zdir);
         got
     }
 
-    fn entries(&mut self, l: &Linked, entries: &[Value], zdir: &str) -> Result<(), String> {
+    fn entries(&mut self, l: &Linked, entries: &[Unzipped], zdir: &str) -> Result<(), String> {
         let other = self.wants.other();
         // A name the directory already holds keeps its file: this one goes in
         // front of it with a number, counted over this archive.
         let mut n = 2;
         for e in entries {
-            if let Some(skip) = e.get("skip") {
-                // An entry attach refused, named as the archive named it: nothing
-                // was ever written for it. One of more than the room it was read
-                // at is said of that room, not of the 10 MB of a ticket.
-                let f = as_listed(skip.as_str().unwrap_or_default());
-                let reason = e["reason"].as_str().unwrap_or_default();
-                let reason = if reason == TOOBIG { FBIG } else { reason };
-                self.leave(l, reason, Some(&f));
-                continue;
-            }
-            let f = e["name"].as_str().unwrap_or_default();
+            let (f, size, sha256, image, text) = match e {
+                Unzipped::Left { name, reason } => {
+                    // An entry attach refused, named as the archive named it:
+                    // nothing was ever written for it. One of more than the
+                    // room it was read at is said of that room, not of the
+                    // 10 MB of a ticket.
+                    let f = as_listed(name);
+                    let reason = if reason == TOOBIG {
+                        FBIG
+                    } else {
+                        reason.as_str()
+                    };
+                    self.leave(l, reason, Some(&f));
+                    continue;
+                }
+                Unzipped::Written {
+                    name,
+                    bytes,
+                    sha256,
+                    image,
+                    text,
+                } => (name.as_str(), *bytes, sha256.as_str(), *image, *text),
+            };
             let from = format!("{zdir}/{f}");
             let plain = fs::symlink_metadata(&from).is_ok_and(|m| m.is_file());
             if !inside(f) || !plain {
@@ -656,7 +841,7 @@ impl Take<'_> {
             // one of the five a cycle is given as an image. An entry whose bytes
             // look like a png under another extension is the file its extension
             // says, as a link of the issue is.
-            let image = is_image_ext(&ext) && e["image"].is_string();
+            let image = is_image_ext(&ext) && image;
             let (kind, name) = if image {
                 (
                     format!("image/{}", ext.replacen("jpg", "jpeg", 1)),
@@ -666,7 +851,7 @@ impl Take<'_> {
                         ext.replacen("jpeg", "jpg", 1)
                     ),
                 )
-            } else if let Some(kind) = text_type(&ext).filter(|_| e["text"] == true) {
+            } else if let Some(kind) = text_type(&ext).filter(|_| text) {
                 (
                     kind.to_string(),
                     format!("file-{}.{ext}", self.n.fcount + 1),
@@ -675,7 +860,6 @@ impl Take<'_> {
                 self.leave(l, left_reason(f, other), Some(f));
                 continue;
             };
-            let size = e["bytes"].as_i64().unwrap_or(0);
             if image {
                 if self.n.count >= MOST_IMAGES {
                     self.leave(l, &format!("More than {MOST_IMAGES} images."), None);
@@ -710,7 +894,7 @@ impl Take<'_> {
                 name: (!image).then(|| last_part(f)),
                 kind: &kind,
                 bytes: size,
-                sha256: e["sha256"].as_str().unwrap_or_default(),
+                sha256,
                 source: &l.source,
                 path: Some(f),
             };
@@ -747,6 +931,14 @@ pub struct IssueRun<'a> {
     pub wants: Wants,
     /// The answer the caller already read for the issue; empty when it read none.
     pub data: &'a str,
+}
+
+/// The answer a caller that read the issue gives as `IssueRun::data`: the two
+/// fields `issue` reads of GitHub's answer, the text as the site holds it
+/// (None for none) and how its author stands to the project in GitHub's word.
+/// The one owner of their names on the caller's side.
+pub fn issue_input(body: Option<&str>, association: &str) -> String {
+    serde_json::json!({"author_association": association, "body": body}).to_string()
 }
 
 /// The seconds a `gh api` of the issue is given before it is stopped.
@@ -794,14 +986,14 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
         };
         let body = answer["body"].as_str().unwrap_or_default();
         let links = link::links(body).into_iter().map(source).collect();
-        (Ordered::Plain(Value::Null), links)
+        (Ordered::Null, links)
     } else {
         let values = given::values_of(run.record).map_err(|_| not_read())?;
         let record = values
             .first()
             .filter(|r| r.is_object())
             .ok_or_else(not_read)?;
-        let plain = |key: &str| Ordered::Plain(record[key].clone());
+        let plain = |key: &str| record[key].as_leaf();
         let approval = Ordered::map([
             ("at", plain("at")),
             ("by", plain("by")),
@@ -812,7 +1004,7 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
     let unavailable = if links.is_empty() {
         Ordered::text(manifest::NO_LINKS)
     } else {
-        Ordered::Plain(Value::Null)
+        Ordered::Null
     };
 
     let mut take = Take {
@@ -878,7 +1070,7 @@ fn write_comments(
         .map_err(|_| ())?;
     let entry = Ordered::map([
         ("file", Ordered::text(comments::FILE)),
-        ("bytes", Ordered::Plain(b.bytes.into())),
+        ("bytes", Ordered::Num(b.bytes.into())),
         ("sha256", Ordered::text(&b.sha256)),
     ]);
     Ok(Some((entry, (b.count, b.dropped))))
@@ -911,7 +1103,7 @@ pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
     let given = write_comments(dir, run.record, &number, run.repo).map_err(|()| written())?;
     let counts = given.as_ref().map_or((0, 0), |(_, c)| *c);
     let entry = given.map(|(e, _)| e);
-    let plain = |key: &str| Ordered::Plain(record[key].clone());
+    let plain = |key: &str| record[key].as_leaf();
     let approval = Ordered::map([
         ("at", plain("at")),
         ("by", plain("by")),

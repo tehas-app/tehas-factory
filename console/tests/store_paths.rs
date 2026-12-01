@@ -34,10 +34,11 @@ use common::{has, root};
 use regex::Regex;
 use std::fs;
 use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// Every tracked file that is installed or run and could name a record.
 fn code() -> Vec<String> {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(root())
         .args([
@@ -328,7 +329,7 @@ fn carriers() -> Vec<Carrier> {
         carrier(
             r"refined\.jsonl\b",
             r"ledger=$TEHAS_HOME/state/refined.jsonl",
-            &[&an("main.rs"), &an("report.rs"), &an("sessions.rs")],
+            &[&an("main.rs"), &an("sessions.rs")],
             "the ledger of refined issues, which the store does not hold",
         ),
     ]
@@ -494,7 +495,7 @@ fn the_console_names_the_store_program_only_to_see_that_it_is_installed() {
         .map(|i| i + 1);
     assert_eq!(first_close, Some(lines.len() - tests_at + 1));
 
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(root())
         .args(["ls-files", "--", "console/src/*.rs", "console/ops/src/*.rs"])

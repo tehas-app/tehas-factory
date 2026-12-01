@@ -6,6 +6,9 @@
 //! at its revision. A failure sample is gh's error stream, given to the
 //! adapter as `Bounded` would give it. No test calls GitHub.
 
+mod raw_body;
+
+use raw_body::{marked, with_body};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -17,8 +20,9 @@ use tehas_github::markers;
 use tehas_github::GitHub;
 use tehas_ports::laws::{self, markers::Text};
 use tehas_ports::{
-    AccountKind, At, BlueprintNo, BlueprintWrites, Blueprints, Bound, Depth, Got, Lost, Marker,
-    MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Revision, Sent, Took, Unread, Window,
+    AccountKind, At, Blueprint, BlueprintNo, BlueprintWrites, Blueprints, Bound, Depth, Got, Lost,
+    Marker, MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Relation, Revision, Sent,
+    Took, Unread, Window,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -183,6 +187,17 @@ impl Site {
     fn answer(&mut self, args: &[&str]) -> Result<String, String> {
         if args.starts_with(&["api", "-X", "GET", "search/issues"]) {
             return Ok(self.search_page(args));
+        }
+        // The question of the repository's name, before a write.
+        if args.starts_with(&["api", "graphql"])
+            && args
+                .last()
+                .is_some_and(|q| q.ends_with("{ databaseId nameWithOwner } }"))
+        {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}"#
+                    .into(),
+            );
         }
         if args.starts_with(&["api", "graphql"]) {
             return self.graphql_answer(args);
@@ -723,7 +738,7 @@ fn every_failure_of_the_read_is_its_named_outcome_never_an_empty_blueprint() {
     };
     let spent = Outcome::Spent {
         pool: Pool::Calls,
-        until: At::new(now()),
+        until: At::new(now() + 60),
     };
     let cases = [
         (Err(failed("read-not-found.stderr")), Outcome::NotFound),
@@ -823,6 +838,96 @@ fn an_answer_of_another_issue_or_project_or_one_missing_a_field_is_unread() {
     }
 }
 
+/// What a blueprint read makes of each body: none and a null are both the
+/// empty body, one that is not text is malformed, and a text is read and
+/// kept whole. A null has an empty raw body, and an answer without a body
+/// none. The answers are the recordings of issues 2824 and 2597, each with
+/// its body changed.
+#[test]
+fn a_blueprint_read_of_each_kind_of_body() {
+    struct Answers(String);
+    impl GhRunner for Answers {
+        fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            match args {
+                ["api", "graphql", ..] => Site::default().graphql_answer(args),
+                _ => Ok(self.0.clone()),
+            }
+        }
+    }
+    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/live-parent");
+    let marked = marked();
+    let json = serde_json::to_string(&marked).unwrap();
+    let mut read = Vec::new();
+    for n in [2824, 2597] {
+        let answer = std::fs::read_to_string(at.join(format!("rest-{n}.json"))).unwrap();
+        let of = |out: String| {
+            GitHub::new("tehas-app/tehas-factory", Box::new(Answers(out)))
+                .on_clock(now)
+                .blueprint(no(n), CUT0)
+        };
+        let own: Value = serde_json::from_str(&answer).unwrap();
+        let own = own["body"].as_str().unwrap().to_string();
+        let with = |body| of(with_body(&answer, "", body));
+        let got = [
+            of(answer.clone()),
+            with(Some(&json)),
+            with(Some("null")),
+            with(None),
+            with(Some("7")),
+        ];
+        read.push((n, own, got));
+    }
+    let malformed = Outcome::Unread(Unread::Malformed);
+    let ends = |of: &[Got<Blueprint>; 5]| of.each_ref().map(|b| b.as_ref().err().cloned());
+    let none = [None, None, None, None, Some(malformed)];
+    assert_eq!(
+        read.iter().map(|r| ends(&r.2)).collect::<Vec<_>>(),
+        [none.clone(), none]
+    );
+    let shown = markers::read(&marked, Some(no(2824))).text;
+    assert!(shown.len() > CUT_TEXT && !shown.contains("<!--"));
+    let texts = |f: fn(&Blueprint) -> Option<String>| -> Vec<_> {
+        (read.iter())
+            .map(|(_, _, got)| got.each_ref().map(|b| b.as_ref().ok().and_then(f)))
+            .collect()
+    };
+    let want = |of: [Option<&str>; 3]| -> Vec<_> {
+        (read.iter())
+            .map(|(_, own, _)| {
+                let [text, null, absent] = of.map(|t| t.map(str::to_string));
+                [Some(own.clone()), text, null, absent, None]
+            })
+            .collect()
+    };
+    assert_eq!(
+        texts(|b| Some(b.body.clone())),
+        want([Some(&shown), Some(""), Some("")])
+    );
+    assert_eq!(
+        texts(|b| b.raw.clone()),
+        want([Some(&marked), Some(""), None])
+    );
+    let held: Vec<_> = (read.iter())
+        .map(|(_, _, got)| got[1].as_ref().unwrap().markers.clone())
+        .collect();
+    assert_eq!(held, [[Marker::HoldCleared], [Marker::HoldCleared]]);
+}
+
+/// The raw body is the answer's own, with its marker and line ends, at
+/// every depth, beside the body read without the marker.
+#[test]
+fn a_blueprint_keeps_its_body_as_the_site_holds_it() {
+    let whole = json::<Value>("issue-7.json")["body"].clone();
+    let whole = whole.as_str().map(str::to_string);
+    let shown = markers::read(whole.as_deref().unwrap(), Some(no(7))).text;
+    let got = [CUT0, Depth::All].map(|depth| {
+        let (mut gh, _, _) = adapter(Site::default().seven());
+        let b = gh.blueprint(no(7), depth).unwrap();
+        (b.body, b.raw)
+    });
+    assert_eq!(got, [(shown.clone(), whole.clone()), (shown, whole)]);
+}
+
 #[test]
 fn no_word_of_gh_leaves_the_adapter() {
     let (mut gh, _) = answering(Err(failed("read-forbidden.stderr")));
@@ -890,6 +995,28 @@ fn a_persons_issue_answers_a_person_with_its_id() {
     assert_eq!(author.login.as_str(), "alice-dev");
     assert_eq!(author.id.unwrap().as_str(), "200002");
     assert_eq!(author.kind, AccountKind::Person);
+}
+
+#[test]
+fn a_blueprint_names_how_its_author_stands_to_the_project() {
+    for (word, want) in [
+        (Some("OWNER"), Some(Relation::Owner)),
+        (Some("MEMBER"), Some(Relation::Member)),
+        (Some("COLLABORATOR"), Some(Relation::Collaborator)),
+        (Some("NONE"), Some(Relation::Outside)),
+        (Some("SOMETHING_NEW"), Some(Relation::Unknown)),
+        (None, None),
+    ] {
+        let mut site = Site::default().issue(9, "Plan", "T.");
+        let issue = site.issues.get_mut(&9).unwrap();
+        match word {
+            Some(w) => issue["author_association"] = serde_json::json!(w),
+            None => drop(issue.as_object_mut().unwrap().remove("author_association")),
+        }
+        let (mut gh, _, _) = adapter(site);
+        let got = gh.blueprint(no(9), CUT0).unwrap().author_relation;
+        assert_eq!(got, want, "{word:?}");
+    }
 }
 
 // A read of many pages, and the read retry.
@@ -1137,7 +1264,7 @@ fn a_failed_editor_read_fails_the_answer() {
             Err(failed("read-rate-limited.stderr")),
             Outcome::Spent {
                 pool: Pool::Priced,
-                until: At::new(now()),
+                until: At::new(now() + 60),
             },
         ),
         // A comment deleted since its page: GraphQL's NOT_FOUND.

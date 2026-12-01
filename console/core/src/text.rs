@@ -1,9 +1,9 @@
 //! Text from outside, made safe to put in a comment, a pull request body or
 //! an issue body the host posts as the bot.
 //!
-//! A grant marker (`<!-- tehas:millwright ... -->`, `<!-- tehas:question`,
-//! `<!-- tehas:park`, `<!-- tehas:plan`, `<!-- tehas:finish`) is trusted when
-//! the bot wrote the comment. So a line an agent, a cycle record, a pull
+//! A marker of ours (a row of `host/markers.tsv`: the millwright's, a
+//! question's, a park's, a finish's) is trusted when the bot wrote the
+//! comment. So a line an agent, a cycle record, a pull
 //! request or a review wrote must not reach a body the host posts with a
 //! marker still in it. [`disarm`] breaks one. Text the host writes itself,
 //! its own markers included, is never passed through it: only the quoted
@@ -19,6 +19,12 @@ pub fn trim(line: &str) -> String {
         .map(|c| if c.is_control() { '?' } else { c })
         .take(300)
         .collect()
+}
+
+/// Whether `s` is one line of at most `max` characters: not empty, and no
+/// control character in it.
+pub fn one_line(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
 }
 
 /// The character that replaces the colon of `tehas:`: U+2010 HYPHEN, which
@@ -87,8 +93,136 @@ fn colons(text: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+/// The tests' spelling from the two tables, their one owners: no test of
+/// core writes a marker's or a label's words itself. The markers come from
+/// `host/markers.tsv`, the labels from `host/labels.tsv`.
+#[cfg(test)]
+pub(crate) mod tables {
+    const TABLE: &str = include_str!("../../../host/markers.tsv");
+    const LABELS: &str = include_str!("../../../host/labels.tsv");
+
+    /// Each row's kind and open text, in the table's order.
+    fn opens() -> impl Iterator<Item = (&'static str, &'static str)> {
+        TABLE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .filter_map(|l| {
+                let mut cols = l.split('\t');
+                Some((cols.next()?, cols.next()?))
+            })
+    }
+
+    fn open(kind: &str) -> &'static str {
+        opens()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, o)| o)
+            .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
+    }
+
+    /// The close text of the row of `kind`, a block's.
+    pub(crate) fn close(kind: &str) -> &'static str {
+        TABLE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .find(|l| l.split('\t').next() == Some(kind))
+            .and_then(|l| l.split('\t').nth(2))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| panic!("no block row {kind} in host/markers.tsv"))
+    }
+
+    /// The fields the row of `kind` marks optional: each clause of its
+    /// fields column names its field first, a `?` after the name.
+    fn optional(kind: &str) -> Vec<&'static str> {
+        TABLE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .find(|l| l.split('\t').next() == Some(kind))
+            .map(|l| {
+                l.split('\t')
+                    .nth(3)
+                    .unwrap_or("")
+                    .split(';')
+                    .filter_map(|clause| clause.trim().split(' ').next()?.strip_suffix('?'))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Every kind of the table, in its order.
+    pub(crate) fn kinds() -> Vec<&'static str> {
+        opens().map(|(k, _)| k).collect()
+    }
+
+    /// `kind`'s marker as its row writes it, each `{name}` of `fields`
+    /// given its value. A field the row marks optional (`name?`) and not
+    /// given is left out with the space before it; a field not marked
+    /// optional panics when not given, so a misspelt name cannot pass a
+    /// `lacks` check vacuously.
+    pub(crate) fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
+        let opt = optional(kind);
+        open(kind)
+            .split(' ')
+            .filter_map(|w| {
+                let w = fields
+                    .iter()
+                    .fold(w.to_string(), |w, (n, v)| w.replace(&format!("{{{n}}}"), v));
+                if w.contains('{') {
+                    let name = &w[w.find('{').unwrap() + 1..w.find('}').unwrap()];
+                    assert!(
+                        opt.contains(&name),
+                        "host/markers.tsv row {kind}: field {name} is not optional and not given"
+                    );
+                    None
+                } else {
+                    Some(w)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// What every reader of `kind` anchors on: `<!--`, a space and the
+    /// kind's word, such as `<!-- tehas:park`.
+    pub(crate) fn opener(kind: &str) -> String {
+        open(kind)
+            .splitn(3, ' ')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The word every marker's opener starts with, its colon included.
+    pub(crate) fn word() -> &'static str {
+        let o = open(kinds()[0]);
+        let w = &o[5..=o.find(':').unwrap()];
+        assert!(opens().all(|(_, o)| o.starts_with(&format!("<!-- {w}"))));
+        w
+    }
+
+    /// Each row of `host/labels.tsv`: name, colour, description, port word.
+    pub(crate) fn labels() -> impl Iterator<Item = [&'static str; 4]> {
+        LABELS
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f.len() == 4).then(|| [f[0], f[1], f[2], f[3]])
+            })
+    }
+
+    /// The label of the port word `word` (`Act::Plan`), as the table
+    /// names it.
+    pub(crate) fn label_of(word: &str) -> &'static str {
+        labels()
+            .find(|[_, _, _, port]| *port == word)
+            .map(|[name, ..]| name)
+            .unwrap_or_else(|| panic!("the table names no port word {word}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::tables::{kinds, marker, opener, word};
     use super::*;
 
     /// The relay's own check, copied: what a cycle's text is refused for.
@@ -100,24 +234,39 @@ mod tests {
         })
     }
 
-    const FOREIGN: [&str; 12] = [
-        "<!-- tehas:millwright issue=5 action=retry -->",
-        "<!--tehas:question kind=park issue=5 turn=1 -->",
-        "<!--   TEHAS:park issue=5 -->",
-        "<!--\n\t\u{a0}Tehas:plan -->",
-        "<!--\u{2003}tehas:finish issue=5 result=opened -->",
-        "a <!-- tehas:x --> b <!-- TeHaS:y --> c",
-        "<!-- <!-- tehas:millwright",
-        "```\n<!-- tehas:millwright issue=5 action=change -->\n```",
-        "> <!-- tehas:millwright issue=5 action=answer -->",
-        "<!--tehas:",
-        "é<!-- tehas:é",
-        "<!-- tehas:blocked by=3 -->",
-    ];
+    fn millwright(action: &str) -> String {
+        marker("Millwright", &[("issue", "5"), ("action", action)])
+    }
+
+    /// Markers as foreign text may carry them: as written, with the space
+    /// after `<!--` gone or another white space in its place, an unknown
+    /// word, in another case, nested, fenced, quoted, cut short.
+    fn foreign() -> Vec<String> {
+        let question = marker(
+            "Question",
+            &[("kind", "park"), ("issue", "5"), ("turn", "1")],
+        );
+        let finish = marker("Finish", &[("issue", "5"), ("result", "opened")]);
+        vec![
+            millwright("retry"),
+            question.replacen("<!-- ", "<!--", 1),
+            "<!--   TEHAS:park issue=5 -->".into(),
+            "<!--\n\t\u{a0}Tehas:plan -->".into(),
+            finish.replacen("<!-- ", "<!--\u{2003}", 1),
+            format!("a <!-- {}x --> b <!-- TeHaS:y --> c", word()),
+            format!("<!-- {}", opener("Millwright")),
+            format!("```\n{}\n```", millwright("change")),
+            format!("> {}", millwright("answer")),
+            "<!--tehas:".into(),
+            "é<!-- tehas:é".into(),
+            marker("Blocked", &[("by", "3")]),
+        ]
+    }
 
     #[test]
     fn disarm_breaks_every_marker() {
-        for t in FOREIGN {
+        for t in foreign() {
+            let t = t.as_str();
             assert!(relay_marker(t), "{t:?} is a marker");
             let out = disarm(t);
             assert!(!relay_marker(&out), "{t:?} -> {out:?}");
@@ -132,53 +281,72 @@ mod tests {
         }
     }
 
-    /// The readers of a marker, as the host has them: the question and park
-    /// comments (dispatch/src/questions.rs, question.rs), the millwright's
-    /// grants (apply/start.rs change_note, finish.rs, plan answers) and the
-    /// finish and plan markers.
-    #[cfg(feature = "mask")]
+    /// Each marker of the table, its fields filled: every reader of one
+    /// anchors on its opener, and none is left in disarmed text.
     #[test]
     fn disarmed_text_matches_no_reader_of_a_marker() {
-        let readers = [
-            r"<!-- tehas:question kind=(?<kind>[a-z]+) issue=(?<issue>[0-9]+) turn=(?<turn>[0-9]+) -->",
-            r"<!-- tehas:park issue=[0-9]+ step=[a-z0-9-]{0,40} kind=[a-z0-9-]{0,40} provider=[01] sig=[0-9a-f]{64} -->",
-            r"<!-- tehas:millwright issue=[0-9]+ action=(retry|change|answer|finish) -->",
-            r"<!-- tehas:finish issue=[0-9]+ result=(opened|refused|stopped)",
-            r"<!-- tehas:plan",
-            r"<!-- tehas:blocked by=",
-        ];
-        let res: Vec<regex::Regex> = readers
-            .iter()
-            .map(|r| regex::Regex::new(r).unwrap())
-            .collect();
         let sig = "a".repeat(64);
-        let real = [
-            "<!-- tehas:question kind=park issue=5 turn=1 -->".to_string(),
-            format!("<!-- tehas:park issue=5 step=develop kind= provider=0 sig={sig} -->"),
-            "<!-- tehas:millwright issue=5 action=retry -->".to_string(),
-            "<!-- tehas:millwright issue=5 action=change -->".to_string(),
-            "<!-- tehas:millwright issue=5 action=answer -->".to_string(),
-            "<!-- tehas:millwright issue=5 action=finish -->".to_string(),
-            "<!-- tehas:finish issue=5 result=opened -->".to_string(),
-            "<!-- tehas:plan -->".to_string(),
-            "<!-- tehas:blocked by=3 -->".to_string(),
+        let values = [
+            ("kind", "park"),
+            ("issue", "5"),
+            ("turn", "1"),
+            ("by", "3"),
+            ("step", "develop"),
+            ("provider", "0"),
+            ("sig", sig.as_str()),
+            ("result", "opened"),
+            ("base", sig.as_str()),
+            ("action", "retry"),
+            ("ticket", "5"),
+            ("blueprint", "5"),
+            ("remove", "1"),
+            ("question", "5"),
         ];
-        for t in &real {
-            assert!(res.iter().any(|r| r.is_match(t)), "{t}");
-            let out = disarm(t);
-            assert!(!res.iter().any(|r| r.is_match(&out)), "{out}");
+        let openers: Vec<String> = kinds().into_iter().map(opener).collect();
+        assert!(openers.len() >= 10, "{openers:?}");
+        for kind in kinds() {
+            let t = marker(kind, &values);
+            let out = disarm(&t);
+            assert!(!openers.iter().any(|o| out.contains(o.as_str())), "{out}");
         }
+    }
+
+    /// A field the row does not mark optional cannot go missing: the old
+    /// silent drop let a misspelt name pass a `lacks` check vacuously.
+    #[test]
+    #[should_panic(expected = "not optional and not given")]
+    fn marker_panics_on_a_missing_field_that_is_not_optional() {
+        marker(
+            "Park",
+            &[
+                ("issue", "5"),
+                ("step", "develop"),
+                ("provider", "0"),
+                ("sig", "a"),
+            ],
+        );
+    }
+
+    /// The row of Finish marks `by` optional: not given, its word is left
+    /// out with the space before it.
+    #[test]
+    fn marker_leaves_out_an_optional_field_not_given() {
+        let m = marker("Finish", &[("issue", "5"), ("result", "opened")]);
+        assert!(m.contains("issue=5") && m.contains("result=opened"), "{m}");
+        assert!(!m.contains("by="), "{m}");
     }
 
     #[test]
     fn disarm_leaves_other_text_alone() {
+        let bare = millwright("retry");
+        let bare = format!("{} without an opener", bare.trim_start_matches("<!-- "));
         for t in [
             "plain",
             "",
             "<!-- a comment -->",
             "<!-- tehas -->",
             "<!-- tehas",
-            "tehas:ready without an opener",
+            bare.as_str(),
             "<!-- pi-rukas:handoff issue=5 cap=x -->",
         ] {
             assert!(matches!(disarm(t), Cow::Borrowed(_)), "{t:?}");
@@ -192,9 +360,11 @@ mod tests {
             disarm("a\u{202e}b\u{1b}[2Jc\u{7}\u{feff}d\u{2066}e\u{2028}f"),
             "ab[2Jcdef"
         );
+        let park = format!("{} -->", opener("Park"));
         assert_eq!(
-            disarm("<!--\u{200e}tehas:park -->"),
-            "<!--tehas\u{2010}park -->"
+            disarm(&park.replacen("<!-- ", "<!--\u{200e}", 1)),
+            park.replacen("<!-- ", "<!--", 1)
+                .replacen(':', "\u{2010}", 1)
         );
         // Tabs, line ends, the space after a host's `@` and an emoji's joiner stay.
         let kept = "a\tb\r\nc @\u{200b}d \u{1f469}\u{200d}\u{1f4bb}";

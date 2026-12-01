@@ -6,8 +6,7 @@
 name = "tehas-xtask"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that builds the workspace's members.
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [[bin]]
@@ -25,7 +24,7 @@ wit-parser = { version = "0.259", default-features = false, features = ["std"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde_json = "1"
 sha2 = "0.10"
-tehas-core = { path = "../core" }
+tehas-core = { path = "../core", features = ["mask"] }
 tehas-ops = { path = "../ops" }
 # tag-release's code host: its pull requests and a polyfill's upstream work
 # (src/tag.rs), and GitHub as that code host in the wiring (src/main.rs alone).

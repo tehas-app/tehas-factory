@@ -52,7 +52,7 @@ esac"#;
 fn host(name: &str) -> World {
     let w = World::new(&format!("stop-{name}"));
     fs::remove_file(w.t().join("bin/gh")).unwrap();
-    w.stub("systemctl", SYSTEMCTL_IDLE);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_IDLE);
     w.stub("docker", DOCKER);
     w
 }
@@ -207,7 +207,7 @@ fn removed_containers(w: &World) -> String {
 }
 
 fn unit_stops(w: &World) -> usize {
-    count(&w.calls("systemctl"), " stop ")
+    count(&w.calls(SYSTEMCTL_BIN), " stop ")
 }
 
 fn count(text: &str, want: &str) -> usize {
@@ -234,7 +234,7 @@ fn a_marker_holds_the_time_and_the_account_and_a_cycle_left_whole_keeps_it() {
     let w = host("marker");
     cycle_files(&w, 5);
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
-    w.stub("systemctl", SYSTEMCTL_LIVE);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     let lock = hold_whole(&w, 5);
     let began = tehas_core::time::now();
     let r = stop(&w, &["5"]);
@@ -273,7 +273,7 @@ fn a_run_that_finds_nothing_at_all_says_so_and_writes_and_removes_no_marker() {
 fn a_cycle_that_still_holds_its_lock_after_the_stop_is_left_whole_with_no_label_changed() {
     let w = host("whole");
     cycle_files(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_LIVE);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     let lock = hold_whole(&w, 5);
     // Its container is on this host, and is not taken while the lock is held.
     w.set_env(&["CONTAINERS=tehas-work-5"]);
@@ -343,14 +343,14 @@ esac"#,
 fn an_issue_that_is_not_a_number_is_64_before_anything_is_read() {
     let w = host("words");
     cycle_files(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_LIVE);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     let words: &[&[&str]] = &[&["0"], &["5a"], &["-5"], &["12345678901"], &[], &[""]];
     for given in words {
         let r = stop(&w, given);
         assert_eq!(r.rc, 64, "{given:?}:\n{}", r.out);
         assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
     }
-    assert_eq!(w.calls("systemctl"), "");
+    assert_eq!(w.calls(SYSTEMCTL_BIN), "");
     assert_eq!(w.calls("docker"), "");
     let r = stop(&w, &["5", "6"]);
     rc(&r, 64);
@@ -460,7 +460,11 @@ fn a_record_that_cannot_be_read_changes_nothing_1_when_busy_78_when_there_is_no_
 /// gh: the issue's REST read answers $T/issue.json, the question of the
 /// ticket it is a part of answers none, and the label's removal answers
 /// nothing.
-const GH: &str = r#"case "$*" in *"parent {"*) echo '{"data":{"repository":{"issue":{"parent":null}}}}'; exit 0 ;; esac
+const GH: &str = r#"case "$*" in *"parent {"*) acc=""
+  for n in $(printf %s "$*" | grep -o " n[0-9][0-9]*: issue(number:" | sed "s/^ n\([0-9]*\):.*/\1/"); do
+    acc="$acc,\"n$n\":{\"number\":$n,\"parent\":null}"
+  done
+  echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
 case "$1 $2" in
   "api repos/"*) cat "$T/issue.json" ;;
 esac"#;
@@ -566,7 +570,7 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
     let w = gh_host("running");
     cycle_files(&w, 5);
     let _cycle = holder(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_ENDS);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
     w.set_env(&["CONTAINERS=tehas-work-5 tehas-work-51"]);
     let label = running_label();
     labelled(&w, &[&label, "bug"]);
@@ -601,10 +605,11 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
     let off = format!("removed {label} from #5");
     assert_eq!(r.out.lines().last(), Some(off.as_str()));
     assert_eq!(unit_stops(&w), 1);
-    // The issue is read once, with the question of its parent, and its
-    // label taken off once: no other label, no comment. What is asked of the port is on its fake in
-    // console/ops/src/stop.rs.
-    assert_eq!(w.gh().lines().count(), 3, "{}", w.gh());
+    // The issue is read once, with the question of its parent, the
+    // repository's name asked once before the write, and its label taken
+    // off once: no other label, no comment. What is asked of the port is on
+    // its fake in console/ops/src/stop.rs.
+    assert_eq!(w.gh().lines().count(), 4, "{}", w.gh());
 }
 
 #[test]
@@ -614,7 +619,7 @@ fn the_marker_of_a_stop_goes_with_the_leftovers_of_the_cycle_it_ended() {
     let w = gh_host("marker-goes");
     cycle_files(&w, 5);
     let _cycle = holder(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_ENDS);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
     labelled(&w, &[&running_label()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
@@ -671,7 +676,7 @@ fn a_marker_that_cannot_be_written_is_said_and_the_stop_goes_through_all_the_sam
     cycle_files(&w, 5);
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
     let _cycle = holder(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_ENDS);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
     // The write goes through the name beside the marker and is moved onto a
     // name that is a directory, which no move can replace.
     fs::create_dir(note(&w, 5, "stopped")).unwrap();
@@ -702,7 +707,8 @@ fn stopping_5_touches_nothing_of_51_or_55_and_asks_gh_of_5_alone() {
     assert_eq!(leftovers(&w, 51).len(), LEFTOVERS_N);
     assert_eq!(leftovers(&w, 55).len(), LEFTOVERS_N);
     assert_eq!(removed_containers(&w), "tehas-work-5 ");
-    assert_eq!(w.gh().lines().count(), 3, "{}", w.gh());
+    // The issue's read, its parent, the repository's name and the label off.
+    assert_eq!(w.gh().lines().count(), 4, "{}", w.gh());
     for other in ["51", "55"] {
         lacks(&w.gh(), other);
         lacks(&r.out, other);
@@ -769,7 +775,7 @@ fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
     rc(&r, 78);
     has(&r.out, "no instance.env");
     assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
-    assert_eq!(w.calls("systemctl"), "");
+    assert_eq!(w.calls(SYSTEMCTL_BIN), "");
     assert_eq!(w.gh(), "");
 }
 
@@ -777,7 +783,7 @@ fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
 fn help_prints_the_usage_and_does_nothing() {
     let w = gh_host("help");
     cycle_files(&w, 5);
-    w.stub("systemctl", SYSTEMCTL_LIVE);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     for flag in ["-h", "--help"] {
         let r = stop(&w, &[flag]);
         rc(&r, 0);
@@ -789,7 +795,7 @@ fn help_prints_the_usage_and_does_nothing() {
     rc(&r, 0);
     has(&r.out, "tehas stop <issue>");
     assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
-    assert_eq!(w.calls("systemctl"), "");
+    assert_eq!(w.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]

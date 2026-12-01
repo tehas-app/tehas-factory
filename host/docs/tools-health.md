@@ -7,7 +7,7 @@ description: "The files that feed the dashboard, and what watches the host's hea
 
 ## tehasbot status and the console
 
-Feed the [factory floor](/floor) and the [plain dashboard](/dashboard). `tehasbot status` writes the queue snapshot to
+Feed the [plain dashboard](/dashboard). `tehasbot status` writes the queue snapshot to
 `~/tehas/live/status.json`; the dispatcher runs it at the start of a poll only
 when that file is five minutes old or missing, and after any poll that changed
 the queue, and a cycle when it ends. An idle poll whose file the last poll wrote
@@ -19,24 +19,32 @@ Completed means closed by a merged pull request, by the close event's closer or
 by a merged pull request GitHub lists as closing the issue when the close event
 names none. That list is what GitHub derives from the text and the links of the
 issue, not what the close event recorded. Whatever labels the issue was left
-with: the query and the acceptance rule are the console's
-(`console/ops/src/shipped.rs`), the ones `console tidy run` reads too, so
-the two commands cannot disagree on what a merge closed. `tehasbot status` reads from the same answer which shipped
+with: the acceptance rule is the console's (`console/ops/src/shipped.rs`), the
+one `console tidy run` decides by too, over the same closer and merged pull
+requests the tickets port reads, so the two commands cannot disagree on what a
+merge closed. `tehasbot status` reads from the same answer which shipped
 issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
-`console tidy run` is the one that logs the read, and both leave the control issue
-unlabelled. Each read goes under the same 60 seconds as the count
+`console tidy run` is the one that logs the read, and `tehasbot status` leaves the
+control issue unlabelled. Each read goes under the same 60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
 of the fixed list, and goes on the host's record of failed GitHub calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
-with what was read: when the list of issues failed, the lists of work
+with what was read: when the list of issues, or the read of the issues closed
+in the last ten days, failed, the lists of work
 (`running`, `queued`, `awaiting`, `stopped`, `planned`, `planning`) and
 `queueAt`, the time they were read, are the file's of the run before; when the
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
-`WARN status: the shipped issues closed since <time> were not read: <why>`. When the read of the control issue's
+`WARN status: the shipped issues closed since <time> were not read: <why>`.
+A read of the issues closed in the last ten days that was cut (more than a
+thousand, or an issue with more than twenty closing pull requests) or does not
+read keeps nothing, as it would fail the same way on every run: the lists are
+this run's, the run records no closed events, and the line
+`WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
+goes on no record of failed calls. When the read of the control issue's
 labels failed, its events say whether `tehas:pause` is on: it is when the last
 event of the label applied it. When that read failed too, `pause.label` and
 `pause.lifted` are the file's of the run before, and `paused` follows them.
@@ -62,11 +70,12 @@ out of the snapshot. The key is absent whenever the search gave no such number, 
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists. The control
-issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list and every
-count: it holds the pause label and is not work, whatever label it carries.
+issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list status
+writes: it holds the pause label and is not work, whatever label it carries.
+`console tidy run` tidies it like any other issue.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
-the front page: every open issue with sub-issues, GitHub's own links, newest
+the dashboard: every open issue with sub-issues, GitHub's own links, newest
 first, with GitHub's count of its sub-issues and how many are closed, and its
 sub-issues in their order with their state. Only sub-issues of the instance's
 repository are named; one elsewhere is counted in `more` and not named. A closed
@@ -100,51 +109,6 @@ or runs out of time is a line `WARN analytics event: exit N` on standard error
 and changes nothing in the snapshot. Its event is lost: the next run compares
 with the new snapshot and does not try it again.
 `TEHAS_ANALYTICS=off` makes no call.
-
-At the end of every run, also one that ends early because GitHub does not
-answer, `tehasbot status` writes `~/tehas/live/analytics.json`, the ten-day
-report of the factory's analytics, from `~/tehas/libexec/analytics report
---json`. It writes `analytics.json.new` and moves it into place, and keeps only
-the top-level keys it names, so a key the program adds later is not published
-until someone adds it to that list in `console/src/publish.rs`. The call has the same
-5-second limit. A report that fails or is not one is a line `WARN analytics
-report: ...` on standard error; the file that is there stays while it is less
-than ten minutes old, so one poll that meets a locked database does not empty
-the dashboard's section, and is removed after that, so a database that keeps
-failing does not show old figures. With `TEHAS_ANALYTICS=off`, or where the
-program is not installed, there is no file.
-
-The file is public, as `status.json` is. It holds counts, durations, token
-sums, version strings and the words of stop reasons and steps: no issue
-number, title, failure cause, account, model or provider. A stop reason or a
-step that is not a plain word (`a-z`, `0-9`, `:`, `_`, `-`, up to 60
-characters) is counted as `other`. Every figure carries its count `n`, and a
-value that cannot be worked out, such as a share of nothing, is left out
-rather than written as null. Durations are seconds, times Unix seconds.
-
-The window is ten UTC days: from midnight nine days before today to the time
-of the report. Run figures count the work runs that ended in it; planning
-turns are only counted.
-
-| Key | What it is |
-| --- | --- |
-| `report` | The version of this shape, `1` |
-| `from`, `to` | The window |
-| `shipped` | `n`: issues whose merge is in the window, by their `merged` event or a run that merged |
-| `planned` | Work to do, from the latest sample: `n` is `inLine` plus `planning`; `trend` is one `{day, n}` per day, the day's last sample, `n` left out on a day with none. Left out with no sample |
-| `runs` | `n` work runs, and how many ended as `offered`, `merged`, `handoff`, `parked`, `failed`, `refused` and `stopped` |
-| `planningTurns` | `n` planning turns that ended |
-| `handoffRate` | `share` of the `n` runs that ended needing a person: handed off or parked |
-| `firstPassYield` | `share` of the `n` shipped issues with a run here that took exactly one work run |
-| `leadTime` | `median` and `p90` seconds from the first accepted `tehas:ready` to the merge, over `n` shipped issues whose `ready` is still in the database |
-| `cycleTime` | `median` and `p90` seconds of the `n` runs |
-| `machineTime` | `seconds` of all `n` runs, and `perShipped` |
-| `tokens` | `total`, `input`, `output` and `cacheRead` of the `n` runs that reported usage, and `perShipped`: the total over the `shipped` issues it counts. A shipped issue whose runs all reported no usage is not one of them: an empty count is no zero |
-| `availability` | `share` of the `seconds` since the first sample in the window that the factory could take work, from `n` samples. A sample counts for the time to the next, at most ten minutes, and only when it says not paused and either no hold or cycles running (slots that are full are not down time); a stretch with no samples counts as not available |
-| `daily` | Ten `{day, shipped, runs, failed, minutes}`, oldest first: issues shipped, runs ended and of them failed, and their minutes |
-| `stopReasons` | `top`: the five most common `{reason, n}` among the `n` runs that ended without a pull request, not counting those a person stopped. The reason is the failure kind, the cap for a failure that is a cap, else the park reason, else how the run ended |
-| `stations` | `steps`: per step, in the order runs reach it, the `n` runs that reached it, how many `passed` and the `share`. A run that reached a pull request passed every step it ran; one handed off, parked or failed stopped in its failed step, else its last. `n` is the runs counted: refused and stopped runs are not |
-| `versions` | One `{tehas, rukas, n}` per version pair, the pair that ran last first, at most ten. With three runs or more also `changeShare` (reached a pull request) and `medianSeconds`; with three that reported usage also `medianTokens` (input, output and cache read, of those runs) and their count `tokensN`. A version that is not known is left out |
 
 `tehasbot status` also writes `~/tehas/live/platform.json`: what platform the
 host runs. On a host with the platform checkout `~/tehas/platform` that is the
@@ -208,21 +172,6 @@ the host knows that an agent can print: each name and address in
 `--private`; a name shorter than 4 characters is left out, as it would mask
 ordinary words. They are names, not secrets: a token is never on a command
 line.
-
-The snapshot also carries the words of the breakroom game, Buzzword Buster.
-They are counted over the titles and labels of every issue of the repository,
-the newest thousand, not only the ones the factory was given: work going on
-beside the factory shows up there. The file holds the hundred most used words
-with their counts, and no title or issue number. On a published dashboard
-those words are public too. The list is read at most once an hour, the time
-of the last read kept in `state/buzzwords.at`; between reads the words of the
-file before are kept. If GitHub does not answer that call, the words before
-are kept and the next run asks again; with none before, the snapshot is
-written without them and the game counts the tickets on the line. A round
-shows at most twelve of the forty most used words, picked by chance, and writes
-them on up to twenty-four tetrominoes: a wall no wider than sixteen cells and no
-taller than six, its cells solid from the top down with no holes in them, so it
-is another one every time.
 
 ## tehasbot health
 
@@ -291,8 +240,15 @@ of them. `last` is a fixed line in tehas's words for the kind of failure, not
 gh's text: `GitHub's rate limit was reached`, `GitHub failed with a server
 error`, `GitHub refused the call`, `GitHub did not answer in time`, `GitHub
 could not be reached`, `GitHub's answer could not be read`, or `a call to
-GitHub failed`. The log line of the poll, status or tidy still names gh's
-words. A read cleared by its retry is not on it. `checks.cycles` has the
+GitHub failed`. The log line of the poll and of the tidy's search still
+names gh's words; a read through the tickets port, such as status's read of the
+shipped issues and of the issues in work, names the port's
+outcome, and its kind here is named from that answer: a spent budget is
+`GitHub's rate limit was reached`, a timeout `GitHub did not answer in time`,
+and so for the six lines above: `a call to GitHub failed` is the classifier's
+own line, which no answer gives. The tidy's search is the reader left: its
+kind is still read out of the logged words, `a call to GitHub failed` for the
+words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
 issue, status, step and times of every running cycle; `checks.cycle` is the
 first of them, or the cycle that finished last when none is running.
 `checks.plans` has the issue, the turn, `startedAt` and `state` of every
@@ -356,11 +312,19 @@ was read or the instance directory is not known. Health itself runs no docker
 and builds nothing: it reads the file. A value that could not be read is `null` and
 decides nothing. `checks.rukas` is `null` on a host with no pi-rukas.
 
-`checks.manager` is `{version}` of the program that manages this factory,
-from `TEHAS_MANAGER_VERSION` in `~/.config/tehas/env`, which that program
-writes. A factory that runs on its own has no `checks.manager`, and its status is
-decided as before. A value that is not `vX.Y.Z`, with an optional `-<suffix>`
-of letters, digits and dots, is left out the same way, and nothing fails.
+`checks.manager` is `{version, name}` of the program that manages this
+factory, from `TEHAS_MANAGER_VERSION` and `TEHAS_MANAGER_NAME` in
+`~/.config/tehas/env`, which that program writes. `name` is what that
+program calls itself, such as `industry`; it is left out when no name was
+written, or when the name is not letters, digits, `-`, `_` and `.`, at
+most 40 bytes. A factory that runs on its own has no `checks.manager`,
+and its status is decided as before. A value that is not `vX.Y.Z`, with
+an optional `-<suffix>` of letters, digits and dots, is left out the
+same way, and nothing fails. The front page shows `name version`, and
+falls back to the word `manager` when no name is written. A name this shape
+refuses is quiet in health and said in one other place: `tehas update --check`
+prints a `Manager: NOT SHOWN` line naming `TEHAS_MANAGER_NAME` when the
+setting holds such a name.
 
 `checks.testFeatures` is `{read, features, lab}`, there only while
 `TEHAS_TEST_FEATURES` is set in the environment health runs in or this is a

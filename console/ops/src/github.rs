@@ -39,7 +39,6 @@
 //! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
 //! settings name no GitHub App.
 
-use crate::holds;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -50,6 +49,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::Held;
 use tehas_core::{read_only, settings, time};
@@ -71,19 +71,6 @@ fn api() -> String {
         .ok()
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "https://api.github.com".to_string())
-}
-
-fn b64url(data: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let at = |i: usize| chunk.get(i).copied().unwrap_or(0) as u32;
-        let n = at(0) << 16 | at(1) << 8 | at(2);
-        for i in 0..=chunk.len() {
-            out.push(LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-    }
-    out
 }
 
 /// The signed part of the app's JSON Web Token, valid for 9 minutes and
@@ -136,7 +123,15 @@ fn curl_config(
         }
     };
     let mut child = Command::new("curl")
-        .args(["-fsS", "--max-time", "30", "-K", "-"])
+        .args([
+            "-fsS",
+            "--max-time",
+            "30",
+            "-w",
+            crate::curl::LIMIT_OUT,
+            "-K",
+            "-",
+        ])
         .args(flags)
         .args(["-H", ACCEPT])
         .args(url)
@@ -153,7 +148,12 @@ fn curl_config(
         return Ok(out.stdout);
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    Err(crate::curl::failed(out.status.code(), &said, sent))
+    Err(crate::curl::failed(
+        out.status.code(),
+        &said,
+        sent,
+        time::now(),
+    ))
 }
 
 /// GitHub's answer to POST /app-manifests/{code}/conversions, which needs no
@@ -470,7 +470,7 @@ fn exchanged(answer: &[u8], now: i64) -> Option<(String, i64)> {
     let token = answer["token"].as_str().filter(|t| !t.is_empty())?;
     let until = answer["expires_at"]
         .as_str()
-        .and_then(holds::epoch)
+        .and_then(time::from_iso_jq)
         .filter(|until| *until > now)?;
     Some((token.to_string(), until))
 }
@@ -1224,11 +1224,23 @@ mod tests {
     }
 
     fn fake(routes: &[(&str, u16, &str)]) -> Fake {
+        let routes: Vec<_> = routes.iter().map(|&(r, s, b)| (r, s, &[][..], b)).collect();
+        fake_headed(&routes)
+    }
+
+    // The fake with headers of its own a route answers with, after the
+    // status line.
+    type Headed<'a> = (&'a str, u16, &'a [(&'a str, &'a str)], &'a str);
+
+    fn fake_headed(routes: &[Headed]) -> Fake {
         use std::io::Read;
         use std::sync::{Arc, Mutex};
-        let routes: Vec<(String, u16, String)> = routes
+        let routes: Vec<(String, u16, String, String)> = routes
             .iter()
-            .map(|(r, s, b)| (r.to_string(), *s, b.to_string()))
+            .map(|(r, s, h, b)| {
+                let head: String = h.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+                (r.to_string(), *s, head, b.to_string())
+            })
             .collect();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1250,13 +1262,15 @@ mod tests {
                     line.next().unwrap_or("")
                 );
                 seen.lock().unwrap().push(route.clone());
-                let (status, body) = routes
+                let (status, head, body) = routes
                     .iter()
-                    .find(|(r, _, _)| *r == route)
-                    .map_or((404, "{}".to_string()), |(_, s, b)| (*s, b.clone()));
+                    .find(|(r, _, _, _)| *r == route)
+                    .map_or((404, String::new(), "{}".to_string()), |(_, s, h, b)| {
+                        (*s, h.clone(), b.clone())
+                    });
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -1474,6 +1488,44 @@ mod tests {
             against(&f, || app.installations()),
             Err(Outcome::SignedOut.line().to_string())
         );
+    }
+
+    #[test]
+    fn a_403_that_spends_the_budget_reads_as_spent_through_curl() {
+        let reset = time::now() + 600;
+        let at = reset.to_string();
+        let spent = [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &*at)];
+        let f = fake_headed(&[
+            ("GET /limited", 403, &spent, "{}"),
+            ("GET /secondary", 403, &[("retry-after", "30")], "{}"),
+            ("GET /refused", 403, &[], "{}"),
+        ]);
+        let before = time::now();
+        let (limited, secondary, refused) = against(&f, || {
+            let url = |p: &str| format!("{}{p}", api());
+            (
+                curl_why("t", &[], &url("/limited")),
+                curl_why("t", &[], &url("/secondary")),
+                curl_why("t", &[], &url("/refused")),
+            )
+        });
+        let after = time::now();
+        assert_eq!(
+            limited,
+            Err(Outcome::Spent {
+                pool: tehas_ports::Pool::Calls,
+                until: tehas_ports::At::new(reset)
+            })
+        );
+        match secondary {
+            Err(Outcome::Spent { until, .. }) => assert!(
+                (before + 30..=after + 30).contains(&until.secs()),
+                "held until {}",
+                until.secs()
+            ),
+            o => panic!("{o:?} is no spent budget"),
+        }
+        assert_eq!(refused, Err(Outcome::Forbidden));
     }
 
     #[test]

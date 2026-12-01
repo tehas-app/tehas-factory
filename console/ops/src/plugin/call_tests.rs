@@ -211,12 +211,6 @@ struct People {
 }
 
 impl GitHub for People {
-    fn token(&self, _: &str) -> Got<String> {
-        Err(Outcome::Forbidden)
-    }
-    fn user(&self, _: &str) -> Got<Person> {
-        Err(Outcome::Forbidden)
-    }
     fn permission(&self, login: &str) -> Got<Permission> {
         self.asked.lock().unwrap().push(login.to_string());
         match login {
@@ -260,7 +254,11 @@ fn ask(
 }
 
 fn rows(home: &Path) -> Vec<Value> {
-    let v = crate::store::call(home, &["plugin-runs", "--plugin", "floorplan"]).unwrap();
+    let runs = Verb::PluginRuns {
+        plugin: "floorplan".into(),
+        no_calls: false,
+    };
+    let v = crate::store::call(home, &runs).unwrap();
     v["runs"].as_array().unwrap().clone()
 }
 
@@ -699,12 +697,6 @@ struct Renamed {
 }
 
 impl GitHub for Renamed {
-    fn token(&self, _: &str) -> Got<String> {
-        Err(Outcome::Forbidden)
-    }
-    fn user(&self, _: &str) -> Got<Person> {
-        Err(Outcome::Forbidden)
-    }
     fn permission(&self, _: &str) -> Got<Permission> {
         let mut n = self.asked.lock().unwrap();
         *n += 1;

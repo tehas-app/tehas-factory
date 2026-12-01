@@ -132,7 +132,7 @@ fn standard_output_that_is_not_a_terminal_gets_no_escape_codes() {
 fn systemd_that_gives_no_answer_is_a_null_section_and_one_line() {
     let w = view_host("systemd-down");
     w.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"echo "Failed to connect to bus: No such file or directory" >&2; exit 1"#,
     );
     files0(&w);
@@ -146,7 +146,7 @@ fn systemd_that_gives_no_answer_is_a_null_section_and_one_line() {
 #[test]
 fn systemd_with_no_tehas_units_is_an_empty_section_and_one_line() {
     let w = view_host("no-units");
-    w.stub("systemctl", "exit 0");
+    w.stub(SYSTEMCTL_BIN, "exit 0");
     files0(&w);
     assert_eq!(json_of(&top(&w, "--json"))["units"].to_string(), "[]");
     let r = top(&w, "--once");
@@ -209,7 +209,7 @@ fn an_unknown_argument_is_exit_64_with_one_line() {
     let r = top(&w, "--watch");
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "tehas top: unknown argument: --watch");
-    assert_eq!(w.calls("systemctl"), "");
+    assert_eq!(w.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]

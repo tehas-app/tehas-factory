@@ -1,6 +1,7 @@
 // The tools against live files with planted keys that must never come out.
 
 use crate::common;
+use common::SESSIONS_SHAPE;
 
 use mcp::snapshot::Snapshot;
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
@@ -119,7 +120,8 @@ fn spec_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
 
 fn spec_paths_of(name: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    spec_paths(&mcp::tools::spec_of(name).unwrap(), "", &mut out);
+    let spec = serde_json::to_value(mcp::tools::spec_of(name).unwrap()).unwrap();
+    spec_paths(&spec, "", &mut out);
     // call_held adds it to every answer, so it is not in any tool's spec.
     out.insert("api".into());
     out
@@ -135,12 +137,11 @@ fn schema_of(name: &str) -> Value {
         .clone()
 }
 
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 5] = [
     "factory_status",
     "factory_issues",
     "factory_endings",
     "factory_console",
-    "factory_stats",
     "factory_issue",
 ];
 
@@ -186,25 +187,11 @@ fn no_tool_returns_a_planted_key() {
     for name in NAMES {
         let out = call(&live(), name, &args(name)).unwrap();
         let text = out.to_string();
-        for bad in ["SECRET", "/home/x", "labels", "buzzwords", "disk", "slice"] {
+        for bad in ["SECRET", "/home/x", "labels", "strayWords", "disk", "slice"] {
             assert!(!text.contains(bad), "{name} returned {bad}: {text}");
         }
         assert_eq!(out["api"], 1, "{name}");
     }
-}
-
-#[test]
-fn stats_carry_refine() {
-    let out = call(&live(), "factory_stats", &json!({})).unwrap();
-    assert_eq!(out["refine"]["sessions"], 4);
-    assert_eq!(out["refine"]["shippedShare"], 0.333);
-    assert_eq!(out["refine"]["leadTime"]["median"], 43400);
-    assert_eq!(out["refine"]["others"]["shipped"], 2);
-    let text = out["refine"].to_string();
-    for bad in ["buzzwords", "issues", "filedIssues"] {
-        assert!(!text.contains(bad), "{text}");
-    }
-    assert!(out.get("filedIssues").is_none());
 }
 
 #[test]
@@ -455,6 +442,7 @@ fn status_names_the_pi_rukas_the_image_runs_and_the_manager() {
     assert_eq!(out["rukas"]["instanceLayer"], "sha256:2");
     assert_eq!(out["rukas"]["layerMoved"], true);
     assert_eq!(out["manager"]["version"], "v0.9.0");
+    assert_eq!(out["manager"]["name"], "industry");
     // A factory with neither has neither.
     let dir = copy("no-rukas");
     let file = dir.join("health.json");
@@ -655,9 +643,9 @@ fn console_arguments_are_checked() {
 #[test]
 fn a_missing_or_broken_file_is_named() {
     let c = copy("files");
-    std::fs::remove_file(c.join("analytics.json")).unwrap();
-    match call(&c, "factory_stats", &json!({})) {
-        Err(ToolError::File { file, .. }) => assert_eq!(file, "analytics.json"),
+    std::fs::remove_file(c.join("status.json")).unwrap();
+    match call(&c, "factory_status", &json!({})) {
+        Err(ToolError::File { file, .. }) => assert_eq!(file, "status.json"),
         other => panic!("{other:?}"),
     }
     std::fs::write(c.join("status.json"), "{\"repo\":").unwrap();
@@ -682,7 +670,7 @@ fn factory_disk_is_listed_and_answers() {
         .collect();
     assert!(listed.contains(&"factory_disk"), "{listed:?}");
     // A dashboard key is not served it: of the full catalog it is given only
-    // the four tools that copy from the live files.
+    // the three tools that copy from the live files.
     let short = list_scoped(Scope::Dashboard);
     let dashboard: Vec<&str> = short
         .as_array()
@@ -755,7 +743,7 @@ const UNREADABLE_HOST_MESSAGES: &str = r#""hostMessages":{"list":null,"unreadabl
 // it shows up here.
 #[test]
 fn every_key_is_listed() {
-    let expected: [(&str, &[&str]); 5] = [
+    let expected: [(&str, &[&str]); 4] = [
         (
             "factory_status",
             &[
@@ -815,6 +803,7 @@ fn every_key_is_listed() {
                 "hostMessages.unreadable",
                 "manager",
                 "manager.version",
+                "manager.name",
                 "hold",
                 "hold.why",
                 "hold.text",
@@ -890,104 +879,6 @@ fn every_key_is_listed() {
                 "startedAt",
                 "updatedAt",
                 "console",
-            ],
-        ),
-        (
-            "factory_stats",
-            &[
-                "api",
-                "from",
-                "to",
-                "report",
-                "runs",
-                "runs.n",
-                "runs.merged",
-                "runs.offered",
-                "runs.handoff",
-                "runs.parked",
-                "runs.failed",
-                "runs.refused",
-                "runs.stopped",
-                "shipped",
-                "shipped.n",
-                "cycleTime",
-                "cycleTime.n",
-                "cycleTime.median",
-                "cycleTime.p90",
-                "leadTime",
-                "leadTime.n",
-                "leadTime.median",
-                "leadTime.p90",
-                "firstPassYield",
-                "firstPassYield.n",
-                "firstPassYield.share",
-                "handoffRate",
-                "handoffRate.n",
-                "handoffRate.share",
-                "availability",
-                "availability.n",
-                "availability.seconds",
-                "availability.share",
-                "machineTime",
-                "machineTime.n",
-                "machineTime.seconds",
-                "machineTime.perShipped",
-                "tokens",
-                "tokens.n",
-                "tokens.input",
-                "tokens.output",
-                "tokens.cacheRead",
-                "tokens.total",
-                "tokens.perShipped",
-                "planned",
-                "planned.n",
-                "planned.inLine",
-                "planned.planning",
-                "planned.trend",
-                "planned.trend[].day",
-                "planned.trend[].n",
-                "planningTurns",
-                "planningTurns.n",
-                "refine",
-                "refine.sessions",
-                "refine.n",
-                "refine.started",
-                "refine.shipped",
-                "refine.shippedShare",
-                "refine.leadTime",
-                "refine.leadTime.n",
-                "refine.leadTime.median",
-                "refine.leadTime.p90",
-                "refine.others",
-                "refine.others.n",
-                "refine.others.started",
-                "refine.others.shipped",
-                "refine.others.shippedShare",
-                "stations",
-                "stations.n",
-                "stations.steps",
-                "stations.steps[].step",
-                "stations.steps[].n",
-                "stations.steps[].passed",
-                "stations.steps[].share",
-                "stopReasons",
-                "stopReasons.n",
-                "stopReasons.top",
-                "stopReasons.top[].reason",
-                "stopReasons.top[].n",
-                "versions",
-                "versions[].tehas",
-                "versions[].rukas",
-                "versions[].n",
-                "versions[].medianSeconds",
-                "versions[].medianTokens",
-                "versions[].changeShare",
-                "daily",
-                "daily[].day",
-                "daily[].runs",
-                "daily[].shipped",
-                "daily[].failed",
-                "daily[].minutes",
             ],
         ),
     ];
@@ -1158,7 +1049,8 @@ fn snapshot_dir(name: &str, lines: &[String]) -> TestDir {
 }
 
 fn header(days: Value, generated: i64) -> String {
-    json!({"api": 1, "days": days, "generatedAt": iso(generated), "sessions": 1}).to_string()
+    json!({"api": 1, "days": days, "generatedAt": iso(generated), "sessions": SESSIONS_SHAPE})
+        .to_string()
 }
 
 #[test]
@@ -1174,7 +1066,7 @@ fn snapshot_missing_or_bad_is_a_tool_error() {
     let empty = snapshot_dir("empty", &[]);
     let no_days = snapshot_dir(
         "nodays",
-        &[json!({"api": 1, "generatedAt": iso(t), "sessions": 1}).to_string()],
+        &[json!({"api": 1, "generatedAt": iso(t), "sessions": SESSIONS_SHAPE}).to_string()],
     );
     let zero = snapshot_dir("zero", &[header(json!(0), t)]);
     let other_api = snapshot_dir(
@@ -1236,7 +1128,7 @@ fn snapshot_sessions_skip_bad_lines_and_the_old() {
     let ids: Vec<i64> = Snapshot::open(&dir, t)
         .unwrap()
         .sessions()
-        .map(|v| v["id"].as_i64().unwrap())
+        .map(|v| v.count("id").unwrap())
         .collect();
     assert_eq!(ids, [1, 3, 6]);
 }
@@ -1353,5 +1245,155 @@ fn every_issue_argument_has_one_bound() {
         let issue = &t["inputSchema"]["properties"]["issue"];
         assert_eq!(issue["minimum"], 1, "{name}");
         assert_eq!(issue["maximum"], 999_999_999, "{name}");
+    }
+}
+
+// The goldens: the whole answer of a tool over the fixture files, byte for
+// byte as the builders give it. The fixture times are planted in the past,
+// so the `stale` an answer names is stably true and nothing turns on the
+// clock of the run.
+
+#[test]
+fn the_status_answer_is_the_golden() {
+    let out = call(&live(), "factory_status", &json!({})).unwrap();
+    common::pin("status", &out);
+}
+
+#[test]
+fn the_issues_answer_is_the_golden() {
+    let out = call(&live(), "factory_issues", &json!({})).unwrap();
+    common::pin("issues", &out);
+}
+
+#[test]
+fn the_endings_answer_is_the_golden() {
+    let out = call(&live(), "factory_endings", &json!({})).unwrap();
+    common::pin("endings", &out);
+}
+
+#[test]
+fn the_console_answer_is_the_golden() {
+    let out = call(&live(), "factory_console", &json!({"issue": 7})).unwrap();
+    common::pin("console", &out);
+}
+
+#[test]
+fn the_disk_answer_is_the_golden() {
+    let c = copy("disk-golden");
+    std::fs::write(
+        c.join("disk.json"),
+        r#"{"api":1,"time":"2026-10-31T23:09:32Z","dockerRoot":"/var/lib/docker",
+            "filesystems":[{"paths":["/home/boss/tehas"],"mount":"overlay","freeBytes":223,"totalBytes":307}],
+            "full":{"places":[{"path":"/home/boss/tehas/logs","bytes":2048,"cut":"whole"}],
+                    "stoppedContainers":2,"hostname":"a name no answer gives"}}"#,
+    )
+    .unwrap();
+    let out = call(&c, "factory_disk", &json!({})).unwrap();
+    common::pin("disk", &out);
+}
+
+// The answers whose rows are typed, over files of odd shapes: a status word
+// outside the vocabulary, a status that is missing, a number or null, a title
+// that is missing, a number, null or too long, and a member that is no
+// object. Each answer is pinned as the bytes the wire carries, before the
+// schema is asked, so an odd row a client is never served still pins.
+fn wire(live: &Path, name: &str, args: &Value) -> String {
+    let dirs = Dirs {
+        live: live.to_path_buf(),
+        sessions: empty_snapshot(),
+        logs: live.join("no-logs"),
+        links: crate::common::fake_links,
+    };
+    match mcp::tools::call(&dirs, name, &args.clone().into()) {
+        Ok(Output::Json(v)) => serde_json::to_string(&v).expect("an answer serialises"),
+        other => panic!("{name} gave {other:?}"),
+    }
+}
+
+// The rows, as a list.
+fn odd_rows() -> Value {
+    json!([
+        {"issue": 7, "status": "bogus", "step": "develop", "startedAt": 1.5, "time": 2.0},
+        {"issue": 8, "step": "verify", "running": false},
+        {"issue": 9, "status": 3, "running": true},
+        "no row",
+        {"issue": 10, "status": null, "step": null},
+        {"issue": 11, "status": "failed", "secretKey": "SECRET", "time": 18446744073709551615u64},
+        {"issue": -12, "status": "MERGED", "startedAt": {"at": 1}},
+    ])
+}
+
+fn odd_live() -> TestDir {
+    let d = copy("odd-shapes");
+    let mut health: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("health.json")).unwrap()).unwrap();
+    let rows = odd_rows();
+    health["checks"]["cycles"] = rows.clone();
+    health["checks"]["failed"] = rows;
+    std::fs::write(d.join("health.json"), health.to_string()).unwrap();
+    std::fs::write(d.join("endings.json"), odd_rows().to_string()).unwrap();
+    let long = "\u{e9}".repeat(250);
+    let mut st: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("status.json")).unwrap()).unwrap();
+    st["queued"] = json!([
+        {"number": 8},
+        {"number": 9, "title": 5, "url": "https://github.com/example/demo/issues/9"},
+        {"number": 10, "title": "a\u{7}b\u{202e}c\u{2066}d\te"},
+        {"number": 11, "title": null, "url": 1.0},
+        "no row",
+        {"number": 12, "title": long, "body": "SECRET"},
+        {"title": true},
+    ]);
+    st["running"] = json!("no list");
+    st["awaiting"] = json!([]);
+    st["completed"] = json!({"number": 1});
+    st.as_object_mut().unwrap().remove("stopped");
+    std::fs::write(d.join("status.json"), st.to_string()).unwrap();
+    std::fs::write(
+        d.join("running.json"),
+        json!({"cycles": [
+            {"issue": 7, "running": true, "status": "bogus", "step": "develop",
+             "statusText": "t", "startedAt": 1.5, "console": "console-7.txt"},
+            {"issue": 8, "running": false, "step": "verify", "startedAt": 10},
+            {"issue": 9, "status": 5, "step": null},
+            {"issue": 10, "status": "merged", "statusText": null},
+            {"issue": 11, "status": null},
+            {"issue": 12, "status": {"word": "running"}},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn the_typed_rows_keep_the_bytes_of_odd_shapes() {
+    let d = odd_live();
+    let got = [
+        wire(&d, "factory_status", &json!({})),
+        wire(&d, "factory_endings", &json!({})),
+        wire(&d, "factory_issues", &json!({})),
+        wire(&d, "factory_issues", &json!({"stage": "queued"})),
+        wire(&d, "factory_console", &json!({"issue": 7})),
+        wire(&d, "factory_console", &json!({"issue": 8})),
+        wire(&d, "factory_console", &json!({"issue": 9})),
+        wire(&d, "factory_console", &json!({"issue": 10})),
+        wire(&d, "factory_console", &json!({"issue": 11})),
+        wire(&d, "factory_console", &json!({"issue": 12})),
+    ];
+    let want: [&str; 10] = [
+        r#"{"api":1,"cycles":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"running":false,"step":"verify"},{"issue":9,"running":true,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}],"demand":{"oldest":"2026-10-20T01:38:49Z","time":"2026-10-20T08:46:07Z","waiting":2},"generatedAt":"2026-10-20T08:46:04Z","held":[{"clear":"edit the body, or reply to the park comment with the word of one of its retries","issue":21,"text":"its last cycle parked on `gate` and the body has not changed since","why":"parked"}],"hold":{"text":"holding: 5 cycles are running (limit 5)","why":"count"},"hostMessages":{"list":[{"at":"2026-10-20T08:00:00Z","id":"move","level":"warn","link":"https://example.com/move","text":"The factory moves at 18:00."}]},"limit":{"state":"none"},"manager":{"name":"industry","version":"v0.9.0"},"output":"Working on #7.","paused":false,"planning":1,"platform":{"behind":0,"commit":"9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9","fetchedAt":"2026-10-20T08:36:59Z","upstream":"origin/main"},"queue":{"building":1,"inLine":2,"review":1,"stopped":1,"time":"2026-10-20T08:46:04Z"},"repo":"example/demo","rukas":{"behind":false,"clone":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","follow":"release:0","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","imageVersion":"v0.14.54","instanceLayer":"sha256:2","layer":"sha256:1","layerMoved":true,"target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","targetVersion":"v0.14.54"},"stale":true,"status":"pass","time":"2026-01-01T00:00:00Z"}"#,
+        r#"{"api":1,"endings":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop"},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed"},{"issue":-12,"status":"unknown"}],"failed":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}]}"#,
+        r#"{"api":1,"awaiting":[],"generatedAt":"2026-10-20T08:46:04Z","planning":{"count":1,"issues":[6]},"queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,
+        r#"{"api":1,"generatedAt":"2026-10-20T08:46:04Z","queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,
+        r#"{"api":1,"console":"line one of the console\nline two: ünïcödé ✓\nlast line\n","issue":7,"startedAt":1.5,"status":"unknown","statusText":"t","step":"develop"}"#,
+        r#"{"api":1,"issue":8,"startedAt":10,"step":"verify"}"#,
+        r#"{"api":1,"issue":9,"status":5}"#,
+        r#"{"api":1,"issue":10,"status":"merged"}"#,
+        r#"{"api":1,"issue":11}"#,
+        r#"{"api":1,"issue":12}"#,
+    ];
+    for (g, w) in got.iter().zip(want) {
+        assert_eq!(g, w);
     }
 }

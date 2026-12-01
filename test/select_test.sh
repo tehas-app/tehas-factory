@@ -47,7 +47,7 @@ workspace() {
 {"workspace_root": "/w", "packages": [
   {"name": "console", "manifest_path": "/w/Cargo.toml", "dependencies": [
     {"name": "serde_json", "kind": null},
-    {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
+    {"name": "tehas-core", "kind": null, "path": "/w/core"}, {"name": "tehas-github", "kind": null, "path": "/w/github"}]},
   {"name": "store", "manifest_path": "/w/store/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-core", "manifest_path": "/w/core/Cargo.toml", "dependencies": []},
@@ -55,7 +55,7 @@ workspace() {
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-dispatch", "manifest_path": "/w/dispatch/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
-  {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
+  {"name": "tehas-github", "manifest_path": "/w/github/Cargo.toml", "dependencies": [{"name": "tehas-core", "kind": null, "path": "/w/core"}]}, {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "report", "manifest_path": "/w/report/Cargo.toml", "dependencies": [
     {"name": "store", "kind": "dev", "path": "/w/store"}]},
@@ -81,24 +81,23 @@ real_crates() {
   cargo metadata --offline --no-deps --format-version 1 --manifest-path "$T_ROOT/console/Cargo.toml"
 }
 
-t_case "the real workspace: an MCP change selects the MCP server and the crate whose tests read with it"
-# analytics/tests/sessions_contract.rs reads the snapshot with the MCP server's
-# tools, so analytics dev-depends on tehas-mcp.
-t_eq "$(real_pick console/mcp/src/tools.rs)" "crate analytics
-crate tehas-mcp"
+t_case "the real workspace: an MCP change selects the crates that read its tools"
+# analytics/tests/sessions_contract.rs reads the snapshot with the MCP
+# server's tools and the console's surface test reads the tool table, so an
+# MCP change selects the server, the console package and their dependents.
+t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a store change selects the crates that run the store"
-t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' console store tehas-cycle tehas-dispatch tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a core change selects the whole workspace"
 t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
 
 # The tests that run a built program take it from the run, so a change under
 # console/ needs them. A helper of test/lib.sh that copies a program in
-# (t_cycle) is enough to be one, as in cycle_front_test.sh.
+# (t_cycle) is enough to be one, as in sandbox_argv_test.sh.
 t_case "the real workspace: a cycle change selects the shell tests that run a built program"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/cycle/src/main.rs 2>&1 | grep '^test ')
-t_contains "$picked" "test test/cycle_front_test.sh"
 t_contains "$picked" "test test/sandbox_argv_test.sh"
 
 # Every shell test loads the settings through the console beside it, so a path
@@ -107,9 +106,9 @@ t_contains "$picked" "test test/sandbox_argv_test.sh"
 # core through the settings, and stay left to the full gate.
 t_case "the real workspace: a core change selects every shell test"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/core/src/settings/load.rs 2>&1)
-for f in refresh_test.sh labels_test.sh login_test.sh \
-  config_test.sh cycle_front_test.sh tidy_test.sh sandbox_argv_test.sh \
-  shim_writes_test.sh; do
+for f in refresh_test.sh login_test.sh \
+  config_test.sh sandbox_argv_test.sh \
+  shim_writes_log_test.sh; do
   t_contains "$picked" "est test/$f"
 done
 [ "$(grep -cE '^(test|omit) test/' <<<"$picked")" = "$(find "$T_ROOT/test" -maxdepth 1 -name '*_test.sh' | wc -l)" ] ||
@@ -259,7 +258,7 @@ t_contains "$t_out" "front page files, the crates tehas-mcp"
 t_eq "$(grep -c 'the tests of' <<<"$t_out")" 1
 t_contains "$t_out" "ok    the tests of tehas-mcp"
 t_lacks "$t_out" "the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p tehas-mcp"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p tehas-mcp"
 
 t_case "verify.sh --changed gives cargo every crate of the change"
 gitrepo
@@ -269,7 +268,7 @@ echo "// x" >"$repo/console/dispatch/src/poll.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
@@ -290,7 +289,7 @@ t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the workspace"
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 
 t_case "verify.sh --changed tests the whole workspace when metadata cannot be read"
 gitrepo
@@ -301,7 +300,7 @@ echo "// x" >"$repo/console/mcp/src/tools.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do
@@ -311,7 +310,7 @@ for mode in "" --full; do
   echo "// x" >"$repo/console/mcp/src/tools.rs"
   t_run "cd '$repo' && bash scripts/verify.sh $mode"
   t_contains "$t_out" "ok    the workspace's tests"
-  t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+  t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
 done
 
 t_done

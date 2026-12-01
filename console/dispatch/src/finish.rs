@@ -17,17 +17,18 @@
 //! `factory_decisions` answers.
 
 use crate::decide::{base_approver, base_stands, record_base};
-use crate::read::host::epoch;
 use crate::settings::account;
-use crate::text::body_sha256;
+use crate::text::body_sum;
 use crate::Settings;
 use serde_json::Value;
 use tehas_core::call::Ran;
+use tehas_core::credit::{Credit, Credits, GrantLabel, Why};
 use tehas_core::events::{
-    edit_history_unread, edit_holds, first_unallowed_rename, label_state, standing_actor, Event,
+    edit_history_unread, edit_holds, first_unallowed_rename, label_state, EditRecord, Event,
     Events, LabelState,
 };
 use tehas_core::text::disarm;
+use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
 
 /// The label of the ask.
@@ -69,36 +70,56 @@ pub fn asked(snap: &Value, control: u64) -> Vec<u64> {
 /// Who applied the label and how they may ask, or the line that ignores the
 /// ask: the label of an account outside the list that is not the millwright,
 /// or one the events say was taken off since.
-fn asker(c: &Settings, n: u64, ev: &[Event]) -> Result<(String, String, &'static str), String> {
+fn asker(
+    credits: &Credits,
+    n: u64,
+    ev: &[Event],
+) -> Result<(String, String, &'static str), String> {
     if let LabelState::Unlabeled { actor, .. } = label_state(ev, LABEL) {
         let by = if actor.is_empty() { "unknown" } else { &actor };
         return Err(format!(
             "ignore #{n}: {LABEL} was taken off by '{by}' since it was applied"
         ));
     }
-    let (who, at) = standing_actor(ev, LABEL);
-    if c.allowed(&who) {
-        Ok((who, at, "label"))
-    } else if c.is_millwright(&who) {
-        Ok((who, at, "millwright"))
-    } else {
-        let who = if who.is_empty() { "unknown" } else { &who };
-        Err(format!(
-            "ignore #{n}: {LABEL} was applied by '{who}', not an allowed account"
-        ))
+    let why = match credits.standing(n, GrantLabel::Finish) {
+        Credit::Credited(c) => {
+            return Ok((c.by().to_string(), tehas_core::time::iso(c.at()), "label"))
+        }
+        Credit::Not(why) => why,
+    };
+    // The millwright is the factory's own login unless a second app is
+    // named: its ask is the millwright's either way.
+    if matches!(why, Why::Millwright | Why::Factory) {
+        if let Some((who, at)) = credits.millwright_applier(n, GrantLabel::Finish) {
+            return Ok((who, tehas_core::time::iso(at), "millwright"));
+        }
     }
+    let who = credits
+        .applier(n, GrantLabel::Finish)
+        .map(|(who, _)| who)
+        .unwrap_or_else(|| label_state(ev, LABEL).actor().to_string());
+    if !crate::decide::account_refusal(why, &who) {
+        return Err(format!(
+            "ignore #{n}: {LABEL} grants nothing: {}",
+            crate::decide::refusal_words(why)
+        ));
+    }
+    let who = if who.is_empty() { "unknown" } else { &who };
+    Err(format!(
+        "ignore #{n}: {LABEL} was applied by '{who}', not an allowed account"
+    ))
 }
 
 /// The asks the step judges, in order, and the lines of those it ignores.
 /// An ask is ignored on its label events before the poll's cap, so the label
 /// of an account not allowed takes no turn of an allowed one. An ask whose
 /// events cannot be read is kept: it waits.
-pub fn counted(c: &Settings, snap: &Value, control: u64) -> (Vec<u64>, Vec<String>) {
+pub fn counted(credits: &Credits, snap: &Value, control: u64) -> (Vec<u64>, Vec<String>) {
     let mut asks = Vec::new();
     let mut ignored = Vec::new();
     for n in asked(snap, control) {
         if let Events::Read(ev) = Events::parse(&snap["issues"][n.to_string()]["events"]) {
-            if let Err(line) = asker(c, n, &ev) {
+            if let Err(line) = asker(credits, n, &ev) {
                 ignored.push(line);
                 continue;
             }
@@ -112,8 +133,8 @@ pub fn counted(c: &Settings, snap: &Value, control: u64) -> (Vec<u64>, Vec<Strin
 pub struct Ask {
     pub n: u64,
     pub events: Events,
-    /// The poll's GraphQL read of the issue's comments, `{"failed": true}`
-    /// when it failed.
+    /// The issue's comments from the tickets port, `{"failed": true}` when
+    /// the read failed.
     pub comments: Value,
     /// The edit record of the snapshot: title, body, lastEditedAt, editor.
     pub edit: Value,
@@ -135,11 +156,14 @@ pub enum Verdict {
         by: String,
         why: String,
     },
-    /// The finish runs.
+    /// The finish runs. `at` is the moment the asker's label event says:
+    /// the key of `ticket.acted`, which a consumer compares against its
+    /// own record of the ask.
     Finish {
         by: String,
         how: &'static str,
         reason: String,
+        at: String,
     },
 }
 
@@ -158,7 +182,7 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
         return Err(String::new());
     };
     let mark = marker(a.n);
-    let since = epoch(at).map(|t| t - WINDOW).unwrap_or(i64::MAX);
+    let since = from_iso(at).map(|t| t - WINDOW).unwrap_or(i64::MAX);
     let newest = nodes
         .iter()
         .filter(|c| account(s(c, "/author/login")) == account(who))
@@ -169,7 +193,7 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
         })
         .filter(|c| {
             let created = s(c, "/createdAt");
-            created <= at && epoch(created).is_some_and(|t| t >= since)
+            created <= at && from_iso(created).is_some_and(|t| t >= since)
         })
         .max_by(|x, y| s(x, "/createdAt").cmp(s(y, "/createdAt")));
     let Some(c) = newest else {
@@ -201,13 +225,25 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
     let Some(record) = record else {
         return Ok(none());
     };
-    let Some(base) = record_base(record).filter(|b| base_stands(c, b)) else {
+    let Some(base) = record_base(record, c.comment_approval).filter(|b| base_stands(c, b)) else {
         return Ok(none());
     };
     let by = base["by"].as_str().unwrap_or("");
     let since = base["at"].as_str().unwrap_or("");
     let approver = base_approver(&base);
-    if body_sha256(&a.edit) != base["body_sha256"].as_str().unwrap_or("") {
+    let record = EditRecord::parse(&a.edit);
+    let Some(raw) = record.raw.text().map(body_sum) else {
+        return Err("its text could not be read".into());
+    };
+    let want = base["body_sha256"].as_str().unwrap_or("");
+    // As in `park_holds`: the fallback holds only while the body was never
+    // edited since the approval. An approval taken before the site held its
+    // own text records the rendered text, so it holds on that; a body
+    // changed since, by tehas's own marker included, needs one fresh
+    // approval.
+    let old = !matches!(record.last_edited, tehas_core::events::Stamp::At(_))
+        && body_sum(record.body_text()) == want;
+    if raw != want && !old {
         return Ok(Some(format!("its text is not the text {by} approved")));
     }
     if edit_holds(&a.edit, since, approver, &|w| c.allowed(w)).is_some() {
@@ -229,7 +265,7 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
 }
 
 /// What the step does with one ask.
-pub fn judge(c: &Settings, a: &Ask) -> Verdict {
+pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let n = a.n;
     let ev: &[Event] = match &a.events {
         Events::Read(v) => v,
@@ -239,7 +275,7 @@ pub fn judge(c: &Settings, a: &Ask) -> Verdict {
             ))
         }
     };
-    let (who, at, how) = match asker(c, n, ev) {
+    let (who, at, how) = match asker(credits, n, ev) {
         Ok(a) => a,
         Err(line) => return Verdict::Ignore(line),
     };
@@ -270,6 +306,7 @@ pub fn judge(c: &Settings, a: &Ask) -> Verdict {
         by: who,
         how,
         reason,
+        at,
     }
 }
 
@@ -278,6 +315,10 @@ pub fn judge(c: &Settings, a: &Ask) -> Verdict {
 pub trait Hands {
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
+    /// Record the person's ask as `ticket.acted`, keyed on the moment their
+    /// label event says. Called once, of an ask the step took, before the
+    /// finish runs.
+    fn acted(&mut self, n: u64, by: &str, at: &str);
     /// The draft's URL, or the one line of why not.
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String>;
     fn say(&mut self, n: u64, reply: Reply);
@@ -346,10 +387,10 @@ pub fn refused(n: u64, why: &str) -> Reply {
 }
 
 /// The step over the asks, in order.
-pub fn step(c: &Settings, asks: &[Ask], hands: &mut dyn Hands) {
+pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands) {
     for a in asks {
         let n = a.n;
-        match judge(c, a) {
+        match judge(c, credits, a) {
             Verdict::Ignore(line) | Verdict::Wait(line) => hands.log(line),
             Verdict::Refuse { by, why } => {
                 if hands.unlabel(n) {
@@ -360,9 +401,21 @@ pub fn step(c: &Settings, asks: &[Ask], hands: &mut dyn Hands) {
                     hands.say(n, refused(n, &why));
                 }
             }
-            Verdict::Finish { by, how, reason } => {
+            Verdict::Finish {
+                by,
+                how,
+                reason,
+                at,
+            } => {
                 if !hands.unlabel(n) {
                     continue;
+                }
+                // The person's ask is a recorded act of theirs, once, of
+                // the moment their label event says. The millwright's own
+                // ask is the factory acting, not a person, and raises
+                // nothing (T11.9).
+                if how == "label" {
+                    hands.acted(n, &by, &at);
                 }
                 match hands.finish(n, &reason) {
                     Ok(url) => {

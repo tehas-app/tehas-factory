@@ -13,8 +13,12 @@ use crate::outcomes;
 use crate::outcomes_schema;
 use crate::park;
 use crate::sessions;
+use crate::snapshot::Scalar;
+use crate::spec::Spec;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
@@ -319,6 +323,7 @@ fn status_schema() -> Value {
             obj(
                 vec![
                     ("version", given("The version of the program that manages this factory, such as v0.9.0.")),
+                    ("name", given("What that program calls itself, as it wrote it, such as industry. Left out when it wrote no name.")),
                 ],
                 "The program that manages this factory. Left out for a factory that runs on its own.",
             ),
@@ -573,253 +578,7 @@ fn issue_schema() -> Value {
     ])
 }
 
-/// An n, a median and a p90, all in seconds.
-fn quartiles(desc: &str) -> Value {
-    obj(
-        vec![
-            ("n", given("How many it counts.")),
-            ("median", given("The median, seconds.")),
-            ("p90", given("The 90th percentile, seconds.")),
-        ],
-        desc,
-    )
-}
-
-/// An n and a share of 0 to 1.
-fn share(desc: &str) -> Value {
-    obj(
-        vec![
-            ("n", given("How many it counts.")),
-            ("share", given("The share of them, 0 to 1.")),
-        ],
-        desc,
-    )
-}
-
-fn stats_schema() -> Value {
-    output(vec![
-        ("api", api()),
-        (
-            "from",
-            given("The first day of the window, seconds since 1970."),
-        ),
-        (
-            "to",
-            given("The last day of the window, seconds since 1970."),
-        ),
-        ("report", given("The version of the report.")),
-        (
-            "runs",
-            obj(
-                vec![
-                    ("n", given("Runs in the window.")),
-                    ("merged", given("Runs whose pull request merged.")),
-                    (
-                        "offered",
-                        given("Runs that left a change for review and did not park."),
-                    ),
-                    ("handoff", given("Runs handed to a person.")),
-                    ("parked", given("Runs parked for a person.")),
-                    ("failed", given("Runs that failed.")),
-                    ("refused", given("Runs that refused to start.")),
-                    ("stopped", given("Runs stopped here.")),
-                ],
-                "Runs by outcome.",
-            ),
-        ),
-        (
-            "shipped",
-            obj(vec![("n", given("Runs that shipped."))], "Shipped runs."),
-        ),
-        ("cycleTime", quartiles("Time from start to end of a run.")),
-        ("leadTime", quartiles("Time from ready to shipped.")),
-        (
-            "firstPassYield",
-            share("Runs that passed review first time."),
-        ),
-        ("handoffRate", share("Runs handed to a person.")),
-        (
-            "availability",
-            obj(
-                vec![
-                    ("n", given("How many it counts.")),
-                    ("seconds", given("Seconds the factory was taking work.")),
-                    ("share", given("The share of the window, 0 to 1.")),
-                ],
-                "Availability.",
-            ),
-        ),
-        (
-            "machineTime",
-            obj(
-                vec![
-                    ("n", given("How many it counts.")),
-                    ("seconds", given("Machine seconds in all.")),
-                    ("perShipped", given("Machine seconds per shipped run.")),
-                ],
-                "Machine time.",
-            ),
-        ),
-        (
-            "tokens",
-            obj(
-                vec![
-                    ("n", given("How many it counts.")),
-                    ("input", given("Input tokens.")),
-                    ("output", given("Output tokens.")),
-                    ("cacheRead", given("Tokens read from the cache.")),
-                    ("total", given("Tokens in all.")),
-                    ("perShipped", given("Tokens per shipped run.")),
-                ],
-                "Token use.",
-            ),
-        ),
-        (
-            "planned",
-            obj(
-                vec![
-                    ("n", given("Issues made ready.")),
-                    ("inLine", given("Of those, the ones in line for a cycle.")),
-                    ("planning", given("Of those, the ones still being planned.")),
-                    (
-                        "trend",
-                        arr(
-                            obj(
-                                vec![
-                                    ("day", prop("string", "The day, YYYY-MM-DD.")),
-                                    ("n", given("Issues made ready that day.")),
-                                ],
-                                "One day.",
-                            ),
-                            "Issues made ready per day.",
-                        ),
-                    ),
-                ],
-                "The demand made ready.",
-            ),
-        ),
-        (
-            "planningTurns",
-            obj(
-                vec![("n", given("Model turns of planning."))],
-                "Planning turns.",
-            ),
-        ),
-        (
-            "refine",
-            obj(
-                vec![
-                    ("sessions", given("Refining sessions.")),
-                    ("n", given("Issues they made ready.")),
-                    ("started", given("Of those, the ones that started a cycle.")),
-                    ("shipped", given("Of those, the ones that shipped.")),
-                    ("shippedShare", given("The share that shipped, 0 to 1.")),
-                    (
-                        "leadTime",
-                        quartiles("Ready to shipped, for the shipped ones."),
-                    ),
-                    (
-                        "others",
-                        obj(
-                            vec![
-                                ("n", given("Issues made ready the other way.")),
-                                ("started", given("Of those, the ones that started a cycle.")),
-                                ("shipped", given("Of those, the ones that shipped.")),
-                                ("shippedShare", given("The share that shipped, 0 to 1.")),
-                            ],
-                            "The issues made ready without refining, to compare.",
-                        ),
-                    ),
-                ],
-                "The refine loop.",
-            ),
-        ),
-        (
-            "stations",
-            obj(
-                vec![
-                    ("n", given("Steps run.")),
-                    (
-                        "steps",
-                        arr(
-                            obj(
-                                vec![
-                                    ("step", prop("string", "The step name.")),
-                                    ("n", given("Times it ran.")),
-                                    ("passed", given("Times it passed.")),
-                                    ("share", given("The share that passed, 0 to 1.")),
-                                ],
-                                "One step.",
-                            ),
-                            "The steps by outcome.",
-                        ),
-                    ),
-                ],
-                "The steps of a cycle.",
-            ),
-        ),
-        (
-            "stopReasons",
-            obj(
-                vec![
-                    ("n", given("Runs that stopped.")),
-                    (
-                        "top",
-                        arr(
-                            obj(
-                                vec![
-                                    ("reason", prop("string", "The reason.")),
-                                    ("n", given("Runs with it.")),
-                                ],
-                                "One reason.",
-                            ),
-                            "The reasons, most first.",
-                        ),
-                    ),
-                ],
-                "Why runs stopped.",
-            ),
-        ),
-        (
-            "versions",
-            arr(
-                obj(
-                    vec![
-                        ("tehas", prop("string", "The tehas version.")),
-                        ("rukas", prop("string", "The pi-rukas version or commit.")),
-                        ("n", given("Runs on this pair.")),
-                        ("medianSeconds", given("Median run seconds.")),
-                        ("medianTokens", given("Median tokens.")),
-                        (
-                            "changeShare",
-                            given("The share that left a pull request, 0 to 1."),
-                        ),
-                    ],
-                    "One version pair.",
-                ),
-                "Runs per tehas and pi-rukas pair.",
-            ),
-        ),
-        (
-            "daily",
-            arr(
-                obj(
-                    vec![
-                        ("day", prop("string", "The day, YYYY-MM-DD.")),
-                        ("runs", given("Runs that day.")),
-                        ("shipped", given("Runs shipped that day.")),
-                        ("failed", given("Runs that failed that day.")),
-                        ("minutes", given("Machine minutes that day.")),
-                    ],
-                    "One day.",
-                ),
-                "The daily rows.",
-            ),
-        ),
-    ])
-}
-
-/// The tools a dashboard key is served: the four that copy from the live
+/// The tools a dashboard key is served: the three that copy from the live
 /// files and read no other directory, so the key that faces strangers sees
 /// only what the public dashboard shows. `factory_console` is under `live/`
 /// too and is not one of them: a console is a model's output, and nothing
@@ -827,26 +586,21 @@ fn stats_schema() -> Value {
 /// snapshot as well, so it is not one either. The test beside `call_held`
 /// proves that every name here is in `CALLED`, is answered by the catalog, and
 /// is answered by an arm that reads nothing but `live`.
-pub const DASHBOARD: [&str; 4] = [
-    "factory_status",
-    "factory_issues",
-    "factory_endings",
-    "factory_stats",
-];
+pub const DASHBOARD: [&str; 3] = ["factory_status", "factory_issues", "factory_endings"];
 
 /// What a key's holder may call. The scope lives with the tool catalog, so
 /// the one rule of what a dashboard key may call is read here, where the tools
 /// and the words of `CALLED` are written; `keys::Authenticated` carries one
 /// and is built only by the key store, so no caller names a scope the settings
 /// do not give a key. The arms of `call_held` take their private directories
-/// (`dirs.sessions`, `dirs.logs`) as arguments, which is why the four of
-/// `DASHBOARD` are the four of the arms that take only `live` - a promise the
+/// (`dirs.sessions`, `dirs.logs`) as arguments, which is why the three of
+/// `DASHBOARD` are the three of the arms that take only `live` - a promise the
 /// test beside `call_held` checks by calling each arm through the dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// Every tool the server has.
     Full,
-    /// The four of `DASHBOARD`.
+    /// The three of `DASHBOARD`.
     Dashboard,
 }
 
@@ -861,7 +615,7 @@ impl Scope {
 }
 
 /// Whether a key of this scope is served the tool: every one of them for a
-/// full key, and the four of `DASHBOARD` for a dashboard key. The single
+/// full key, and the three of `DASHBOARD` for a dashboard key. The single
 /// reader of that list: `list_scoped` filters the published entries by it, so
 /// what a key may call and what it is told exists cannot say different things.
 pub(crate) fn serves(scope: Scope, name: &str) -> bool {
@@ -946,12 +700,6 @@ fn build_entries() -> Value {
             "outputSchema": console_schema(),
         },
         {
-            "name": "factory_stats",
-            "description": "The last ten days as the dashboard reports them: runs by outcome, cycle and lead time, first pass yield, handoff rate, availability, machine time, tokens, stop reasons, versions, the refine figures and the daily rows.",
-            "inputSchema": none,
-            "outputSchema": stats_schema(),
-        },
-        {
             "name": "factory_issue",
             "description": "One issue's story in one call: the stage the dashboard lists it under and its title, the cycle running on it now with its step and status, and every run of it of the last 30 days, oldest first, with its id, kind, attempt, how it started, its times, outcome and failure. An issue the dashboard lists nowhere and that has not run in the window is a tool error.",
             "inputSchema": {
@@ -1031,9 +779,8 @@ const TITLE_MAX: usize = 200;
 /// An issue title as an answer gives it. Whoever files an issue writes its
 /// title, so it is served on one line, without control or direction
 /// characters, and cut to `TITLE_MAX` characters.
-pub(crate) fn title(v: Option<Value>) -> Option<Value> {
+pub(crate) fn title(v: Option<&str>) -> Option<String> {
     let t: String = v?
-        .as_str()?
         .chars()
         .filter(|c| {
             !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -1041,32 +788,45 @@ pub(crate) fn title(v: Option<Value>) -> Option<Value> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(TITLE_MAX)
         .collect();
-    Some(Value::String(t))
+    Some(t)
 }
 
-/// Rows of the dashboard's issue lists, each title as `title` gives it.
-fn titled(rows: Option<Value>) -> Option<Value> {
-    let mut rows = rows?;
-    for row in rows.as_array_mut().into_iter().flatten() {
-        if let Some(o) = row.as_object_mut() {
-            if let Some(t) = title(o.remove("title")) {
-                o.insert("title".into(), t);
-            }
-        }
+/// A row of the dashboard's issue lists: the keys the spec of
+/// `factory_issues` admits, each the scalar the file wrote. A key the file
+/// left out, or wrote as no scalar, is no key of the row.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_at: Option<Scalar>,
+}
+
+/// Rows of the dashboard's issue lists, each title as `title` gives it: a
+/// title that is no word is left out.
+fn titled(mut rows: Vec<IssueRow>) -> Vec<IssueRow> {
+    for row in &mut rows {
+        row.title = title(row.title.as_ref().and_then(Scalar::text)).map(Scalar::Text);
     }
-    Some(rows)
+    rows
 }
 
 /// The names `known` admits and `call_held` dispatches. `build_entries` and
 /// `spec_of` name the same tools in their own literals, and the test beside
 /// `call_held` compares the three, so the access log can name no name the
 /// server does not serve, and serves none it does not publish.
-const CALLED: [&str; 16] = [
+const CALLED: [&str; 15] = [
     "factory_status",
     "factory_issues",
     "factory_endings",
     "factory_console",
-    "factory_stats",
     "factory_issue",
     "factory_sessions",
     "factory_session",
@@ -1086,15 +846,79 @@ pub fn known(name: &str) -> bool {
     CALLED.contains(&name)
 }
 
+/// The served tool names, in the order the table holds them. The surface
+/// guard reads the tool lines of api/surface-2.0.txt from here, so the
+/// table has one owner.
+pub fn called() -> &'static [&'static str] {
+    &CALLED
+}
+
+/// One tool as the public surface names it: its name, the names of its
+/// arguments, and the answer lines its output schema holds, each a full
+/// `tool <name> answer <path>` line, dotted and an array's items written
+/// `[]`. The surface guard reads these instead of the table's JSON, so no
+/// untyped document leaves this crate.
+#[derive(Debug)]
+pub struct ToolSurface {
+    pub name: &'static str,
+    pub args: Vec<String>,
+    pub answers: Vec<String>,
+}
+
+/// The surface of every served tool, in the order the table holds them. The
+/// input and output schemas of `build_entries` are the one owner of what an
+/// argument and an answer are; this only reads them out.
+pub fn surface() -> Vec<ToolSurface> {
+    entries()
+        .iter()
+        .filter_map(|t| {
+            let name = t["name"].as_str()?;
+            let args = t["inputSchema"]["properties"]
+                .as_object()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            let prefix = format!("tool {name} answer");
+            let mut answers = Vec::new();
+            let mut stack: Vec<(String, &Value)> = vec![(String::new(), &t["outputSchema"])];
+            while let Some((path, node)) = stack.pop() {
+                if let Some(props) = node["properties"].as_object() {
+                    for (key, sub) in props {
+                        let next = if path.is_empty() {
+                            format!("{prefix} {key}")
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        answers.push(next.clone());
+                        stack.push((next, sub));
+                    }
+                }
+                if node["items"].is_object() {
+                    let arr = if path.is_empty() {
+                        prefix.clone()
+                    } else {
+                        format!("{path}[]")
+                    };
+                    stack.push((arr, &node["items"]));
+                }
+            }
+            Some(ToolSurface {
+                name,
+                args,
+                answers,
+            })
+        })
+        .collect()
+}
+
 /// The tools of a `tools/list` for a key of this scope: every one of them for
-/// a full key, as it has always been, and the four of `DASHBOARD` in the order
+/// a full key, as it has always been, and the three of `DASHBOARD` in the order
 /// the catalog gives them for a dashboard key. The entries are the same
 /// objects, so a tool is described the same way to either key.
 ///
 /// This is the only function that answers the catalog, so a method added to
 /// the dispatch cannot answer a tool list of its own and leave the scope out.
 /// The entries are held once for the process, so a request for the list costs
-/// a clone of the entries it needs and not the building of all sixteen.
+/// a clone of the entries it needs and not the building of all fifteen.
 pub fn list_scoped(scope: Scope) -> Value {
     Value::Array(
         entries()
@@ -1108,7 +932,7 @@ pub fn list_scoped(scope: Scope) -> Value {
 /// The published entries, built once for the process. The schemas of the tools
 /// are constants of this file, so every `tools/list` of either scope answers
 /// the same bytes, and a dashboard key that polls the list costs a clone of
-/// four entries rather than the reconstruction of sixteen.
+/// three entries rather than the reconstruction of fifteen.
 fn entries() -> &'static [Value] {
     static ENTRIES: LazyLock<Value> = LazyLock::new(build_entries);
     ENTRIES.as_array().map_or(&[], Vec::as_slice)
@@ -1125,7 +949,6 @@ pub enum Call {
     Issues(IssuesArgs),
     Endings,
     Console(ConsoleArgs),
-    Stats,
     Issue(sessions::IssueArgs),
     Sessions(sessions::ListArgs),
     Session(sessions::OneArgs),
@@ -1154,7 +977,6 @@ impl Call {
             "factory_issues" => Call::Issues(IssuesArgs::read(args)?),
             "factory_endings" => Call::Endings,
             "factory_console" => Call::Console(ConsoleArgs::read(args)?),
-            "factory_stats" => Call::Stats,
             "factory_issue" => Call::Issue(sessions::IssueArgs::read(args)?),
             "factory_sessions" => Call::Sessions(sessions::ListArgs::read(args)?),
             "factory_session" => Call::Session(sessions::OneArgs::read(args)?),
@@ -1179,7 +1001,6 @@ impl Call {
             Call::Issues(_) => "factory_issues",
             Call::Endings => "factory_endings",
             Call::Console(_) => "factory_console",
-            Call::Stats => "factory_stats",
             Call::Issue(_) => "factory_issue",
             Call::Sessions(_) => "factory_sessions",
             Call::Session(_) => "factory_session",
@@ -1207,27 +1028,26 @@ pub fn call(dirs: &Dirs, name: &str, args: &Args) -> Result<Output, ToolError> {
 pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ToolError> {
     let name = call.name();
     let live = dirs.live.as_path();
-    let mut out = match call {
+    let mut out: Map<String, Value> = match call {
         Call::Log(asked) => {
             return logs::call(dirs, asked).map(|(out, place)| (out, Some(place)));
         }
         Call::Search(asked) => {
             return logs::search_call(dirs, asked).map(|(out, place)| (out, Some(place)));
         }
-        Call::Status => status(live)?,
-        Call::Issues(asked) => issues(live, asked)?,
-        Call::Endings => endings(live)?,
-        Call::Console(asked) => console(live, asked)?,
-        Call::Stats => stats(live)?,
-        Call::Issue(asked) => sessions::issue(dirs, asked)?,
-        Call::Sessions(asked) => sessions::list(dirs, asked)?,
-        Call::Session(asked) => sessions::one(dirs, asked)?,
-        Call::Failures(asked) => sessions::failures(dirs, asked)?,
-        Call::Events(asked) => events::call(&dirs.logs, asked)?,
-        Call::Outcomes(asked) => outcomes::call(dirs, asked)?,
-        Call::Park(asked) => park::call(dirs, asked)?,
-        Call::Decisions(asked) => decisions::call(dirs, asked)?,
-        Call::Disk => disk::call(dirs)?,
+        Call::Status => status(live)?.into(),
+        Call::Issues(asked) => issues(live, asked)?.into(),
+        Call::Endings => endings(live)?.into(),
+        Call::Console(asked) => console(live, asked)?.into(),
+        Call::Issue(asked) => sessions::issue(dirs, asked)?.into(),
+        Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
+        Call::Session(asked) => sessions::one(dirs, asked)?.into(),
+        Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
+        Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
+        Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
+        Call::Park(asked) => park::call(dirs, asked)?.into(),
+        Call::Decisions(asked) => decisions::call(dirs, asked)?.into(),
+        Call::Disk => disk::call(dirs)?.into(),
     };
     out.insert("api".into(), json!(1));
     let out = Value::Object(out);
@@ -1267,13 +1087,13 @@ pub(crate) fn read(live: &Path, file: &str) -> Result<Value, ToolError> {
 }
 
 /// The tool's own allowlist: the spec its answer is copied with, by the name
-/// the answer gives it. `status`, `issues`, `endings`, `console` and `stats`
+/// the answer gives it. `status`, `issues`, `endings` and `console`
 /// pick with these very values, so the schema test compares the schema with
 /// the allowlist a call is actually built from. Three fields are written
 /// rather than picked and so are absent here: `api`, which `call_held` adds,
 /// `stale`, which `status` computes, and `console`, whose text comes from the
 /// console file of the cycle.
-pub fn spec_of(name: &str) -> Option<Value> {
+pub fn spec_of(name: &str) -> Option<Spec> {
     // The answer of factory_disk is copied with the allowlist beside its own
     // reading, in the module that makes the answer: the file is the host's own
     // and the door it comes through is that one spec. It is read before the
@@ -1281,61 +1101,101 @@ pub fn spec_of(name: &str) -> Option<Value> {
     if name == "factory_disk" {
         return Some(disk::spec());
     }
-    let issues = json!([{
-        "number": true, "title": true, "url": true, "updatedAt": true, "closedAt": true
-    }]);
-    let cycles = json!([{
-        "issue": true, "running": true, "status": true, "step": true,
-        "startedAt": true, "time": true
-    }]);
-    let ended = |time: &str| {
-        json!([{
-            "issue": true, "status": true, "step": true, "startedAt": true, time: true
-        }])
-    };
+    let issue = Spec::keys(&["number", "title", "url", "updatedAt", "closedAt"]);
+    let cycles = Spec::each(Spec::keys(&[
+        "issue",
+        "running",
+        "status",
+        "step",
+        "startedAt",
+        "time",
+    ]));
+    let ended =
+        |time: &str| Spec::each(Spec::keys(&["issue", "status", "step", "startedAt", time]));
     Some(match name {
-        "factory_status" => json!({
-            "status": true, "output": true, "time": true, "generatedAt": true,
-            "repo": true, "paused": true, "planning": true, "stale": true,
-            "limit": {"state": true},
-            "queue": {"inLine": true, "building": true, "review": true,
-                      "stopped": true, "time": true},
-            "cycles": cycles,
-            "demand": {"waiting": true, "oldest": true, "time": true},
-            "platform": {"commit": true, "release": true, "newest": true, "behind": true,
-                         "upstream": true, "fetchedAt": true},
-            "rukas": {"follow": true, "target": true, "targetVersion": true, "image": true,
-                      "imageVersion": true, "clone": true, "behind": true,
-                      "layer": true, "instanceLayer": true, "layerMoved": true},
-            "hostMessages": {"list": [{"id": true, "level": true, "text": true, "link": true,
-                                       "at": true}],
-                             "unreadable": true},
-            "manager": {"version": true},
-            // The two keys of `hold`, copied from the poll's own report by
-            // `held`, which names the file's fields through `tehas_core::hold`.
-            // A report whose word is not one of the thirteen is no hold, so
-            // the empty word of a free poll is never served and needs no arm
-            // of its own in the answer.
-            "hold": {"why": true, "text": true},
-            "held": [{"issue": true, "why": true, "text": true, "clear": true}],
-        }),
+        "factory_status" => Spec::keys(&[
+            "status",
+            "output",
+            "time",
+            "generatedAt",
+            "repo",
+            "paused",
+            "planning",
+            "stale",
+        ])
+        .with("limit", Spec::keys(&["state"]))
+        .with(
+            "queue",
+            Spec::keys(&["inLine", "building", "review", "stopped", "time"]),
+        )
+        .with("cycles", cycles)
+        .with("demand", Spec::keys(&["waiting", "oldest", "time"]))
+        .with(
+            "platform",
+            Spec::keys(&[
+                "commit",
+                "release",
+                "newest",
+                "behind",
+                "upstream",
+                "fetchedAt",
+            ]),
+        )
+        .with(
+            "rukas",
+            Spec::keys(&[
+                "follow",
+                "target",
+                "targetVersion",
+                "image",
+                "imageVersion",
+                "clone",
+                "behind",
+                "layer",
+                "instanceLayer",
+                "layerMoved",
+            ]),
+        )
+        .with(
+            "hostMessages",
+            Spec::keys(&["unreadable"]).with(
+                "list",
+                Spec::each(Spec::keys(&["id", "level", "text", "link", "at"])),
+            ),
+        )
+        .with("manager", Spec::keys(&["version", "name"]))
+        // The two keys of `hold`, copied from the poll's own report by
+        // `held`, which names the file's fields through `tehas_core::hold`.
+        // A report whose word is not one of the thirteen is no hold, so
+        // the empty word of a free poll is never served and needs no arm
+        // of its own in the answer.
+        .with("hold", Spec::keys(&["why", "text"]))
+        .with(
+            "held",
+            Spec::each(Spec::keys(&["issue", "why", "text", "clear"])),
+        ),
         "factory_issues" => {
-            let mut s = Map::new();
-            s.insert("generatedAt".into(), json!(true));
+            let mut s = Spec::keys(&["generatedAt"]);
             for stage in sessions::ISSUE_STAGES {
-                s.insert(stage.into(), issues.clone());
+                s = s.with(stage, Spec::each(issue.clone()));
             }
-            s.insert("planning".into(), json!({"count": true, "issues": [true]}));
-            Value::Object(s)
+            s.with(
+                "planning",
+                Spec::keys(&["count"]).with("issues", Spec::each(Spec::Keep)),
+            )
         }
-        "factory_endings" => json!({
-            "endings": ended("updatedAt"),
-            "failed": ended("time"),
-        }),
-        "factory_console" => json!({
-            "issue": true, "step": true, "status": true, "statusText": true,
-            "startedAt": true, "updatedAt": true, "console": true,
-        }),
+        "factory_endings" => Spec::keys(&[])
+            .with("endings", ended("updatedAt"))
+            .with("failed", ended("time")),
+        "factory_console" => Spec::keys(&[
+            "issue",
+            "step",
+            "status",
+            "statusText",
+            "startedAt",
+            "updatedAt",
+            "console",
+        ]),
         // The answer is joined from three live files and the snapshot, so its
         // allowlist lives beside the join. The schema test still compares this
         // spec with the outputSchema, which is the point of naming it here.
@@ -1348,166 +1208,127 @@ pub fn spec_of(name: &str) -> Option<Value> {
         // host, and the test of each grouping compares this spec with the
         // entries a call of that file serves.
         "factory_outcomes" => outcomes_schema::spec("version"),
-        "factory_stats" => {
-            let counts = [
-                (
-                    "runs",
-                    ["n"]
-                        .into_iter()
-                        .chain(tehas_core::outcome::OUTCOMES)
-                        .collect(),
-                ),
-                ("shipped", vec!["n"]),
-                ("cycleTime", vec!["n", "median", "p90"]),
-                ("leadTime", vec!["n", "median", "p90"]),
-                ("firstPassYield", vec!["n", "share"]),
-                ("handoffRate", vec!["n", "share"]),
-                ("availability", vec!["n", "seconds", "share"]),
-                ("machineTime", vec!["n", "seconds", "perShipped"]),
-                (
-                    "tokens",
-                    vec!["n", "input", "output", "cacheRead", "total", "perShipped"],
-                ),
-                ("planningTurns", vec!["n"]),
-            ];
-            let mut s = Map::new();
-            for k in ["from", "to", "report"] {
-                s.insert(k.into(), json!(true));
-            }
-            for (k, keys) in counts {
-                s.insert(k.into(), spec_of_keys(&keys));
-            }
-            s.insert(
-                "planned".into(),
-                json!({"n": true, "inLine": true, "planning": true,
-                       "trend": [{"day": true, "n": true}]}),
-            );
-            s.insert(
-                "refine".into(),
-                json!({
-                    "sessions": true, "n": true, "started": true, "shipped": true,
-                    "shippedShare": true,
-                    "leadTime": {"n": true, "median": true, "p90": true},
-                    "others": {"n": true, "started": true, "shipped": true,
-                               "shippedShare": true},
-                }),
-            );
-            s.insert(
-                "stations".into(),
-                json!({"n": true, "steps": [{"step": true, "n": true,
-                                             "passed": true, "share": true}]}),
-            );
-            s.insert(
-                "stopReasons".into(),
-                json!({"n": true, "top": [{"reason": true, "n": true}]}),
-            );
-            s.insert(
-                "versions".into(),
-                json!([{"tehas": true, "rukas": true, "n": true,
-                        "medianSeconds": true, "medianTokens": true, "changeShare": true}]),
-            );
-            s.insert(
-                "daily".into(),
-                json!([{"day": true, "runs": true, "shipped": true,
-                        "failed": true, "minutes": true}]),
-            );
-            Value::Object(s)
-        }
         _ => return None,
     })
 }
 
-fn spec_of_keys(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
+/// A row of a cycle list the dashboard publishes: the running cycles as the
+/// poll copies them, its failed cycles and the endings. Its keys are the ones
+/// the spec of the list admits, each the scalar the file wrote; a key the
+/// file left out, or wrote as no scalar, is no key of the row.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CycleRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Scalar>,
 }
 
-/// The parts of `src` that `spec` names: `true` a scalar, an object its named
-/// keys, `[spec]` each element of an array. None for null or a missing value.
-pub(crate) fn pick(src: &Value, spec: &Value) -> Option<Value> {
-    match (spec, src) {
-        (_, Value::Null) => None,
-        (Value::Bool(true), Value::Object(_) | Value::Array(_)) => None,
-        (Value::Bool(true), v) if v.is_object() || v.is_array() || v.is_null() => None,
-        (Value::Bool(true), v) => Some(v.clone()),
-        // A map of counts holds the file's own words, so its spec names no keys
-        // of its own: it keeps the whole map only when every value in it is a
-        // non-negative whole number, which is what a count is, and leaves the
-        // key out rather than serve a value its schema does not promise. A
-        // malformed file is therefore answered as a group that recorded
-        // nothing of the kind, never as one that holds a word or a fraction.
-        (Value::Object(s), Value::Object(m)) if s.is_empty() => m
-            .iter()
-            .map(|(k, v)| {
-                let whole = v.as_u64().is_some();
-                whole.then(|| (k.clone(), v.clone()))
-            })
-            .collect::<Option<Map<String, Value>>>()
-            .map(Value::Object),
-        (Value::Object(s), Value::Object(m)) => {
-            let mut out = Map::new();
-            for (k, sub) in s {
-                if let Some(v) = m.get(k).and_then(|v| pick(v, sub)) {
-                    out.insert(k.clone(), v);
-                }
-            }
-            Some(Value::Object(out))
-        }
-        (Value::Array(s), Value::Array(a)) => {
-            let sub = s.first()?;
-            Some(Value::Array(
-                a.iter().filter_map(|v| pick(v, sub)).collect(),
-            ))
-        }
-        _ => None,
+/// A cycle's `status` as a word of the vocabulary its schema lists: a word
+/// the files hold that is no word of it is served as `unknown`, and a status
+/// that is no word is served as the file wrote it.
+fn cycle_status(status: Scalar) -> Scalar {
+    match status {
+        Scalar::Text(w) => Scalar::Text(outcome::status(&w).to_string()),
+        other => other,
     }
 }
 
-fn put(out: &mut Map<String, Value>, key: &str, v: Option<Value>) {
-    if let Some(v) = v {
-        out.insert(key.to_string(), v);
+/// The rows of a cycle list as the spec of its tool copied them, each status
+/// as `cycle_status` serves it. The copy holds only objects of scalars, which
+/// is every row this reads; a list that is no such copy is no list.
+fn cycle_rows(rows: Option<Vec<CycleRow>>) -> Option<Vec<CycleRow>> {
+    let mut rows = rows?;
+    for row in &mut rows {
+        row.status = row.status.take().map(cycle_status);
+    }
+    Some(rows)
+}
+
+/// The answer of `factory_status`. The fields are the keys the tool's
+/// allowlist names; each copied value is the published file's own bytes, kept
+/// whole by `Spec::pick`, which is what names the answer's shape here rather
+/// than a type per live file.
+#[derive(Serialize)]
+struct StatusAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<Value>,
+    #[serde(rename = "generatedAt", skip_serializing_if = "Option::is_none")]
+    generated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycles: Option<Vec<CycleRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    demand: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rukas: Option<Value>,
+    #[serde(rename = "hostMessages", skip_serializing_if = "Option::is_none")]
+    host_messages: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<Value>,
+}
+
+impl From<StatusAnswer> for Map<String, Value> {
+    fn from(answer: StatusAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
     }
 }
 
-pub(crate) fn merge(out: &mut Map<String, Value>, v: Option<Value>) {
-    if let Some(Value::Object(m)) = v {
-        out.extend(m);
-    }
+/// One key of a published file, kept whole by its allowlist, or nothing when
+/// the file holds no such key.
+fn copy(spec: &Spec, key: &str, src: &Value) -> Option<Value> {
+    spec.get(key).and_then(|s| s.pick(src))
 }
 
-/// The `status` of a cycle, or of each cycle of a list, as a word of the
-/// vocabulary its schema lists: a word the files hold that is no word of it is
-/// served as `unknown`.
-pub(crate) fn cycle_status(v: &mut Value) {
-    match v {
-        Value::Array(a) => a.iter_mut().for_each(cycle_status),
-        Value::Object(m) => cycle_status_in(m),
-        _ => {}
-    }
+/// One scalar key of a file, as `Spec::Keep` keeps it.
+fn scalar_of(key: &str, src: &Value) -> Option<Value> {
+    Spec::keys(&[key])
+        .pick(src)
+        .and_then(|v| v.as_object().cloned())
+        .and_then(|mut m| m.remove(key))
 }
 
-pub(crate) fn cycle_status_in(m: &mut Map<String, Value>) {
-    if let Some(Value::String(w)) = m.get_mut("status") {
-        *w = outcome::status(w).to_string();
-    }
-}
-
-fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
+fn status(live: &Path) -> Result<StatusAnswer, ToolError> {
     let health = read(live, "health.json")?;
     let st = read(live, "status.json")?;
     let checks = &health["checks"];
     let spec = spec_of("factory_status").expect("a known tool");
-    let mut out = Map::new();
-    merge(
-        &mut out,
-        pick(&health, &spec_of_keys(&["status", "output", "time"])),
-    );
-    merge(
-        &mut out,
-        pick(
-            &st,
-            &spec_of_keys(&["generatedAt", "repo", "paused", "planning"]),
-        ),
-    );
     // The three times are of three writes: the health file, the queue
     // snapshot it counted `queue` from, and the snapshot served beside it. A
     // poll that could not read the queue still writes the health file, so a
@@ -1519,49 +1340,33 @@ fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
         &st["generatedAt"],
     ]
     .into_iter()
-    .filter_map(|t| t.as_str().and_then(epoch))
+    .filter_map(|t| t.as_str().and_then(tehas_core::time::from_iso))
     .min();
-    if let Some(t) = oldest {
-        out.insert("stale".into(), json!(now() - t > STALE_SECS));
-    }
-    put(&mut out, "limit", pick(&checks["limit"], &spec["limit"]));
-    put(&mut out, "queue", pick(&checks["queue"], &spec["queue"]));
-    put(
-        &mut out,
-        "cycles",
-        pick(&checks["cycles"], &spec["cycles"]).map(|mut c| {
-            cycle_status(&mut c);
-            c
-        }),
-    );
-    put(&mut out, "demand", pick(&checks["demand"], &spec["demand"]));
-    put(
-        &mut out,
-        "platform",
-        pick(&checks["platform"], &spec["platform"]),
-    );
-    put(&mut out, "rukas", pick(&checks["rukas"], &spec["rukas"]));
-    put(
-        &mut out,
-        "hostMessages",
-        pick(&checks["hostMessages"], &spec["hostMessages"]),
-    );
-    put(
-        &mut out,
-        "manager",
-        pick(&checks["manager"], &spec["manager"]),
-    );
+    let pick = |key: &str| copy(&spec, key, &checks[key]);
     // "why is nothing starting" is the most useful thing to say to someone
     // waiting, and dispatch.json is published already: the hold is copied from
     // it, and left out when the poll said nothing held.
     let report = report(live, &health);
-    put(
-        &mut out,
-        "hold",
-        report.as_ref().and_then(held).map(Held::into_value),
-    );
-    put(&mut out, "held", report.as_ref().and_then(held_issues));
-    Ok(out)
+    Ok(StatusAnswer {
+        status: scalar_of("status", &health),
+        output: scalar_of("output", &health),
+        time: scalar_of("time", &health),
+        generated_at: scalar_of("generatedAt", &st),
+        repo: scalar_of("repo", &st),
+        paused: scalar_of("paused", &st),
+        planning: scalar_of("planning", &st),
+        stale: oldest.map(|t| now() - t > STALE_SECS),
+        limit: pick("limit"),
+        queue: pick("queue"),
+        cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
+        demand: pick("demand"),
+        platform: pick("platform"),
+        rukas: pick("rukas"),
+        host_messages: pick("hostMessages"),
+        manager: pick("manager"),
+        hold: report.as_ref().and_then(held).map(Held::into_value),
+        held: report.as_ref().and_then(held_issues),
+    })
 }
 
 /// The poll's report, None when there is none to read or it is of a poll
@@ -1578,8 +1383,14 @@ fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
 fn report(live: &Path, health: &Value) -> Option<Value> {
     let (report, _) = tehas_core::file::read_regular(&live.join(DISPATCH_FILE), HOLD_BOUND).ok()?;
     let report = serde_json::from_slice::<Value>(&report).ok()?;
-    let at = report.get(hold::KEY_TIME)?.as_str().and_then(epoch)?;
-    let reference = health["time"].as_str().and_then(epoch).unwrap_or_else(now);
+    let at = report
+        .get(hold::KEY_TIME)?
+        .as_str()
+        .and_then(tehas_core::time::from_iso)?;
+    let reference = health["time"]
+        .as_str()
+        .and_then(tehas_core::time::from_iso)
+        .unwrap_or_else(now);
     (reference - at <= STALE_SECS).then_some(report)
 }
 
@@ -1666,25 +1477,46 @@ impl IssuesArgs {
     }
 }
 
-fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolError> {
+/// The planning part of `factory_issues`: the count the poll kept and the
+/// numbers of its plans.
+#[derive(Serialize)]
+struct PlanningAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<Value>,
+    issues: Vec<Value>,
+}
+
+/// The answer of `factory_issues`: the time of the file and one entry per
+/// stage the caller asked for. Each list is the file's own rows, its titles
+/// served by `title`: the shape of a row is the dashboard's, not this tool's.
+#[derive(Serialize)]
+struct IssuesAnswer {
+    #[serde(rename = "generatedAt", skip_serializing_if = "Option::is_none")]
+    generated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<PlanningAnswer>,
+    #[serde(flatten)]
+    stages: BTreeMap<String, Vec<IssueRow>>,
+}
+
+impl From<IssuesAnswer> for Map<String, Value> {
+    fn from(answer: IssuesAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn issues(live: &Path, asked: &IssuesArgs) -> Result<IssuesAnswer, ToolError> {
     let want = asked.stage.as_deref();
     let st = read(live, "status.json")?;
     let spec = spec_of("factory_issues").expect("a known tool");
-    let mut out = Map::new();
-    put(
-        &mut out,
-        "generatedAt",
-        pick(&st["generatedAt"], &json!(true)),
-    );
-    let stages = spec
-        .as_object()
-        .expect("an object spec")
-        .iter()
-        .filter(|(k, _)| STAGES.contains(&k.as_str()))
-        .map(|(k, v)| (k.as_str(), v.clone()))
-        .collect::<Vec<_>>();
-    for (stage, item) in &stages {
-        let stage = *stage;
+    let mut stages = BTreeMap::new();
+    let mut planning = None;
+    let listed = spec.entries().filter(|(k, _)| STAGES.contains(k));
+    for (stage, item) in listed {
         if want.is_some_and(|w| w != stage) {
             continue;
         }
@@ -1694,34 +1526,57 @@ fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolErr
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|p| pick(&p["issue"], &json!(true)))
+                .filter_map(|p| Spec::Keep.pick(&p["issue"]))
                 .collect();
-            let mut p = Map::new();
-            put(&mut p, "count", pick(&st["planning"], &json!(true)));
-            p.insert("issues".into(), Value::Array(numbers));
-            out.insert("planning".into(), Value::Object(p));
-        } else {
-            put(&mut out, stage, titled(pick(&st[stage], item)));
+            planning = Some(PlanningAnswer {
+                count: Spec::Keep.pick(&st["planning"]),
+                issues: numbers,
+            });
+        } else if let Some(rows) = item
+            .pick(&st[stage])
+            .and_then(|rows| serde_json::from_value(rows).ok())
+        {
+            stages.insert(stage.to_string(), titled(rows));
         }
     }
-    Ok(out)
+    Ok(IssuesAnswer {
+        generated_at: Spec::Keep.pick(&st["generatedAt"]),
+        planning,
+        stages,
+    })
 }
 
-fn endings(live: &Path) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_endings`: the two lists, each the file's own rows.
+#[derive(Serialize)]
+struct EndingsAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endings: Option<Vec<CycleRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<Vec<CycleRow>>,
+}
+
+impl From<EndingsAnswer> for Map<String, Value> {
+    fn from(answer: EndingsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn endings(live: &Path) -> Result<EndingsAnswer, ToolError> {
     let ends = read(live, "endings.json")?;
     let health = read(live, "health.json")?;
     let spec = spec_of("factory_endings").expect("a known tool");
-    let mut out = Map::new();
-    put(&mut out, "endings", pick(&ends, &spec["endings"]));
-    put(
-        &mut out,
-        "failed",
-        pick(&health["checks"]["failed"], &spec["failed"]),
-    );
-    for list in out.values_mut() {
-        cycle_status(list);
-    }
-    Ok(out)
+    let pick = |key: &str, src: &Value| {
+        let rows = spec.get(key).and_then(|s| s.pick(src));
+        cycle_rows(rows.and_then(|r| serde_json::from_value(r).ok()))
+    };
+    Ok(EndingsAnswer {
+        endings: pick("endings", &ends),
+        failed: pick("failed", &health["checks"]["failed"]),
+    })
 }
 
 /// What `factory_console` takes: the issue of a running cycle and the most
@@ -1746,7 +1601,37 @@ impl ConsoleArgs {
     }
 }
 
-fn console(live: &Path, asked: &ConsoleArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_console`: the running cycle's own fields, as the
+/// allowlist copies them, and the tail of its console.
+#[derive(Serialize)]
+struct ConsoleAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+    #[serde(rename = "statusText", skip_serializing_if = "Option::is_none")]
+    status_text: Option<Value>,
+    #[serde(rename = "startedAt", skip_serializing_if = "Option::is_none")]
+    started_at: Option<Value>,
+    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    console: Option<String>,
+}
+
+impl From<ConsoleAnswer> for Map<String, Value> {
+    fn from(answer: ConsoleAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ToolError> {
     let ConsoleArgs { issue, bytes } = *asked;
     let running = read(live, "running.json")?;
     let cycle = running["cycles"]
@@ -1755,31 +1640,24 @@ fn console(live: &Path, asked: &ConsoleArgs) -> Result<Map<String, Value>, ToolE
         .flatten()
         .find(|c| c["issue"].as_u64() == Some(issue))
         .ok_or_else(|| ToolError::BadArgs(format!("no running cycle for issue {issue}")))?;
-    let mut out = Map::new();
-    merge(
-        &mut out,
-        // "console" is not in the spec: it comes from the file below.
-        pick(
-            cycle,
-            &spec_of_keys(&[
-                "issue",
-                "step",
-                "status",
-                "statusText",
-                "startedAt",
-                "updatedAt",
-            ]),
-        ),
-    );
-    cycle_status_in(&mut out);
+    // "console" is not in the spec: it comes from the file below.
+    let mut answer = ConsoleAnswer {
+        issue: scalar_of("issue", cycle),
+        step: scalar_of("step", cycle),
+        status: scalar_of("status", cycle)
+            .and_then(|s| serde_json::from_value(s).ok())
+            .map(cycle_status),
+        status_text: scalar_of("statusText", cycle),
+        started_at: scalar_of("startedAt", cycle),
+        updated_at: scalar_of("updatedAt", cycle),
+        console: None,
+    };
     // The only file name this opens, and only when running.json gives it.
     let name = format!("console-{issue}.txt");
     if cycle["console"].as_str() == Some(name.as_str()) {
-        if let Some(text) = masked_tail(&live.join(&name), bytes) {
-            out.insert("console".into(), json!(text));
-        }
+        answer.console = masked_tail(&live.join(&name), bytes);
     }
-    Ok(out)
+    Ok(answer)
 }
 
 // How far before the tail the console is read, so that a secret the tail cuts
@@ -1830,18 +1708,6 @@ fn read_tail(path: &Path, n: u64) -> Option<(String, bool)> {
     ))
 }
 
-fn stats(live: &Path) -> Result<Map<String, Value>, ToolError> {
-    let a = read(live, "analytics.json")?;
-    let spec = spec_of("factory_stats").expect("a known tool");
-    match pick(&a, &spec) {
-        Some(Value::Object(m)) => Ok(m),
-        _ => Err(ToolError::File {
-            file: "analytics.json".into(),
-            why: "is not an object".into(),
-        }),
-    }
-}
-
 pub(crate) use tehas_core::time::now;
 
 /// An argument of another shape: the tool says which, and what it should have
@@ -1880,16 +1746,11 @@ pub(crate) fn word(args: &Args, key: &str) -> Result<Option<String>, ToolError> 
     }
 }
 
-/// Seconds since 1970 for "YYYY-MM-DDTHH:MM:SSZ", the form the live files
-/// use. Core's strict reader, kept as the name the other MCP modules call.
-pub(crate) fn epoch(t: &str) -> Option<i64> {
-    tehas_core::time::from_iso(t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+    use tehas_core::time::from_iso as epoch;
 
     // `issues` keeps the spec keys that are stages, and the spec names the
     // lists by the core's constants: a stage missing from `STAGES` would drop
@@ -1938,11 +1799,11 @@ mod tests {
         listed.sort_unstable();
         assert_eq!(listed, want);
         // `spec_of` is the third list of the names, and the one the dispatch's
-        // guard does not touch: the five tools whose answer is copied from a
+        // guard does not touch: the four tools whose answer is copied from a
         // live file name themselves there, so a name that drifts out of
-        // `CALLED` loses its allowlist here. The other ten build their answer
+        // `CALLED` loses its allowlist here. The other eleven build their answer
         // beside their own pick list, in their own module, and have none.
-        // The rule is the whole list rather than those five names: every name
+        // The rule is the whole list rather than those four names: every name
         // `spec_of` admits is a name of `CALLED`, so the allowlist of an
         // answer cannot belong to a tool the dispatch refuses.
         for name in [
@@ -1950,7 +1811,6 @@ mod tests {
             "factory_issues",
             "factory_endings",
             "factory_console",
-            "factory_stats",
         ] {
             assert!(known(name), "{name} is not called");
             assert!(spec_of(name).is_some(), "{name} has no answer allowlist");
@@ -1976,19 +1836,19 @@ mod tests {
         }
     }
 
-    // The four of `DASHBOARD` are served to a dashboard key, so the list may
+    // The three of `DASHBOARD` are served to a dashboard key, so the list may
     // not name a tool the server does not have, and may not name one that
     // reads a directory but `live`: the scope is the promise that such a key
     // sees only what the public dashboard shows. The second half of that is
     // mechanical: `call_held` answers a name through an arm that takes `live`
     // alone, and the private directories are arguments of the arms of the
-    // other eleven, so a name of `DASHBOARD` cannot reach a reader of them.
+    // other twelve, so a name of `DASHBOARD` cannot reach a reader of them.
     // The test asks the dispatch each of its questions rather than reading a
     // copy of the arms' shape. `factory_console` and `factory_issue` are the
     // two neighbours that do not qualify, and are named here so the list
     // cannot quietly grow to take them in.
     #[test]
-    fn the_dashboard_list_is_four_live_only_tools() {
+    fn the_dashboard_list_is_three_live_only_tools() {
         let catalog = list_scoped(Scope::Full);
         let listed = names_of(&catalog);
         for name in DASHBOARD {
@@ -2000,7 +1860,7 @@ mod tests {
             // Served, answered, and answered by the arms that are given only
             // `live`: an arm that opened the snapshot or the logs would be a
             // different answer, and the arms of the two private directories
-            // are the eleven that a dashboard key is refused as unknown.
+            // are the twelve that a dashboard key is refused as unknown.
             assert!(
                 serves(Scope::Dashboard, name),
                 "{name} is not served to a dashboard key"
@@ -2021,8 +1881,8 @@ mod tests {
             assert!(!serves(Scope::Dashboard, name), "{name} is served");
             assert!(known(name), "{name} is not called");
         }
-        // A dashboard key is served exactly these four, in the order the
-        // catalog gives them, and a full key is served all sixteen.
+        // A dashboard key is served exactly these three, in the order the
+        // catalog gives them, and a full key is served all fifteen.
         let short = list_scoped(Scope::Dashboard);
         let scoped = names_of(&short);
         let want: Vec<&str> = listed
@@ -2031,7 +1891,7 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(scoped, want);
-        assert_eq!(names_of(&catalog).len(), 16);
+        assert_eq!(names_of(&catalog).len(), 15);
         // The entries of the shorter list are the entries of the longer one:
         // the same description and the same two schemas.
         for name in DASHBOARD {
@@ -2115,12 +1975,7 @@ mod tests {
             }
         }
         // The tools that take no argument take any: nothing of theirs is read.
-        for name in [
-            "factory_status",
-            "factory_endings",
-            "factory_stats",
-            "factory_disk",
-        ] {
+        for name in ["factory_status", "factory_endings", "factory_disk"] {
             let call = Call::read(name, &json!("anything").into()).unwrap();
             assert_eq!(call.name(), name);
         }
@@ -2136,14 +1991,13 @@ mod tests {
         // of `call_held` answers every name absent from this list, so a name
         // written here and not there, or there and not here, is the drift the
         // dispatch alone cannot show.
-        const ARMS: [&str; 16] = [
+        const ARMS: [&str; 15] = [
             "factory_log",
             "factory_search",
             "factory_status",
             "factory_issues",
             "factory_endings",
             "factory_console",
-            "factory_stats",
             "factory_issue",
             "factory_sessions",
             "factory_session",

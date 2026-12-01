@@ -4,6 +4,10 @@
 //! node ids, the owner's issue types, the laws over the same answers, and
 //! the questions asked for them. `live/` and `personal/` are live
 //! read-only answers of a public repository; the rest are made by hand.
+//! `tests/synthetic/vocabulary/garbled/` holds the answers that are not
+//! JSON.
+
+mod answers;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -71,6 +75,10 @@ impl GhRunner for Replay {
         assert_eq!(field(args, "owner"), Some("acme"));
         assert_eq!(field(args, "name"), Some("widget"));
         let query = field(args, "query").expect("a query");
+        if query.ends_with("{ databaseId nameWithOwner } }") {
+            let at = answers::at("repository", "here", "name.json");
+            return Ok(std::fs::read_to_string(at).unwrap());
+        }
         let read = if query.contains("labels(") {
             "labels"
         } else if query.contains("issueTypes(") {
@@ -79,11 +87,17 @@ impl GhRunner for Replay {
             panic!("no recording answers {query}")
         };
         let name = format!("{read}-{}", field(args, "cursor").unwrap_or("first"));
-        let at = here().join("tests/recorded/vocabulary").join(&self.state);
-        if let Ok(out) = std::fs::read_to_string(at.join(format!("{name}.json"))) {
+        let read = |ext: &str| {
+            std::fs::read_to_string(answers::at(
+                "vocabulary",
+                &self.state,
+                &format!("{name}.{ext}"),
+            ))
+        };
+        if let Ok(out) = read("json") {
             return Ok(out);
         }
-        match std::fs::read_to_string(at.join(format!("{name}.fail"))) {
+        match read("fail") {
             Ok(why) => Err(why.trim_end().to_string()),
             Err(_) => Err(format!("no recording of {name} in {}", self.state)),
         }
@@ -308,13 +322,16 @@ fn a_failed_call_answers_its_outcome() {
         why: Passing::Server,
         sent: Sent::Maybe,
     };
+    // A bare 403 is the queue read's bad minute; a 403 naming its permission
+    // is a refusal the queue never asks again.
     for (state, want) in [
-        ("forbidden", Outcome::Forbidden),
+        ("forbidden", server.clone()),
+        ("forbidden-named", Outcome::Forbidden),
         (
             "rate-limited",
             Outcome::Spent {
                 pool: Pool::Calls,
-                until: tehas_ports::At::new(replay_now()),
+                until: tehas_ports::At::new(replay_now() + 60),
             },
         ),
         ("server-error", server.clone()),

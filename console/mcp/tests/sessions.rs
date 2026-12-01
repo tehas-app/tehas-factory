@@ -1,6 +1,7 @@
 // The session tools over a snapshot written by the tests.
 
 use crate::common;
+use common::SESSIONS_SHAPE;
 
 use common::fake_links;
 use mcp::sessions::{find, Linker};
@@ -52,7 +53,8 @@ impl Env {
             .unwrap();
         }
         let mut text =
-            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": 1}).to_string();
+            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE})
+                .to_string();
         for s in sessions {
             text.push('\n');
             text.push_str(&s.to_string());
@@ -89,7 +91,7 @@ fn stages_text(rows: &[(&str, Value)], repo: Option<&str>) -> String {
     // Keys the tool is not given: an answer that holds one of them is caught
     // by the tests that read the whole answer as text.
     m.insert(
-        "buzzwords".into(),
+        "strayWords".into(),
         json!([{"word": "SECRET-WORD", "count": 3}]),
     );
     m.insert("secretKey".into(), json!("SECRET"));
@@ -405,7 +407,7 @@ fn links_are_the_code_hosts_and_none_without_a_repo_or_an_item() {
     let nothing = Linker::of(mcp::tools::no_links, Some("a/b"));
     assert_eq!((nothing.issue(1), nothing.pr(2)), (None, None));
 
-    let s = sess("work", 7, 60, json!({"pr": 8}));
+    let s = sess("work", 7, 60, json!({"change": 8}));
     let bare = sess("work", 9, 120, json!({}));
     for (name, repo, linked) in [
         ("good", Some("tehas-app/tehas-factory"), true),
@@ -492,7 +494,8 @@ fn normal(paths: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
+// The fields of a run that has recorded everything.
+fn full_extra() -> Map<String, Value> {
     let mut extra = Map::new();
     for (k, v) in [
         ("how", json!("refine")),
@@ -508,7 +511,7 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
         ("failureCause", json!("the model said no")),
         ("providerOutage", json!(false)),
         ("endpoint", json!("e")),
-        ("pr", json!(8)),
+        ("change", json!(8)),
         ("tehasCommit", json!("abc")),
         ("rukasCommit", json!("def")),
         ("image", json!("i")),
@@ -520,7 +523,6 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
         ("cacheWrite", json!(4)),
         ("turns", json!(5)),
         ("dispatches", json!(6)),
-        ("cost", json!(0.5)),
         ("runnerMs", json!(7)),
         ("oomKills", json!(0)),
         ("forksRefused", json!(1)),
@@ -535,7 +537,7 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
             "roles",
             json!([{"role": "r", "model": "m", "provider": "p", "dispatches": 1,
                           "turns": 2, "input": 3, "output": 4, "cacheRead": 5,
-                          "cacheWrite": 6, "cost": 0.1, "ms": 7}]),
+                          "cacheWrite": 6, "ms": 7}]),
         ),
         (
             "logs",
@@ -549,7 +551,17 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
     ] {
         extra.insert(k.into(), v);
     }
-    sess(kind, issue, ago, Value::Object(extra))
+    extra
+}
+
+fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
+    sess(kind, issue, ago, Value::Object(full_extra()))
+}
+
+// As `full_session`, with the start planted: the golden of one session
+// pins the bytes of a run whose times do not move.
+fn full_session_at(kind: &str, issue: i64, started: i64) -> Value {
+    sess_at(kind, issue, started, Value::Object(full_extra()))
 }
 
 #[test]
@@ -685,13 +697,15 @@ fn no_snapshot_is_a_tool_error() {
 // corrupted file, refused as unreadable too, without the file's name or any of
 // its content in the answer.
 fn shapes_over_the_bound(n: usize) -> Vec<(&'static str, String)> {
-    let mut head = json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": 1});
+    let mut head =
+        json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE});
     head["filler"] = json!("x".repeat(n));
     let padded = head.to_string();
     assert!(padded.len() > n, "the filler did not reach the bound");
     // A character is 2 bytes, so half as many of them are still over a bound
     // counted in bytes: this pins the bound as bytes and not as characters.
-    let mut wide = json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": 1});
+    let mut wide =
+        json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE});
     wide["filler"] = json!("\u{e9}".repeat(n / 2 + 1));
     vec![
         ("invalid", "x".repeat(n)),
@@ -892,7 +906,7 @@ fn an_issue_with_several_attempts() {
             "work",
             7,
             t - 200,
-            json!({"attempt": 2, "how": "reply", "outcome": "offered", "pr": 21}),
+            json!({"attempt": 2, "how": "reply", "outcome": "offered", "change": 21}),
         ),
         sess_at(
             "work",
@@ -987,7 +1001,7 @@ fn an_issue_with_several_attempts() {
         "SECRET",
         "labels",
         "body",
-        "buzzwords",
+        "strayWords",
         "/home/x",
         "statusText",
         "tehasVersion",
@@ -1069,7 +1083,7 @@ fn an_issue_being_planned() {
         snap.join("sessions.jsonl"),
         format!(
             "{}\n",
-            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": 0})
+            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE})
         ),
     )
     .unwrap();
@@ -1177,7 +1191,7 @@ fn no_snapshot_is_a_tool_error_for_the_story() {
 // and a run of an issue whose pull request is none has no prUrl.
 #[test]
 fn without_a_valid_repo_the_story_has_no_links() {
-    let rows = [sess("work", 7, 60, json!({"pr": 21}))];
+    let rows = [sess("work", 7, 60, json!({"change": 21}))];
     {
         let repo: Option<&str> = None;
         let env = Env::built(
@@ -1296,7 +1310,7 @@ fn the_storys_schema_names_every_field_of_an_answer() {
         120,
         json!({
             "attempt": 1, "how": "millwright", "outcome": "failed", "failedStep": "plan",
-            "failureKind": "model", "failureCause": "c", "parkReason": "loop", "pr": 8,
+            "failureKind": "model", "failureCause": "c", "parkReason": "loop", "change": 8,
         }),
     );
     let running = sess("work", 7, 60, json!({"attempt": 2, "how": "millwright"}));
@@ -1737,4 +1751,223 @@ fn a_run_of_a_retry_of_before_2_0_is_listed_as_reply() {
     assert!(env
         .call("factory_sessions", json!({"how": "retry-tick"}))
         .is_err());
+}
+
+// The snapshot an earlier release wrote carries shape 1, whose lines named
+// the pull request `pr`. The reader refuses it by name instead of answering
+// with the links silently lost.
+#[test]
+fn a_sessions_file_of_the_old_shape_is_refused_by_name() {
+    let root = TestDir::new("mcp-old-shape");
+    let snap = root.join("mcp");
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::write(
+        snap.join("sessions.jsonl"),
+        format!(
+            "{}\n",
+            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": 1})
+        ),
+    )
+    .unwrap();
+    match Snapshot::open(&snap, now()).err() {
+        Some(ToolError::File { file, why }) => {
+            assert_eq!(file, "sessions.jsonl");
+            assert!(why.contains("another shape"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// The goldens pin whole answers, so their worlds plant their times: the
+// header far in the past so `stale` is stably true, and a window wide
+// enough to hold a planted start however late the run.
+const GOLDEN_T0: i64 = 1792485967;
+
+// The snapshot of a golden world: the same file `Env` writes, with the
+// header planted and the rows newest first.
+fn golden_snapshot(env: &Env, rows: &[Value]) {
+    let mut text = json!({"api": 1, "days": 36_500, "generatedAt": "2020-01-01T00:00:00Z",
+                          "sessions": SESSIONS_SHAPE})
+    .to_string();
+    for s in rows {
+        text.push('\n');
+        text.push_str(&s.to_string());
+    }
+    std::fs::write(env.dirs.sessions.join("sessions.jsonl"), text + "\n").unwrap();
+}
+
+#[test]
+fn the_list_answer_is_the_golden() {
+    // The list carries `next`, so one row more than the limit passes, and
+    // `leftOut`, so one row of no outcome word stands among them.
+    let rows = [
+        sess_at(
+            "work",
+            1,
+            GOLDEN_T0,
+            json!({"how": "approved", "change": 8}),
+        ),
+        sess_at("work", 2, GOLDEN_T0 - 60, json!({"outcome": "landed"})),
+        sess_at("plan", 3, GOLDEN_T0 - 120, json!({"how": "refine"})),
+        sess_at("work", 4, GOLDEN_T0 - 180, json!({})),
+    ];
+    let env = Env::new("golden-list", Some("a/b"), &[]);
+    golden_snapshot(&env, &rows);
+    let out = env.call("factory_sessions", json!({"limit": 2})).unwrap();
+    common::pin("sessions-list", &out);
+}
+
+#[test]
+fn the_one_session_answer_is_the_golden() {
+    let s = full_session_at("work", 7, GOLDEN_T0);
+    let env = Env::new("golden-one", Some("a/b"), &[]);
+    golden_snapshot(&env, std::slice::from_ref(&s));
+    let out = env.call("factory_session", json!({"id": s["id"]})).unwrap();
+    common::pin("sessions-one", &out);
+}
+
+#[test]
+fn the_failures_by_image_answer_is_the_golden() {
+    // Two builds of one pi-rukas version and a run of before images were
+    // recorded, with the causes the failures answer ranks.
+    let with_image = |issue: i64, started: i64, image: &str, extra: Value| {
+        let mut s = sess_at("work", issue, started, extra);
+        s["image"] = json!(image);
+        s["imageBuilt"] = json!(if image == IMG_A {
+            "2026-10-20T10:00:00Z"
+        } else {
+            "2026-10-25T10:00:00Z"
+        });
+        s
+    };
+    let rows = [
+        with_image(
+            1,
+            GOLDEN_T0,
+            IMG_B,
+            json!({"outcome": "failed", "failureKind": "verify", "failureCause": "c1"}),
+        ),
+        with_image(2, GOLDEN_T0 - 60, IMG_B, json!({"outcome": "merged"})),
+        with_image(
+            3,
+            GOLDEN_T0 - 120,
+            IMG_A,
+            json!({"outcome": "failed", "failureKind": "cap", "failureCause": "c2"}),
+        ),
+        sess_at(
+            "work",
+            4,
+            GOLDEN_T0 - 180,
+            json!({"outcome": "failed", "rukasVersion": "v0.13.0"}),
+        ),
+    ];
+    let env = Env::new("golden-failures", Some("a/b"), &[]);
+    golden_snapshot(&env, &rows);
+    let out = env
+        .call("factory_failures", json!({"by": "image"}))
+        .unwrap();
+    common::pin("sessions-failures", &out);
+}
+
+#[test]
+fn the_issue_story_answer_is_the_golden() {
+    // A running cycle, three attempts oldest first, and the pull request's
+    // link of the offered one, through the ports' fake.
+    let rows = [
+        sess_at(
+            "plan",
+            7,
+            GOLDEN_T0,
+            json!({"attempt": 3, "how": "refine", "outcome": "handoff", "parkReason": "loop"}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 100,
+            json!({"attempt": 2, "how": "reply", "outcome": "offered", "change": 21}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 200,
+            json!({"attempt": 1, "how": "approved", "outcome": "failed",
+                   "failedStep": "develop", "failureKind": "model",
+                   "failureCause": "the cause of a failure", "seconds": 300}),
+        ),
+    ];
+    let env = Env::built(
+        "golden-story",
+        Some("a/b"),
+        &[],
+        Some(&[("running", json!([row(7, false)]))]),
+        Some(&[cycle(7, "develop", "running")]),
+    );
+    golden_snapshot(&env, &rows);
+    let out = env.call("factory_issue", json!({"issue": 7})).unwrap();
+    common::pin("sessions-issue", &out);
+}
+
+// The story's attempt fields over runs of odd shapes: a start that is
+// missing or a number, an outcome that is missing or a number, a link
+// written by hand, a fraction where a count stands, and an issue listed with
+// no run at all. Each answer is pinned as the bytes the wire carries.
+#[test]
+fn the_story_keeps_the_bytes_of_odd_attempts() {
+    let wire = |env: &Env, issue: i64| match mcp::tools::call(
+        &env.dirs,
+        "factory_issue",
+        &json!({"issue": issue}).into(),
+    ) {
+        Ok(Output::Json(v)) => serde_json::to_string(&v).expect("an answer serialises"),
+        other => panic!("{other:?}"),
+    };
+    let rows = [
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0,
+            json!({"outcome": null, "prUrl": "by hand", "change": 21, "seconds": 1.5}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 100,
+            json!({"outcome": 3, "attempt": 2.0}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 200,
+            json!({"started": null, "prUrl": "by hand"}),
+        ),
+        sess_at(
+            "work",
+            8,
+            GOLDEN_T0 - 300,
+            json!({"started": null, "outcome": null}),
+        ),
+        sess_at(
+            "plan",
+            8,
+            GOLDEN_T0 - 400,
+            json!({"outcome": "handoff", "prUrl": "by hand"}),
+        ),
+    ];
+    let env = Env::built(
+        "odd-story",
+        Some("a/b"),
+        &[],
+        Some(&[("queued", json!([row(9, false)]))]),
+        None,
+    );
+    golden_snapshot(&env, &rows);
+    let got = [wire(&env, 7), wire(&env, 8), wire(&env, 9)];
+    let want: [&str; 3] = [
+        r#"{"api":1,"attempts":[{"attempt":2.0,"ended":"2026-10-20T08:45:27Z","id":"work-7-1792485867","kind":"work","outcome":3,"seconds":60,"started":"2026-10-20T08:44:27Z"},{"attempt":1,"ended":"2026-10-20T08:47:07Z","id":"work-7-1792485967","kind":"work","prUrl":"https://fake.test/a/b/c/21","seconds":1.5,"started":"2026-10-20T08:46:07Z"}],"firstSeen":"2026-10-20T08:44:27Z","issue":7,"issueUrl":"https://fake.test/a/b/b/7","lastSeen":"2026-10-20T08:46:07Z"}"#,
+        r#"{"api":1,"attempts":[{"attempt":1,"ended":"2026-10-20T08:40:27Z","id":"plan-8-1792485567","kind":"plan","outcome":"handoff","prUrl":"by hand","seconds":60,"started":"2026-10-20T08:39:27Z"}],"firstSeen":"2026-10-20T08:39:27Z","issue":8,"issueUrl":"https://fake.test/a/b/b/8","lastSeen":"2026-10-20T08:39:27Z","outcome":"handoff"}"#,
+        r#"{"api":1,"attempts":[],"issue":9,"issueUrl":"https://fake.test/a/b/b/9","stage":"queued","title":"Issue 9"}"#,
+    ];
+    for (g, w) in got.iter().zip(want) {
+        assert_eq!(g, w);
+    }
 }

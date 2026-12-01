@@ -17,14 +17,16 @@
 members = ["analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
 default-members = [".", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
 
+[workspace.package]
+# The toolchain floor for the workspace: the version host/versions.env
+# installs, so a host, the sandbox image and CI build with one compiler.
+rust-version = "1.100"
+
 [package]
 name = "console"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that builds the console: the store needs 1.89
-# (File::try_lock). The console's own source needs 1.80 (LazyLock).
-# plugin-api needs 1.97, wasmtime's floor, and says so in its own manifest.
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [dependencies]
@@ -32,6 +34,9 @@ publish = false
 attach = { path = "attach" }
 libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["std"] }
+# The preview's rows and the snapshot's rows and answer read and print
+# themselves (src/preview.rs, src/snapshot.rs); derive for the snapshot.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 signal-hook = "0.3"
@@ -56,6 +61,9 @@ tehas-dispatch = { path = "dispatch" }
 # The events' names, payloads and samples, which the files of api/ are
 # written from (tests/events_contract.rs).
 tehas-ports = { path = "ports" }
+# The MCP server's tool table, which the tool lines of the surface are read
+# from (tests/surface.rs).
+tehas-mcp = { path = "mcp" }
 
 # Line tables only, and no incremental data: a build of the workspace in the
 # dev and test profiles is about a third the size. Backtraces keep file and

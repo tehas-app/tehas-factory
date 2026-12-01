@@ -7,6 +7,11 @@
 
 #![allow(dead_code)] // each test file uses a part of this module
 
+/// GitHub's words, so the stub gh answers the users-id question with the
+/// very word the tests read the calls against (tests/github_words).
+#[path = "../github_words/mod.rs"]
+pub mod github_words;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +19,13 @@ use std::process::{Command, Stdio};
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe};
+
+/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
+pub use tehas_core::testing::SYSTEMCTL_BIN;
+
+/// The name of the git program the tests run directly and stub.
+/// Owned by `tehas_core::testing`; a case says `GIT_BIN`.
+pub use tehas_core::testing::GIT_BIN;
 
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
@@ -79,7 +91,9 @@ fi
 "#;
 
 /// The gh stub's tail: the body's answer, or a user id, or a label's node id,
-/// and an id for every login an answer names without one.
+/// or the repository's name, and an id for every login an answer names without
+/// one. The users-id case runs on `$t_users`, the question of github_words
+/// with a `*` for the login, which gh() writes ahead of this.
 const GH_TAIL: &str = r#"}
 t_got=$T/gh-out.$$
 exec 3<&0
@@ -92,9 +106,13 @@ t_rc=$?
 command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
+    $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-    "api "*) case "$*" in *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;; esac ;;
+    "api "*) case "$*" in
+        *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;;
+        # The question of the repository's name, before a write.
+        *"{ databaseId nameWithOwner } }") echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}' >"$t_got" ;;
+      esac ;;
   esac
 fi
 if command -p grep -q '"login"' "$t_got" &&
@@ -312,9 +330,15 @@ impl Host {
     /// `uid`'s.
     pub fn gh(&self, body: &str) {
         let body = if body.is_empty() { ":" } else { body };
+        // The users-id case matches github_words' question with a `*` for
+        // the login. The case expands `$t_users`, so its `*` stays a match
+        // and the word is written once, in tests/github_words.
+        let users = github_words::user_id("*");
         write_exe(
             self.t.join("bin/gh"),
-            format!("#!/usr/bin/env bash\n{GH_HEAD}{GH_FAIL}t_answer() {{\n{body}\n{GH_TAIL}"),
+            format!(
+                "#!/usr/bin/env bash\n{GH_HEAD}{GH_FAIL}t_users='{users}'\nt_answer() {{\n{body}\n{GH_TAIL}"
+            ),
         )
         .unwrap();
         let _ = fs::remove_file(self.t.join("gh-fails"));
@@ -427,7 +451,7 @@ impl Host {
     /// systemctl with every unit active.
     pub fn systemctl_active(&self) {
         self.stub(
-            "systemctl",
+            SYSTEMCTL_BIN,
             r#"if [ "$2" = is-active ]; then echo active; fi"#,
         );
     }
@@ -436,7 +460,7 @@ impl Host {
     /// containers ship in place of systemd does.
     pub fn systemctl_no_answer(&self) {
         self.stub(
-            "systemctl",
+            SYSTEMCTL_BIN,
             r#"if [ "$2" = is-active ]; then echo "systemd is not running in this container"; exit 0; fi"#,
         );
     }
@@ -741,7 +765,7 @@ esac; fi"#
         git(d, &["config", "user.email", "test@example.com"]);
         fs::write(dir.join("README"), "pi-rukas\n").unwrap();
         git(d, &["add", "-A"]);
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(&dir)
             .args(["commit", "-q", "--no-gpg-sign", "-m"])
@@ -758,13 +782,13 @@ esac; fi"#
     /// archives an empty tree.
     pub fn rukas_tree(&self) {
         self.stub(
-            "git",
+            GIT_BIN,
             &format!(
                 r#"case "$1 $3" in
   "-C cat-file" | "-C archive") case $2 in */repos/pi-rukas) exit 0 ;; esac ;;
 esac
 exec '{}' "$@""#,
-                which("git")
+                which(GIT_BIN)
             ),
         );
     }
@@ -963,7 +987,7 @@ pub fn git(dir: Option<&Path>, args: &[&str]) -> String {
 
 /// git in `dir` with these words; its output, None when it fails.
 pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
-    let mut c = Command::new("git");
+    let mut c = Command::new(GIT_BIN);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }

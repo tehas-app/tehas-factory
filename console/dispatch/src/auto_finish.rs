@@ -10,14 +10,22 @@
 //! spent or the hour over leave the cycle stopped for the ask, and the issue is
 //! told so once.
 //!
+//! The finish runs only on a base that holds: the approval its cycle rests
+//! on must carry proof and come from an account the list names now, or be
+//! the host's own. Without one the cycle stops for the ask, told once.
+//!
 //! Nothing else is finished: a step the host did not see fail, which only the
 //! cycle's own result names, a request's own 4xx, a handoff comment, a failed
 //! test, a review or a park. An issue that carries `tehas:finish` is the ask's,
 //! which takes the record over, so a finish is never run twice. A running
-//! issue waits. An issue that is closed, or no longer parked, has its record
-//! removed: a person took it on.
+//! issue waits, and so does one whose own read shows the finish label, or
+//! does not show the parked label: a label missing from a read is no
+//! evidence. An issue read closed, or carrying a label of one taken on
+//! again, has its record removed: a person took it on.
 
 use crate::finish::Reply;
+use crate::snapshot::Approval;
+use crate::Settings;
 use serde_json::Value;
 use tehas_core::end_fault::{Due, EndFault, TRIES};
 use tehas_core::text::disarm;
@@ -40,6 +48,9 @@ pub struct Case {
     /// The issue as GitHub's REST API gives it; None when it was not read or
     /// the read failed.
     pub issue: Option<Value>,
+    /// The issue's approval on record, read as [`Approval`]; Err when the
+    /// store did not answer. Only read for a case this poll would try.
+    pub approval: Result<Option<Approval>, ()>,
 }
 
 /// What the step needs of the host.
@@ -68,22 +79,36 @@ fn labels(issue: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Why the record no longer stands, or None while it does.
-fn moot(issue: &Value) -> Option<String> {
+/// What the issue's own read says of its record.
+enum Verdict {
+    /// The record no longer stands: a person took the issue on.
+    Drop(String),
+    /// Nothing is finished this poll, and the record stays.
+    Wait(String),
+    Go,
+}
+
+/// The verdict on the issue as its own read gives it: closed, or a label of
+/// one taken on present, drops the record. The finish label present holds
+/// it for the ask, and the parked label absent holds it too.
+fn verdict(issue: &Value) -> Verdict {
     if issue["state"]
         .as_str()
         .is_some_and(|s| !s.eq_ignore_ascii_case("open"))
     {
-        return Some("the issue is closed".into());
+        return Verdict::Drop("the issue is closed".into());
     }
     let l = labels(issue);
     if let Some(t) = TAKEN.iter().find(|t| l.contains(t)) {
-        return Some(format!("the issue carries {t}"));
+        return Verdict::Drop(format!("the issue carries {t}"));
+    }
+    if l.contains(&crate::finish::LABEL) {
+        return Verdict::Wait(format!("the issue carries {}", crate::finish::LABEL));
     }
     if !l.contains(&PARKED) {
-        return Some(format!("the issue no longer carries {PARKED}"));
+        return Verdict::Wait(format!("the issue does not carry {PARKED}"));
     }
-    None
+    Verdict::Go
 }
 
 /// The reply of a try that opened the draft.
@@ -125,7 +150,7 @@ pub fn wants(c: &Case, now: i64) -> bool {
 }
 
 /// The step over the records, in order.
-pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands) {
+pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settings) {
     let mut seen = 0;
     for c in cases {
         let mut r = c.rec;
@@ -151,9 +176,40 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands) {
             ));
             continue;
         };
-        if let Some(why) = moot(&issue) {
-            hands.log(format!("auto-finish #{n}: dropped: {why}"));
-            hands.drop(n);
+        match verdict(&issue) {
+            Verdict::Drop(why) => {
+                hands.log(format!("auto-finish #{n}: dropped: {why}"));
+                hands.drop(n);
+                continue;
+            }
+            Verdict::Wait(why) => {
+                hands.log(format!("auto-finish #{n}: waits: {why}"));
+                continue;
+            }
+            Verdict::Go => {}
+        }
+        // H1: the automatic finish runs on a base that holds: a proven row
+        // whose account the list names now, or the host's own. Without one
+        // the cycle stops for the ask, told once.
+        let root = match &c.approval {
+            Err(()) => {
+                hands.log(format!(
+                    "auto-finish #{n}: waits: its approval could not be read"
+                ));
+                continue;
+            }
+            Ok(Some(rec)) => rec.base(settings.comment_approval),
+            Ok(None) => None,
+        };
+        if !root.is_some_and(|b| b.stands(settings)) {
+            if !r.said {
+                stop(
+                    &mut r,
+                    "the approval its cycle rests on has no proof, or is by an account that no longer may label"
+                        .to_string(),
+                    hands,
+                );
+            }
             continue;
         }
         let k = r.tries.len() + 1;
@@ -235,6 +291,26 @@ mod tests {
     }
 
     const AT: i64 = 1_000_000;
+    /// A GitHub failure of the provider's side, as the end fault holds it.
+    const E502: &str = "HTTP 502";
+
+    fn settings() -> Settings {
+        Settings::parse(&json!({
+            "TEHAS_ALLOWED_LABELERS": "alice bob",
+            "TEHAS_MILLWRIGHT_LOGIN": "acme-millwright[bot]",
+            "TEHAS_CONTROL_ISSUE": "1",
+        }))
+    }
+
+    /// A shaped approval whose base is a proven person's row by `by`.
+    fn approval(by: &str, proof: Option<&str>) -> Approval {
+        let mut a = json!({"at": "2026-11-01T10:00:00Z", "by": by, "how": "approved",
+            "body_sha256": "a".repeat(64), "links": []});
+        if let Some(p) = proof {
+            a["proof"] = json!(p);
+        }
+        Approval::of(&a)
+    }
 
     fn parked() -> Value {
         json!({"number": 7, "state": "open", "labels": [{"name": PARKED}]})
@@ -253,7 +329,30 @@ mod tests {
             rec: seen(7, step, err, AT),
             held: false,
             issue: Some(parked()),
+            approval: Ok(Some(approval("alice", Some("event")))),
         }
+    }
+
+    /// The finish label on the issue's own read holds the record for the
+    /// ask: nothing is finished, and the record stays.
+    #[test]
+    fn the_automatic_finish_holds_for_a_finish_mark_on_its_own_read() {
+        let mut f = Fake::default();
+        let c = Case {
+            issue: Some(json!({"number": 7, "state": "open",
+                "labels": [{"name": PARKED}, {"name": crate::finish::LABEL}]})),
+            ..case("push", "connection reset by peer")
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert!(f.finished.is_empty(), "{:?}", f.finished);
+        assert!(f.dropped.is_empty(), "{:?}", f.dropped);
+        assert_eq!(
+            f.log,
+            vec![format!(
+                "auto-finish #7: waits: the issue carries {}",
+                crate::finish::LABEL
+            )]
+        );
     }
 
     #[test]
@@ -264,9 +363,10 @@ mod tests {
                 rec: EndFault::new(7, 1, "push", "HTTP 502: Bad Gateway", AT),
                 held: false,
                 issue: Some(parked()),
+                approval: Ok(Some(approval("alice", Some("event")))),
             };
             assert!(!wants(&c, at));
-            step(vec![c], at, &mut f);
+            step(vec![c], at, &mut f, &settings());
             assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
         }
     }
@@ -281,8 +381,9 @@ mod tests {
             rec: rec.clone(),
             held: false,
             issue: Some(parked()),
+            approval: Ok(Some(approval("alice", Some("event")))),
         };
-        step(vec![c], now, &mut f);
+        step(vec![c], now, &mut f, &settings());
         let next = f.kept.last().cloned().unwrap_or(rec);
         (f, next)
     }
@@ -290,7 +391,12 @@ mod tests {
     #[test]
     fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
         let mut f = Fake::default();
-        step(vec![case("push", "HTTP 502: Bad Gateway")], AT + 60, &mut f);
+        step(
+            vec![case("push", &format!("{E502}: Bad Gateway"))],
+            AT + 60,
+            &mut f,
+            &settings(),
+        );
         assert_eq!(f.finished.len(), 1);
         assert!(f.finished[0]
             .1
@@ -342,6 +448,7 @@ mod tests {
             vec![case("pr", "HTTP 422: Validation Failed")],
             AT + 60,
             &mut f,
+            &settings(),
         );
         assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
     }
@@ -368,7 +475,7 @@ mod tests {
         c.held = true;
         assert!(!wants(&c, AT + 60));
         let mut f = Fake::default();
-        step(vec![c], AT + 60, &mut f);
+        step(vec![c], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty() && f.dropped.is_empty());
     }
 
@@ -377,21 +484,40 @@ mod tests {
         for issue in [
             json!({"state": "closed", "labels": [{"name": PARKED}]}),
             json!({"state": "open", "labels": [{"name": PARKED}, {"name": "tehas:ready"}]}),
-            json!({"state": "open", "labels": []}),
         ] {
             let mut c = case("push", "HTTP 502");
             c.issue = Some(issue);
             let mut f = Fake::default();
-            step(vec![c], AT + 60, &mut f);
+            step(vec![c], AT + 60, &mut f, &settings());
             assert!(f.finished.is_empty());
             assert_eq!(f.dropped, vec![7]);
         }
     }
 
+    /// The parked label missing from the issue's own read is no evidence
+    /// that a person took it on: the record stays, and nothing is finished.
+    #[test]
+    fn the_automatic_finish_keeps_its_record_when_the_parked_mark_is_only_absent() {
+        let mut f = Fake::default();
+        let c = Case {
+            issue: Some(json!({"number": 7, "state": "open", "labels": []})),
+            ..case("push", "connection reset by peer")
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert!(f.finished.is_empty(), "{:?}", f.finished);
+        assert!(f.dropped.is_empty(), "{:?}", f.dropped);
+        assert_eq!(
+            f.log,
+            vec![format!(
+                "auto-finish #7: waits: the issue does not carry {PARKED}"
+            )]
+        );
+    }
+
     #[test]
     fn an_hour_with_no_poll_stops_it_and_says_so_once() {
         let mut f = Fake::default();
-        step(vec![case("push", "HTTP 502")], AT + 3700, &mut f);
+        step(vec![case("push", E502)], AT + 3700, &mut f, &settings());
         assert!(f.finished.is_empty());
         assert_eq!(f.kept[0].stopped, "the hour after the failure is over");
         assert_eq!(f.said.len(), 1);
@@ -400,7 +526,7 @@ mod tests {
     #[test]
     fn a_handoff_comment_is_never_finished() {
         let mut f = Fake::default();
-        step(vec![case("handoff", "HTTP 502")], AT + 60, &mut f);
+        step(vec![case("handoff", E502)], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
     }
 
@@ -411,10 +537,11 @@ mod tests {
                 rec: seen(n, "push", "HTTP 502", AT),
                 held: false,
                 issue: Some(parked()),
+                approval: Ok(Some(approval("alice", Some("event")))),
             })
             .collect();
         let mut f = Fake::default();
-        step(cases, AT + 60, &mut f);
+        step(cases, AT + 60, &mut f, &settings());
         assert_eq!(f.finished.len(), PER_POLL);
     }
 
@@ -444,5 +571,104 @@ mod tests {
         let said = opened(&r, &format!("https://example.test/pull/1{agent}"));
         assert_eq!(said.markers, [finish(7, FinishResult::Opened)]);
         assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
+    }
+
+    /// H1: the automatic finish runs only on a base that holds. A row of no
+    /// proof, one by an account the list no longer names, a missing row and
+    /// an unreadable one are each handled: the first three stop the record
+    /// for the ask, told once; the last waits with the record kept as it is.
+    #[test]
+    fn the_automatic_finish_refuses_an_unproven_or_disallowed_root() {
+        let stops = [
+            "the approval its cycle rests on has no proof, or is by an account that no longer may label",
+        ];
+        for approval in [
+            Ok(Some(approval("alice", None))),
+            Ok(Some(approval("mallory", Some("event")))),
+            Ok(Some(approval("alice", Some("wordy")))),
+            Ok(None),
+        ] {
+            let mut f = Fake::default();
+            let c = Case {
+                approval,
+                ..case("push", E502)
+            };
+            step(vec![c], AT + 60, &mut f, &settings());
+            assert!(f.finished.is_empty(), "{:?}", f.finished);
+            assert_eq!(f.kept.len(), 1);
+            assert_eq!(f.kept[0].stopped, stops[0]);
+            assert_eq!(f.said.len(), 1, "{:?}", f.said);
+            assert!(f.log[0].contains(stops[0]), "{:?}", f.log);
+        }
+        // Told once: the next poll of a record already said says nothing.
+        let mut f = Fake::default();
+        let mut rec = seen(7, "push", E502, AT);
+        rec.said = true;
+        let c = Case {
+            rec,
+            held: false,
+            issue: Some(parked()),
+            approval: Ok(Some(approval("alice", None))),
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert!(f.said.is_empty() && f.kept.is_empty(), "{:?}", f.said);
+        // Unreadable: it waits, the record untouched and nothing said.
+        let mut f = Fake::default();
+        let c = Case {
+            approval: Err(()),
+            ..case("push", E502)
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
+        assert_eq!(
+            f.log,
+            vec!["auto-finish #7: waits: its approval could not be read".to_string()]
+        );
+        // The host's own row needs no account on the list: the finish runs.
+        let mut f = Fake::default();
+        let host = json!({"at": "2026-11-01T10:00:00Z", "by": "host",
+            "how": "host", "body_sha256": "a".repeat(64), "links": [],
+            "proof": "host"});
+        let c = Case {
+            approval: Ok(Some(Approval::of(&host))),
+            ..case("push", E502)
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert_eq!(f.finished.len(), 1, "{:?}", f.log);
+    }
+
+    /// The retry row of a parked cycle is no base of its own: the automatic
+    /// finish reads the root it rests on, and a root off the list stops it
+    /// as much as a row of no proof.
+    #[test]
+    fn the_automatic_finish_reads_the_root_of_a_derived_row() {
+        let sum = "a".repeat(64);
+        let retry = |root_proof: Option<&str>, root_by: &str| {
+            let mut root = json!({"at": "2026-11-01T09:00:00Z", "by": root_by,
+                "how": "approved", "body_sha256": sum});
+            if let Some(p) = root_proof {
+                root["proof"] = json!(p);
+            }
+            Approval::of(&json!({"at": "2026-11-01T10:00:00Z", "by": "tehas-bot",
+                "how": "outage-retry", "body_sha256": sum, "links": [],
+                "proof": "event", "rests_on": root}))
+        };
+        let mut f = Fake::default();
+        let c = Case {
+            approval: Ok(Some(retry(Some("event"), "alice"))),
+            ..case("push", E502)
+        };
+        step(vec![c], AT + 60, &mut f, &settings());
+        assert_eq!(f.finished.len(), 1, "the root holds: {:?}", f.log);
+        for (proof, by) in [(None, "alice"), (Some("event"), "mallory")] {
+            let mut f = Fake::default();
+            let c = Case {
+                approval: Ok(Some(retry(proof, by))),
+                ..case("push", E502)
+            };
+            step(vec![c], AT + 60, &mut f, &settings());
+            assert!(f.finished.is_empty(), "{proof:?} {by}");
+            assert_eq!(f.kept[0].stopped, "the approval its cycle rests on has no proof, or is by an account that no longer may label");
+        }
     }
 }

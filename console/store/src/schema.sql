@@ -4,16 +4,14 @@
 -- later version comes last in its table, where ALTER TABLE puts it, so a store
 -- migrated from an older version (db::migrate) and one init made hold the
 -- same columns. SQLite cannot change a CHECK in place, so cycles is
--- written as db::STEP_24 rebuilds it and actions as db::STEP_16 does. The
--- oldest store db::migrate takes is the one v0.30.0 wrote, schema 12 (db::OLDEST):
--- sections 3.10 to 3.12 were gone by then. Schema 13 adds the
--- started_* columns of approvals (db::STEP_13). Schema 14 lets cycles.how say
--- 'host', a start `tehas start` approved (db::STEP_14). Schemas 15, 17 and 18
--- held the five tables of outsource (db::STEP_15, STEP_17, STEP_18), which
--- schema 29 drops (db::DROP_OUTSOURCE): init lays none of them. Schema 16 lets
--- actions.state say 'unknown', a write GitHub may have taken, and writes
--- 'millwright' in every row that still said 'fixer' (db::STEP_16). Schema 19
--- adds plugin_runs, one row per run of a plugin (db::STEP_19). Schema 24 adds answers, an answer `tehas answer` gave to the
+-- written as db::STEP_24 rebuilds it, and actions.state already says
+-- 'unknown', a write GitHub may have taken. The oldest store db::migrate
+-- takes is the one v1.4.0 wrote, schema 23 (db::OLDEST): sections 3.10 to
+-- 3.12 were long gone by then, cycles.how has long said 'host' for a start
+-- `tehas start` approved, and init lays none of the five tables of
+-- outsource (schemas 15, 17 and 18), which schema 29 drops
+-- (db::DROP_OUTSOURCE). Schema 19 adds plugin_runs, one row per run of a
+-- plugin (db::STEP_19). Schema 24 adds answers, an answer `tehas answer` gave to the
 -- question on record of an issue (db::STEP_24_INIT, run after STEP_23), and
 -- cycles.how takes 'answer', which db::STEP_24 rebuilds cycles for.
 -- Schema 25 adds questions.offers, the choices a park's question offers
@@ -174,6 +172,25 @@ CREATE TABLE approvals (
   started_by   INTEGER NOT NULL DEFAULT 0,
   started_how  TEXT NOT NULL DEFAULT '',
   started_easy INTEGER NOT NULL DEFAULT 0 CHECK (started_easy IN (0, 1)),
+  -- body_form (v34) says what body_sha256 sums: `raw`, or NULL where no
+  -- form is written. A start's record says `raw`: its sum is of the text as
+  -- the site holds it. A row of before stays NULL.
+  body_form    TEXT CHECK (body_form IN ('raw')),
+  -- The proof of the approval (v35). proof says what it rests on: `event`, a
+  -- label event whose id is event_id, of the label whose id is label_id;
+  -- `host`, the host's own start; `comment`, kept for a later release. NULL
+  -- is a row made before the proof was kept, or a row that is not a
+  -- label's. The check exists now: an approved row with no proof starts
+  -- nothing, and the derived uses and the retry refuse rows of no proof.
+  -- rests_issue_at is the root a derived row rests on: the store copies the
+  -- root's proof to a retry row. consumed_through is the newest time of a
+  -- granting label's event the start used up: an application at or before it
+  -- starts nothing again.
+  event_id     TEXT,
+  label_id     TEXT,
+  proof        TEXT CHECK (proof IN ('event','host','comment')),
+  rests_issue_at INTEGER,
+  consumed_through INTEGER,
   PRIMARY KEY (issue, at)
 );
 CREATE INDEX approvals_open ON approvals (issue, used_at);

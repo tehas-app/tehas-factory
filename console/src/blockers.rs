@@ -46,7 +46,7 @@ fn end_of(record: &Record, n: u64) -> Value {
             .cloned()
             .unwrap_or_else(|| Reason::new(code::OTHER, "the poll did not read what holds it")),
     };
-    json!({"issue": n, "start": false, "reason": reason.to_value()})
+    json!({"issue": n, "start": false, "reason": reason})
 }
 
 /// The object `--json` prints of a record, `api` and `state` first.

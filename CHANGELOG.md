@@ -17,6 +17,150 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
+## v2.0.0-beta.4 (2026-12-01)
+
+The fourth beta of tehas 2.0: comment approval, four reads that fail closed, and fewer GitHub calls on an idle poll. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and raw text, hidden notes included. Other text approves nothing and gets no reply. An approval comment refused as edited, used, or by an account not on the list gets one reply with the line to copy. The newest such comment by a person on the list stands, and each starts at most one cycle.
+- The outage retry, refine and planning loops skip an issue the poll could not read.
+- A cycle reads its issue through the ports. Supervision refuses at once when the issue is not found or not allowed.
+- A failed read of one issue ends the poll with one line, `ERROR: the issue #N could not be read`, then the step that needed it.
+- A 403 that spends the rate limit says `the budget is spent until later` in `tehas setup`, `tehasbot github-token` and `console pins` too.
+- When the bot's id cannot be read, a question counts no answer that poll. A read-only poll whose start records cannot be read ends before any start.
+- `tehas-cycle finish` exits 78 when `TEHAS_ALLOWED_LABELERS` names no account, or when `state/account-ids` under its `--home` cannot be read.
+- An idle poll makes 6 GitHub calls, where beta.3 made 8: 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set, and 8 with both. `tehasbot status` reads the closed issues once per run.
+- The manual says the bot is the millwright by default. Its own labels never start an epic's parts.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An idle poll reads the repository's labels twice (#3821).
+
+### Adopter action
+
+Coming from beta.3:
+
+- Comment approval is off by default. To use it, set `TEHAS_COMMENT_APPROVAL=on`. Off, a comment approves nothing, as before.
+- A script that reads the exit code of `tehas-cycle finish` must treat 78 as a missing setting: set `TEHAS_ALLOWED_LABELERS` and make `state/account-ids` under `--home` readable.
+- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:`.
+- A script that runs `tehas work` by hand on a pull request's number with no attach program now stops with `the issue could not be read for its images`.
+- An alert on the old one-issue read lines must match the new one. An alert on `could not be read` catches each.
+
+Coming from beta.2 or earlier, read the beta.3 notes first. Coming from 1.4.x, stay on 1.4.x until 2.0.0.
+
+## v2.0.0-beta.3 (2026-12-01)
+
+The third beta of tehas 2.0. Approvals carry proof, the poll holds what it cannot read, and GitHub failures say what happened. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+Approvals and starts:
+
+- Refreshes, retries, refines, automatic finishes and unit starts accept only an approval that holds proof, by an account that may still label.
+- A start records its label event, so a label applied before it starts nothing again.
+- A plan with no open points starts only on a credited planning label.
+- A start on an issue with `needs-human-attention` refuses until the issue is answered and approved again.
+- `console label allowed` reads the issue's timeline, as the poll does, and answers 2 when it cannot judge.
+
+The poll:
+
+- An issue the poll could not read, or that is missing from a list, is never taken as closed.
+- When the poll's decision fails, only stops and removals apply.
+- The poll no longer writes label pins.
+
+Asking GitHub:
+
+- A 403 rate limit reads as a spent budget (#3398).
+- A failed write that names a rate limit is read before it is sent again (#3583).
+- Commands stop with exit 78 when `shim/gh` cannot be run (#3694).
+- The poll reads the queue through the ports. A poll with no work now makes 8 GitHub calls, where it made 1.
+
+What tehas says:
+
+- Decide, tidy and status failures say what went wrong (#3526, #3638).
+- The front page names the managing program (#3656).
+
+Running and building:
+
+- `tehas update` holds when its hold file cannot be read.
+- A comment a retry recorded before 0.25.0 reaches the cycle again (#3570).
+- The workspace asks for Rust 1.100. The Pi tree takes cross-spawn 7.1.0 for a published advisory.
+- More shell tests are now Rust tests: plan turns, the product check and init, and the settings rules.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An issue whose edit history cannot be read can still fail the whole poll during an outage retry or a refine (#3786).
+
+### Adopter action
+
+1. Run `tehas update`. It migrates the state store from schema 33 to 35 and keeps a copy of the old store in `~/tehas/state/backup/`.
+2. Check that `tehas state check --json` prints `schema` 35.
+3. Approve again each issue you want worked. An older approval holds no proof and starts nothing. A cycle it started gets no refresh, outage retry, refine or automatic finish. `tehas start` by hand is exempt.
+4. Run `bootstrap.sh user` as the tehas user. Until then `tehas update --check` says Dependencies: NOT OK.
+5. If the log says there are no label pins, or that a label has no pin, run `tehas labels`.
+6. A host that shares its GitHub rate limit with other tools should expect 8 reads for each idle poll, not 1. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
+
+Also:
+
+- With default settings, an epic grant through the millwright needs `TEHAS_MILLWRIGHT_APP` in `instance.env`.
+- If `~/tehas/shim/gh` cannot be run, rerun `install.sh`.
+- To clear what a deleted or moved issue left on the host, run `tehas stop <issue>`.
+- A host built without `bootstrap.sh` needs Rust 1.100.
+- A managing program may set `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
+
+Stay on a 1.4.x release until 2.0.0.
+
+## v2.0.0-beta.2 (2026-11-29)
+
+The second beta of tehas 2.0. The theme of this step is the GitHub
+adapter: reads that still built the gh command by hand now ask the typed
+ports, and their answers and failures speak tehas's words. More of this
+work follows in the next beta. Betas are a development step and are not
+recommended for anyone to run.
+
+### Changes
+
+- The tidy reads what closed its issues through the tickets port, by the
+  rule `tehasbot status` uses; when that read fails, the line says the
+  port's reason in tehas's words, not gh's. A pull request of another
+  repository no longer earns `tehas:shipped` from the tidy.
+- The read that names what closed an issue now also lists the merged
+  closers, and the adapter asks the parents of many issues in one
+  GraphQL question for each hundred, so `tehas resume` and `tehas stop`
+  spend fewer calls.
+- A write of the adapter confirms the repository it is about to write
+  to; a renamed project is read and written as its own; the anonymous
+  read of the release project keeps a journal line, and a host whose gh
+  is signed out keeps updating from a public repository.
+- A rate limit reported with no reset time holds that budget out for a
+  minute instead of asking again at once.
+- A plan written onto its issue and the `Replaces #n` line keep the
+  issue's tehas markers; a refine that links a part reads the part's
+  parent first and never moves a part of another issue; a bot named bare
+  in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller.
+- `console pins` reads the pinned tools' releases anonymously. The
+  workflows are now checked with zizmor on every pull request.
+- Read-only mode (`TEHAS_READ_ONLY=on`) is not proven in this release and is not to be relied on. A later release proves it.
+
+### Adopter action
+
+A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS`
+to approve makes it the millwright or takes it off the list. If
+`tehas update` stops because a bare pair holds another id and that pair
+was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+If you run with `TEHAS_READ_ONLY=on`, do not rely on it to keep the host from writing to GitHub in this release.
+
+This is a development step toward 2.0.0 and is not recommended for
+anyone to run; stay on a 1.4.x release until 2.0.0.
+
 ## Unreleased
 
 ### Changes
@@ -43,7 +187,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - A work line written after its end, a lost cycle's, has `recorded`, when it was written; `--after` lists it once, in the order the lines were written. A line of a cycle a signal stopped has `signalled: true`.
 - The history keeps an issue's 50 newest lines by the order they were written, not by their end, so a line written late is never the one dropped first.
 
-- The state store moves to 2.0's schema, 32 (`tehas update` migrates it); in its step to schema 31 a line of the history says whether a cycle's report wrote it (`cycle_history.reported`). The record of an approval reads only those lines, so a refused, stopped or lost start does not move the base a refresh rests on, the count of refreshes or the easy merge, as before.
+- The state store moves to 2.0's schema, 33 (`tehas update` migrates it); in its step to schema 31 a line of the history says whether a cycle's report wrote it (`cycle_history.reported`). The record of an approval reads only those lines, so a refused, stopped or lost start does not move the base a refresh rests on, the count of refreshes or the easy merge, as before.
 - `tehas stop` says the record of a cycle was already ended, and how, when the poll ended it as lost just before the stop did, in place of saying it ended it as stopped.
 - `tehas api --json` prints `store`, the id of the factory's state store, and the feature word `cycle-ids`. `tehas state pack`, `unpack` and `load` keep the store's id and its attempts, so a moved factory never gives a cycle id twice.
 - `tehas status --json` prints `cycle`, the cycle id `<issue>-<attempt>` such as `12-3`, with `how` and `by`, on each running cycle; the health file's cycles carry `attempt`, `how` and `by`. `since` is the second the cycle's history line prints as `started`.
@@ -66,13 +210,13 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `TEHAS_SPEC_PIPE` is no longer read. A line of it still loads, with one warning line that names it, and the setting is dropped.
 - The state store moves to schema 32 (`tehas update` migrates it): the new table `links` holds the links of a ticket to its blueprints, one row a blueprint with who made it, in which realm, when and how (`opened` or `linked`), written only by the store's new `link-record`. On every setup 2.0 runs, ticket and blueprint are one item and the table stays empty. `tehas state check --json` counts it in `rows`.
 - `state/account-ids` names each pair's realm: one `<realm> <login> <id>` a line, the realm `code-host` or `tickets`. A 1.x line, `<login> <id>`, is read as the code host's, and `tehas update` writes the file once in the new form; every later write is in it. A line of any other shape stops `tehas update` with 78 naming the line, and no listed login counts until it is fixed.
-- The contract describes 2.x. `host/docs/contract.md` names what is public through every 2.x release, and lists every change 2.0 makes, each with its pull request, its readers and what an adopter does, under "Changed in 2.0". What is still to land before 2.0 is tagged is under "Pending for 2.0".
+- The contract describes 2.x. `host/docs/contract.md` names what is public through every 2.x release, and lists every change 2.0 makes, each with its pull request, its readers and what an adopter does, under "Changed in 2.0".
 - The contract names `tehas start`, called by a program for a person signed in to it, as the one way a program starts work for a person, now that the millwright's grant is gone (#2894).
 - The update to 2.0 is supported from 1.4.x only, and a host upgrades its factories and the programs that run them together.
 - `tehasbot refresh --pr N` is no longer public: `tehasbot` is internal, every verb of it. `tehas refresh --pr N` is the command.
 - `api/surface-2.0.txt` lists the public surface of 2.x in place of `api/surface-1.0.txt`. From 2.0.0 its lines are only added.
 - 2.0 rewrites no setting. Each line of an instance is kept, dropped with one warning because its feature left core, or refused with 78; the contract lists which.
-- The analytics database, `state/analytics.db`, moves to 2.0's schema, 7, the first time it is opened after the update. The migration drops `samples.watts`, which nothing writes since energy use left core, and `runs.contractor_id`, which no release wrote a value in: outsource was dropped. It keeps every other column and every row. A file of schema 4, from 0.30.x or 1.x, is migrated in place. `tehas analytics copy --json` reports schema 7.
+- The analytics database, `state/analytics.db`, moves to 2.0's schema, 8, the first time it is opened after the update. The migration drops `samples.watts`, which nothing writes since energy use left core, and `runs.contractor_id`, which no release wrote a value in: outsource was dropped. It keeps every other column and every row. A file of schema 4, from 0.30.x or 1.x, is migrated in place. `tehas analytics copy --json` reports schema 8.
 - A cycle's `gh issue edit` through the relay is made only if the issue's title and body did not change while the host read it. When another account changed them, the cycle's `gh` fails with one line asking it to read the issue again (#2958).
 - `tehas start`, `tehasbot preview`'s notice and `tehas init-product` say a failed GitHub call in tehas's words, one fixed line per kind of failure (`not found, or not visible to this actor`, `this actor may not do this`, `the budget is spent until later`, ...), after their own context. They no longer pass on gh's words or `HTTP <status>`: the notice's `no such pull request (HTTP 404)` and `GitHub refused the call (HTTP 403)` are now `not found, or not visible to this actor` and `this actor may not do this` (or `the budget is spent until later` for a rate limit), and `tehas init-product` no longer prints gh's standard error when the pull request is not opened.
 - `tehas setup`, `tehasbot github-token` and the release's `console pins` say a failed call to GitHub, or to a site a pin is read from, in tehas's words, one fixed line per kind of failure (`not found, or not visible to this actor`, `the credential is no longer good`, `the site could not be reached`, ...), after their own context. They no longer pass on curl's words or `HTTP <status>`.
@@ -93,7 +237,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `tehas history` counts `repeat` over every line the store keeps, so a page read with `--after` gives a park the same count as the whole history does. Before, a page that began partway through a run of parks counted only what it listed.
 - The events have their contract: `api/events.txt` names them, `api/event.schema.json` is the envelope, and each event has a schema with two samples in `api/`. The start gate's ask and a gate's answer have schemas too, for 2.1. No factory raises an event yet.
 - The shared kit gains `events.js`: `raise(envelope)` dispatches a factory's event on a page as `tehas:<event>`, such as `tehas:cycle.ended`. A page that shows many factories may raise the events it builds from its own stream.
-- The state store moves to 2.0's schema, 32 (`tehas update` migrates it); its step to schema 30 makes these changes. The how word `label` is `approved`: `cycles.how` takes `approved` and no longer `label`, and every `label` in the cycles' how, the cycle history's how and the approvals' how, label and started how is rewritten. `tehas history`, `tehas export`, the approval record, `libexec/store approval-record --how` and `history-show --how`, and the MCP server's `factory_sessions` take `approved` and no longer `label`. A planning turn's first how in analytics is `approved` too.
+- The state store moves to 2.0's schema, 33 (`tehas update` migrates it); its step to schema 30 makes these changes. The how word `label` is `approved`: `cycles.how` takes `approved` and no longer `label`, and every `label` in the cycles' how, the cycle history's how and the approvals' how, label and started how is rewritten. `tehas history`, `tehas export`, the approval record, `libexec/store approval-record --how` and `history-show --how`, and the MCP server's `factory_sessions` take `approved` and no longer `label`. A planning turn's first how in analytics is `approved` too.
 - A question has the store's own number (schema 30): `questions.id` is given in order and never reused, the existing questions numbered in the order they were asked, and the id of the comment that asked it is kept beside it, read only by the store and the code host's side of the poll. The answers move with their questions. `id` in `tehas question --json` and `question.id` in `tehas answer --json` are that number, no longer the comment's id.
 - A withdrawn question is kept with when it was withdrawn (`questions.withdrawn_at`), not deleted, and its answer stays with it. It is no longer on record and takes no answer.
 - The cycle history keeps when each line was written (`cycle_history.recorded_at`, the line's end on the lines there), and a line of the v0.30 ledgers with no start time takes its end as its start. `cycle_history.signalled` is laid for the events work, 0 on every line there.
@@ -155,10 +299,327 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `state/account-ids` keeps a GitHub App's bot under its whole login, `<slug>[bot]`, and a person or an organisation under its login, so an organisation and the bot of an app with its name each have their own pair. An account counts as a listed login of its own kind only. A file that keeps a known bot only under its bare slug, in a 1.x line or a `code-host` line, is not read: the dispatcher stops with 78 and names `console ids record`, which writes the pair under the bot's login when it holds the id GitHub gives the bot.
 - A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts: only the millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is a listed bot. A bot listed bare there loses its approvals, with only doubted lines (`<login>#<id>`) in the log. The list takes logins only (a `[` is refused), and a bare name is now the key of a person or an organisation of that name, so a bot app's label events do not count for it, where 1.x folded the bot onto the bare name. This narrows who counts and fails closed.
 - The MCP server (`tehas-mcp`) refuses a request whose id is an object, a list or a boolean as an Invalid Request (-32600, status 400, answered with the null id), as JSON-RPC 2.0 allows only a string, a number or null. Before, such an id was echoed back (#3201).
+- The event subjects `plugin-<name>` and `annex-<name>` are reserved for that plugin and that annex: tehas raises no event under them in 2.x (#3294).
+- Two settings name the adapters a factory works with: `TEHAS_CODE_HOST` for the code host and `TEHAS_TICKETS` for the ticket tracker. This release builds `github` alone for both, and a missing or empty setting means `github`. Any other value, `jira` among them, stops every command with 78.
+- The analytics report leaves core (#3296). `tehas analytics report`, the file `live/analytics.json` that `tehasbot status` wrote at each poll, the dashboard's "Last 10 days" section and the MCP tool `factory_stats` are gone. A dashboard key of the MCP server is served three tools. `tehas analytics copy` and the tables stay.
+- `state/sizes.jsonl`, which only the report read, is no longer written. The dispatcher's hold on a wide issue measures as before, under the same `TEHAS_SIZE_MAX_*` settings.
+- `state/analytics.db` is at schema 8: `runs.cost`, `run_roles.cost` and the views `v_lead`, `v_daily` and `v_versions` go. A file of schema 4 to 7 is migrated in place and keeps every row. `tehas analytics copy --json` reports schema 8. The MCP tool `factory_session` no longer answers `cost`, on a session or on its roles.
+- The factory floor leaves core (#3291). The 16-bit game view that was the front page, with its stations, work order, issue board, sample tickets and JSON export, and its breakroom game Buzzword Buster, is gone: `fun/index.html`, `game-view.js`, `game-view.css`, `game-data.js`, `brick-wall.js`, `fold-fit.js`, `sample-issues.js`, `theme.js`, `stages.js` and the four scene pictures. The game lives on as tehas-app/buzzword-buster.
+- The front page `/` is the plain dashboard, in both designs. `/floor` sends a reader to `/` with a permanent redirect. The dashboard's canonical address is `/`, at `/` and at `/dashboard`, and it carries no structured data: the floor's SoftwareApplication block is gone.
+- The dashboard shows the tehas version once, in its versions line; the manual's pages keep it in the footer.
+- The dock, the host messages banner, the versions line and the epics list are on the dashboard now.
+- `live/status.json` no longer carries `buzzwords`, and `tehasbot status` no longer reads every issue of the repository once an hour to count them. `state/buzzwords.at` is read by nothing.
+- The themes no longer set the `--game-*` tokens.
+- `tehas state unpack` and `tehas state pack` no longer leave their working directory behind when a TERM, HUP or INT comes the moment it is made.
+- One change is on purpose: a TERM, HUP or INT that comes after a pack or unpack has finished with its directory now ends the command with 128 and the signal's number, as the default does (HUP gives 129). Before, such a signal was dropped.
+- LICENSE names the copyright holder, Jani Tarvainen. NOTICE names Jani Tarvainen and Trail Openers Oy.
+- The pixel design no longer ships the Topaz typeface: it draws in Courier New or the browser's monospace face, and the footer no longer credits Topaz.
+- The sessions snapshot and the plain dashboard now call the pull request
+  a run left by 2.0's word. A session line of `analytics sessions`, of
+  `~/tehas/mcp/sessions.jsonl`, and the answer of the MCP tool
+  `factory_session` carry `change`, the number of the change, where they
+  carried `pr`; `prUrl` still links it. The dashboard's read-only list
+  keys the pull request a start would have opened `change` too. The
+  `pr` column of analytics.db keeps its name, as does the change's
+  address on a history line.
+- The 2.1 adapter's settings are reserved: `TEHAS_ADAPTER`,
+  `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT`, `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+  `TEHAS_PLUGIN_ORIGINS_<NAME>` and `TEHAS_ADAPTER_EGRESS_DENY`. A line
+  that sets one of them, or `TEHAS_ADAPTER=on`, stops every command with
+  exit 78 and says `adapter` is still being built, before any call to
+  GitHub, Docker or git.
+- The refusal of a reserved family row names the line the instance has,
+  `TEHAS_PLUGIN_ORIGINS_FLOORPLAN` and not the template
+  `TEHAS_PLUGIN_ORIGINS_<NAME>`, for the grants family as for the
+  origins one.
+- An unknown `TEHAS_` name in `instance.env` gives one warning per name on
+  every load: `<NAME> is no setting tehas reads: nothing uses it; remove
+  it from the instance`. The load never refuses for it, so a 1.4.x
+  instance still loads.
+- The README calls tehas 2.0 a beta, for testing before 2.0.0 and not for production, in place of an alpha.
+- The contract prints the two merge rules it had never printed (a merged
+  change may have no merge commit; shipped is what a merged pull request of
+  this repository closed), says the store's schema as 33, and the tool
+  names of the read-only MCP server, their argument names and the answer
+  fields of their output schemas are pinned on the public surface, read from
+  the server's own tool table.
+- The state store migrates from schema 23 only, which v1.3.0 and later
+  wrote. The steps for older schemas are gone, and a store older than that
+  is refused with a line that says to install a v1.4 release first before
+  anything is copied.
+- The four events that had names and schemas but no raiser are raised now:
+  `factory.limit-changed` when `tehas limit` or `tehas drain` writes
+  another limit, `ticket.acted` when a start's claim or a planning turn's
+  mark takes the issue its person asked for (an approval, a planning ask or
+  a finish ask), `ticket.closed` when a close the dispatcher wrote lands,
+  keyed on the site's own time of it, and `change.merged` when a cycle's
+  report ends its line `merged`. Each is raised once, by the process that
+  proved the fact, and written as one line to the log: the factory's
+  `logs/dispatch.log` for the commands, the cycle's log and the poll's for
+  the others. A claim or mark that fails raises nothing, and the next poll
+  raises the act once; a close whose answer was lost is raised by the poll
+  whose settle reads the ticket closed. Nothing is pushed to another
+  program.
+- The poll reads the edit history of an issue's body through the GitHub adapter, as its other reads of GitHub go. What the start rules judge is unchanged: every edit after the approval counts, and a history longer than 100 versions holds the issue as changed by `unknown`. A history whose parts do not agree, such as one with a version deleted from it, or one GitHub's answer leaves out or names an error at that issue for, now holds that issue alone the same way, instead of being read as it stood or ending the poll. An edit by a deleted account holds the issue as by `unknown`, as before. A call that fails, an answer that cannot be read, or an error GitHub names no one issue for, such as a repository the token can no longer see, still ends the poll, its line in tehas's words (`ERROR: unreadable edit history of #N: the site could not be reached`).
+- The GitHub adapter reads and writes a renamed project as its own: where
+  an answer names the project under its new name, the adapter asks once for
+  the name GitHub gives with the repository's id and holds the answer to
+  that, where that name has the configured owner. On an instance whose
+  `TEHAS_REPO` still names the old name, the adapter no longer reads its
+  own issues, comments and pull requests as unread after a write, and a
+  blueprint search finds them. The dispatcher's
+  poll, the plugin hooks, the preview sweep and the cycle's issue relay
+  still compare the configured name: set `TEHAS_REPO` to the new name.
+- The GitHub adapter asks the parents of several issues in one GraphQL question for each hundred, not one question an issue, so `tehas resume` and `tehas stop` spend fewer calls.
+- A refine that links its new issue as a part of the original reads the new issue's parent first. A part already under the original is done with nothing sent; a part of another issue, in this repository or another, is never moved, and the poll says the link failed in `logs/dispatch.log` (#3202, #3220).
+- A plan written onto its issue, and the "Replaces #n" line on a filed issue, keep the issue's tehas markers where they stand. 1.x replaced the whole body and lost them (#3223).
+- A bot app named bare in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller: the list takes logins, and a bare name is a person's or an organisation's. The only bot that counts is the millwright (#3204).
+- A GitHub rate limit that gh or GraphQL reports with no reset time now holds that budget out for a minute. Before, the factory could ask again at once and be refused again. A reset time or `retry-after` GitHub gives holds a budget at most an hour, and one already past holds the minute (#3378).
+- With `TEHAS_BRANCH_CHECK` set, an idle poll reads the branch's check in one GitHub call again: one GraphQL question for the branch's head, its check runs, their workflow runs and the commit's statuses (was four calls). Where GitHub cannot answer it whole, or refuses part of it, the poll reads them one by one as before, and says the same lines.
+- A write of the GitHub adapter confirms the repository it is about to
+  change: one that is not this project's gets no pull request, status,
+  comment, label or issue edit, and the write is refused as unread with
+  nothing sent (#3432). A handle's first write asks GitHub one GraphQL
+  question for this. The remote the adapter gives for a push is confirmed
+  the same way: a repository whose name is under another owner gets no
+  push remote, and the cycle's push stops before git is asked.
+- The tickets read that names what closed an issue now also lists the
+  merged changes of the project that close it, the way the shipped read
+  does, so an issue closed by a commit keeps the change that merged in
+  view (the shape of tehas-app/tehas-factory#947).
+- `console pins check` and `console pins move` read the pinned tools'
+  GitHub releases and tags through the code host's anonymous reads, the
+  way `tehas update` reads its own project: no GitHub token is sent for
+  those reads, and they spend the anonymous budget kept in the ledger.
+  What a check and a move print is unchanged when the reads answer; when
+  one of those two reads fails, its line now says
+  `pins: cannot read <repo>: <what the code host answered>` in place of
+  the old curl words.
+- The tidy reads what closed its issues through the tickets port, by the rule `tehasbot status` uses. When that read fails, the line still starts `WARN: tidy: the read of what closed these issues failed:`, and the reason after it is the port's, in tehas's words, not gh's. A pull request of another repository no longer earns `tehas:shipped` from the tidy, as it no longer does from `tehasbot status`.
+- The poll reads the issue queue through the forge ports instead of writing
+  GitHub's queries itself. Nothing it decides changes. The queue's one large
+  page is read as four smaller reads, so a poll's count of GitHub calls
+  rises a little (an idle poll: 1 call before, 8 now) and its cost line
+  counts them the same as before.
+- The anonymous read of the release project keeps a journal line for
+  what it sees of GitHub: when a read finds the site failing or its
+  budget spent, one plain line says so on the command's error output,
+  which the unit's journal keeps; a change told by one process is not
+  told again by the next. When the ledger cannot be read or written the
+  line says that too, once per process.
+- A poll's queue read is tried once more when GitHub answers a bare 403, the one retry the queue lost when the read moved onto the ports; a 403 that names its permission (`Forbidden`) is still a refusal and is not tried again.
+- A GitHub rate limit that gh reports as a 403, with the status first or the
+  words on another line, or in capitals, now reads as a spent budget, not as a
+  missing permission. Which writes the host's gh shim sends again is
+  unchanged (#3398).
+- A pull request comment that a comments retry recorded before 0.25.0 is handed to the cycle again, as an issue comment with its link; the runner had dropped it (#3570).
+- A GitHub write that failed with a 5xx, a time-out or a reset, and whose
+  error also names a rate limit, is kept as `unknown` and read before it is
+  sent again. It no longer reads as a spent budget, which could send a
+  comment or a label a second time (#3583).
+- When the poll's tidy of closed issues cannot read what closed them, the failure that `tehas status` shows now names its kind, the same words as the status's fault list. The WARN line in the log is unchanged (#3638).
+- The front page names the managing program what it calls itself: the
+  health file's `checks.manager` can carry `name`, read from the new
+  host setting `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`, which the
+  managing program writes beside `TEHAS_MANAGER_VERSION`, and the
+  versions line shows for example `industry v1.0.2`. A manager that has
+  not written the key still shows as `manager` (#3656).
+- When the workspace's tests fail, `scripts/verify.sh` now prints cargo's per-test blocks and the failures list, capped at 200 lines, before the step line: the names of the failing tests are in the terminal output, not only in the log (#3665).
+- When the gate's TMPDIR leak check fails, it now also prints the tree of each leftover directory (to depth three), so the surviving `TestDir` names say which test left the root (#3682).
+- A command that asks GitHub now stops with exit 78 and names the shim when
+  `TEHAS_HOME` is set but the instance's `shim/gh` cannot be run. It no
+  longer falls back to the `gh` on `PATH`, which reached GitHub past the
+  bot's token and the write log, unmeasured and exit 0 (#3694).
+- The dispatcher's decide failures say what tehas was doing instead of
+  quoting the gh command.
+- When the status snapshot cannot read its issues from GitHub, the host's
+  record of failed calls now holds the kind the answer named instead of a
+  kind read back out of the logged words. Five lines can now show where
+  the reads of the status queue before showed `GitHub did not answer in
+  time` for a timeout and `a call to GitHub failed` for the rest: a spent
+  budget shows `GitHub's rate limit was reached`, an unreachable site
+  `GitHub could not be reached`, a server failure `GitHub failed with a
+  server error`, a refusal `GitHub refused the call`, and an answer that
+  does not read `GitHub's answer could not be read`. A timeout keeps the
+  line it had. The tidy's search keeps classifying from its logged words
+  as before.
+- The plain dashboard's empty queue line tells a person to run
+  `tehas start <issue>` instead of naming a label to apply.
+- A use of an approval now rests on a row that holds proof. A refresh, the
+  retry of a cycle a provider outage parked, a refine, the millwright's
+  finish, the poll's automatic finish and a cycle's start from the unit
+  accept only an approval whose row holds the proof of its event or the
+  host's own, and whose account stands on the list of accounts that may
+  label at that moment.
+- A retry or a refine of a parked cycle rests on the approval its own
+  cycle started from, not on a newer one: the store copies the root's
+  proof to the retry row, a retry row is no base of its own, and a row of
+  no proof starts nothing. An approval recorded without the claim's event
+  is no longer a base a cycle starts from: the issue waits for a person,
+  and is told so once.
+- A plan a turn drafted with no open points now starts only on a credited
+  application of the planning label that its record of the start names. The
+  record beside the issue holds the label event it rests on, the poll asks
+  that credit again before a retry writes, and the dispatcher's start reads
+  it back: a kept start whose application no longer stands is dropped and
+  the session asks instead. The plan is also refused when the issue's
+  labels could not be read whole, so the label that vetoes the write
+  cannot hide from a cut read.
+- `console label allowed` asks who applied a label the same way the poll
+  does: from the issue's events on the timeline, whose events carry their
+  ids, judged against the pinned labels. A read of the label events that
+  names no ids grants nothing, and a label that is not pinned, or events,
+  repository labels or pins that cannot be read, answers 2 rather than a
+  refusal.
+- The poll no longer writes label pins. A label with no pin in state/labels
+  grants nothing, and with no pins at all the log says to run tehas labels.
+- An issue the poll could not read, or that is missing from every list it
+  read, is never taken as closed. Its cycle is not stopped, what it left is
+  kept, and its planning session stays open. The poll says once why an issue
+  it could not read is held, and decides the rest.
+- An issue whose body edit history or edit record could not be read is held
+  the same way, and the other issues start. A failure of the whole question
+  of several issues still ends the poll.
+- What a deleted issue, or one moved to another repository, left on the host
+  stays until a person removes it with `tehas stop <issue>`. The poll never
+  reads such an issue again, so it holds what it left without a log line.
+- A planning session whose issue never carried `tehas:question` is ended by a
+  person, by closing the issue.
+- When the poll's decision ends in an error, only what ends work for a reason
+  read that poll is applied: stops, removals of what a cycle left, closes of
+  planning sessions and removals of containers no cycle holds. Nothing starts,
+  no label changes and no comment is posted.
+- The dispatcher's rules read an issue's text as GitHub holds it, and a start records the sum of that text with its form. An issue whose text the poll could not read waits, logged as `wait #N: its text could not be read`.
+- The state store moves to schema 34 (`tehas update` migrates it): `approvals.body_form` says what an approval's sum sums. Every row of before has none, and a start after the update writes `raw`, the sum of the text as GitHub holds it.
+- The state store moves to schema 35 (`tehas update` migrates it). A start on a label records the label event, the label and how far it used up the issue's label applications. A label applied at or before that time starts nothing again, even when a failed write left it on the issue or a cycle never ran.
+- A start on `tehas:blocked` is recorded as `tehas:blocked`, not as `tehas:ready`.
+- What a start uses up covers every granting label, `tehas:lean` and `tehas:classic` alike: after a start, a label applied before it starts nothing again, in the lean default and in classic mode.
+- A start whose label event or time cannot be read again at the claim starts nothing.
+- A cycle takes `needs-human-attention` off when the start answered it: the poll saw the label on a whole label list, or the start is an answer, a reply, an outage retry, or made by hand. Any other start that finds the label refuses to start, the log says why, and the label waits for an answer and a new approval.
+- `tehas update` now holds when its hold file `state/update-hold` cannot be
+  read. Before, only a missing file meant no hold and a file that was there
+  but unreadable, such as a dangling link or one below a plain file, let a
+  plain update run when a person meant to hold it. A file that is there is a
+  hold whatever its text; only its absence lets the update through.
+- The Rust workspace now asks for a 1.100 toolchain, the version `bootstrap.sh` already installs.
+- The pinned Pi npm tree no longer ships cross-spawn 7.0.6, which
+  carries a published advisory with a critical score (GHSA-ghv9-86vm-4v8m,
+  fixed upstream in 7.1.0). Its lockfile now fixes cross-spawn 7.1.0.
+- A failed read of one issue now ends the poll with one form of line,
+  `ERROR: the issue #N could not be read`, then the step that needed
+  it: `to see that it is still open`, `to see whether its cycle is
+  done`, `before it is parked` or `before its planning turn`. Before,
+  the poll printed three forms, and the one used at two steps did not
+  say which read failed.
+- `tehasbot status` reads the closed issues once per run, not twice. The
+  shipped issues come from that read. A second read is made only when the
+  first one fails or is cut, or when the last shipped read is older than
+  the closed read's window (#3605).
+- The cycle's end now builds the facts of an ended cycle as typed values in
+  the same process, instead of writing them as JSON and reading that back.
+  What the report decides is unchanged, and `tehas-cycle report
+  <facts.json>` reads the same file shape as before (#3662).
+- A cycle's start, its supervision and its report read the issue through the
+  tickets and blueprints ports, as the rest of the host does. The attach
+  program is given the same two fields it reads, the text and how its author
+  stands to the project (#3678).
+- When an issue has changed since it was opened, each read of it asks GitHub
+  one more question, for who last edited its text. A label, a comment, or an
+  edit of the title or body changes an issue, so in practice this is every
+  real issue. The question is asked at supervision, at the start's read of the
+  text, at the start's fallback read for images when it is run by hand with no
+  attach program, which has no text read, and at the report's read of the
+  text for a develop timeout's note. An issue never changed since it was opened skips it. On a
+  changed issue supervision asks GitHub at least 4 questions, the start's text
+  read 2, the fallback read 2 and the report's text read 2. A failed question
+  fails the read it is part of.
+- Before a cycle starts, it reads the issue's labels once more, through the
+  tickets port, after the issue is found open. A read that fails refuses the
+  start, as a read of the number that fails does.
+- A cycle that could not ask GitHub what its number is now names the failure
+  in the ports' words in its journal line, such as `the site failed; it may
+  have been sent`, where it named gh's exit status before. A time-out still
+  reads `no answer within 60s`.
+- Supervision no longer asks again when the read of the issue's number is
+  not found, signed out, forbidden or refused. It refuses after one try, with
+  `refuse #<issue>: GitHub's answer for it could not be read` in its journal
+  line, or `refuse #<issue>: it is a pull request, not an issue the factory
+  works on` for a pull request. It still asks up to 3 times when GitHub fails
+  or does not answer in time. Before, every failed read was asked 3 times and
+  then refused with `GitHub could not be asked what the number is`.
+- Run by hand with no attach program, a start on a pull request's number now
+  fails its fallback read for images. It stops with `the issue could not be
+  read for its images`.
+- An answer that gives the issue's state in capitals, `OPEN` or `CLOSED`, is
+  now an answer that could not be read. GitHub's REST read never gives one.
+- With no attach program, a start run by hand looks for attachment links in
+  the issue's text alone, no longer in its title too.
+- A number that names nothing is still refused as a read GitHub refused: the
+  start asks what the number is before it says so, and a pull request is
+  still said as one.
+- A failed read of the issue at a start is kept as one line in
+  `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of the issue:`
+  and the outcome's words, in place of gh's own words. An
+  answer that names no title is said as a failed read of the issue's text.
+- An idle poll makes six GitHub calls, not eight. It no longer reads the
+  control issue again beside the open issues, where the poll already reads
+  it (#3792).
+- Comment approval, off by default: with `TEHAS_COMMENT_APPROVAL=on`, a person
+  on the allowed list can start an issue with a comment, when no label event of
+  an allowed account credits the start. The comment's whole text is the one line
+  `Start #<number> on <sum>`, with the issue's number and the sum of its title
+  and its text as written, hidden notes included, filled in, a period at the
+  end or none, and nothing else: any other
+  text, a quote or a second line approves nothing. The line must not be
+  indented: only up to three plain spaces may stand before it, and a line that
+  starts with a tab or with four or more spaces approves nothing. The comment
+  counts only on an issue that carries `tehas:ready` or `tehas:blocked`,
+  applied by any account.
+  When tehas refuses an approval comment, its reply on the issue gives the line
+  to copy with the number and the sum filled in. The newest such comment by an
+  account on the list stands; a comment edited after it was written approves
+  nothing, and a comment that started a cycle never does again: before the cycle
+  starts, tehas posts a comment naming it, and the state store keeps the
+  comment's id, so a copy of the store put back cannot use it twice. A start
+  whose naming comment cannot be posted does not run. An issue whose comments
+  cannot be read waits for a later poll with its label on. Every start of the
+  issue spends the comments written before it. The start is recorded as the person's,
+  the same as a label's: a row of how `approved` carries the proof `event` when
+  it rests on a label event, `comment` when it rests on an approval comment, and
+  how `host` carries `host`; the retry row after a provider outage copies the
+  proof of the row it rests on, and only a row whose proof stands starts a cycle
+  or is rested on. Off, the poll reads no comments for approval and behaves as
+  before: a comment approves nothing.
+- A GitHub rate limit that answers tehas's own curl calls with a 403 now
+  reads as a spent budget, not as a missing permission. This covers
+  `tehas setup`, `tehasbot github-token` and `console pins`. A 403 whose rate
+  headers say the budget is spent, or that names a time to wait, now says
+  `the budget is spent until later`. A 403 with budget left still says
+  `this actor may not do this`.
+- On a read-only instance, a directory of start records that cannot be read
+  now ends the poll before it does anything. Before, it read as no records,
+  so the same issue could start again on every poll. A directory that is not
+  there still means no start is on record.
+- When `state/account-ids` cannot be read, the dispatcher no longer knows its
+  own questions by the bot's login. No answer counts on that poll: the
+  questions are skipped, a parked issue whose Retry would be read is held,
+  and the log says the bot's user id cannot be read. A file that is not
+  there still leaves the bot known by its login, as before the first record.
+- `tehas-cycle finish` now exits 78, not 1, when `TEHAS_ALLOWED_LABELERS`
+  names no account. `TEHAS_MILLWRIGHT_LOGIN` alone does not count. The line
+  on standard error is the same, and it comes before any call to GitHub.
+  The command also reads the recorded user ids from the `--home` it is given,
+  never from `TEHAS_HOME`. Its own check and its list of open pull requests
+  both use them. Before, the list read `TEHAS_HOME`: with it unset, finish
+  could miss an allowed person's open pull request and open a second draft.
+  When `state/account-ids` under `--home` cannot be read, finish now exits 78
+  before any call to GitHub. A readable file under `TEHAS_HOME` does not
+  hide that.
 
 ### Adopter action
 
-Run `tehas update`, which migrates the store to 2.0's schema, 32. Answer a stopped cycle or a planning question by a reply in a comment, or through `tehas answer`: ticking a box does nothing now. A program that ticked boxes for a person moves to `tehas answer`, and reads the choices with `tehas question`. A program that counts retries by `how` reads `reply` beside `answer`.
+Run `tehas update`, which migrates the store to 2.0's schema, 33. Answer a stopped cycle or a planning question by a reply in a comment, or through `tehas answer`: ticking a box does nothing now. A program that ticked boxes for a person moves to `tehas answer`, and reads the choices with `tehas question`. A program that counts retries by `how` reads `reply` beside `answer`.
 
 A program that reads the analytics copies, or an MCP client, reads and filters by `offered` where it read `pr`. A program that reads the analytics copies and compares counts of `runs.outcome` across the update sees the four moves from then on: runs that counted as `parked` now count as `stopped` or `failed`, and parked runs that counted as `merged` or `stopped` now count as `handoff`, `failed` or `parked`.
 
@@ -170,7 +631,7 @@ Nothing to do. A `tehas:all-hands` label left on a control issue does nothing; d
 
 Take `TEHAS_MILLWRIGHT_MAX_RETRIES`, `TEHAS_MILLWRIGHT_FEED` and `TEHAS_MILLWRIGHT_MAX_FEEDS` out of `instance.env` if it sets them. A millwright that applied `tehas:ready` to retry a cycle asks a person instead, or runs `tehas start` for a signed-in person.
 
-None. The state store migrates to 2.0's schema, 32, at the next `tehas update`; its step to schema 28 makes this change. A program that reads the store's approval or planning views, or filters runs by `how`, reads `millwright` and `millwright_refused`.
+None. The state store migrates to 2.0's schema, 33, at the next `tehas update`; its step to schema 28 makes this change. A program that reads the store's approval or planning views, or filters runs by `how`, reads `millwright` and `millwright_refused`.
 
 Take any `prototype=` pair out of `TEHAS_ISSUE_TYPES` in `instance.env`. You can delete the `tehas:prototype` label from the product repository, or leave it.
 
@@ -178,9 +639,9 @@ Take any `TEHAS_SPEC_PIPE` line out of `instance.env`.
 
 None: `tehas update` migrates the store and rewrites `state/account-ids`. A tool that edits `state/account-ids` by hand writes the new form.
 
-Upgrade a host's factories and the programs that run them together, from 1.4.x. Before the update, check `instance.env` against "What 2.0 does with a setting" in the contract, fix every line 2.0 refuses, then run `tehas update`, which migrates the state store to schema 32 and analytics to schema 7. A program that reads the factory reads "Changed in 2.0" for each change it is named a reader of. A program that starts work for a person runs `tehas start` for that person, and a script that called `tehasbot refresh --pr N` calls `tehas refresh --pr N`.
+Upgrade a host's factories and the programs that run them together, from 1.4.x. Before the update, check `instance.env` against "What 2.0 does with a setting" in the contract, fix every line 2.0 refuses, then run `tehas update`, which migrates the state store to schema 33 and analytics to schema 8. A program that reads the factory reads "Changed in 2.0" for each change it is named a reader of. A program that starts work for a person runs `tehas start` for that person, and a script that called `tehasbot refresh --pr N` calls `tehas refresh --pr N`.
 
-A program that copies `state/analytics.db` and reads it pins 2.0's schema: `user_version` 7, and `console/analytics/src/schema.pinned` of this release. It no longer finds `samples.watts` or `runs.contractor_id`.
+A program that copies `state/analytics.db` and reads it pins 2.0's schema: `user_version` 8, and `console/analytics/src/schema.pinned` of this release. It no longer finds `samples.watts` or `runs.contractor_id`.
 
 None. A script that matched gh's words or `HTTP <status>` in these lines matches the fixed lines.
 
@@ -192,15 +653,15 @@ A program that reads `question.asked_at` from `tehas question <issue> --json` re
 
 A plugin that asked `hook:after:work` asks `hook:after:change.offered` and puts its hook at `after:change.offered`. A `TEHAS_PLUGIN_GRANTS_<NAME>` line that granted `hook:after:work` grants `hook:after:change.offered` for the plugin's commit.
 
-Run `tehas update`, which migrates the state store to schema 32. A program that reads `how` (in `tehas history`, `tehas export` or the analytics) reads `approved` where it read `label`, and one that filtered by `label` filters by `approved`. A program that kept a question's `id` from `tehas question` or `tehas answer` as a comment id keys it as the store's number from now on: the numbers of 1.x name comments and do not match. A program that copies `state/analytics.db` pins the new schema, `user_version` 7 and `console/analytics/src/schema.pinned` of this release, and reads `offered` where it read the outcome `pr` and `change_share` where it read `v_versions.pr_share`. No old word is kept as an alias.
+Run `tehas update`, which migrates the state store to schema 33. A program that reads `how` (in `tehas history`, `tehas export` or the analytics) reads `approved` where it read `label`, and one that filtered by `label` filters by `approved`. A program that kept a question's `id` from `tehas question` or `tehas answer` as a comment id keys it as the store's number from now on: the numbers of 1.x name comments and do not match. A program that copies `state/analytics.db` pins the new schema, `user_version` 8 and `console/analytics/src/schema.pinned` of this release, and reads `offered` where it read the outcome `pr` and `change_share` where it read `v_versions.pr_share`. No old word is kept as an alias.
 
-Run `tehas update`, which migrates the state store to 2.0's schema, 32: `state/tehas.db` holds no `retry-tick` after it. `state/analytics.db` takes no step of its own for this; its runs say `reply` from the first analytics run after the update. A program that filtered or counted runs by `how` `retry-tick` reads `reply` instead.
+Run `tehas update`, which migrates the state store to 2.0's schema, 33: `state/tehas.db` holds no `retry-tick` after it. `state/analytics.db` takes no step of its own for this; its runs say `reply` from the first analytics run after the update. A program that filtered or counted runs by `how` `retry-tick` reads `reply` instead.
 
 Take any `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`, `TEHAS_PROTOLAB_ZIP_HOSTS` or `TEHAS_PROTOTYPE_FILE` line out of `instance.env`. `tehas update` stops and removes the Protolab's units and removes `~/tehas/protolab`, `live/protolab.json` and `logs/protolab.log`. `tehas status --json` no longer gives `prototypes`. A proxy in front of the host can drop `lab` from the names it sends to the edge router. A DNS name `lab-<n>.<domain>` is now `item-<n>.<domain>`.
 
 None to keep tehas running: an install removes the old files. `/` now shows the factory floor where it showed the business page, and a link to `/business` answers 404: point it at `/`. A build that takes rules from `business.css` takes them from `pages.css`.
 
-Before you update a host to 2.0, run `cargo xtask config-check --settings <instance dir>` in a checkout of the 2.0 release, fix every `fail` line, and run it again until it passes. It does not read `~/.config/tehas/env`: take a `GH_TOKEN` line or a renamed setting out of that file too.
+Before you update a host to 2.0, run `cargo xtask config-check --settings <instance dir>` in a checkout of the 2.0 release, fix every `fail` line, and run it again until it passes. Add `--env ~/.config/tehas/env` so it checks that file too, and take a `GH_TOKEN` line or a renamed setting out of it.
 
 Run `tehas update`: it stops and removes `tehas-energy.service` and the last `live/energy.json`. Then take `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` out of `instance.env` and `~/.config/tehas/env`.
 
@@ -229,6 +690,72 @@ A program that reads `checks.github.last` in `live/health.json` reads the new li
 `tehas update` records the ids again and settles the file. A factory whose `state/account-ids` still keeps its bot, or the millwright, under the bare slug (`tehas-app 123` or `code-host tehas-app 123` for the app `tehas-app[bot]`) stops with 78 until `console ids record` (or `tehas update`) is run. If the record stops because the bare pair holds another id than the bot's, and that pair was the bot, run `tehas update --accept-id <slug>[bot]`.
 
 A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS` to approve loses those approvals. If that bot should approve, it can only as the millwright (`TEHAS_MILLWRIGHT_APP`, in `host/docs/operating.md`); otherwise take it out of the list.
+
+Nothing is required: an instance without the two lines loads as before. An instance that names its adapters writes `TEHAS_CODE_HOST=github` and `TEHAS_TICKETS=github` in `instance.env`.
+
+A person who read `tehas analytics report` fetches the copy with `tehas analytics copy` and reads it elsewhere. An MCP client stops calling `factory_stats`. A program that reads the analytics copies pins schema 8, reads no `cost` column and works out what the views gave from the tables. An MCP client reads no `cost` from `factory_session`. `~/tehas/live/analytics.json` and `~/tehas/state/sizes.jsonl` are read by nothing and may be deleted.
+
+During the update, `/` answers 404 until the docs container is recreated, which `tehas update` does in its `docs --force-recreate` step and a person does by hand with the `docs` line of "Rolling back tehas" in the manual's page The host. Point a link to `/floor` at `/`. A program that read `buzzwords` from `live/status.json` stops: the field is gone. `~/tehas/state/buzzwords.at` may be deleted.
+
+A program that read a session line's `pr` number (the sessions snapshot
+or `factory_session`) reads `change`, the same number under its new
+name. `prUrl`, the history line's `pr` address and the analytics copy's
+`pr` column are unchanged.
+
+A host on v1.3.0 or later (store schema 23) updates directly. An older one
+installs any v1.4 release first, and this one after: the store refuses an
+older database and installs nothing.
+
+A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS` to approve makes it the millwright or takes it off the list. If `tehas update` stops because a bare pair holds another id and that pair was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+A host that ran with a missing or unrunnable `~/tehas/shim/gh` under
+`TEHAS_HOME` must repair the shim before commands that ask GitHub work
+again: rerun `install.sh`, which writes it. Commands that ask GitHub now
+stop instead of using the `gh` on `PATH`.
+
+An approval given before this update holds no proof. It starts no new
+cycle, and a cycle it started gets no refresh, outage retry, refine or
+automatic finish: each stops and waits for a person. Approve again each
+issue you want worked. A start by hand with `tehas start` is exempt.
+
+With the default settings the millwright is the factory's own app, and its
+own `tehas:ready` or `tehas:plan` is never the millwright's. An epic grant
+through the millwright (`TEHAS_MILLWRIGHT_EPICS=on`) now needs a second app
+as the millwright: set `TEHAS_MILLWRIGHT_APP` to its login.
+
+If the log says there are no label pins, or that a label has no pin, run
+tehas labels.
+
+A host built by hand, without bootstrap.sh, needs Rust 1.100 or newer; a bootstrapped host has nothing to do.
+
+After updating, run `bootstrap.sh user` as the tehas user. The update
+prints `later: <checkout>/bootstrap.sh user` because versions.env
+changed with the lockfile: that run moves the installed pi tree to the
+new one. Until it runs, `tehas update --check` says Dependencies: NOT
+OK.
+
+This covers only the lines for a failed read of one issue. A log alert
+that matched one of these old lines must match the new form instead:
+
+- `ERROR: whether #N is still open could not be read`
+- `ERROR: whether the issue #N is closed could not be read`
+- `ERROR: the issue #N could not be read`, with nothing after it
+
+An alert on `could not be read` still catches every such line.
+
+- If an alert or a script matches `GitHub could not be asked what the number
+  is` to find an issue number that was not found or not allowed, match
+  `GitHub's answer for it could not be read` too.
+- If an alert or a script reads gh's words from
+  `work-<issue>-<stamp>.jsonl.err`, match the line `tehas work: the read of
+  the issue:` instead.
+- If a script runs `tehas work` by hand on a pull request's number with no
+  attach program, expect it to stop with `the issue could not be read for its
+  images`.
+
+- A script that runs `tehas-cycle finish` and reads its exit code: treat 78
+  as a missing setting. Set `TEHAS_ALLOWED_LABELERS` to at least one account,
+  and make `state/account-ids` under `--home` readable.
 
 ## v1.4.1 (2026-11-23)
 

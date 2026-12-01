@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{self, Pin};
+use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
 const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin run <name> | tehas plugin hook <name> <pr> | tehas plugin log <name> [--hook <pr>] | tehas plugin check <dir> [--json] | tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]";
@@ -256,7 +257,11 @@ pub fn rows(
 /// The runs of a plugin in the home's store; none when it cannot be read.
 fn store_runs(home: &Path, name: &str) -> (Option<Value>, u64) {
     let since = tehas_core::time::now().div_euclid(86_400) * 86_400;
-    match crate::store::call(home, &["plugin-runs", "--plugin", name, "--no-calls"]) {
+    let runs = Verb::PluginRuns {
+        plugin: name.to_string(),
+        no_calls: true,
+    };
+    match crate::store::call(home, &runs) {
         Ok(v) => {
             let runs = v["runs"].as_array().cloned().unwrap_or_default();
             runs::last_and_today(&runs, since)
@@ -434,11 +439,13 @@ pub struct HandleAsk<'a> {
 /// token, or None for a repository it cannot ask.
 type AccessOf = dyn Fn(&str, &Path) -> Option<Box<dyn tehas_core::access::GitHub>>;
 
-/// `tehas plugin`.
+/// `tehas plugin`. `word` is the program a hook asks GitHub with: the
+/// console's main gives the adapter's own word for it.
 pub fn main(
     given: &[String],
     board: &dyn Fn(&HandleAsk) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>,
     access: &AccessOf,
+    word: &str,
 ) -> u8 {
     let asked = match words(given) {
         Ok(w) => w,
@@ -506,10 +513,20 @@ pub fn main(
         }
         Words::Run { name } => ask::run(&mut exec::Host, &home, &get, &name),
         Words::Hook { name, pr } => {
-            let program = crate::forge::gh_program(Some(&home.display().to_string()), &get("PATH"));
-            let Some(program) = program else {
-                eprintln!("tehas plugin hook: no gh to ask GitHub with");
-                return exit::FAILED;
+            let program = match crate::forge::gh_program(
+                Some(&home.display().to_string()),
+                &get("PATH"),
+                word,
+            ) {
+                Ok(Some(program)) => program,
+                Ok(None) => {
+                    eprintln!("tehas plugin hook: no gh to ask GitHub with");
+                    return exit::FAILED;
+                }
+                Err(why) => {
+                    eprintln!("tehas plugin hook: {why}");
+                    return exit::SETTINGS;
+                }
             };
             let make = |repo: &str, bot: &str, bot_id: u64| {
                 board(&HandleAsk {

@@ -1,5 +1,6 @@
 // The binary: settings, the HTTP loop and the access log.
 
+use crate::common::SESSIONS_SHAPE;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -8,6 +9,7 @@ use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 
 const BIN: &str = env!("CARGO_BIN_EXE_tehas-mcp");
@@ -635,6 +637,15 @@ fn a_header_that_never_ends_is_refused() {
     s.stop();
 }
 
+#[test]
+fn a_whole_head_past_the_limit_is_refused() {
+    let s = Server::start();
+    let pad = "a".repeat(mcp::http::MAX_HEAD);
+    let req = format!("POST /mcp HTTP/1.1\r\nHost: x\r\nX: {pad}\r\nContent-Length: 2\r\n\r\n{{}}");
+    assert_eq!(s.raw(req.as_bytes(), Duration::from_secs(3)).0, 431);
+    s.stop();
+}
+
 // Idle connections take their places for a few seconds at most, and the server
 // says it is full instead of hanging or dying.
 #[test]
@@ -1074,8 +1085,7 @@ fn served_text(name: &str, text: &str, extra: &[&str], set: Option<(&str, &str)>
     let session = serde_json::json!({"id": id, "kind": "work", "issue": 7,
         "started": iso(t), "ended": iso(t + 60),
         "logs": [{"word": "transcript", "name": file, "bytes": 1}]});
-    let head =
-        serde_json::json!({"api": 1, "days": 30, "generatedAt": iso(t + 100), "sessions": 1});
+    let head = serde_json::json!({"api": 1, "days": 30, "generatedAt": iso(t + 100), "sessions": SESSIONS_SHAPE});
     std::fs::write(snap.join("sessions.jsonl"), format!("{head}\n{session}\n")).unwrap();
     let path = |p: &Path| p.display().to_string();
     let s = Server::start_full(
@@ -1199,7 +1209,8 @@ fn served_park_of(name: &str, extra: &[&str], issue: u64, result: Option<&str>) 
         "started": iso(t), "ended": iso(t + 60), "outcome": "handoff",
         "lastStep": "develop", "cap": "verify-failed:develop", "failureKind": "verify",
         "logs": [{"word": "result", "name": file, "bytes": 1}]});
-    let head = json!({"api": 1, "days": 30, "generatedAt": iso(t + 100), "sessions": 1});
+    let head =
+        json!({"api": 1, "days": 30, "generatedAt": iso(t + 100), "sessions": SESSIONS_SHAPE});
     std::fs::write(snap.join("sessions.jsonl"), format!("{head}\n{session}\n")).unwrap();
     let path = |p: &Path| p.display().to_string();
     let s = Server::start_with(&path(&live), &path(&snap), &path(&logs), extra);
@@ -1305,7 +1316,8 @@ fn served_images(tool: &str, args: Value) -> Value {
         .as_secs() as i64;
     let rows = std::fs::read_to_string(fixture("images/sessions.jsonl")).unwrap();
     let mut text =
-        json!({"api": 1, "days": 30, "generatedAt": iso(now), "sessions": 1}).to_string();
+        json!({"api": 1, "days": 30, "generatedAt": iso(now), "sessions": SESSIONS_SHAPE})
+            .to_string();
     for (i, line) in rows.lines().enumerate() {
         let mut s: Value = serde_json::from_str(line).unwrap();
         let t = now - 60 * (i as i64 + 1);
@@ -1426,7 +1438,7 @@ fn served_decisions_mask_the_private_names_given() {
 fn the_git_tools_are_served_to_a_full_key_with_a_checkout() {
     let repo = TestDir::new("mcp-serve-checkout");
     let git = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = Command::new(GIT_BIN)
             .args(args)
             .current_dir(&*repo)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1535,13 +1547,13 @@ fn a_checkout_that_is_no_whole_repository_is_78() {
 fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
     use std::io::Read;
     let repo = TestDir::new("mcp-serve-fetch");
-    let ok = Command::new("git")
+    let ok = Command::new(GIT_BIN)
         .args(["init", "-q", "-b", "main"])
         .current_dir(&*repo)
         .status()
         .unwrap()
         .success()
-        && Command::new("git")
+        && Command::new(GIT_BIN)
             .args([
                 "-c",
                 "user.name=A",

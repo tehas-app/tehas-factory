@@ -1,4 +1,5 @@
 use super::*;
+use crate::text::body_sha256;
 use serde_json::json;
 
 const AT: &str = "2026-11-01T10:00:00Z";
@@ -40,7 +41,7 @@ fn ask_comment(by: &str) -> Value {
 
 fn approved() -> Value {
     json!({"at": "2026-10-30T10:00:00Z", "by": "alice", "how": "approved",
-        "body_sha256": body_sha256(&json!({"body": BODY}))})
+        "body_sha256": body_sha256(&json!({"body": BODY})), "proof": "event"})
 }
 
 fn ask(by: &str) -> Ask {
@@ -63,6 +64,8 @@ struct Fake {
     unlabelled: Vec<u64>,
     finished: Vec<(u64, String)>,
     said: Vec<(u64, String)>,
+    /// The acts recorded: issue, asker and the label event's moment.
+    acted: Vec<(u64, String, String)>,
     /// The markers beside each text said, in the same order.
     markers: Vec<Vec<Marker>>,
     lines: Vec<String>,
@@ -72,6 +75,9 @@ impl Hands for Fake {
     fn unlabel(&mut self, n: u64) -> bool {
         self.unlabelled.push(n);
         !self.unlabel_fails
+    }
+    fn acted(&mut self, n: u64, by: &str, at: &str) {
+        self.acted.push((n, by.to_string(), at.to_string()));
     }
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String> {
         self.finished.push((n, reason.to_string()));
@@ -88,8 +94,190 @@ impl Hands for Fake {
     }
 }
 
+/// Who credits each approval of `snap`, as a poll judges its events.
+fn credits_of(snap: &str) -> Credits {
+    let c = settings();
+    let who = crate::case_credits::Who {
+        allowed: &c.allowed,
+        bot: &c.bot_login,
+        millwright: &c.millwright,
+    };
+    crate::case_credits::of_snapshot(snap, &who, &Default::default())
+}
+
+/// The ask with the `rawBody` the fixtures' loader gives.
+fn filled(mut a: Ask) -> Ask {
+    let record = a.edit.as_object_mut();
+    if let Some(r) = record.filter(|r| !r.is_empty() && r.get("failed") != Some(&json!(true))) {
+        let body = r.get("body").filter(|b| !b.is_null());
+        let body = body.cloned().unwrap_or_else(|| json!(""));
+        r.entry("rawBody").or_insert(body);
+    }
+    a
+}
+
 fn run(a: Ask, f: &mut Fake) {
-    step(&settings(), &[a], f);
+    let a = filled(a);
+    // The ask's events as GitHub's REST answer gives them.
+    let events = match &a.events {
+        Events::Read(v) => v
+            .iter()
+            .map(|e| {
+                json!({"event": e.event, "label": {"name": e.label},
+                    "actor": if e.actor.is_empty() { Value::Null } else { json!({"login": e.actor}) },
+                    "created_at": e.at})
+            })
+            .collect(),
+        _ => json!({"failed": true}),
+    };
+    let snap = json!({"issues": {a.n.to_string(): {"events": events,
+        "work": {"labels": [{"name": LABEL}]}}}});
+    step(&settings(), &credits_of(&snap.to_string()), &[a], f);
+}
+
+mod text;
+
+/// An ask whose label event carries no id is no one's proof: it is ignored,
+/// and the label stays.
+#[test]
+fn a_finish_ask_with_no_event_id_is_ignored() {
+    let snap = json!({"issues": {"7": {"events": [{"event": "labeled", "label": {"name": LABEL},
+        "actor": {"login": "alice"}, "created_at": AT, "id": null}],
+        "work": {"labels": [{"name": LABEL}]}}}});
+    let mut f = Fake::default();
+    step(
+        &settings(),
+        &credits_of(&snap.to_string()),
+        &[ask("alice")],
+        &mut f,
+    );
+    assert!(f.unlabelled.is_empty() && f.finished.is_empty());
+    assert_eq!(
+        f.lines,
+        ["ignore #7: tehas:finish grants nothing: its label event carries no id"]
+    );
+}
+
+/// A user whose login folds as the millwright app's, with another id, is not
+/// the millwright: its ask is a stranger's, though a person approved.
+#[test]
+fn a_lookalike_of_the_millwright_with_another_id_asks_nothing() {
+    let snap = json!({"issues": {"7": {"events": [{"event": "labeled", "label": {"name": LABEL},
+        "actor": {"login": "acme-millwright", "id": "U_lookalike"}, "created_at": AT}],
+        "work": {"labels": [{"name": LABEL}]}}}});
+    let mut f = Fake::default();
+    step(
+        &settings(),
+        &credits_of(&snap.to_string()),
+        &[ask("acme-millwright")],
+        &mut f,
+    );
+    assert!(f.unlabelled.is_empty() && f.finished.is_empty() && f.acted.is_empty());
+    assert_eq!(
+        f.lines,
+        [format!(
+            "ignore #7: {LABEL} was applied by 'acme-millwright', not an allowed account"
+        )]
+    );
+}
+
+/// The lookalike on a default host, the approvers read from the settings
+/// and `state/account-ids` as a poll reads them: the millwright is the
+/// factory's app by login, and a user `factory-bot` with another id puts
+/// the label on a parked, approved issue. Nothing finishes.
+#[test]
+fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
+    use crate::read::credit::Reads;
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+    use tehas_core::credit::PinState;
+    use tehas_core::label_pins::Record;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Account, AccountId, AccountKind, Act, Actor, At, Caller, EventId, Got, Happened, Login,
+        Mark, MarkHeld, MarkId, Realm, Scope, Site, State, TicketEvent, Tickets, Took, Whole,
+    };
+    const FINISH_ID: &str = "LA_finish";
+    let c = Settings::parse(&json!({
+        "TEHAS_ALLOWED_LABELERS": "alice",
+        "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+        "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
+        "TEHAS_CONTROL_ISSUE": "1",
+    }));
+    let d = tehas_core::testdir::TestDir::new("finish-lookalike-default");
+    let file = d.path().join(tehas_core::accounts::FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "code-host alice 101\ncode-host factory-bot[bot] 9\n").unwrap();
+    let approvers = crate::read::credit::approvers(d.path(), &c);
+
+    let mut by = Account::new(
+        Realm::CodeHost,
+        Login::new("factory-bot"),
+        AccountKind::Person,
+    );
+    by.id = Some(AccountId::new("77"));
+    let mut e = TicketEvent::new(Happened::Marked(Mark::Act(Act::Finish)));
+    e.by = Some(by);
+    e.at = tehas_core::time::from_iso(AT).map(At::new);
+    e.event_id = Some(EventId::new("LE_finish"));
+    e.mark_id = Some(MarkId::new(FINISH_ID));
+    let world = World::new().ticket(7, |t| {
+        t.title("t")
+            .mark(Mark::State(State::NeedsPerson))
+            .mark(Mark::Act(Act::Finish))
+            .seeded(e)
+    });
+    let label = crate::read::board::fake::label;
+    let open = crate::read::board::fake::work(&world);
+    let marks = || -> Got<Whole<MarkHeld>> {
+        Ok(Whole::new(vec![MarkHeld::new(
+            Mark::Act(Act::Finish),
+            MarkId::new(FINISH_ID),
+        )]))
+    };
+    let pins: BTreeMap<String, String> = [(label(&Mark::Act(Act::Finish)), FINISH_ID.to_string())]
+        .into_iter()
+        .collect();
+    let pins = PinState::of(&Ok(Record::Kept(pins)));
+    // The histories from the world, the repository's marks as pinned.
+    struct Read<'a>(&'a mut dyn Tickets, Got<Whole<MarkHeld>>);
+    impl Reads for Read<'_> {
+        fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+            Reads::history(&mut *self.0, n)
+        }
+        fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+            self.1.clone()
+        }
+    }
+    let site = FakeSite::new(&world);
+    let mut t = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+        .unwrap();
+    let judged = crate::read::credit::judge(
+        &mut Read(&mut *t, marks()),
+        &open,
+        &Default::default(),
+        &marks(),
+        &pins,
+        &approvers,
+        &label,
+        Some(&Default::default()),
+        None,
+    );
+
+    let mut f = Fake::default();
+    step(&c, &judged.credits, &[ask("factory-bot")], &mut f);
+    assert!(
+        f.unlabelled.is_empty() && f.finished.is_empty() && f.acted.is_empty(),
+        "{:?}",
+        f.lines
+    );
+    assert_eq!(
+        f.lines,
+        [format!(
+            "ignore #7: {LABEL} was applied by 'factory-bot', not an allowed account"
+        )]
+    );
 }
 
 #[test]
@@ -98,6 +286,8 @@ fn an_allowed_ask_runs_the_finish_takes_the_label_off_and_gives_the_url() {
     run(ask("bob"), &mut f);
     assert_eq!(f.unlabelled, [7]);
     assert_eq!(f.finished, [(7, REASON.to_string())]);
+    // The person's ask is recorded as an act, keyed on the label's moment.
+    assert_eq!(f.acted, [(7, "bob".to_string(), AT.to_string())]);
     assert_eq!(f.said.len(), 1);
     let said = &f.said[0].1;
     assert_eq!(f.markers, [vec![finish(7, FinishResult::Opened)]]);
@@ -119,6 +309,9 @@ fn the_millwright_asks_on_a_persons_approval() {
     let mut f = Fake::default();
     run(ask("acme-millwright"), &mut f);
     assert_eq!(f.finished.len(), 1);
+    // The millwright's own ask is the factory acting: no act of a person to
+    // record, so nothing is raised.
+    assert!(f.acted.is_empty(), "{:?}", f.acted);
     assert!(
         f.lines[0].contains("asked by acme-millwright (millwright)"),
         "{:?}",
@@ -136,6 +329,58 @@ fn the_millwright_asks_on_a_persons_approval() {
     assert_eq!(f.finished.len(), 1, "{:?}", f.lines);
 }
 
+/// H1, the millwright's ask: it runs on the base, so a row of no proof, a
+/// row by an account the list no longer names and a derived row resting on
+/// neither are each refused with the label taken off, as no person approved
+/// a cycle. The host's own row needs no list.
+#[test]
+fn a_record_without_proof_is_no_base_of_the_millwrights_finish() {
+    let none_of_them = [
+        // The row of a store of before the proof, or one written without
+        // the claim's event.
+        |a: &mut Ask| {
+            let mut r = approved();
+            r.as_object_mut().unwrap().remove("proof");
+            a.approval = Ok(Some(r));
+        },
+        // The same row by an account the list no longer names.
+        |a: &mut Ask| {
+            let mut r = approved();
+            r["by"] = json!("mallory");
+            a.approval = Ok(Some(r));
+        },
+        // A derived row whose root holds no proof.
+        |a: &mut Ask| {
+            let mut r = approved();
+            r.as_object_mut().unwrap().remove("proof");
+            a.approval = Ok(Some(json!({
+                "at": "2026-10-31T10:00:00Z", "by": "acme-millwright",
+                "how": "millwright", "rests_on": r})));
+        },
+    ];
+    for change in none_of_them {
+        let mut a = ask("acme-millwright");
+        change(&mut a);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        assert!(f.finished.is_empty(), "{:?}", f.lines);
+        assert_eq!(f.unlabelled, [7], "{:?}", f.lines);
+        assert!(
+            f.said[0].1.contains("no person approved a cycle of it"),
+            "{:?}",
+            f.said
+        );
+    }
+    // The host's own row, whose proof is the host's, needs no list.
+    let mut a = ask("acme-millwright");
+    a.approval = Ok(Some(json!({"at": "2026-10-30T10:00:00Z", "by": "host",
+        "how": "host", "body_sha256": body_sha256(&json!({"body": BODY})),
+        "proof": "host"})));
+    let mut f = Fake::default();
+    run(a, &mut f);
+    assert_eq!(f.finished.len(), 1, "{:?}", f.lines);
+}
+
 /// #2571: a host approval names no account. An edit or a rename in its own
 /// second by an outside account called `host` is after it and refuses the
 /// finish; the same change a second earlier does not.
@@ -146,6 +391,7 @@ fn a_change_in_the_second_of_a_host_approval_by_an_account_called_host_refuses()
         let mut r = approved();
         r["by"] = json!("host");
         r["how"] = json!("host");
+        r["proof"] = json!("host");
         json!({"at": "2026-10-31T10:00:00Z", "by": "acme-millwright", "how": "millwright",
             "rests_on": r})
     };
@@ -401,6 +647,7 @@ fn a_label_that_did_not_come_off_runs_nothing() {
     run(ask("alice"), &mut f);
     assert!(f.finished.is_empty());
     assert!(f.said.is_empty());
+    assert!(f.acted.is_empty(), "an ask still labelled records no act");
 }
 
 #[test]
@@ -423,7 +670,7 @@ fn asks_of_accounts_not_allowed_take_no_turn_of_the_poll() {
         "5": {"work": {"labels": [{"name": LABEL}]}, "events": {"failed": true}},
         "9": issue("alice"), "10": issue("acme-millwright"), "11": issue("bob"),
     }});
-    let (asks, ignored) = counted(&settings(), &snap, 1);
+    let (asks, ignored) = counted(&credits_of(&snap.to_string()), &snap, 1);
     assert_eq!(asks, [5, 9, 10, 11]);
     assert_eq!(
         ignored,

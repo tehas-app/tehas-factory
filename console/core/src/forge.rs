@@ -49,8 +49,9 @@ pub struct Failed {
     /// The runner's own words for the failure, as [`GhRunner::run`] gives
     /// them: never gh's answer, which a host writes and may carry a token.
     pub why: String,
-    /// gh's standard output when it exited non-zero and said something,
-    /// for the adapter alone to read the error's type from. Never logged.
+    /// gh's standard output when it exited non-zero of its own and said
+    /// something, for the adapter alone to read the error's type from.
+    /// None for a call that was killed or signalled. Never logged.
     pub answer: Option<String>,
 }
 
@@ -77,6 +78,8 @@ pub fn is_gh(program: &str) -> bool {
 /// `read::run::run_input_env` is the same bound and the same signals; it is
 /// `tehas-dispatch`'s, so the wait is held here where the forge is, and the two
 /// go into one with the callers of #800.
+/// That wait answers 137 for its own KILL and a child's own exit alike; this
+/// one tells them apart (`Ended`), and the merge must keep that.
 pub struct Bounded {
     /// The program to run. A host runs its shim, `host/shim/gh`, which takes
     /// the token from `TEHAS_GH_TOKEN` when the caller holds one.
@@ -153,6 +156,75 @@ impl GhRunner for Bounded {
     }
 }
 
+/// A runner that tries a read again on a bad minute under the rule of
+/// `tehas_core::retry`, for a handle over an adapter that tries nothing
+/// twice of its own: `tehas tidy` and `tehasbot status` read the tickets
+/// port through it. A write is never tried again: only `run` and
+/// `run_answer` of a read go through the rule.
+pub struct Retried<R> {
+    pub inner: R,
+    pub budget: crate::retry::Budget,
+    pub sleep: fn(u64),
+}
+
+impl<R: GhRunner> GhRunner for Retried<R> {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+        self.inner.run_input(args, input)
+    }
+
+    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
+        use crate::call::Ran;
+        use crate::retry::retry_with;
+        let Retried {
+            inner,
+            budget,
+            sleep,
+        } = self;
+        let mut last = None;
+        let outcome = retry_with(
+            &mut || match inner.run_answer(args) {
+                Ok(out) => Ran {
+                    status: Some(0),
+                    out,
+                    err: String::new(),
+                    truncated: false,
+                    unread: false,
+                },
+                Err(f) => {
+                    let ran = Ran {
+                        status: (!f.why.contains("ran out of its")).then_some(1),
+                        out: String::new(),
+                        err: f.why.clone(),
+                        truncated: false,
+                        unread: false,
+                    };
+                    last = Some(f);
+                    ran
+                }
+            },
+            budget,
+            retried_now,
+            &mut |secs| (*sleep)(secs),
+        );
+        if outcome.ran.ok() {
+            return Ok(outcome.ran.out);
+        }
+        Err(last.unwrap_or(Failed {
+            why: outcome.ran.err,
+            answer: None,
+        }))
+    }
+}
+
+/// The clock the retry of a read measures its waits against.
+fn retried_now() -> Option<u64> {
+    u64::try_from(crate::time::now()).ok()
+}
+
 impl Bounded {
     fn call(&mut self, args: &[&str], input: Option<&str>) -> Result<String, Failed> {
         let failed = |why: String| Failed { why, answer: None };
@@ -196,39 +268,51 @@ impl Bounded {
             })
         });
 
-        let code = wait(&mut child, self.bound, self.grace);
+        let ended = wait(&mut child, self.bound, self.grace);
         if let Some(w) = writing {
             let _ = w.join();
         }
         let out = reading.join().ok().flatten();
         let err = reading_err.join().ok().flatten().unwrap_or_default();
-        match code {
-            Some(0) => {
+        match ended {
+            Ended::Exit(0) => {
                 out.ok_or_else(|| failed(format!("{}'s answer could not be read", self.program)))
             }
             // Outlived its bound: a call that says nothing of itself still
             // says what stopped it.
-            None => Err(failed(format!(
+            Ended::Outlived => Err(failed(format!(
                 "{} ran out of its {}s bound",
                 self.program,
                 self.bound.as_secs()
             ))),
-            Some(c) => Err(Failed {
+            Ended::Exit(c) => Err(Failed {
                 why: why(&err, Some(c)),
                 answer: out.filter(|o| !o.is_empty()),
             }),
+            // Killed or signalled: a failed read, whatever it printed.
+            Ended::Signalled(c) => Err(failed(why(&err, Some(c)))),
         }
     }
 }
 
-/// The child's exit status, the signal as 128 plus its number, and None when
-/// it outlived its bound and was stopped. The child leads a group of its own,
-/// so the signals go to it and to what it started, as `timeout -k` sends them.
+/// How a call ended.
+enum Ended {
+    /// The child's own exit status.
+    Exit(i32),
+    /// Ended by a signal, as 128 plus its number: one sent from outside, or
+    /// the KILL after the grace.
+    Signalled(i32),
+    /// Outlived its bound and ended at the TERM.
+    Outlived,
+}
+
+/// How the child ended. It leads a group of its own, so the signals go to it
+/// and to what it started, as `timeout -k` sends them.
 fn wait(
     child: &mut std::process::Child,
     bound: std::time::Duration,
     grace: std::time::Duration,
-) -> Option<i32> {
+) -> Ended {
     use std::os::unix::process::ExitStatusExt;
     use std::time::{Duration, Instant};
 
@@ -238,7 +322,12 @@ fn wait(
     let began = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return s.code().or_else(|| s.signal().map(|g| 128 + g)),
+            Ok(Some(s)) => {
+                return match (s.code(), s.signal()) {
+                    (Some(c), _) => Ended::Exit(c),
+                    (None, g) => Ended::Signalled(128 + g.unwrap_or(0)),
+                }
+            }
             Ok(None) if began.elapsed() < bound => std::thread::sleep(Duration::from_millis(20)),
             _ => break,
         }
@@ -248,7 +337,7 @@ fn wait(
     while term.elapsed() < grace {
         if let Ok(Some(_)) = child.try_wait() {
             // Stopped by TERM: timeout answers 124.
-            return None;
+            return Ended::Outlived;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -256,7 +345,7 @@ fn wait(
     let _ = child.kill();
     let _ = child.wait();
     // One that had to be killed: timeout -k answers 137.
-    Some(137)
+    Ended::Signalled(137)
 }
 
 /// One signal to the group, in a call that can neither print nor block.
@@ -286,21 +375,76 @@ pub fn says_not_found(why: &str) -> bool {
     find_http(&w).is_some_and(|i| &w.as_bytes()[i + 5..i + 8] == b"404")
 }
 
-/// What a failed gh call's answer says of its error: ": " and the first of a
-/// fixed list of words in what gh printed, else the exit status. The list is
-/// the one the bash dispatcher's `gh_json` grepped and the dispatcher's
-/// `gh_why` holds, so a caller logs the reason the poll logs. Only these words, or a
-/// status: the rest of gh's answer is written by a host and may name one, or
-/// carry a token.
+/// Where gh's error stream names a rate limit, plain or secondary, in any
+/// case: the leftmost such words, as gh wrote them. The one reading of a
+/// limit's words: both digests of a failed gh call (`why`, `call::gh_why`)
+/// and the retry rule ask it before any status, so a limit is read whichever
+/// line or 4xx status carries it. The digests ask [`unsure_said`] first.
+pub fn limit_said(err: &str) -> Option<&str> {
+    const WORDS: &str = "rate limit";
+    const SECONDARY: &[u8] = b"secondary ";
+    let low = err.to_ascii_lowercase();
+    let i = low.find(WORDS)?;
+    // Bytes, not a str slice: what precedes the words may not be ASCII.
+    let from = i
+        .checked_sub(SECONDARY.len())
+        .filter(|&s| &low.as_bytes()[s..i] == SECONDARY)
+        .unwrap_or(i);
+    Some(&err[from..i + WORDS.len()])
+}
+
+/// Where gh's error stream says its call may have reached GitHub: a 5xx
+/// status, a time-out, or a connection reset or unexpected EOF, in any case.
+/// The first line that says one, its leftmost, as gh wrote it; a status as
+/// `HTTP` and its three digits. The one reading of these signals: both
+/// digests (`why`, `call::gh_why`) put it before a limit's words, so a write
+/// GitHub may have taken is settled by a read, never sent again as spent.
+pub fn unsure_said(err: &str) -> Option<&str> {
+    const WORDS: [&str; 4] = ["timed out", "timeout", "connection reset", "unexpected eof"];
+    let low = err.to_ascii_lowercase();
+    let mut at = 0;
+    for line in low.split('\n') {
+        let b = line.as_bytes();
+        let status = (0..b.len())
+            .find(|&i| {
+                b.get(i..i + 8).is_some_and(|s| {
+                    s.starts_with(b"http 5") && s[6..].iter().all(u8::is_ascii_digit)
+                })
+            })
+            .map(|i| (i, 8));
+        if let Some((i, n)) = WORDS
+            .iter()
+            .filter_map(|w| line.find(w).map(|i| (i, w.len())))
+            .chain(status)
+            .min_by_key(|&(i, n)| (i, std::cmp::Reverse(n)))
+        {
+            return Some(&err[at + i..at + i + n]);
+        }
+        at += line.len() + 1;
+    }
+    None
+}
+
+/// What a failed gh call's answer says of its error: ": " and a signal that
+/// it may have been sent anywhere in it ([`unsure_said`]) when the stream
+/// also names a limit, else the limit's words anywhere in it
+/// ([`limit_said`]), else the first of a fixed list of words in what gh
+/// printed, else the exit status. The list is the one the dispatcher's
+/// `gh_why` holds, so a caller logs the reason the poll logs. Only these
+/// words, or a status: the rest of gh's answer is written by a host and may
+/// name one, or carry a token.
 pub fn why(err: &str, code: Option<i32>) -> String {
-    // Longest first where two could match the same word, so a secondary limit
-    // is not reported as a plain one where they start alike.
-    const WORDS: [&str; 8] = [
-        "secondary rate limit",
+    if let Some(w) = limit_said(err) {
+        let said = unsure_said(err).unwrap_or(w).to_ascii_lowercase();
+        return match said.strip_prefix("http ") {
+            Some(digits) => format!(": HTTP {digits}"),
+            None => format!(": {said}"),
+        };
+    }
+    const WORDS: [&str; 6] = [
         "unexpected EOF",
         "connection reset",
         "connection refused",
-        "rate limit",
         "timed out",
         "timeout",
         "no such host",
@@ -309,8 +453,7 @@ pub fn why(err: &str, code: Option<i32>) -> String {
         let low = line.to_ascii_lowercase();
         // The first line that says anything is the one quoted, and within it
         // the LEFTMOST word of the list, as grep -oE and the dispatcher's
-        // regex answer: the first entry of the list would report "rate limit"
-        // for a line whose only match is a secondary limit later on. Only
+        // regex answer. Only
         // these words, so the rest of gh's answer - a host's address, a token
         // - stays out. The text is cut from `low`, the string that was
         // searched, so the byte offsets of `find` are its own.
@@ -348,6 +491,12 @@ fn find_http(line: &str) -> Option<usize> {
     None
 }
 
+/// The canonical API URL of an issue comment of `repo` (`owner/name`). A pull
+/// request's conversation comment is an issue comment too.
+pub fn issue_comment_url(repo: &str, id: u64) -> String {
+    format!("https://api.github.com/repos/{repo}/issues/comments/{id}")
+}
+
 #[cfg(test)]
 mod tests {
     /// The GitHub adapter (console/github, `ask_issue` in `ticket.rs`)
@@ -362,6 +511,91 @@ mod tests {
             assert_eq!(super::why(err, Some(1)), ": gh exited 1", "{err}");
         }
         assert_eq!(super::why("", Some(4)), ": gh exited 4");
+    }
+
+    /// gh prints an HTTPError status first, and its message may go on a
+    /// line of its own: the limit is read wherever it is, before the status.
+    #[test]
+    fn a_limit_is_read_before_any_status_in_the_whole_stream() {
+        for (err, said) in [
+            (
+                "HTTP 403: API rate limit exceeded for installation ID 1. (url)",
+                ": rate limit",
+            ),
+            (
+                "HTTP 403: Forbidden (url)\nAPI Rate Limit exceeded",
+                ": rate limit",
+            ),
+            (
+                "connection refused\nYou have exceeded a SECONDARY rate limit",
+                ": secondary rate limit",
+            ),
+            (
+                "HTTP 403: Resource not accessible by integration",
+                ": HTTP 403",
+            ),
+        ] {
+            assert_eq!(super::why(err, Some(1)), said, "{err}");
+        }
+    }
+
+    /// A write GitHub may have taken is settled by a read before it is
+    /// sent again: a 5xx, a time-out, a reset or an unexpected EOF anywhere
+    /// in the stream is said before a limit's words.
+    #[test]
+    fn a_sign_the_call_may_have_been_sent_is_read_before_a_limit() {
+        for (err, said) in [
+            (
+                "HTTP 502: Bad Gateway (url)\nAPI rate limit exceeded",
+                ": HTTP 502",
+            ),
+            (
+                "API rate limit exceeded\nHTTP 502: Bad Gateway (url)",
+                ": HTTP 502",
+            ),
+            (
+                "HTTP 403: rate limit\nhttp 503: Service Unavailable",
+                ": HTTP 503",
+            ),
+            ("API rate limit exceeded\nrequest Timed Out", ": timed out"),
+            (
+                "Secondary rate limit; read: connection reset by peer",
+                ": connection reset",
+            ),
+            ("rate limit\nunexpected EOF", ": unexpected eof"),
+            (
+                "HTTP 403: Forbidden\nAPI rate limit exceeded",
+                ": rate limit",
+            ),
+        ] {
+            assert_eq!(super::why(err, Some(1)), said, "{err}");
+        }
+        use super::unsure_said;
+        assert_eq!(unsure_said("a\nb timeout c Timed Out"), Some("timeout"));
+        assert_eq!(unsure_said("x\n\u{212a} HTTP 504"), Some("HTTP 504"));
+        assert_eq!(unsure_said("HTTP 403: Forbidden"), None);
+        assert_eq!(unsure_said("http 5x2 connection refused"), None);
+    }
+
+    #[test]
+    fn a_limit_is_said_in_gh_case_plain_or_secondary() {
+        use super::limit_said;
+        assert_eq!(limit_said("API Rate Limit exceeded"), Some("Rate Limit"));
+        assert_eq!(
+            limit_said("a Secondary RATE LIMIT"),
+            Some("Secondary RATE LIMIT")
+        );
+        assert_eq!(
+            limit_said("HTTP 403\nsecondary rate limit"),
+            Some("secondary rate limit")
+        );
+        assert_eq!(
+            limit_said("\u{212a}secondary rate limit"),
+            Some("secondary rate limit")
+        );
+        assert_eq!(limit_said("\u{212a} rate limit"), Some("rate limit"));
+        assert_eq!(limit_said("x-ratelimit-remaining: 0"), None);
+        assert_eq!(limit_said("HTTP 403: Forbidden"), None);
     }
 
     #[test]
@@ -382,7 +616,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0\n");
     }
 
-    use super::{Bounded, Counted, Failed, GhRunner};
+    use super::{Bounded, Counted, Failed, GhRunner, Retried};
+    use crate::retry::Budget;
     use std::time::{Duration, Instant};
 
     /// A runner whose program writes each argument on a line of `args` and
@@ -534,6 +769,61 @@ mod tests {
         );
     }
 
+    /// A call killed or signalled after it printed a whole answer is a
+    /// failed read: its output is never handed on.
+    #[test]
+    fn a_killed_or_signalled_call_hands_back_no_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-killed");
+        let body = r#"{"data":{"repository":{"databaseId":7001}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        for (signal, code) in [("KILL", 137), ("TERM", 143)] {
+            let mut runner = recording(&d, &format!("printf '%s' '{body}'\nkill -{signal} $$"));
+            let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+            assert_eq!(failed.answer, None, "{signal}");
+            assert_eq!(failed.why, format!(": gh exited {code}"), "{signal}");
+        }
+    }
+
+    /// A gh that ignores TERM and is killed after the grace has printed an
+    /// answer: tehas's own KILL hands it on no more than another's does.
+    #[test]
+    fn a_call_killed_after_the_grace_hands_back_no_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-grace-kill");
+        let body = r#"{"data":{"repository":{"databaseId":7001}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        let program = d.join("runner");
+        crate::testing::write_exe(
+            &program,
+            format!("#!/bin/sh\ntrap '' TERM\nprintf '%s' '{body}'\nsleep 30\n"),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(failed.answer, None);
+        assert_eq!(failed.why, ": gh exited 137");
+    }
+
+    /// A child's own exit of 137 is no signal: its answer is kept as any
+    /// other failed exit's is.
+    #[test]
+    fn a_child_s_own_exit_of_137_keeps_its_answer() {
+        let d = crate::testdir::TestDir::new("forge-run-exit-137");
+        let body = r#"{"data":null,"errors":[{"type":"NOT_FOUND"}]}"#;
+        let mut runner = recording(&d, &format!("printf '%s' '{body}'\nexit 137"));
+        let failed = runner.run_answer(&["api", "graphql"]).unwrap_err();
+        assert_eq!(failed.answer.as_deref(), Some(body));
+        assert_eq!(failed.why, ": gh exited 137");
+    }
+
     #[test]
     fn a_failed_call_that_answered_nothing_has_no_answer() {
         let d = crate::testdir::TestDir::new("forge-run-no-answer");
@@ -562,6 +852,14 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_comment_url_is_the_api_one() {
+        assert_eq!(
+            super::issue_comment_url("acme/widget", 7),
+            "https://api.github.com/repos/acme/widget/issues/comments/7"
+        );
+    }
+
+    #[test]
     fn a_runner_that_takes_no_input_says_so_and_runs_nothing() {
         struct Plain(u32);
         impl GhRunner for Plain {
@@ -576,5 +874,68 @@ mod tests {
             Err("this runner takes no input".to_string())
         );
         assert_eq!(plain.0, 0);
+    }
+
+    /// gh for the tickets handle: the answers in order, then the last
+    /// again, each call counted.
+    struct Answers {
+        answers: Vec<Result<String, Failed>>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl GhRunner for Answers {
+        fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            self.run_answer(args).map_err(|f| f.why)
+        }
+
+        fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answers[n.min(self.answers.len() - 1)].clone()
+        }
+    }
+
+    fn retried(
+        answers: Vec<Result<String, Failed>>,
+    ) -> (
+        Retried<Answers>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = Retried {
+            inner: Answers {
+                answers,
+                calls: calls.clone(),
+            },
+            budget: Budget::new(),
+            sleep: |_| {},
+        };
+        (r, calls)
+    }
+
+    fn failed(why: &str, answer: Option<&str>) -> Result<String, Failed> {
+        Err(Failed {
+            why: why.to_string(),
+            answer: answer.map(str::to_string),
+        })
+    }
+
+    #[test]
+    fn the_read_of_the_closers_is_asked_again_on_a_bad_minute() {
+        let bound = "gh ran out of its 1s bound";
+        let (mut r, calls) = retried(vec![failed(bound, None), Ok("{}".to_string())]);
+        assert_eq!(r.run_answer(&[]), Ok("{}".to_string()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (mut r, calls) = retried(vec![failed(bound, None)]);
+        assert_eq!(r.run(&[]), Err(bound.to_string()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_failure_that_is_no_bad_minute_is_asked_once_and_keeps_its_answer() {
+        let answer = "{\"data\":{\"repository\":{\"i3\":null}}}";
+        let (mut r, calls) = retried(vec![failed(": exit 1", Some(answer))]);
+        assert_eq!(r.run_answer(&[]), failed(": exit 1", Some(answer)));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

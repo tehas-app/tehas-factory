@@ -7,19 +7,27 @@ use super::site::{
     comments_of, digest, edit_markers, first, known_mark, list_order, matches, revision, text_of,
     whole, whole_kept, window, writable, Ctx, Handle,
 };
-use super::state::{Layout, State};
+use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
-    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeState, ChangeToken, CloseReason,
-    ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
-    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
-    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
-    Write,
+    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, ChangeToken,
+    CloseReason, Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed,
+    Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step,
+    StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
+    WithCloser, Within, Write,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
     s.ticket_at(key).ok_or(Outcome::NotFound)
+}
+
+/// Does the world refuse the comments of this ticket (`World::fail_comments`)?
+/// The same refusal the blueprints port gives its comments.
+fn comments_broken(s: &State, key: &TicketKey) -> bool {
+    s.broken_comments
+        .iter()
+        .any(|n| TicketKey::Number(nz(*n)) == *key || split_key(*n) == *key)
 }
 
 fn open_of(s: &State, key: &TicketKey) -> bool {
@@ -52,6 +60,7 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
     Ok(Ticket {
         digest,
         text,
+        raw: item.raw_text(false),
         closed: item.closed,
         closer: item.closer.clone(),
         parts: whole_kept(parts)?.into_items(),
@@ -123,26 +132,29 @@ fn closed_tickets(s: &State, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
         .filter_map(|d| {
             let at = s.ticket_at(&d.key)?;
             let item = &s.items[at];
-            let merged = match (s.layout, item.blueprint) {
-                (Layout::SameItem, Some(no)) => s
-                    .changes
-                    .iter()
-                    .filter(|c| {
-                        c.closes.contains(&no) && matches!(c.state, ChangeState::Merged { .. })
-                    })
-                    .map(|c| super::code_host::change_digest(s, c, false))
-                    .collect(),
-                _ => Vec::new(),
-            };
             Some(ClosedTicket {
                 closed: item.closed?,
                 closer: item.closer.clone(),
                 part_count: item.parts.len() as u32,
-                merged,
+                merged: merged_closing(s, item),
                 digest: d,
             })
         })
         .collect()
+}
+
+/// The merged changes that close a ticket, where ticket and blueprint are
+/// one item: elsewhere the tickets are not on the code host.
+fn merged_closing(s: &State, item: &ItemRec) -> Vec<ChangeDigest> {
+    match (s.layout, item.blueprint) {
+        (Layout::SameItem, Some(no)) => s
+            .changes
+            .iter()
+            .filter(|c| c.closes.contains(&no) && matches!(c.state, ChangeState::Merged { .. }))
+            .map(|c| super::code_host::change_digest(s, c, false))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The notes of a ticket: its own where ticket and blueprint are apart,
@@ -202,11 +214,13 @@ fn event(s: &mut State, at: usize, ctx: &Ctx, what: Happened) {
         Happened::Marked(m) | Happened::Unmarked(m) => s.mark_id(m),
         _ => None,
     };
+    let event_id = s.event_id(at, &what);
     s.items[at].history.push(TicketEvent {
         what,
         by,
         at: Some(ctx.now),
         mark_id,
+        event_id,
     });
     s.touch(at, ctx.now);
 }
@@ -343,7 +357,10 @@ impl Tickets for Handle {
             let item = &s.items[at];
             let digest = digest(s, item).ok_or(Outcome::NotFound)?;
             let mut with = WithCloser::new(digest);
-            with.closer = if item.open { None } else { item.closer.clone() };
+            if !item.open {
+                with.closer = item.closer.clone();
+                with.merged = merged_closing(s, item);
+            }
             Ok(with)
         })
     }
@@ -369,6 +386,12 @@ impl Tickets for Handle {
     fn notes(&mut self, key: &TicketKey, w: Window) -> Got<Took<Comment>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
+            if comments_broken(s, key) {
+                return Err(Outcome::Unavailable {
+                    why: crate::Passing::Server,
+                    sent: crate::Sent::Maybe,
+                });
+            }
             window(&notes_of(s, at), w)
         })
     }
@@ -598,8 +621,7 @@ fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     if !s.items[at].open {
         return Err(Outcome::Refused(Refusal::Invalid));
     }
-    if !s.items[at].marks.contains(m) {
-        s.items[at].marks.push(m.clone());
+    if s.items[at].put_mark(m) {
         event(s, at, ctx, Happened::Marked(m.clone()));
     }
     ctx.wrote(
@@ -616,8 +638,7 @@ fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
 fn unmark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     known_mark(m)?;
     let at = at_ticket(s, key)?;
-    if let Some(i) = s.items[at].marks.iter().position(|x| x == m) {
-        s.items[at].marks.remove(i);
+    if s.items[at].take_mark(m) {
         event(s, at, ctx, Happened::Unmarked(m.clone()));
     }
     ctx.wrote(
@@ -663,7 +684,9 @@ fn note(
     writable(markers)?;
     let at = at_ticket(s, key)?;
     let author = Some(ctx.me(s));
-    let id = s.new_comment(author, body, markers.to_vec(), ctx.now);
+    let held = markers.to_vec();
+    let raw = held.is_empty().then(|| body.to_string());
+    let id = s.new_comment(author, body, held, raw, ctx.now);
     s.items[at].comments.push(id.clone());
     s.touch(at, ctx.now);
     ctx.wrote(
@@ -783,6 +806,10 @@ impl TicketWrites for Handle {
     }
 
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        self.close_at(key, reason).map(|_| ())
+    }
+
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
         self.write(Op::Tickets(TicketsOp::Close), |s, ctx| {
             let at = at_ticket(s, key)?;
             close_item(s, ctx, at, reason);
@@ -793,7 +820,7 @@ impl TicketWrites for Handle {
                     reason: reason.clone(),
                 },
             );
-            Ok(())
+            Ok(s.items[at].closed)
         })
     }
 
@@ -837,13 +864,13 @@ impl TicketWrites for Handle {
             let item = &mut s.items[at];
             item.title = new.title.clone();
             item.text = text;
+            item.text_changed();
             item.markers = new.markers.clone();
             item.kind = new.kind.clone();
             item.priority = new.priority;
             item.target = new.target.clone();
             for m in &new.marks {
-                if !s.items[at].marks.contains(m) {
-                    s.items[at].marks.push(m.clone());
+                if s.items[at].put_mark(m) {
                     event(s, at, ctx, Happened::Marked(m.clone()));
                 }
             }
@@ -884,12 +911,16 @@ impl TicketWrites for Handle {
                         by: Some(me.clone()),
                         at: Some(ctx.now),
                         mark_id: None,
+                        event_id: None,
                     });
                 }
             }
             let item = &mut s.items[at];
             if let Some(t) = text {
                 item.text = t.to_string();
+            }
+            if text.is_some() || *markers != MarkerEdit::default() {
+                item.text_changed();
             }
             edit_markers(&mut item.markers, markers);
             item.editor = Some(me.clone());
@@ -1170,5 +1201,89 @@ impl TicketWrites for Handle {
             );
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fake::{FakeSite, World};
+    use crate::{Act, Actor, At, Bound, Caller, Happened, Mark, Scope, Site, Window};
+
+    /// Seeded by `act`, `marked` and `events`, or written through the
+    /// handle, a mark event has an id of its own; `event` seeds one as
+    /// given, with none.
+    #[test]
+    fn every_mark_event_the_fake_makes_has_an_id_of_its_own() {
+        for w in [World::same_item(), World::split()] {
+            let w = w
+                .ticket(1, |t| t.title("a").act(Act::Approve, "alice"))
+                .ticket(2, |t| {
+                    t.title("b")
+                        .marked(Mark::Epic, "bob")
+                        .events(2, At::new(1_000))
+                })
+                .ticket(3, |t| {
+                    t.title("c")
+                        .event(Happened::Marked(Mark::Epic), Some("carol"), None)
+                });
+            let site = FakeSite::new(&w);
+            let mut h = site
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+                .unwrap();
+            let ready = Mark::Act(Act::Approve);
+            for n in [1, 2] {
+                h.mark(&w.key(n), &ready).unwrap();
+                h.unmark(&w.key(n), &ready).unwrap();
+                h.mark(&w.key(n), &Mark::Epic).unwrap();
+            }
+            let whole = Window::Whole(Bound::new(100).unwrap());
+            let mut marks = |n| {
+                let history = h.history(&w.key(n), whole, None).unwrap();
+                history
+                    .items
+                    .into_iter()
+                    .filter(|e| matches!(e.what, Happened::Marked(_) | Happened::Unmarked(_)))
+                    .map(|e| e.event_id)
+                    .collect::<Vec<_>>()
+            };
+            let (one, two, three) = (marks(1), marks(2), marks(3));
+            // A mark put on that is on already makes no event.
+            assert_eq!([one.len(), two.len()], [3, 5], "{one:?} {two:?}");
+            let ids: Vec<_> = one
+                .into_iter()
+                .chain(two)
+                .map(|id| id.expect("a mark event's id"))
+                .collect();
+            let mut distinct = ids.clone();
+            distinct.sort();
+            distinct.dedup();
+            assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+            assert_eq!(three, [None]);
+        }
+    }
+
+    /// `seeded` keeps the event as the test gave it: its account and that
+    /// account's id, its time, its own id and its mark's id.
+    #[test]
+    fn a_seeded_event_reads_back_as_given() {
+        use crate::{Account, AccountId, AccountKind, EventId, Login, MarkId, Realm};
+        let mut a = Account::new(Realm::CodeHost, Login::new("ann"), AccountKind::Person);
+        a.id = Some(AccountId::new("101"));
+        let mut e = crate::TicketEvent::new(Happened::Marked(Mark::Act(Act::Approve)));
+        e.by = Some(a);
+        e.at = Some(At::new(1_000));
+        e.event_id = Some(EventId::new("LE_one"));
+        e.mark_id = Some(MarkId::new("LA_ready"));
+        let bare = crate::TicketEvent::new(Happened::Unmarked(Mark::Act(Act::Approve)));
+        for w in [World::same_item(), World::split()] {
+            let w = w.ticket(1, |t| t.title("a").seeded(e.clone()).seeded(bare.clone()));
+            let site = FakeSite::new(&w);
+            let mut h = site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+                .unwrap();
+            let whole = Window::Whole(Bound::new(100).unwrap());
+            let got = h.history(&w.key(1), whole, None).unwrap();
+            assert_eq!(got.items, [e.clone(), bare.clone()]);
+        }
     }
 }

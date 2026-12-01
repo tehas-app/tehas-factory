@@ -69,13 +69,21 @@ title or text changed since the host approved it at <time>; run `tehas start
 N` again to approve it`. A list of those approvals the poll cannot read is
 logged as `WARN: the host's approvals could not be read from the state store:
 no issue starts on one this poll`, and the labelled issues start as before.
+Every rule that reads an issue's text reads it as GitHub holds it, markers
+included. When the poll's read gave no such text, the issue waits, logged
+once a poll as `wait #N: its text could not be read`: nothing starts,
+nothing is taken off or written, and the issues behind it go on. A refresh
+request, a `tehas:ready`, a retry and an owed refine all stay for the next
+poll. The wait ends when a poll reads the text again, or when what asked for
+the start goes: the issue is closed, the label comes off, or the approval is
+withdrawn.
 The cap on issues
 awaiting merge holds no refresh: it takes a pull request out of awaiting
 merge as it starts. Who applied `tehas:ready` is read at the decision, when
 the issue is picked. A `tehas:blocked` with no `tehas:ready` beside it
 stands for one: who applied it is read the same way, after its blockers. A
 `tehas:blocked` is checked then too, and costs two
-GraphQL calls: the issue's last 100 comments, and the states of the issues
+reads: the issue's last 100 comments, and the states of the issues
 they name (see [What happens next](/operating#3-what-happens-next)). A poll never asks
 GitHub the same question twice.
 
@@ -96,18 +104,22 @@ one edit and logs `tidy #N: removed <labels>`. The names it takes off are the
 state labels above and no others, whatever the search sent back: the console
 drops every other name before the plan reaches the edit or the log. An open issue is
 never touched, and a closed one whose cycle still holds its lock on this host
-waits for that cycle. The control issue `TEHAS_CONTROL_ISSUE` names is left out
-of every edit: it is not work, whatever label it carries. To the issues it tidies
+waits for that cycle. To the issues it tidies
 that do not carry `tehas:shipped` it adds the label, in the same edit, when the
-last closed event of the issue is a merged pull request, or, when that event
-names no pull request as its closer, when GitHub lists a merged pull request as
-closing the issue. That list is what GitHub derives from the text and the links
-of the issue, not what the close event recorded, so a pull request that merely
-names the issue in its text is on it. One further GraphQL
-search a poll answers that for all of them at once, and only when there is a
-label to give, and it is the same read
-[tehasbot status](/tools-health#tehasbot-status-and-the-console) makes, and the same console
-code decides its answer (`console/ops/src/shipped.rs`).
+last closed event of the issue is a merged pull request of this repository, or,
+when that event names no pull request of this repository as its closer, when
+GitHub lists a merged pull request of this repository as closing the issue.
+That list is what GitHub derives from the text and the links of the issue, not
+what the close event recorded, so a pull request that merely names the issue in
+its text is on it. A pull request of another repository never earns the label.
+One further read a poll answers that for all of them at once, through the
+tickets port (`Tickets::several_with_closers`, see [the forge page](/forge)),
+and only when there is a label to give. It reads the closer and the merged pull
+requests that [tehasbot status](/tools-health#tehasbot-status-and-the-console)
+reads, and the same console code decides its answer
+(`shipped::by_merge` in `console/ops/src/shipped.rs`). The read has the same
+bound as the search, `TEHAS_TIDY_WAIT` seconds, and is tried once more on a
+bad minute.
 The search is asked about at most a hundred issues, the page of that read: past
 it an issue is not named and keeps its labels for a later poll. An issue whose
 closer the read answered as a person or an unmerged pull request, and which
@@ -116,10 +128,12 @@ still come off and the line says
 `WARN: tidy #N: no merged pull request was read as the closer, tehas:shipped was
 not added`, which covers both the closer that was read as unmerged and the
 closer the read could not name as a pull request. When the read itself failed or
-timed out, that line is said once for
+timed out, or did not read one of the issues, that line is said once for
 the whole poll as `WARN: tidy: the read of what closed these issues failed: <reason>,
 tehas:shipped was not added for N issues`, so a search GitHub refused reads
-differently from a factory that shipped nothing. A dry run passes `--dry-run` and
+differently from a factory that shipped nothing. The reason is the tickets
+port's, in tehas's words, such as `the site failed; it may have been sent` or
+`timed out; it may have been sent`, not gh's. A dry run passes `--dry-run` and
 logs `tidy #N: would remove <labels>` instead, and `would add tehas:shipped` for
 the label it would give.
 A search that fails, times out or cannot be read is logged
@@ -286,7 +300,9 @@ it is not reported as cut off while it may be at work.
 
 A comment is a question only if the host has its id on record
 on the state store: the question of the issue's open planning session, or of
-its current park (`question-known`). An answer that begins a turn answers that
+its current park (`question-known`). The bot's own comment is known by the
+user id `state/account-ids` records for the bot. When that file cannot be
+read, no answer counts that poll. An answer that begins a turn answers that
 question on record, so a second answer to it runs nothing. A question of an earlier attempt, one taken off the record,
 one already answered and one of another issue are none of those: an answer to
 it starts nothing, and the bot says once that the factory is not waiting on
@@ -309,12 +325,25 @@ its retry. The store says the park owes one retry when the cycle
 was started on an approval (not by hand) and was not itself that retry
 (`park-show --automatic`). When nothing holds cycles back, so the model
 endpoint answers and there is a slot, the poll starts the issue and says on it
-that it does so once. The start rests on the account that started the cycle
-that parked, as that start is on record in the state store, whatever approval
-came after it: it must still be allowed, the issue must still be open and
-parked, and nobody else may have changed its text since that cycle began.
-Otherwise the log says `skip #N: its retry after a provider outage is not
-started; it waits for a person` and the retry is spent on record (`park-retry`).
+that it does so once. The start rests on the root approval the parked cycle's
+own start used, as that start is on record in the state store, whatever
+approval came after it: the row it rests on must hold a proof and be by an
+account the list names now, and the row the poll reads must be the one that
+parked cycle ran on; the account that started the parked cycle must still be
+allowed, the issue must still be open and parked, and nobody else may have
+changed its text since that cycle began. A row that names another
+cycle than the park keeps the retry owed: the log says `skip #N: its retry
+after a provider outage waits: its approval names a different cycle than its
+park`. A park that rests on no approval on record is spent, and the log says
+`skip #N: its retry after a provider outage is not started: it rests on no
+approval on record; it waits for a person`; so is one whose root holds no
+proof, or is by an account the list no longer names: `skip #N: its retry after
+a provider outage is not started: it rests on no approval of a person the list
+names now; it waits for a person`. Otherwise the log says `skip #N: its retry
+after a provider outage is not started; it waits for a person` and the retry
+is spent on record (`park-retry`). The refine a park is owed rests on the same
+root, and a row of another cycle waits with the log line `skip #N: its refine
+waits: its approval names a different cycle than its park`.
 A park the poll cannot read is logged, not skipped in silence. One with no
 time its cycle began says `skip #N: its retry after a provider outage is not
 started: its park record has no time its cycle began` and is spent the same
@@ -402,10 +431,19 @@ number is an open issue. Every edit of the body after the label is judged,
 not only the last: an outside account's edit holds the issue even when an
 allowed account saves the body after it. For an issue its labels would start
 that was edited, and for an edited issue with a question a person may answer
-`retry` to, the poll reads the body's edit history, the last 100 edits;
-a longer history, or an edit that names no account, holds the issue too
-(`skip #N: its text was changed by 'unknown' ...`), and a history GitHub does
-not give ends the poll with exit 1. A closed issue and a pull request are never taken,
+`retry` to, the poll reads the body's edit history, up to a hundred
+versions counted from the text as created;
+a longer history, one whose versions do not agree (a version deleted from
+it among them), one GitHub's answer leaves out or names an error at that
+issue for, or an edit that names no account (a deleted one among them),
+holds that issue alone (`skip #N: its text was changed by 'unknown' ...`).
+A call that fails, an answer that cannot be read, an error GitHub names no
+one issue for (the repository not found, or not visible to the token,
+among them), or an issue GitHub cannot find ends the poll with exit 1
+(`ERROR: unreadable edit history of #N: ...`). The poll reads the history
+through the GitHub adapter's handles, which it makes again every poll; a
+poll that cannot make them reads every history it needs as unreadable, so
+it ends the same way. A closed issue and a pull request are never taken,
 whatever label they carry. The poll's lists are of open issues, so what this
 catches is a number that changed since the list was read. The poll asks GitHub
 what a number is once a poll, and only for an issue its labels would otherwise
@@ -420,7 +458,7 @@ the pull request's description says `Closes #N` (or `Fixes` or `Resolves`) and
 the pull request targets the default branch, or when a person links them by
 hand. A pull request of another branch, stacked on another, earns no such
 reference, so the poll reads the open pull requests' own descriptions, all of
-them in lists of 100 from the queue's first page on, and holds an issue one of them names with a closing keyword,
+them in lists of 100 as pages of the repository's open pull requests, and holds an issue one of them names with a closing keyword,
 whatever branch it targets: a keyword and the references held to it by commas
 or the words `and` and `or`, so `Closes #7, #8 and #9` holds three issues. The
 text is a description nobody has reviewed, from any author: all it can do is
@@ -442,8 +480,11 @@ issue and the next poll tries again. An issue the poll does not read as a
 candidate keeps its labels as they are, which covers one whose own cycle is
 alive and every issue while a hold applies. No other label holds it
 back: `tehas:awaiting-merge` and `tehas:question` are taken off as the cycle
-starts. `needs-human-attention` is left for the cycle, which starts with
-`--restart` and has pi-rukas take it off. While the issue's own cycle is alive the log
+starts. `needs-human-attention` is left for a start that answered it: the
+poll saw it on a list read whole, or the start is an answer, a reply, an
+outage retry, or made by hand. Such a start runs with `--restart` and takes
+it off. Any other start that finds it refuses, the log says why, and the
+label waits for an answer and a new approval. While the issue's own cycle is alive the log
 says `wait #N: its cycle is still running`, and the issue is taken once that
 cycle has ended. Every list of issues is read up to 1000. A cycle starts only once the
 issue is marked `tehas:running`; if that label change fails, the poll stops.
@@ -455,7 +496,8 @@ off, the change was made and the cycle starts.
 Before it marks an issue, the poll records what the start rests on in the
 state store (`~/tehas/state/tehas.db`, through `libexec/store`
 `approval-record`): `at` and `by`, when and by whom it was approved, `how`
-(`approved` for a label an allowed account applied, `reply` for a retry a person's reply answered, `answer` for one
+(`approved` for a label an allowed account applied or an approval comment
+an allowed account wrote, `reply` for a retry a person's reply answered, `answer` for one
 `tehas answer` gave, `millwright`, `refresh`, `outage-retry` for the one start
 after a provider outage, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
@@ -463,8 +505,18 @@ was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to GitHub's attachment storage in that body, and
 `driver` when the start [chose lean](/operating#choosing-the-driver). A record
-with no `driver` is classic. `at` is
-the time GitHub gave the label or the answer; a refresh and the retry after an
+with no `driver` is classic. The record keeps a proof too: `event` for a
+start a label event credits, `comment` for a start an approval comment credits
+under `TEHAS_COMMENT_APPROVAL` (see [approving with a
+comment](/operating#approving-with-a-comment)), and `host` for `tehas start`,
+and with it the id of the label event or comment and of the label, and
+`consumed_through`, how far the start used up the issue's label applications
+(only a start of a label event has one). An `outage-retry` row names in
+`rests_issue_at` the `at` of the row it rests on; the store copies that row's
+proof, event id and label id into the new row, never what a caller gives for
+it, and refuses to record a row whose root holds no proof. `at` is
+the time GitHub gave the label or the answer, or the time the approval comment
+was written; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last
 edited it come in the same call, so the record is the text the check passed.

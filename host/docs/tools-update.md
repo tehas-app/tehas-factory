@@ -110,7 +110,8 @@ Every other value is checked against its rule. `TEHAS_HOME` and
 directory and no home is read. The check fails with 78, before the load,
 when the file has a line that is no assignment, a value a shell would
 expand, a name that is not a [host setting](/tools#host-settings) or
-`TEHAS_MANAGER_VERSION`, or a value its rule refuses. A missing file is 78
+`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME`, or a value its rule
+refuses. A missing file is 78
 before anything is read. The output names settings and lines by number,
 never a value.
 
@@ -351,8 +352,10 @@ as by `tehas resume`, `tehas plan`, `tehas dev` and a cycle started by hand.
     the ids are checked against.
 - Until the file is repaired no listed login counts: the dispatcher and the
   cycles say on standard error that the file cannot be read. The dispatcher
-  still knows its own questions by the bot's login, as it does before the
-  first record.
+  counts no answer to its own questions: it skips the questions on each poll,
+  holds a parked issue whose Retry it would read, and its log says the bot's
+  user id cannot be read. Only a file that is not there leaves the bot known
+  by its login, as before the first record.
 - GitHub that cannot be asked stops them with 78 as well, before anything is
   installed.
 - The ids are asked with the app's token, made from its key as
@@ -392,8 +395,9 @@ naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.
 
 While `~/tehas/state/update-hold` exists it changes nothing and exits 1, naming
-the file; `--check` says the hold is there and reports as usual. The file is
-how a host is kept on an older release: see
+the file; `--check` says the hold is there and reports as usual. A file that
+cannot be read is taken as a hold too: only the file's absence lets a plain
+update through. The file is how a host is kept on an older release: see
 [Rolling back tehas](/host#rolling-back-tehas).
 
 One update runs at a time. A real run holds `$TEHAS_HOME/state/update.lock`,
@@ -569,7 +573,10 @@ When `install.sh --check` exits 1, `--check` says which kind it found.
 running the update
 leaves them as they are. A refused home prints `Dependencies:`, `Installed:`
 and `Tests:` as `not checked` under it, and nothing else: the script trusts
-nothing under a home it cannot prove is tehas's.
+nothing under a home it cannot prove is tehas's. When `TEHAS_MANAGER_NAME` is
+set to something other than 1 to 40 bytes of letters, digits, dot, dash and
+underscore, `--check` adds a `Manager: NOT SHOWN` line naming the setting and
+the shape it wants; the line is said, not counted, and changes no exit status.
 
 | Exit | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |
@@ -751,15 +758,15 @@ poll that holds the lock longer stops the run with exit 1 and `a poll is running
 ...; nothing was installed`. A home without the marker `.tehas-home` gets it
 here once the home is proved tehas's.
 
-**From v0.30 only.** This release migrates a store that v0.30.0 or a later
-release wrote, at schema 12 or newer. Before its first copy, while it holds
+**From v1.4 only.** This release migrates a store that v1.4.0 or a later
+release wrote, at schema 23 or newer. Before its first copy, while it holds
 the dispatcher's lock, the run asks the store it installs to judge the
 database there with a dry run (`store migrate --dry-run --backup
 state/backup`). The dry run opens the database to write, so it takes the
 store's write lock for a moment, writes the copies the migration would put in
 `state/backup` (two when the schema changes, so the disk needs room for two
 copies of the database) and removes them. An older store stops the run with
-exit 78, the store's line, `... older than v0.30.0 wrote: update to a v0.30
+exit 78, the store's line, `... older than v1.4 wrote: update to a v1.4
 release first, then to this one`, and `this release cannot migrate ...;
 nothing was installed`: no file is copied, the database is left as it was and
 no backup of it is written. A backup directory the store refuses, or a copy it

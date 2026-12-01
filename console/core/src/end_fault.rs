@@ -16,11 +16,12 @@
 //! A handoff comment that failed is recorded, but the poll finishes nothing for
 //! it: the pull request is open or there is no change to deliver.
 
+use crate::cycle_notes::Note;
 use crate::home::Home;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tehas_ports::{Outcome, Passing};
+use tehas_ports::Outcome;
 
 /// A field of the type it is, or its default for one of another type.
 fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -92,7 +93,7 @@ pub enum Due {
 
 /// The file of `issue` under a tehas home.
 pub fn path(home: &Path, issue: u64) -> PathBuf {
-    Home::new(home).cycle_note(issue, "end-failed.json")
+    Home::new(home).cycle_note(issue, Note::EndFailed)
 }
 
 fn one_line(t: &str) -> String {
@@ -156,13 +157,7 @@ impl EndFault {
     /// is the answer's fixed line, never the site's text.
     pub fn of_outcome(issue: u64, attempt: u64, step: &str, answer: &Outcome, at: i64) -> EndFault {
         EndFault {
-            github: matches!(
-                answer,
-                Outcome::Unavailable {
-                    why: Passing::Timeout | Passing::Unreachable | Passing::Server,
-                    ..
-                } | Outcome::Spent { .. }
-            ),
+            github: answer.sites_fault(),
             why: answer.line().to_string(),
             ..EndFault::new(issue, attempt, step, "", at)
         }
@@ -321,7 +316,7 @@ mod tests {
 
     #[test]
     fn an_answer_of_the_ports_is_the_sites_fault_when_the_site_did_not_answer_or_failed() {
-        use tehas_ports::{Pool, Refusal, Sent, Unread};
+        use tehas_ports::{Passing, Pool, Refusal, Sent, Unread};
         let site = [
             Outcome::Unavailable {
                 why: Passing::Timeout,

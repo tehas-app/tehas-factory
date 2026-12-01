@@ -138,6 +138,93 @@ fn not_json_rpc_is_invalid_request() {
     }
 }
 
+// Each member of the frame is read for what it is, and a member of another
+// kind is what it would be absent: the answer is the protocol's, never a
+// reader's. The status, then the reply's error code and id, or 202 for a
+// notification.
+#[test]
+fn the_frame_is_read_member_by_member() {
+    let auth = format!("Bearer {K1}");
+    let h = [
+        ("Authorization", auth.as_str()),
+        ("MCP-Protocol-Version", "2025-11-25"),
+    ];
+    let cases: [(&str, u16, Option<i64>, Value); 12] = [
+        ("nope", 400, Some(-32700), json!(null)),
+        ("5", 400, Some(-32600), json!(null)),
+        ("[1]", 400, Some(-32600), json!(null)),
+        (
+            r#"{"jsonrpc":"2.0","id":7,"method":5}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        (
+            r#"{"jsonrpc":2,"id":7,"method":"ping"}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        (
+            r#"{"jsonrpc":"1.0","id":7,"method":"ping"}"#,
+            400,
+            Some(-32600),
+            json!(7),
+        ),
+        // A null id is an id: the request is answered, not taken as a notification.
+        (
+            r#"{"jsonrpc":"2.0","id":null,"method":"nothing"}"#,
+            404,
+            Some(-32601),
+            json!(null),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"ping"}"#,
+            202,
+            None,
+            json!(null),
+        ),
+        // Params of another kind are no params.
+        (
+            r#"{"jsonrpc":"2.0","id":"a","method":"ping","params":[1]}"#,
+            200,
+            None,
+            json!("a"),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"a","method":"ping","params":null}"#,
+            200,
+            None,
+            json!("a"),
+        ),
+        // A version in _meta that is not text is none: the request is legacy.
+        (
+            r#"{"jsonrpc":"2.0","id":"b","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":5}}}"#,
+            200,
+            None,
+            json!("b"),
+        ),
+        // Of a key given twice, the last counts, as a JSON object holds it.
+        (
+            r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+            200,
+            None,
+            json!(2),
+        ),
+    ];
+    for (body, status, code, id) in cases {
+        let r = send("POST", &h, body.as_bytes());
+        assert_eq!(r.status, status, "{body}");
+        if status == 202 {
+            assert!(r.body.is_empty(), "{body}");
+            continue;
+        }
+        let v = json_of(&r);
+        assert_eq!(v["id"], id, "{body}");
+        assert_eq!(v["error"]["code"].as_i64(), code, "{body}");
+    }
+}
+
 // The id is text, a number or null, as JSON-RPC 2.0 has it. An object, a list,
 // true or false is no id: the request is an Invalid Request, answered with
 // the null id, as one whose id cannot be read.
@@ -264,19 +351,19 @@ fn tools_list_is_cacheable_and_in_order() {
     assert_eq!(res["ttlMs"], 30000);
     assert_eq!(res["cacheScope"], "private");
     assert_eq!(res["tools"][0]["name"], "factory_status");
-    // The sixteen of the catalog, then the two ticket tools.
+    // The fifteen of the catalog, then the two ticket tools.
     let tools = res["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
-    assert_eq!(tools[16]["name"], "factory_ticket");
-    assert_eq!(tools[17]["name"], "factory_tickets");
+    assert_eq!(tools.len(), 17);
+    assert_eq!(tools[15]["name"], "factory_ticket");
+    assert_eq!(tools[16]["name"], "factory_tickets");
 }
 
-// A dashboard key is a key of the second list: it is served the four tools
+// A dashboard key is a key of the second list: it is served the three tools
 // that copy from live/, and every other tool is refused exactly as one the
 // server does not have, so the scope cannot be probed tool by tool. A full key
 // is unchanged.
 #[test]
-fn a_dashboard_key_sees_four_tools_and_no_more() {
+fn a_dashboard_key_sees_three_tools_and_no_more() {
     let d = "0123456789abcdefghijklmnopqrstuvwxyz";
     let keys = parse_keys(of(K1, d)).unwrap();
     let ask = |key: &str, method: &str, params: Value| -> Response {
@@ -312,19 +399,14 @@ fn a_dashboard_key_sees_four_tools_and_no_more() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    // The four, in the order of the full list, and each described as it is to
+    // The three, in the order of the full list, and each described as it is to
     // a full key.
     assert_eq!(
         names(ask(d, "tools/list", json!({}))),
-        [
-            "factory_status",
-            "factory_issues",
-            "factory_endings",
-            "factory_stats"
-        ]
+        ["factory_status", "factory_issues", "factory_endings"]
     );
     let full = names(ask(K1, "tools/list", json!({})));
-    assert_eq!(full.len(), 18);
+    assert_eq!(full.len(), 17);
     // The same names, in the order the full list gives them, and the same
     // entries: `list_scoped` takes the entries of `list` and does not rewrite
     // a description or a schema for the shorter answer.
@@ -673,7 +755,10 @@ fn headers_must_mirror_the_body() {
                    "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN}}})
     .to_string();
     let cases: [Vec<(&str, &str)>; 4] = [
-        vec![("Mcp-Method", "tools/call"), ("Mcp-Name", "factory_stats")],
+        vec![
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "factory_endings"),
+        ],
         vec![("Mcp-Method", "tools/list"), ("Mcp-Name", "factory_status")],
         vec![("Mcp-Name", "factory_status")],
         vec![("Mcp-Method", "tools/call")],
@@ -759,7 +844,7 @@ fn a_legacy_client_initializes_and_calls_tools() {
         json!({})
     );
     let list = json_of(&legacy(Some(3), "tools/list", json!({})));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
     let call = json_of(&legacy(
         Some(4),
         "tools/call",

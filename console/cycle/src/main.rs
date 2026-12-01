@@ -115,8 +115,10 @@
 //!                                     `gh pr create --draft`. The workspace and
 //!                                     its branch never move. It prints the URL,
 //!                                     or one line on standard error and exits 1
-//!                                     for a refusal that changed nothing
-//!                                     (src/finish.rs)
+//!                                     for a refusal that changed nothing, or
+//!                                     78 when TEHAS_ALLOWED_LABELERS names no
+//!                                     account or the ids under --home cannot
+//!                                     be read (src/finish.rs)
 //!   tehas-cycle caps unsupported <flags> <names> [<features>]
 //!                                     the image's --capabilities answer on
 //!                                     standard input, as every caps verb
@@ -230,7 +232,9 @@
 //! read, said on standard error, or run could not exec, or `clock check` said
 //! `stalled`, or `finish` refused, or a caps or runner verb said no as above;
 //! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
-//! it does not know; 78 run without an absolute TEHAS_HOME.
+//! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
+//! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
+//! cannot be read.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -240,6 +244,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::home::{Home, State};
 use tehas_cycle::after::{self, After};
@@ -454,6 +459,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         status_args: Vec::new(),
         console: String::new(),
         handles,
+        merge_at,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -479,7 +485,8 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     let _ = std::fs::create_dir_all(home.join("logs"));
     // tehas work and the docker client it starts inherit this lock. If this
     // process is killed outright the place stays taken until they are gone too.
-    let held = match lock::take(&cycles.join(format!("{n}.lock")), Duration::from_secs(5)) {
+    let lock = Home::new(home).cycle_note(n, Note::Lock);
+    let held = match lock::take(&lock, Duration::from_secs(5)) {
         Ok(Some(f)) => f,
         Ok(None) => {
             after::log(&format!("a cycle for #{n} is already running"));
@@ -489,7 +496,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     };
     lock::hand_down(&held).unwrap_or_else(|e| fail(e));
     let get: events::Get = Arc::new(|k: &str| std::env::var(k).unwrap_or_default());
-    let raised = events::wiring(home, get);
+    let raised = events::wiring(home, get, hook_code_host(home));
     std::process::exit(supervise::run(home, &g, &raised));
 }
 
@@ -524,22 +531,48 @@ fn writes(
 
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
-fn finish_ports(home: &Path, repo: &str) -> tehas_ports::Got<finish::Ports> {
+fn finish_ports(
+    home: &Path,
+    repo: &str,
+    accounts: tehas_core::accounts::Accounts,
+) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let (login, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", finish::cmd::BOUND);
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
         b.grace = finish::cmd::GRACE;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+    // The list of open pull requests is vouched by the run's own accounts,
+    // the ids under --home, never by TEHAS_HOME's.
+    let site =
+        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone());
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
         writes: site.code_host_writes(&by, c)?,
-        accounts: tehas_core::accounts::Accounts::from_env(),
+        accounts,
         bot_id: id,
     })
+}
+
+/// The GitHub adapter's site on `repo`, knowing the factory's account by the
+/// bot's recorded id, its gh the host's own under `bound` and `grace`. The
+/// host's gh takes the factory's token itself: the site is handed a runner
+/// and holds none.
+fn host_site(
+    home: &Path,
+    repo: &str,
+    bound: Duration,
+    grace: Duration,
+) -> tehas_github::GitHubSite {
+    let (login, id) = tehas_core::accounts::bot(home);
+    let make: tehas_github::MakeRunner = Arc::new(move |_| {
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), bound);
+        b.grace = grace;
+        Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
+    });
+    tehas_github::GitHubSite::new(repo, &login, id, make)
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its
@@ -551,15 +584,7 @@ fn handles(
     grace: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let (login, id) = tehas_core::accounts::bot(home);
-    // The host's own gh, which takes the factory's token itself: the site is
-    // handed a runner and holds none.
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", bound);
-        b.grace = grace;
-        Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
-    });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+    let site = host_site(home, repo, bound, grace);
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -575,7 +600,37 @@ fn handles(
         tickets: site.tickets(&by, c)?,
         blueprints: site.blueprints(&by, c)?,
         code_host: site.code_host(&by, c)?,
+        board: site.board(&by, c)?,
     })
+}
+
+/// The code host handle the plugins' bridge reads a change through, from the
+/// GitHub adapter acting as the factory's account, under gh's usual bound.
+fn hook_code_host(home: &Path) -> tehas_cycle::hook::CodeHostOf {
+    use tehas_core::call::{GH_BOUND, GRACE};
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let home = home.to_path_buf();
+    Arc::new(move |repo: &str| {
+        host_site(&home, repo, GH_BOUND, GRACE).code_host(
+            &Actor::Ours(Scope::Full),
+            Caller::new(tehas_cycle::hook::BRIDGE),
+        )
+    })
+}
+
+/// The site's time of a merged change, asked of the code-host port: one
+/// question for the one number. The raise of `change.merged` asks it once
+/// for the merged line, and falls back to the line's end when it answers
+/// nothing.
+fn merge_at(home: &Path) -> Box<dyn FnMut(tehas_ports::ChangeNo) -> Option<tehas_ports::At>> {
+    let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
+    // The very handles the report writes through: a cycle holds one set of
+    // runner settings, and a read that cannot even be wired answers nothing.
+    let mut h = match handles(home, &repo, Duration::from_secs(30), Duration::from_secs(5)) {
+        Ok(h) => h,
+        Err(_) => return Box::new(|_| None),
+    };
+    Box::new(move |no| apply::merge_time(&mut *h.code_host, no))
 }
 
 /// The words of tehas work.
@@ -586,6 +641,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         driver: None,
         console: String::new(),
         writes,
+        handles,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -608,7 +664,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     // Under tehasbot cycle the lock comes down already held. Taken here, it is
     // handed down: every program of the cycle, the docker client among them,
     // holds it, so a run by hand and the unit's cycle never share a workspace.
-    let path = Home::new(home).cycle_note(n, "lock");
+    let path = Home::new(home).cycle_note(n, Note::Lock);
     let _ = std::fs::create_dir_all(Home::new(home).cycles_dir());
     let _held = if lock::held_here(&path) {
         None
@@ -776,7 +832,10 @@ fn outcome_verb(result: &str, n: &str) {
 /// setting but that one, and it is refused when the host has none. The poll
 /// step of part 2 has it, as every command that works on a workspace has. The
 /// poll's environment also gives `TEHAS_BOT_LOGIN` and `TEHAS_ALLOWED_LABELERS`,
-/// whose open pull requests count; a run with no allowed account is refused.
+/// whose open pull requests count; a run with no allowed account, or with
+/// ids under `--home` that cannot be read, exits 78 before any call. The ids
+/// under `--home` are the one source: the run's own count and the code host's
+/// list of pull requests both read them, never TEHAS_HOME's.
 fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
     let mut home = None;
     let mut repo = None;
@@ -823,11 +882,21 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             .map(str::to_string)
             .collect(),
     };
+    // A list of no allowed account, or ids under --home that cannot be read,
+    // is a missing setting: refused with 78 before any handle is made or any
+    // call asked (AGENTS.md hard rule 2).
+    let accounts = match finish::plan::accounts_of(&plan, &setting("TEHAS_MILLWRIGHT_LOGIN")) {
+        Ok(a) => a,
+        Err(why) => {
+            finish::say(n, &why);
+            std::process::exit(78);
+        }
+    };
     let mut host = match finish::Live::new() {
         Ok(host) => host,
         Err(e) => fail(e),
     };
-    let mut ports = match finish_ports(&plan.home, &plan.repo) {
+    let mut ports = match finish_ports(&plan.home, &plan.repo, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
     };

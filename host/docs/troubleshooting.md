@@ -185,6 +185,12 @@ Run `tehas dispatch --dry-run` and read what it prints.
   instance sets a setting of a feature 2.0 took out of core. The command goes
   on: the line loads, nothing reads it, and the warning comes once a load.
   Take the line out of `instance.env`.
+- `<NAME> is no setting tehas reads: nothing uses it; remove it from the
+  instance`: the instance sets a `TEHAS_` name that tehas has never read,
+  often the leftover of a typo or of a program of its own. The command goes
+  on: the line loads as it stands, nothing reads it, and the warning comes
+  once a load for each such name. Take the line out, or rename it to a name
+  of the program's own that the instance may keep.
 - `TEHAS_PRIORITY_FIELD is no longer read: tehas order sets the order ready
   issues start in, so take the line out` (the same for `TEHAS_LOW_GATE` and
   `TEHAS_LOW_GATE_WAIT`): every command stops with 78 while the instance sets
@@ -348,19 +354,26 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `~/tehas/libexec/store` and `~/tehas/state/tehas.db`, and stop at exit 78 before they ask GitHub
   anything. Run `install.sh`, which builds the store and makes the database.
 - `ERROR: the cycle for #N did not start: <why>`: the unit did not put a new
-  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock. The
-  reason says which: `its start exited <code>` or `its start did not end
-  within 300s or could not be run` is the `systemctl --user start` itself;
+  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock, or it
+  was never started. The reason says which: `the mark that its approval comment
+  is used could not be posted` is a start on an approval comment whose unit was
+  never started, as the mark goes on first; `its start exited <code>` or `its
+  start did not end within 300s or could not be run` is the `systemctl --user start` itself;
   `the store was still busy at the end of the <n>s wait` or `the store could
   not say whether it started (<word>)` is the state store, not the unit; `it
   put no new attempt on record` is a unit that started and did not record its
   start. The same reason is in the comment on the issue. The approval is
   taken off the record, or the unit is stopped when the store keeps it, and
   the issue gets `needs-human-attention`. Read
-  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: the state
-  store refused the start` (exit 77) is a unit started with no approval
-  waiting, such as one started by hand with `systemctl`; `the state store did
-  not take the start (busy)` (exit 75) is a store that stayed busy, and
+  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: there is
+  no approval on record to start on` (exit 77) is a unit started with no
+  approval waiting, such as one started by hand with `systemctl`; `the state
+  store refused the start` (exit 77) is a start the store would not take;
+  `the approval on record is a comment, and comment approval is off` (exit 77)
+  is a row that rests on an approval comment, recorded while
+  `TEHAS_COMMENT_APPROVAL` was on, after the setting was turned off;
+  `the state store did not take the start (busy)` (exit 75) is a store that
+  stayed busy, and
   `the state store took the start only after it timed out` (exit 75) is a
   start the store recorded too late: it is ended as refused and nothing ran.
 - `skip #N: its approval of <time> started a cycle already`: the label event
@@ -382,24 +395,31 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `systemctl --user status tehas-dispatch.service`; the unit stops a poll
   after an hour by itself. `~/tehas/state/dispatch.taken`
   holds when the lock was taken, in seconds since 1970.
-- `ERROR: gh ... failed`: a GitHub call did not answer, or the control issue
-  does not exist. The poll ends there on purpose: the pause switch, the limit
-  and the labeller check are never decided on an answer that did not come.
-  After `failed`, the line names gh's own error when it is one of a fixed
-  list (`HTTP 502`, `rate limit`, `timed out`, `connection reset`, `no such
-  host`, `unexpected EOF`): `ERROR: gh api graphql failed: HTTP 502`. Nothing
-  else of gh's error is logged, since an agent can write it. A 5xx was tried
-  once more already, and the line ends `(tried 2 times)`. When it repeats,
-  `tehas status` shows a `github` line with the count of the last ten
-  minutes; GitHub's status page is often green through these.
+- `ERROR: the label events of #7 could not be read`, `ERROR: the issues
+  marked as running could not be read`, `ERROR: the name of the repository
+  could not be read` and the like: a read the poll needs did not answer, or
+  the control issue does not exist. The line names what tehas was doing.
+  When a gh call is what failed, the read's own line comes just before it
+  and names the gh command:
+  `ERROR: gh issue list failed: HTTP 502 (tried 2 times)`. After `failed`,
+  that line names gh's own error when it is one of a fixed list (`HTTP 502`,
+  `rate limit`, `timed out`, `connection reset`, `no such host`, `unexpected
+  EOF`); nothing else of gh's error is logged, since an agent can write it.
+  A 5xx was tried once more already, and the line ends `(tried 2 times)`.
+  The poll ends there on purpose: the pause switch, the limit and the
+  labeller check are never decided on an answer that did not come. When it
+  repeats, `tehas status` shows a `github` line with the count of the last
+  ten minutes; GitHub's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
   of #N`, `pull request #N`): the poll holds no usable answer for that read
   and ends there, for the same reason. When a gh call is what failed, its
   line follows: `ERROR: unreadable comments of #7: gh api graphql failed:
-  HTTP 502`. With nothing after the read, no gh call failed: the answer came
-  without that issue or that field.
+  HTTP 502`. gh's error is named from the same fixed list as above, and a
+  5xx tried once more ends the line `(tried 2 times)`. With nothing after
+  the read, no gh call failed: the answer came without that issue or that
+  field.
 - `ERROR: <repo> is now <other> on GitHub`: the repository was renamed or
-  moved. Until it is put right the factory floor shows an empty board. Set
+  moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
   checkout if its directory was named after the old one, and run
   `install.sh`. When the product is tehas itself, point the platform
@@ -470,7 +490,7 @@ later where that is set. What a failed poll cost is the
 work it did not do, not the queue. Read `~/tehas/logs/dispatch.log` for the
 error and `systemctl --user status tehas-dispatch.service` for its exit status.
 
-## Every poll fails with `ERROR: gh repo view failed`
+## Every poll fails with `ERROR: the name of the repository could not be read`
 
 The dispatcher cannot reach the repository at all. Ask GitHub as the factory
 does: `. ~/tehas/env.sh; gh api repos/<owner>/<name> --jq .full_name`.

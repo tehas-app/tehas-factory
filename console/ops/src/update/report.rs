@@ -91,6 +91,9 @@ pub(crate) struct Asked {
     pub product: Option<PathBuf>,
     /// TEHAS_REPO, which the proof's fix names.
     pub repo: String,
+    /// TEHAS_MANAGER_NAME, which health shows as the manager's name only
+    /// when it is the shape of one.
+    pub manager_name: Option<String>,
 }
 
 fn parse(given: &[String], report: bool) -> Option<Asked> {
@@ -134,6 +137,9 @@ pub fn report_verb(given: &[String]) -> u8 {
     asked.home = home();
     asked.product = push::product(&asked.home);
     asked.repo = push::repo();
+    asked.manager_name = env::var("TEHAS_MANAGER_NAME")
+        .ok()
+        .filter(|v| !v.is_empty());
     let mut lines = String::new();
     let _ = io::stdin().read_to_string(&mut lines);
     asked.drift_lines = lines.lines().map(str::to_string).collect();
@@ -338,7 +344,7 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
     let bootstrap = a.root.join("bootstrap.sh");
     if a.in_test {
         lines.push("Dependencies: not checked (running inside the tests)".into());
-    } else if executable(&bootstrap) {
+    } else if tehas_core::file::runnable(&bootstrap) {
         let (rc, out) = o.merged(&bootstrap, &["check"]);
         if rc == 0 {
             lines.push("Dependencies: OK".into());
@@ -464,6 +470,14 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
         }
     }
 
+    // A name health leaves out is quiet there and here all it gets is a line.
+    if a.manager_name
+        .as_deref()
+        .is_some_and(|n| !crate::health::name_shape(n))
+    {
+        lines.push("Manager:      NOT SHOWN (TEHAS_MANAGER_NAME is not 1 to 40 bytes of letters, digits, dot, dash and underscore)".into());
+    }
+
     match &a.tests {
         None => lines.push("Tests:        not run (./install.sh --check --tests runs them)".into()),
         Some(suite) if suite.is_empty() && a.in_test => {
@@ -506,11 +520,6 @@ pub(crate) fn notes(a: &Asked, o: &mut impl Outside) -> Vec<String> {
         lines.push(format!("note: {sentence}"));
     }
     lines
-}
-
-fn executable(file: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]
@@ -571,6 +580,26 @@ mod tests {
     fn said(a: &Asked, o: &mut Fake) -> (String, bool) {
         let (lines, found) = report(a, o);
         (lines.join("\n"), found)
+    }
+
+    #[test]
+    fn a_manager_name_of_no_shape_gets_a_line_and_a_name_of_one_gets_nothing() {
+        let (_d, mut asked) = host();
+        asked.manager_name = Some("two words".into());
+        let (text, found) = said(&asked, &mut Fake::default());
+        assert!(
+            text.contains("Manager:      NOT SHOWN (TEHAS_MANAGER_NAME"),
+            "{text}"
+        );
+        assert!(!found, "a name health leaves out is not a failure");
+        for good in ["industry", "tehas.app-2_x", &"x".repeat(40)] {
+            asked.manager_name = Some(good.to_string());
+            let (text, _) = said(&asked, &mut Fake::default());
+            assert!(!text.contains("Manager:"), "{good}: {text}");
+        }
+        asked.manager_name = None;
+        let (text, _) = said(&asked, &mut Fake::default());
+        assert!(!text.contains("Manager:"), "{text}");
     }
 
     #[test]

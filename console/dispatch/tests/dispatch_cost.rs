@@ -111,6 +111,46 @@ fn a_poll_that_starts_no_cycle_says_0_starts_and_is_one_of_the_idle_polls() {
     assert_eq!(idle_at(&w, 1, "3600")["polls"].as_u64(), Some(0));
 }
 
+/// The branch's check costs an idle poll one gh call: the code host's one
+/// question for the branch's head and the check on it (was 3, then 4).
+#[test]
+fn a_branch_check_costs_an_idle_poll_one_call() {
+    let calls = |more: &[&str]| {
+        let w = World::new("cost");
+        w.slots(1, more);
+        // Nothing ready: the poll reads the whole snapshot and starts nothing.
+        w.ready(&[]);
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "");
+        for long in ["/check-runs?", "/status?", "/actions/runs?"] {
+            lacks(&w.gh(), long);
+        }
+        gh_calls(&w)
+    };
+    let without = calls(&[]);
+    assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
+}
+
+/// An idle poll makes six gh calls (was 8). The control issue is on the
+/// open issues' page, and its labels and events are read from there: the
+/// control ticket is not read again whole, by REST or by GraphQL.
+#[test]
+fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
+    let w = World::new("cost");
+    w.ready(&[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    let gh = w.gh();
+    assert!(
+        !gh.lines().any(|l| l == "api repos/acme/widget/issues/1"),
+        "{gh}"
+    );
+    lacks(&gh, "-F number=1 ");
+    assert_eq!(gh_calls(&w), 6, "{gh}");
+}
+
 #[test]
 fn without_a_write_log_the_writes_are_not_on_record_and_the_calls_still_are() {
     let w = World::new("cost");

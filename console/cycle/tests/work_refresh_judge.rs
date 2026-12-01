@@ -9,6 +9,7 @@ mod work;
 use serde_json::json;
 use std::fs;
 use tehas_core::home::{Home, State};
+use tehas_core::testing::GIT_BIN;
 use work::{body_sha256, epoch, git_out, has, lacks, World};
 
 fn world(name: &str) -> World {
@@ -80,7 +81,7 @@ fn git_reads(w: &World, rc: i32, said: &str, tree: &str) {
         format!("printf '%s\\n' '{said}' >&2\n")
     };
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             "case \"$*\" in\n  *merge-tree*)\n{tree_line}{said_line}exit {rc} ;;\n  *) exec \"$(command -pv git)\" \"$@\" ;;\nesac"
         ),

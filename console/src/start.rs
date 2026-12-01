@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use tehas_core::approval::{body_sha256, title_sha256};
 use tehas_core::retry;
+use tehas_core::verb::Verb;
 use tehas_core::{exit, time};
 use tehas_ports::{Outcome, Sent};
 
@@ -139,7 +140,7 @@ fn issue_of(repo: &str, n: u64) -> Result<Value, (u8, String)> {
 /// Why the issue could not be read, from what gh said: its status and a line
 /// in our words, never gh's (Decided 69).
 fn not_read(repo: &str, n: u64, said: &str) -> (u8, String) {
-    match retry::outcome_of(said, Sent::No) {
+    match retry::outcome_of(said, Sent::No, time::now()) {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
         why => (
             exit::FAILED,
@@ -159,6 +160,20 @@ fn shown(a: &Value) -> Value {
     })
 }
 
+/// The host's approval of issue `n` at `at` as the store records it, with
+/// the sums of the REST answer, whose body is the text as the site holds it.
+fn record_of(n: u64, at: &str, body_sha: String, title_sha: Option<String>) -> Verb {
+    Verb::ApprovalRecord {
+        issue: n,
+        at: at.to_string(),
+        by: HOST.into(),
+        how: HOST.into(),
+        body_sha,
+        title_sha,
+        raw_form: true,
+    }
+}
+
 fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
     let n = a.issue;
     let at = match now() {
@@ -175,24 +190,8 @@ fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
             return rc;
         }
     };
-    let (num, body) = (n.to_string(), body_sha256(&issue));
-    let title = title_sha256(&issue);
-    let mut args = vec![
-        "approval-record",
-        &num,
-        "--at",
-        &at,
-        "--by",
-        HOST,
-        "--how",
-        HOST,
-        "--body-sha",
-        &body,
-    ];
-    if let Some(t) = &title {
-        args.extend(["--title-sha", t]);
-    }
-    match store::call(here, &args) {
+    let record = record_of(n, &at, body_sha256(&issue), title_sha256(&issue));
+    match store::call(here, &record) {
         Ok(v) => {
             let approval = shown(&v["approval"]);
             if a.json {
@@ -217,8 +216,7 @@ fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
 
 fn clear(here: &std::path::Path, a: &Asked) -> u8 {
     let n = a.issue;
-    let num = n.to_string();
-    let waiting = match store::call(here, &["approval-current", &num]) {
+    let waiting = match store::call(here, &Verb::ApprovalCurrent { issue: n }) {
         Ok(v) => v["approval"].clone(),
         Err(refused) => {
             eprintln!("tehas start: the store said: {}", refused.line);
@@ -228,7 +226,14 @@ fn clear(here: &std::path::Path, a: &Asked) -> u8 {
     let ours = waiting["how"] == HOST;
     if ours {
         let at = waiting["at"].as_i64().unwrap_or(0).to_string();
-        if let Err(refused) = store::call(here, &["approval-record", &num, "--undo", "--at", &at]) {
+        if let Err(refused) = store::call(
+            here,
+            &Verb::ApprovalUndo {
+                issue: n,
+                at,
+                keep_mark: false,
+            },
+        ) {
             eprintln!("tehas start: the store said: {}", refused.line);
             return 1;
         }
@@ -310,6 +315,17 @@ mod tests {
         ] {
             assert_eq!(words(&w(bad)), Err(64), "{bad:?}");
         }
+    }
+
+    /// The approval is of the REST answer's text as the site holds it, and
+    /// says so.
+    #[test]
+    fn the_host_s_approval_records_the_form_of_its_sum() {
+        let Verb::ApprovalRecord { raw_form, .. } = record_of(12, "1700000000", "s".into(), None)
+        else {
+            panic!("an approval record");
+        };
+        assert!(raw_form);
     }
 
     #[test]

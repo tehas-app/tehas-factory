@@ -1,5 +1,8 @@
 //! What every test of a tool's answer shares.
 
+/// The shape number a sessions header carries, from its one owner.
+pub use tehas_core::snapshot::SESSIONS_SHAPE;
+
 use mcp::tools::{list_scoped, Scope};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
@@ -15,6 +18,36 @@ pub fn fake_links(repo: &str) -> Option<Box<dyn Cites + Send>> {
         .blueprints(&Actor::Ours(By::Full), Caller::new("test.mcp"))
         .ok()?;
     Some(handle)
+}
+
+fn golden_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golden")
+        .join(format!("{name}.json"))
+}
+
+/// The expected answer of a tool, captured once from the builders into
+/// `tests/fixtures/golden/<name>.json` and never written by hand. The
+/// compare is of bytes: `to_string_pretty` of the answer against the
+/// fixture, so the fixture must be exactly the text the answer prints, its
+/// layout, its spelling of numbers and its escapes, not only a tree equal to
+/// it. It does not pin the order of a struct's fields: serde_json here keeps
+/// a map's keys sorted, so every answer reaches the test with sorted keys
+/// whatever order its struct declares. Both sides are compared with their
+/// trailing newlines trimmed, so one of them is required.
+pub fn pin(name: &str, answer: &Value) {
+    let path = golden_path(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(
+        trim_newlines(&serde_json::to_string_pretty(answer).expect("an answer serialises")),
+        trim_newlines(&text),
+        "{name} is not pinned by {}",
+        path.display()
+    );
+}
+
+fn trim_newlines(s: &str) -> &str {
+    s.trim_end_matches('\n')
 }
 
 /// The answer, after it is checked against the outputSchema its tool lists,

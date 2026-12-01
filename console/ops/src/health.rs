@@ -37,7 +37,7 @@
 //!
 //! Exit: 0 the report was printed; 2 usage.
 
-use crate::holds::{self, epoch};
+use crate::holds;
 use crate::host_message;
 use crate::jq::{first, obj, J, NULL};
 use crate::mcp::{liveness, Liveness};
@@ -58,6 +58,7 @@ use tehas_core::hold;
 use tehas_core::home::{Home, Live, State};
 use tehas_core::queue_lists;
 use tehas_core::time;
+use tehas_core::verb::{Plans, Verb};
 
 /// A queue snapshot older than this is not news.
 const QUEUE_MAX_AGE: i64 = 600;
@@ -101,6 +102,8 @@ struct Given {
     mcp: Option<String>,
     /// TEHAS_MANAGER_VERSION: the program that manages this factory.
     manager: Option<String>,
+    /// TEHAS_MANAGER_NAME: what that program calls itself.
+    manager_name: Option<String>,
     /// TEHAS_TEST_FEATURES when it is set or this is a lab build
     /// (tehas_core::features::test_features).
     test_features: Option<Tested>,
@@ -108,13 +111,14 @@ struct Given {
 
 /// What the run reads of its environment, read once here so a case names its
 /// own and not the host's: where it looks for the MCP server (`TEHAS_MCP`,
-/// `TEHAS_HOST_ADDR` and the port), the manager's version and
+/// `TEHAS_HOST_ADDR` and the port), the manager's version and name, and
 /// TEHAS_TEST_FEATURES.
 struct Settings {
     on: String,
     addr: String,
     port: u16,
     manager: Option<String>,
+    manager_name: Option<String>,
     tested: Option<Tested>,
 }
 
@@ -126,6 +130,7 @@ impl Settings {
             addr: var("TEHAS_HOST_ADDR"),
             port: crate::mcp::PORT,
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
+            manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
         }
     }
@@ -286,12 +291,13 @@ fn refused_publish(no: &Refusal) -> u8 {
 /// tries could reach that bound and leave no file at all: the earlier of the
 /// three tries and the budget is what answers.
 fn publish_health(home: &Path, file: &Path, budget: Duration) -> Result<(), Refusal> {
-    let arg = file.display().to_string();
-    let args = ["publish", "--health", arg.as_str()];
+    let publish = Verb::Publish {
+        health: Some(file.display().to_string()),
+    };
     let began = Instant::now();
     let mut tries = 1;
     loop {
-        let err = match store::call(home, &args) {
+        let err = match store::call(home, &publish) {
             Ok(_) => return Ok(()),
             Err(no) => no,
         };
@@ -318,8 +324,8 @@ fn publish_health(home: &Path, file: &Path, budget: Duration) -> Result<(), Refu
 fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> Result<Given, u8> {
     // Each ask ends the run with the status of its refusal, which is the
     // status of the step and not of a later one.
-    let ask = |step: Step, args: &[&str]| -> Result<Option<Value>, u8> {
-        match store::call(home, args) {
+    let ask = |step: Step, verb: Verb| -> Result<Option<Value>, u8> {
+        match store::call(home, &verb) {
             Ok(v) => Ok(Some(v)),
             // A read the report can go without: its own entry is what is left
             // out, and the line says the read did not answer. Only a store
@@ -344,16 +350,19 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
     };
     // The whole answer, which is what `--sessions` of `report` was given by
     // the shell: the report reads the sessions out of it.
-    let sessions = ask(Step::PlanShow, &["plan-show", "--open"])?
+    let sessions = ask(Step::PlanShow, Verb::PlanShow(Plans::Open))?
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".to_string());
-    ask(Step::Publish, &["publish"])?;
+    ask(Step::Publish, Verb::Publish { health: None })?;
     // The whole answer of the read of the newest copy, which is what
     // `--backup` of `report` was given by the shell.
-    let backup = ask(Step::Backup, &["backup", "--show"])?.map(|v| v.to_string());
+    let backup = ask(Step::Backup, Verb::BackupShow)?.map(|v| v.to_string());
     let idle = ask(
         Step::PollIdle,
-        &["poll-idle", "--since", "3600", "--budget", budget],
+        Verb::PollIdle {
+            since: 3600,
+            budget: budget.to_string(),
+        },
     )?;
     let over = idle.as_ref().map(|v| v["over"].to_string());
     // The shell's `tehas_store_get .over` of a read that answered is the empty
@@ -373,6 +382,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         poll_idle: idle.map(|v| v.to_string()),
         mcp: Some(mcp_check(&mcp).dump()),
         manager: settings.manager.clone(),
+        manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
     })
 }
@@ -566,6 +576,7 @@ mod run_tests {
                     addr: String::new(),
                     port: 0,
                     manager: None,
+                    manager_name: None,
                     tested: None,
                 },
             }
@@ -868,6 +879,7 @@ mod run_tests {
             addr: "127.0.0.1".into(),
             port,
             manager: None,
+            manager_name: None,
             tested: None,
         };
         assert_eq!(s.run(), 0);
@@ -933,7 +945,7 @@ pub fn main(given: &[String]) -> u8 {
     }
     let usage = || {
         eprintln!(
-            "console health: usage: run <home> | report <home> [--sessions <json>] [--units <text>] [--backup <json>] [--poll-over <json> --poll-budget <spec> [--poll-idle <json>]] [--mcp <json>] [--manager <version>]"
+            "console health: usage: run <home> | report <home> [--sessions <json>] [--units <text>] [--backup <json>] [--poll-over <json> --poll-budget <spec> [--poll-idle <json>]] [--mcp <json>] [--manager <version>] [--manager-name <name>]"
         );
         2
     };
@@ -959,6 +971,7 @@ pub fn main(given: &[String]) -> u8 {
             "--poll-idle" => g.poll_idle = Some(v),
             "--mcp" => g.mcp = Some(v),
             "--manager" => g.manager = Some(v),
+            "--manager-name" => g.manager_name = Some(v),
             _ => return usage(),
         }
     }
@@ -998,7 +1011,7 @@ fn snapshot(path: &Path) -> J {
 }
 
 fn age_of(t: &J, now: i64) -> Option<i64> {
-    t.as_str().and_then(epoch).map(|e| now - e)
+    t.as_str().and_then(time::from_iso_jq).map(|e| now - e)
 }
 
 /// `todate` of a number, null for anything else.
@@ -1098,10 +1111,21 @@ fn rukas(live: &Path) -> J {
     }
 }
 
-/// `{version}` of the program that manages this factory. None for a factory
-/// with none, and for a value that is no version: either way health and the
-/// footer say nothing of a manager.
-fn manager(given: Option<&str>) -> Option<J> {
+/// `{version}` of the program that manages this factory, with the `name`
+/// it wrote itself when it is a name. None for a factory with none, and for
+/// a value that is no version: either way health and the footer say nothing
+/// of a manager. A name that is no name is left out and the version stays.
+/// Whether `n` is a name a manager may write for itself: 1 to 40 bytes of
+/// letters, digits, dot, dash and underscore. `update report` asks the same
+/// question of the setting, so a malformed name is not left out quietly.
+pub(crate) fn name_shape(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn manager(given: Option<&str>, name: Option<&str>) -> Option<J> {
     let v = given?;
     let rest = v.strip_prefix('v')?;
     let (core, pre) = rest.split_once('-').unwrap_or((rest, ""));
@@ -1109,7 +1133,13 @@ fn manager(given: Option<&str>) -> Option<J> {
     let digits = |p: &&str| (1..=6).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     let pre_ok = pre.len() <= 32 && pre.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
     let shaped = parts.len() == 3 && parts.iter().all(digits) && pre_ok && !v.ends_with('-');
-    shaped.then(|| obj(vec![("version", J::str(v))]))
+    shaped.then(|| {
+        let mut fields = vec![("version", J::str(v))];
+        if let Some(n) = name.filter(|n| name_shape(n)) {
+            fields.push(("name", J::str(n)));
+        }
+        obj(fields)
+    })
 }
 
 /// TEHAS_TEST_FEATURES in this environment, as `Given` holds it.
@@ -1662,7 +1692,7 @@ fn order(home: &Path) -> J {
     let r = if !store::ready(home) {
         Reading::None
     } else {
-        match store::call(home, &["order-show"]) {
+        match store::call(home, &Verb::OrderShow) {
             Ok(v) => v
                 .get("order")
                 .map(Reading::of)
@@ -1691,7 +1721,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let plans = plans(home, &sessions);
     let limit = limit(home, now);
     let order = order(home);
-    let manager_check = manager(g.manager.as_deref());
+    let manager_check = manager(g.manager.as_deref(), g.manager_name.as_deref());
     let (test_check, test_line) = test_features(g.test_features.as_ref()).unzip();
     // The host's own record of a sandbox that cannot push: what the poll holds
     // starts on, and what a person has to fix.
@@ -1796,7 +1826,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             - platform
                 .get("behindSince")
                 .as_str()
-                .and_then(epoch)
+                .and_then(time::from_iso_jq)
                 .unwrap_or(0)
             > BEHIND_FOR;
     let rukas_behind = rukas.get("behind").is_true();
@@ -1814,11 +1844,15 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         J::Null if lists_stale => &NULL,
         J::Null => generated,
         // No list is newer than the file that holds it.
-        at if at.as_str().and_then(epoch) > generated.as_str().and_then(epoch) => generated,
+        at if at.as_str().and_then(time::from_iso_jq)
+            > generated.as_str().and_then(time::from_iso_jq) =>
+        {
+            generated
+        }
         at => at,
     };
-    let queue_age =
-        (!queue.is_null()).then(|| now - queue_at.as_str().and_then(epoch).unwrap_or(0));
+    let queue_age = (!queue.is_null())
+        .then(|| now - queue_at.as_str().and_then(time::from_iso_jq).unwrap_or(0));
     let github = github_fails::recent(home, now);
     let github_out = github.outage();
     let no_start = !slice.is_null()
@@ -2501,13 +2535,15 @@ mod tests {
             r.at(&["checks", "github"]).dump(),
             r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
-        github_fails::note(&h.0, NOW - 700, "ERROR: gh issue list failed: HTTP 502");
-        github_fails::note(&h.0, NOW - 300, "ERROR: gh api graphql failed: HTTP 502");
-        github_fails::note(
-            &h.0,
-            NOW - 60,
-            "WARN status: gh issue list failed: HTTP 502",
-        );
+        // The kind comes from the answer, not from a logged line: the
+        // record keeps the class the ports gave it.
+        let server = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        github_fails::note_outcome(&h.0, NOW - 700, &server);
+        github_fails::note_outcome(&h.0, NOW - 300, &server);
+        github_fails::note_outcome(&h.0, NOW - 60, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             r.get("status").text(),
@@ -2515,11 +2551,7 @@ mod tests {
             "two are below the threshold"
         );
         assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
-        github_fails::note(
-            &h.0,
-            NOW - 20,
-            "ERROR: gh api graphql failed: HTTP 504 (tried 2 times)",
-        );
+        github_fails::note_outcome(&h.0, NOW - 20, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             said(&r),
@@ -2756,11 +2788,10 @@ mod tests {
     }
 
     /// The report of a poll, at `at`, as the dispatcher's own type writes it:
-    /// the bytes of `Report::to_value` with the poll's time stamped on them,
+    /// the bytes of `Report::written` with the poll's time stamped on them,
     /// which is exactly what tehas-dispatch publishes as live/dispatch.json.
     fn poll_report(h: &Home, at: &str, r: &hold::Report) {
-        let mut v = r.to_value();
-        v[hold::KEY_TIME] = serde_json::json!(at);
+        let v = serde_json::json!(r.written(Some(at)));
         h.write(Live::Dispatch, &v.to_string());
     }
 
@@ -3227,6 +3258,47 @@ mod tests {
                 "{none:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_manager_name_joins_the_version_and_a_bad_one_is_left_out() {
+        let h = home("manager-name");
+        let with = |v: Option<&str>, n: Option<&str>| {
+            h.report(&Given {
+                manager: v.map(str::to_string),
+                manager_name: n.map(str::to_string),
+                ..Given::default()
+            })
+        };
+        let r = with(Some("v0.9.0"), Some("industry"));
+        assert_eq!(r.at(&["checks", "manager", "name"]).text(), "industry");
+        assert_eq!(r.at(&["checks", "manager", "version"]).text(), "v0.9.0");
+        // No name keeps the block as it was.
+        let r = with(Some("v0.9.0"), None);
+        let J::Obj(m) = r.at(&["checks", "manager"]) else {
+            panic!("no manager")
+        };
+        assert!(!m.iter().any(|(k, _)| k == "name"), "{m:?}");
+        // A name that is no name is left out and the version stays.
+        let long = "x".repeat(41);
+        for bad in ["", "a b", "<b>", "ünîcode", long.as_str()] {
+            let r = with(Some("v0.9.0"), Some(bad));
+            let J::Obj(m) = r.at(&["checks", "manager"]) else {
+                panic!("no manager")
+            };
+            assert!(!m.iter().any(|(k, _)| k == "name"), "{bad:?}");
+            assert_eq!(
+                r.at(&["checks", "manager", "version"]).text(),
+                "v0.9.0",
+                "{bad:?}"
+            );
+        }
+        // A name without a version stays out too: the check is the version's.
+        let r = with(None, Some("industry"));
+        let J::Obj(checks) = r.get("checks") else {
+            panic!("no checks")
+        };
+        assert!(!checks.iter().any(|(k, _)| k == "manager"), "name alone");
     }
 
     #[test]

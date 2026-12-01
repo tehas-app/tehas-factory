@@ -2,10 +2,14 @@
 //! `console/ports/samples/github/code-host-*.json` names a call, the
 //! fixture project it reads and the answer it must give, and the adapter
 //! answers it from its own recordings of that project, under
-//! `tests/recorded/code-host/<project>/`, replayed through a runner. The
+//! `tests/recorded/code-host/<project>/` (`tests/synthetic/code-host/` for
+//! the answers that are not JSON), replayed through a runner. The
 //! laws of `tehas_ports::laws` then check the same answers. Beside them, the
 //! adapter's own cases: what it does not answer yet, and how gh's failures
 //! of a GraphQL question read.
+
+mod answers;
+mod killed;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -121,8 +125,8 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
 impl GhRunner for Replay {
     fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
         let answer = recording(args).and_then(|(project, read)| {
-            let at = here().join("tests/recorded/code-host").join(project);
-            std::fs::read_to_string(at.join(format!("{read}.answer.json"))).ok()
+            let at = answers::at("code-host", &project, &format!("{read}.answer.json"));
+            std::fs::read_to_string(at).ok()
         });
         self.run(args).map_err(|why| Failed { why, answer })
     }
@@ -131,11 +135,13 @@ impl GhRunner for Replay {
         self.asked.lock().unwrap().push(args.join(" "));
         let (project, read) =
             recording(args).ok_or_else(|| format!("no recording of {}", args.join(" ")))?;
-        let at = here().join("tests/recorded/code-host").join(project);
-        if let Ok(out) = std::fs::read_to_string(at.join(format!("{read}.json"))) {
+        let read_of = |ext: &str| {
+            std::fs::read_to_string(answers::at("code-host", &project, &format!("{read}.{ext}")))
+        };
+        if let Ok(out) = read_of("json") {
             return Ok(out);
         }
-        match std::fs::read_to_string(at.join(format!("{read}.fail"))) {
+        match read_of("fail") {
             Ok(why) => Err(why.trim_end().to_string()),
             Err(_) => Err(format!("no recording of {read}")),
         }
@@ -1765,4 +1771,44 @@ fn a_number_github_does_not_know_is_left_out() {
     let got = gh.changes(&by_number(&[99, 21]), Bound::new(10).unwrap());
     assert_eq!(nos(got), [21]);
     assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+/// What gh printed as it exited 1 on the question of 21 and 99 with the
+/// asking account's id beside it, for every call.
+struct Printed;
+
+impl GhRunner for Printed {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
+        let at = answers::at("code-host", "widget", "numbers-21-99.answer.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        v["data"]["viewer"] = serde_json::json!({"databaseId": 101});
+        Err(Failed {
+            why: ": gh exited 1".to_string(),
+            answer: Some(v.to_string()),
+        })
+    }
+}
+
+/// The asking account's id from a call killed after gh printed it is no
+/// id: the read of its own changes fails with the call's outcome.
+#[test]
+fn the_asking_account_of_a_killed_call_is_no_account() {
+    let killed = killed::killed(Box::new(Printed), |_| true);
+    let mut gh = GitHub::new("acme/widget", Box::new(killed)).on_clock(replay_now);
+    let mine = ChangeFilter {
+        author: Some(Author::Me),
+        ..by_number(&[99, 21])
+    };
+    assert_eq!(
+        gh.changes(&mine, Bound::new(10).unwrap()),
+        Err(Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        })
+    );
 }

@@ -1,0 +1,108 @@
+# Posts the merge-train status that the ruleset of refactor/coding-standard-v2
+# requires, once a person said go on the head and nothing else is open
+# (scripts/merge-train.py; the label and the allowed accounts are in
+# .github/merge-train.json).
+#
+# It never checks out or runs the pull request's code. pull_request_target
+# runs this file as it is on the base branch, each checkout takes that
+# branch by name, and everything about the pull request is read through the
+# API. A dispatch runs only from that branch. A pull request from a fork
+# gets nothing.
+#
+# The go job runs on a labeled event and binds the go to that event's head.
+# The post job reads everything again, waits while checks run, and posts
+# success, or failure when the go was taken back or a success no longer holds,
+# or a push replaced its head. A success is read again only when a run starts.
+# A newer event of the same pull request cancels the older wait. To look again
+# after a re-run of a check, dispatch this workflow from
+# refactor/coding-standard-v2 with the pull request's number. GitHub
+# dispatches only a workflow that is on the default branch; until this one is,
+# remove the label and apply it again.
+# Changed only with the PM's or owner's gate-file yes; a work cycle may not edit CI files.
+name: merge-train
+on:
+  # No branches filter: it matches the new base, so a pull request moved away
+  # from the branch would start no run. The script's base check decides, and
+  # into another base it posts nothing but the withdrawal of a success.
+  # closed withdraws a success; a merged head then gets failure, which does
+  # no harm: the merge is done and nothing reads that head's status again.
+  # zizmor: ignore[dangerous-triggers] no checkout or run of the pull request's code: the base's copy reads the API
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled, closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of the pull request to look at again
+        required: true
+        type: number
+permissions: {}
+jobs:
+  go:
+    name: "merge-train: record go"
+    if: github.event_name == 'pull_request_target' && github.event.action == 'labeled' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # the base's script and settings
+      issues: read # the label events
+      pull-requests: read # the pull request
+      statuses: write # the go, as merge-train pending
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refactor/coding-standard-v2
+      - name: record the go on the head it was given on
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SENDER_LOGIN: ${{ github.event.sender.login }}
+          SENDER_ID: ${{ github.event.sender.id }}
+          # Set by the code host when the label is applied: a queued job then
+          # records nothing for a later application of the label. The run's
+          # note line prints it beside the newest label event's time.
+          EVENT_AT: ${{ github.event.pull_request.updated_at }}
+        run: >-
+          python3 -I scripts/merge-train.py --pr "$PR" --record-go
+          --event-label="$LABEL" --event-head="$HEAD_SHA"
+          --event-sender-login="$SENDER_LOGIN" --event-sender-id="$SENDER_ID" --event-at="$EVENT_AT"
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+  post:
+    name: "merge-train: post"
+    needs: go
+    # A dispatch can name any ref and would run that ref's copy of this file.
+    if: >-
+      ${{ !cancelled() && needs.go.result != 'failure' && (
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/refactor/coding-standard-v2') ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    concurrency:
+      group: merge-train-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
+    permissions:
+      contents: read # the base's script and settings, the tip and the comparison
+      checks: read # the check runs of the head
+      issues: read # the label events
+      pull-requests: read # the pull request
+      statuses: write # merge-train success, or failure when the go is taken back
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refactor/coding-standard-v2
+      - name: the script's own tests
+        run: python3 -I -m unittest discover -s scripts -p 'merge_train_test.py'
+      - name: post merge-train when everything holds
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          # On a synchronize, the head the push replaced: its success is withdrawn.
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: >-
+          python3 -I scripts/merge-train.py --pr "$PR" --wait 2700 --interval 60
+          --event-action="$EVENT_ACTION" --event-before="$EVENT_BEFORE"
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -13,6 +13,7 @@
 //! of every other reader is as it was. A
 //! file written before tehas kept the time has none, and reads as before.
 
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -87,12 +88,40 @@ impl Limit {
         );
         format!("{{{}}}", parts.join(","))
     }
+}
 
-    /// The reading as a JSON value. The text of `json` is always JSON; were
-    /// it not, the reading would be no limit anyone can act on.
-    pub fn value(&self) -> Value {
-        serde_json::from_str(&self.json())
-            .unwrap_or_else(|_| serde_json::json!({"state": "unreadable"}))
+/// One field of a reading, read back from its JSON text: the cycles, the
+/// plan, or a line. A field of null is None.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Field {
+    Whole(u64),
+    Flag(bool),
+    Text(String),
+}
+
+/// The reading as the object `json` prints, which the dispatcher's snapshot
+/// holds. The text of `json` is always JSON; were a field not, the reading
+/// would be no limit anyone can act on, and is written as unreadable.
+impl Serialize for Limit {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let fields: Result<Vec<(&str, Option<Field>)>, _> = self
+            .fields
+            .iter()
+            .map(|(name, text)| serde_json::from_str(text).map(|f| (name.as_str(), f)))
+            .collect();
+        let mut m = s.serialize_map(None)?;
+        match fields {
+            Ok(fields) => {
+                m.serialize_entry("state", self.state)?;
+                for (name, field) in &fields {
+                    m.serialize_entry(name, field)?;
+                }
+            }
+            Err(_) => m.serialize_entry("state", "unreadable")?,
+        }
+        m.end()
     }
 }
 
@@ -219,7 +248,7 @@ pub fn parse(bytes: &[u8], now: i64) -> Limit {
         },
     };
     let expired = match &until {
-        Some(s) => match epoch(s) {
+        Some(s) => match crate::time::from_iso_jq(s) {
             Some(at) => at <= now,
             None => return Limit::of("unreadable"),
         },
@@ -472,13 +501,10 @@ fn edges(c: char) -> bool {
     c == ' ' || replaced(c)
 }
 
-/// Seconds since the epoch of an ISO 8601 UTC time, as jq's `fromdateiso8601`
-/// reads it: core's reader of the form, by the name its callers use.
-pub use crate::time::from_iso_jq as epoch;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::from_iso_jq as epoch;
 
     const NOW: i64 = 1_792_245_620; // 2026-10-17T14:00:20Z
 
@@ -665,17 +691,37 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_keeps_its_bytes() {
+        let shown = |l: &Limit| serde_json::json!(l).to_string();
+        let l = parse(
+            br#"{"v":1,"cycles":12,"plan":true,"until":"2026-10-17T15:00:00Z","reason":"a \"b\"\t\u00e9","set":"2026-10-17T12:00:00Z"}"#,
+            NOW,
+        );
+        assert_eq!(shown(&l), "{\"cycles\":12,\"plan\":true,\"reason\":\"a \\\"b\\\" é\",\"state\":\"ok\",\"until\":\"2026-10-17T15:00:00Z\"}");
+        assert_eq!(l.json(), "{\"state\":\"ok\",\"cycles\":12,\"plan\":true,\"until\":\"2026-10-17T15:00:00Z\",\"reason\":\"a \\\"b\\\" é\"}");
+        let l = parse(br#"{"v":1.0,"cycles":0,"plan":false,"until":null}"#, NOW);
+        assert_eq!(shown(&l), "{\"cycles\":0,\"plan\":false,\"state\":\"ok\"}");
+        assert_eq!(shown(&Limit::of("none")), "{\"state\":\"none\"}");
+        assert_eq!(shown(&parse(b"{}", NOW)), "{\"state\":\"unreadable\"}");
+        let l = parse(br#"{"v":1,"cycles":9223372036854775807,"plan":false}"#, NOW);
+        assert_eq!(
+            shown(&l),
+            "{\"cycles\":9223372036854775807,\"plan\":false,\"state\":\"ok\"}"
+        );
+    }
+
+    #[test]
     fn value_is_the_object_json_prints() {
         let l = parse(
             br#"{"v":1,"cycles":2,"plan":false,"until":"2026-10-17T13:00:00Z"}"#,
             NOW,
         );
         assert_eq!(
-            l.value(),
+            serde_json::json!(l),
             serde_json::json!({"state":"expired","cycles":2,"plan":false,"until":"2026-10-17T13:00:00Z"})
         );
         assert_eq!(
-            Limit::of("none").value(),
+            serde_json::json!(Limit::of("none")),
             serde_json::json!({"state":"none"})
         );
     }

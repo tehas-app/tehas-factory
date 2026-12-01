@@ -35,7 +35,7 @@ pub const TARGET_DIR: &str = "/home/vscode/.tehas-target";
 // tehas setup asks the host's git for it too, and lib/github-app.sh gives a
 // login shell's git the same key.
 pub const HELPER_KEY: &str = "credential.https://github.com.helper";
-const HELPER: &str = "!gh auth git-credential";
+pub const HELPER: &str = "!gh auth git-credential";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.
@@ -1961,12 +1961,12 @@ mod tests {
     }
 
     fn host(max: &str) -> slice::Reading {
-        let mut show = serde_json::Map::new();
-        show.insert("FragmentPath".into(), "/etc/tehas.slice".into());
-        show.insert("ActiveState".into(), "active".into());
-        show.insert("MemoryMax".into(), max.into());
         slice::Reading {
-            show: Some(show),
+            show: Some(slice::Show {
+                fragment_path: "/etc/tehas.slice".into(),
+                active_state: "active".into(),
+                memory_max: max.into(),
+            }),
             docker: Some("systemd 2".into()),
             controllers: Some("cpu memory pids".into()),
             cpus: Some("16".into()),

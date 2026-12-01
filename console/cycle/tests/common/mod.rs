@@ -16,6 +16,11 @@ use tehas_core::testing::{link_exe, write_exe};
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
 const GH: &str = r##"#!/usr/bin/env bash
+# The question of the repository's name, asked before a write: answered by
+# answers/name.json when the case has one, so its id agrees with the case's
+# own answers; the fixture project otherwise. Recorded but kept out of the
+# answers' count.
+case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;; esac
 call="$*"
 body=""
 case " $* " in
@@ -60,6 +65,30 @@ countdown() {
   echo $((left - 1)) >"$T/fx/$1"
   exit 1
 }
+# pulls: the bot's pull requests on a branch, as the code host's list asks
+# them, one page: pr.json is the whole list. pr.txt is the address of one
+# pull request of the bot on the branch asked for, in the state pr-state
+# says [OPEN], whose body is pr-body [Fixes #7], a draft when pr-draft is
+# there, created now. pr-fails-times counts down. Each is answered as
+# GitHub's GraphQL gives it, the bot the viewer; a pull request with no
+# branch is on the one asked, and one with no time of its own an old one.
+pulls() {
+  local head list state
+  countdown pr-fails-times
+  head=$(printf "%s\n" "$@" | sed -n "s/^head=//p")
+  if [ -e "$T/fx/pr.json" ]; then list=$(cat "$T/fx/pr.json")
+  elif [ -e "$T/fx/pr.txt" ]; then
+    state="$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)"
+    list=$(jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
+      --arg state "$state" \
+      --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
+      --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
+      "[{url: \$url, state: \$state, body: \$body, headRefName: \$head, isDraft: \$draft, createdAt: \$created}]")
+  else list="[]"; fi
+  jq -n --argjson prs "$list" --arg head "$head" --arg repo acme/widget -f "$T/pulls.jq"
+  exit 0
+}
 # taken <fixture>: when it is there, the body of this call is a comment of the
 # issue now, as GitHub keeps one it answered 5xx for.
 taken() {
@@ -78,8 +107,8 @@ api_rest() {
   esac
 }
 case "$1 $2" in
-  # A label of an issue or a pull request through the REST endpoint, and the
-  # body of the issue. label-missing answers 404; mark-fails, unmark-fails and
+  # A label of an issue or a pull request through the REST endpoint, the
+  # body of the issue, and a comment on it. label-missing answers 404; mark-fails, unmark-fails and
   # patch-fails fail at once, the -times ones count down. With edit-slow the
   # call takes a second and says when it starts.
   "api -X")
@@ -92,25 +121,11 @@ case "$1 $2" in
       fails unmark-fails unmark-fails-times
     elif api_rest PATCH 7; then
       fails patch-fails
+    elif api_rest POST 7/comments; then
+      echo '{"id":4002,"html_url":"https://github.com/acme/widget/issues/7#issuecomment-4002"}'
     else
       exit 1
     fi ;;
-  "pr list")
-    countdown pr-fails-times
-    # pr.json is the whole answer. pr.txt is the address of one pull request
-    # of the bot on the branch asked for, in the state pr-state says [OPEN],
-    # whose body is pr-body [Fixes #7], a draft when pr-draft is there, created
-    # now.
-    if [ -e "$T/fx/pr.json" ]; then cat "$T/fx/pr.json"
-    elif [ -e "$T/fx/pr.txt" ]; then
-      head=$(printf "%s\n" "$@" | sed -n "/^--head$/{n;p;}")
-      jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
-        --arg state "$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)" \
-        --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
-        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
-        "[{url: \$url, state: \$state, body: \$body, headRefName: \$head, isDraft: \$draft, createdAt: \$created}]"
-    else echo "[]"; fi ;;
   "issue edit")
     countdown edit-fails-times
     # An edit whose arguments hold the text of edit-fails-on fails.
@@ -135,15 +150,69 @@ case "$1 $2" in
       fi
     fi
     [ ! -e "$T/fx/comment-fails" ] || { taken comment-taken; cat "$T/fx/comment-fails" >&2; exit 1; } ;;
-  # What the number is: an open issue unless issue-<n>.json says otherwise.
+  # What the number is: the open issue of issue.json unless issue-<n>.json
+  # says otherwise.
   "api repos/acme/widget/issues/"[0-9]*)
     n=${2#repos/acme/widget/issues/}
     case "$n" in *[!0-9]*) exit 1 ;; esac
     countdown issue-fails-times
     [ ! -e "$T/fx/issue-fails" ] || exit 1
-    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else echo "{\"number\":$n,\"state\":\"open\"}"; fi ;;
+    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else sed "s/@N@/$n/g" "$T/issue.json"; fi ;;
+  # Any other api call carries its question as a word starting query=: the
+  # list of the bot's pull requests on a branch, which `pulls` answers, and
+  # the one question of a change's numbers, which answers the site's time of
+  # a merge. The cases answer that on the ports' fake instead (R7), so the
+  # stub fails it here and the raise falls back to the line's end.
+  "api "*)
+    case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
+    # The question a ticket read asks beside the issue's: nothing beside it.
+    # What a number names that is no issue: a pull request.
+    case "$*" in
+      *"subIssues(first: 100"*)
+        sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
+        exit 0 ;;
+      *"issueOrPullRequest(number: "*)
+        n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
+        echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        exit 0 ;;
+    esac
+    for a in "$@"; do
+      case "$a" in query=*) exit 1 ;; esac
+    done ;;
 esac
 "##;
+
+/// What a call of the code host's list of the bot's pull requests on a
+/// branch holds, the branch next.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const PRS_ASKED: &str = "-f owner=acme -f name=widget -f head=";
+
+/// How many lines of `text` hold `part`.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn count_having(text: &str, part: &str) -> usize {
+    text.lines().filter(|l| l.contains(part)).count()
+}
+
+/// The jq program the stub gh answers the code host's list of the bot's
+/// pull requests on a branch with.
+const PULLS: &str = include_str!("../fixtures/pulls.jq");
+
+/// Issue `@N@` as GitHub's REST read answers it, open and never touched; and
+/// what a ticket read asks beside it, nothing.
+const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
+const BESIDE: &str = include_str!("../fixtures/templates/ticket-beside.json");
+
+/// Issue `n` as GitHub's REST read answers it, with the fields of the JSON
+/// object `fields` set over it.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn issue_answer(n: u64, fields: &str) -> String {
+    let mut v: Value = serde_json::from_str(&ISSUE.replace("@N@", &n.to_string())).unwrap();
+    let fields: Value = serde_json::from_str(fields).unwrap();
+    for (k, x) in fields.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v.to_string()
+}
 
 /// The stub tehas work. A result and a progress the case wrote are put where
 /// tehas work leaves them, and so is the note of a container that never
@@ -345,6 +414,9 @@ impl World {
             ticket_markers: std::cell::RefCell::new(vec![]),
         };
         w.stub("gh", GH);
+        fs::write(w.t.join("pulls.jq"), PULLS).unwrap();
+        fs::write(w.t.join("issue.json"), ISSUE).unwrap();
+        fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
             "docker",
@@ -511,7 +583,10 @@ impl World {
         self.fx("progress.json", &v.to_string());
     }
 
-    /// The bot's pull request on the branch, merged.
+    /// The bot's pull request on the branch, merged. The one question of
+    /// its number is answered by no case here: the stub fails it, the
+    /// raise falls back to the line's end, and the merge time itself is
+    /// tested on the ports' fake (R7).
     pub fn merged_pr(&self) {
         self.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
         self.fx("pr-state", "MERGED\n");
@@ -615,6 +690,21 @@ impl World {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
         c.args(words);
         run(c)
+    }
+
+    /// `tehas-cycle after 7` with these words, as the supervisor runs it after
+    /// its cycle.
+    pub fn after(&self, words: &[&str]) -> Run {
+        let out = after(
+            self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle"))),
+            words,
+        );
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Run {
+            rc: out.status.code().unwrap_or(-1),
+            out: text.trim_end_matches('\n').to_string(),
+        }
     }
 
     /// `tehasbot cycle <words>`, as the console runs it.
@@ -769,8 +859,9 @@ impl World {
             self.as_run(&store, &self.t.join("store-bin"));
         }
         let env = |k: &str| self.setting(k);
-        let facts_json = tehas_cycle::host::facts_with(&self.home, &start, &env);
-        let facts = tehas_cycle::Facts::from_json(&facts_json).expect("the facts read");
+        let facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
+            .checked()
+            .expect("the facts read");
         let mut ask = self.fx_answers();
         let mut r = tehas_cycle::report::report(&facts, &mut ask);
         let fake = through;
@@ -797,6 +888,7 @@ impl World {
                 ids,
             }),
             code_host: fake.code_host(&by, c).unwrap(),
+            board: fake.board(&by, c).unwrap(),
         };
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
@@ -816,13 +908,18 @@ impl World {
         let sent = sent.borrow().clone();
         // The end as tehas-cycle records it after the writes: the report's
         // words, the files it keeps named at their place.
-        let mut end = vec!["cycle-end".to_string()];
-        end.extend_from_slice(&r.end[..r.files_at]);
-        for k in &r.files {
-            end.push(format!("--{k}"));
-            end.push(cycles.join(format!("7.{k}.json")).display().to_string());
+        let mut end_call = r.end.clone().expect("the report's end");
+        if let tehas_core::verb::Verb::CycleEndByReport(e) = &mut end_call {
+            for k in &r.files {
+                let path = cycles.join(format!("7.{k}.json")).display().to_string();
+                match k.as_str() {
+                    "result" => e.result = Some(path),
+                    "progress" => e.progress = Some(path),
+                    _ => {}
+                }
+            }
         }
-        end.extend_from_slice(&r.end[r.files_at..]);
+        let end = end_call.args();
         Tried {
             applied: site.wrote().into_iter().map(|w| w.what).collect(),
             sent,
@@ -905,10 +1002,25 @@ impl World {
         serde_json::from_str(&out.out).unwrap_or(Value::Null)
     }
 
+    /// The store's home, and the store clock pin when the case set one, so
+    /// the store calls of the case share the clock of `tehas-cycle`'s.
+    fn store_env<'c>(&self, c: &'c mut Command) -> &'c mut Command {
+        c.env("TEHAS_HOME", &self.home);
+        if let Some((_, at)) = self
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TEHAS_STORE_TEST_NOW")
+        {
+            c.env("TEHAS_STORE_TEST_NOW", at);
+        }
+        c
+    }
+
     /// A verb of the real store against this home.
     pub fn store(&self, args: &[&str]) -> Run {
         let mut c = Command::new(self.t.join("store-bin"));
-        c.env("TEHAS_HOME", &self.home).args(args);
+        self.store_env(&mut c).args(args);
         let out = c.output().unwrap();
         Run {
             rc: out.status.code().unwrap_or(-1),
@@ -924,19 +1036,20 @@ impl World {
     /// The store verb run under the issue's lock, as a cycle holds it.
     pub fn store_locked(&self, args: &[&str]) {
         fs::create_dir_all(self.state()).unwrap();
-        let out = Command::new("flock")
-            .args(["-w", "5"])
+        let mut c = Command::new("flock");
+        c.args(["-w", "5"])
             .arg(self.state().join("7.lock"))
             .arg(self.t.join("store-bin"))
-            .args(args)
-            .env("TEHAS_HOME", &self.home)
-            .output()
-            .unwrap();
+            .args(args);
+        let out = self.store_env(&mut c).output().unwrap();
         assert!(out.status.success(), "store {args:?}: {out:?}");
     }
 
-    /// An approval on record, as the dispatcher records one.
+    /// An approval on record, as the dispatcher records one: a person's row
+    /// carries the proof the claim gives it, and a retry row names the proven
+    /// root it rests on, as the claim reads it off the parked cycle's start.
     pub fn approve(&self, by: &str, how: &str, at: u64, extra: &[&str]) {
+        let root = at.saturating_sub(60).to_string();
         let at = at.to_string();
         let mut a = vec![
             "approval-record",
@@ -954,6 +1067,13 @@ impl World {
         let sum = wsum();
         if !extra.contains(&"--body-sha") {
             a.extend(["--body-sha", &sum]);
+        }
+        if how == "approved" && !extra.contains(&"--event-id") {
+            a.extend(["--event-id", "LE_7", "--label-id", "LA_7"]);
+        }
+        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+            self.approve(by, "approved", root.parse().unwrap_or(0), &[]);
+            a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
         self.store_ok(&a);
@@ -1104,6 +1224,24 @@ pub fn run(mut c: Command) -> Run {
         rc: status.code().unwrap_or(-1),
         out: out.trim_end_matches('\n').to_string(),
     }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `tehas-cycle after 7` as `c` runs it: the words go NUL-ended on its
+/// standard input, never on argv.
+pub fn after(mut c: Command, words: &[&str]) -> std::process::Output {
+    c.args(["after", "7"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for word in words {
+        std::io::Write::write_all(&mut stdin, word.as_bytes()).unwrap();
+        std::io::Write::write_all(&mut stdin, b"\0").unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

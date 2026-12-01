@@ -299,7 +299,9 @@ fn line(v: &Value, field: &str, max: usize, out: &mut Refusals) -> Option<String
     Some(s.to_string())
 }
 
-/// Whole seconds within `bounds`.
+/// Whole seconds within `bounds`. A float is not whole seconds here:
+/// `as_u64` reads only what the JSON holds as a whole number, so a float
+/// is refused, not even a whole one, as the reader has always done.
 fn seconds(v: &Value, field: &str, bounds: (u64, u64), out: &mut Refusals) -> Option<u64> {
     match v.as_u64() {
         Some(n) if (bounds.0..=bounds.1).contains(&n) => Some(n),
@@ -617,6 +619,11 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     if bytes.len() > BYTES_MAX {
         return Err(vec![format!("the manifest is over {BYTES_MAX} bytes")]);
     }
+    // The bytes first read as a value: a key given twice keeps its last
+    // one, as a JSON reader has always done, which a derive over the
+    // bytes would refuse. Any failure to parse is said with the
+    // parser's own reason; a top that parses but is no object is the
+    // other words, said below.
     let value: Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => return Err(vec![format!("the manifest is not JSON: {e}")]),
@@ -1244,14 +1251,18 @@ fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
 /// The `adapter` block (spec 2.2 :433, part 10.1).
 fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     let at = "adapter";
-    let o = v.as_object().inspect(|o| {
-        closed(
-            o,
-            &["world", "component", "realms", "ports", "credential"],
-            "adapter.",
-            out,
-        );
-    })?;
+    let Some(o) = v.as_object() else {
+        // A block that is there but is no object, a null among them, is
+        // refused as what it came as, never read as a missing block.
+        out.say("adapter: expected an object of world, component, realms, ports and credential");
+        return None;
+    };
+    closed(
+        o,
+        &["world", "component", "realms", "ports", "credential"],
+        "adapter.",
+        out,
+    );
     let world = need(o, "world", at, out).and_then(|v| match v.as_str() {
         Some(s) if is_world(s) => Some(s.to_string()),
         _ => {
@@ -1294,7 +1305,14 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
 
 /// A list of [`is_word`] names, of which there is at least one.
 fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<String>> {
-    let list = v?.as_array()?;
+    let Some(v) = v else {
+        return None;
+    };
+    let Some(list) = v.as_array() else {
+        // There but no list is said, not read as missing.
+        out.say(format!("{field}: expected a list of names"));
+        return None;
+    };
     if list.is_empty() {
         out.say(format!("{field}: expected at least one name"));
         return None;
@@ -2029,6 +2047,12 @@ mod tests {
             &set(&full(), "timeout", json!("600")),
             "out of the table's bounds",
         );
+        // A float is not whole seconds, not even one that is whole: the
+        // rule 2.0's differential held and named.
+        refuses(
+            &set(&full(), "timeout", json!(600.0)),
+            "out of the table's bounds",
+        );
         assert_eq!(
             reads(&set(&full(), "timeout", json!(600))).timeout,
             Some(600)
@@ -2530,6 +2554,172 @@ mod tests {
             vec!["the manifest is not a JSON object"]
         );
         assert!(read(b"nope", "demo").err().unwrap()[0].starts_with("the manifest is not JSON"));
+    }
+
+    /// A field given `null` is a field of the wrong shape, never a
+    /// missing one: the bytes read into a value first, so a null is a
+    /// value that is there and fails its rule. 2.0's typed wire kept
+    /// this rule in its `Field`, whose derive had let a present null
+    /// read as missing; the reader says it in its own words.
+    #[test]
+    fn a_null_field_is_a_field_of_the_wrong_shape_not_a_missing_one() {
+        for (field, want) in [
+            (
+                "plugin",
+                "plugin is null: this tehas reads manifest version 2",
+            ),
+            ("spec", "spec null: not <major>.<minor>.<patch>-r<revision>"),
+            (
+                "name",
+                "name: expected 1 to 12 characters of a-z and 0-9, a letter first",
+            ),
+            ("label", "label: expected a string"),
+            ("kind", "kind null: the table admits plugin or adapter"),
+            (
+                "runtime",
+                "runtime null: the table admits starlingmonkey or component",
+            ),
+            (
+                "timeout",
+                "timeout null: out of the table's bounds, 1 to 600 whole seconds",
+            ),
+            ("asks", "asks: the table wants an array of strings"),
+            ("driver", "driver: expected a path"),
+            (
+                "actions",
+                "actions: expected an object of id to {label, args}",
+            ),
+            ("views", "views: expected a list"),
+            ("skills", "skills: expected a list of paths under skills/"),
+            ("hooks", "hooks: expected a list"),
+            (
+                "wasm",
+                "wasm: expected an object of name to {path, source, recipe}",
+            ),
+            (
+                "view_wasm",
+                "view_wasm: expected an object of name to {path, source, recipe}",
+            ),
+            (
+                "vendor",
+                "vendor: expected an object of library to {version, upstream, files}",
+            ),
+            ("solid", "solid: expected a string"),
+            (
+                "origins",
+                "origins: expected an object of id to {url, credential, methods, body}",
+            ),
+            (
+                "adapter",
+                "adapter: expected an object of world, component, realms, ports and credential",
+            ),
+        ] {
+            let out = refuses(&set(&full(), field, json!(null)), want);
+            assert!(
+                !out.iter().any(|r| r.ends_with(": required and missing")),
+                "{field}: {out:?}"
+            );
+        }
+        // The required fields given `null` together: none of them reads
+        // as missing.
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        for field in super::REQUIRED {
+            m.insert(field.into(), Value::Null);
+        }
+        let out = value(&Value::Object(m)).unwrap_err();
+        assert!(
+            !out.iter().any(|r| r.ends_with(": required and missing")),
+            "{out:?}"
+        );
+    }
+
+    /// The same for a field of a closed object, one per object: the
+    /// null is there and its rule says it, it is not the block missing.
+    #[test]
+    fn a_null_field_of_a_closed_object_is_refused_too() {
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["actions"]["refresh"]["label"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "actions[refresh].label: expected a string",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["views"][0]["id"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "views[0].id: expected 1 to 16 characters of a-z and -",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["hooks"][0]["at"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "hooks[0].at: expected hook:<when>:<event>",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["wasm"]["score"]["path"] = Value::Null;
+        refuses(&Value::Object(m), "wasm[score].path: expected a path");
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["vendor"]["left-pad"]["files"]["index.js"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "vendor[left-pad].files[index.js]: expected a sha256",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["origins"]["api"]["credential"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "origins[api].credential: expected true or false",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        m["origins"]["api"]["url"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "origins[api].url: not a string: expected an exact origin",
+        );
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"]["world"] = Value::Null;
+        refuses(
+            &Value::Object(m),
+            "adapter.world: expected tehas:adapter@<major>.<minor>.<patch>",
+        );
+        // A realm list given `null` is said as the wrong shape, not as
+        // the key missing.
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"]["realms"] = Value::Null;
+        let out = value(&Value::Object(m)).unwrap_err();
+        assert!(
+            out.iter()
+                .any(|e| e.contains("adapter.realms: expected a list of names")),
+            "{out:?}"
+        );
+        assert!(
+            !out.iter().any(|e| e == "adapter.realms is missing"),
+            "{out:?}"
+        );
+    }
+
+    /// A key given twice keeps its last value, as a JSON reader has
+    /// always done: the bytes read into one value, so the last of a
+    /// pair wins and the pair is not refused.
+    #[test]
+    fn a_key_given_twice_keeps_its_last_value() {
+        let ok = read(
+            br#"{"plugin":2,"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product"]}"#,
+            "demo",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let out = read(
+            br#"{"plugin":2,"plugin":3,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product"]}"#,
+            "demo",
+        )
+        .unwrap_err();
+        assert_eq!(out, ["plugin is 3: this tehas reads manifest version 2"]);
+        let out = read(
+            br#"{"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product"],"foo":1,"foo":2}"#,
+            "demo",
+        )
+        .unwrap_err();
+        assert_eq!(out, ["foo: no field of manifest version 2"]);
     }
 
     /// The manifest is the settings' plugin: its name must be the one

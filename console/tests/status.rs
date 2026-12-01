@@ -86,7 +86,7 @@ fn write_json(w: &World, rel: &str, v: &Value) {
 }
 
 fn issues(w: &World, list: &[String]) {
-    w.fx("issues.json", &format!("[{}]\n", list.join(",")));
+    w.fx("issues-page.json", &search_page(list));
 }
 
 /// Issue `n`, closed by a merged pull request of this project, with
@@ -293,9 +293,7 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
     let w = World::new("tickets");
     w.fx(
         "tickets-page.json",
-        r#"{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
-  {"__typename":"Issue","number":7,"title":"An issue","state":"OPEN","updatedAt":"2026-11-01T00:00:00Z","body":"Why","author":{"login":"alice"},
-   "labels":{"nodes":[]},"subIssues":{"nodes":[]},"comments":{"totalCount":0,"nodes":[]}}]}}}"#,
+        include_str!("fixtures/tickets-page.json").trim_end(),
     );
     let r = w.status();
     ok(&r);
@@ -324,7 +322,7 @@ fn no_failed_tehas_unit_is_no_warning() {
     assert_eq!(hr(&w, ".status"), "pass");
     assert_eq!(hc(&w, ".checks.units"), "[]");
     has(
-        &w.calls("systemctl"),
+        &w.calls(SYSTEMCTL_BIN),
         "--user --failed --plain --no-legend tehas-*",
     );
 }
@@ -350,7 +348,7 @@ fn systemd_not_answering_the_failed_units_is_no_check_and_no_warning() {
     assert_eq!(hc(&w, ".checks.units"), "null");
     assert_eq!(hr(&w, ".status"), "pass");
     has(
-        &w.calls("systemctl"),
+        &w.calls(SYSTEMCTL_BIN),
         "--user --failed --plain --no-legend tehas-*",
     );
 }
@@ -436,8 +434,10 @@ fn and_it_stays_out_of_the_counts_while_the_factory_is_paused_by_its_label() {
 fn an_issue_a_cycle_is_running_on_is_not_stopped_whatever_else_it_carries() {
     let w = World::new("running-stopped");
     w.fx(
-        "issues.json",
-        r#"[{"number":6,"title":"t","url":"u","state":"OPEN","labels":[{"name":"tehas:running"},{"name":"needs-human-attention"}],"updatedAt":"2026-01-01T00:00:00Z","closedAt":null}]"#,
+        "issues-page.json",
+        &search_page(&[include_str!("fixtures/running-issue.json")
+            .trim_end()
+            .to_string()]),
     );
     w.status();
     assert_eq!(sr(&w, ".running | length"), "1");
@@ -464,16 +464,17 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
     // 1 is the control issue.
     assert_eq!(sc(&w, ".planned | map(.number)"), "[7,8]");
     assert_eq!(sr(&w, ".queued | length"), "1");
-    assert_eq!(gh_count(&w, "--search"), 1);
+    assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
     let search: String = w
         .gh()
         .lines()
-        .filter(|l| l.contains("--search"))
+        .filter(|l| l.contains("sort:updated-desc"))
         .collect::<Vec<_>>()
         .join("\n");
+    has(&search, "repo:acme/widget is:issue");
     has(
         &search,
-        r#"label:"tehas:ready","tehas:running","tehas:awaiting-merge","needs-human-attention","tehas:plan","tehas:planning" "#,
+        r#"label:"tehas:ready","tehas:running","tehas:awaiting-merge","needs-human-attention","tehas:plan","tehas:planning""#,
     );
     w.reset();
     w.status();
@@ -482,134 +483,28 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
 }
 
 #[test]
-fn the_breakroom_s_words_are_counted_over_every_issue_labelled_for_the_factory_or_not() {
-    let w = World::new("buzzwords");
-    w.fx(
-        "all.json",
-        r#"[{"title": "Dashboard shows the Queue", "labels": [{"name": "tehas:ready"}]},
- {"title": "A side-project: migrate the dashboard to v2", "labels": [{"name": "sidework"}, {"name": "Help Wanted"}]},
- {"title": "queue, QUEUE; dashboard!", "labels": []},
- {"title": null}, 7]
-"#,
-    );
-    ok(&w.status());
-    assert_eq!(
-        sc(&w, ".buzzwords[:2]"),
-        r#"[{"word":"dashboard","count":3},{"word":"queue","count":3}]"#
-    );
-    // Whole words in lower case, a hyphen kept, two letters too few; no title
-    // and no issue number is published with them.
-    assert_eq!(
-        sr(&w, "[.buzzwords[].word] | sort | join(\" \")"),
-        "dashboard help migrate queue ready shows side-project sidework tehas the wanted"
-    );
-    assert_eq!(
-        sr(&w, ".buzzwords[] | select(.word == \"sidework\") | .count"),
-        "1"
-    );
-    has(
-        &w.gh(),
-        "issue list --repo acme/widget --state all --limit 1000 --json title,labels",
-    );
-    assert_eq!(sr(&w, ".queued | length"), "2");
-}
-
-#[test]
-fn at_most_a_hundred_words_are_published_the_most_used_first() {
-    let w = World::new("buzzwords-100");
-    let all: Vec<Value> = (0..150)
-        .map(|i| json!({"title": format!("word{i} ").repeat(150 - i), "labels": []}))
-        .collect();
-    write_json(&w, "all.json", &json!(all));
-    w.status();
-    assert_eq!(sr(&w, ".buzzwords | length"), "100");
-    assert_eq!(sc(&w, ".buzzwords[0]"), r#"{"word":"word0","count":150}"#);
-}
-
-#[test]
-fn a_list_of_every_issue_past_the_limit_of_one_argument_still_gives_a_snapshot() {
-    let w = World::new("buzzwords-big");
-    // 1500 titles of 100 characters: over 128 KiB, which no one argument can
-    // hold.
-    let all: Vec<Value> = (0..1500)
-        .map(|i| json!({"title": format!("word{i} {}", "x".repeat(100)), "labels": [{"name": "bug"}]}))
-        .collect();
-    write_json(&w, "all.json", &json!(all));
-    ok(&w.status());
-    assert_eq!(sr(&w, ".buzzwords | length"), "100");
-    assert_eq!(sr(&w, ".queued | length"), "2");
-}
-
-#[test]
 fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
     let w = World::new("queue-big");
     // 800 issues in line with titles of 200 characters: a status.json over
     // 128 KiB.
-    let list: Vec<Value> = (0..800)
+    let wide = "x".repeat(200);
+    let list: Vec<String> = (0..800)
         .map(|i| {
-            json!({"number": i + 100, "title": format!("t{i} {}", "x".repeat(200)), "state": "OPEN",
-                "url": format!("https://github.com/acme/widget/issues/{}", i + 100),
-                "updatedAt": "2026-10-22T00:00:00Z", "closedAt": null,
-                "labels": [{"name": "tehas:ready"}]})
+            render(
+                include_str!("fixtures/big-issue.json"),
+                &[
+                    ("@N@", &(i + 100).to_string()),
+                    ("@I@", &i.to_string()),
+                    ("@X@", &wide),
+                ],
+            )
         })
         .collect();
-    write_json(&w, "issues.json", &json!(list));
+    w.fx("issues-page.json", &search_page(&list));
     ok(&w.status());
     assert!(fs::metadata(w.live_file("status.json")).unwrap().len() > 131072);
     assert_eq!(hr(&w, ".status"), "pass");
     assert_eq!(hr(&w, ".checks.queue.inLine"), "800");
-}
-
-#[test]
-fn without_the_list_of_every_issue_the_snapshot_is_written_with_no_words() {
-    let w = World::new("all-down");
-    w.touch("all-down");
-    ok(&w.status());
-    assert_eq!(sr(&w, ".queued | length"), "2");
-    assert_eq!(sr(&w, "has(\"buzzwords\")"), "false");
-    w.fx("all.json", "{\"message\": \"not a list\"}\n");
-    w.rm_fx("all-down");
-    w.status();
-    assert_eq!(
-        sr(&w, "[(.queued | length), has(\"buzzwords\")] | join(\" \")"),
-        "2 false"
-    );
-}
-
-#[test]
-fn every_issue_is_read_for_the_words_at_most_once_an_hour_the_words_before_kept_between_reads() {
-    let w = World::new("buzzwords-hourly");
-    let an_hour_ago = || {
-        w.home_file(
-            w.at().state(State::Buzzwords),
-            &format!("{}\n", now() - 3600),
-        );
-    };
-    w.fx(
-        "all.json",
-        "[{\"title\": \"Dashboard dashboard\", \"labels\": []}]\n",
-    );
-    w.status();
-    assert_eq!(sc(&w, ".buzzwords"), r#"[{"word":"dashboard","count":2}]"#);
-    w.fx("all.json", "[{\"title\": \"Queue\", \"labels\": []}]\n");
-    w.clear_calls();
-    ok(&w.status());
-    assert_eq!(gh_count(&w, "--limit 1000"), 0);
-    assert_eq!(sc(&w, ".buzzwords"), r#"[{"word":"dashboard","count":2}]"#);
-    // An hour on, the list is read again.
-    an_hour_ago();
-    w.status();
-    assert_eq!(gh_count(&w, "--limit 1000"), 1);
-    assert_eq!(sc(&w, ".buzzwords"), r#"[{"word":"queue","count":1}]"#);
-    // A read that fails keeps the words before, and the next run asks again.
-    an_hour_ago();
-    w.touch("all-down");
-    w.status();
-    assert_eq!(sc(&w, ".buzzwords"), r#"[{"word":"queue","count":1}]"#);
-    w.rm_fx("all-down");
-    w.clear_calls();
-    w.status();
-    assert_eq!(gh_count(&w, "--limit 1000"), 1);
 }
 
 #[test]
@@ -638,19 +533,18 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
         r#"["t","https://github.com/acme/widget/issues/21","2025-12-01T00:00:00Z"]"#
     );
     let gh = w.gh();
-    has(
-        &gh,
-        "--json number,title,url,state,labels,createdAt,updatedAt,closedAt",
-    );
+    // The queue's list is the site's own search: open tickets carrying the
+    // watched labels, the two hundred most recently moved.
+    has(&gh, "search(type: ISSUE, query: $q, first: 200)");
     has(&sr(&w, ".links.completed"), "label%3Atehas%3Ashipped");
-    // The closed tickets come from the tickets port, since a day back on a
-    // first run.
+    // The closed tickets come from the tickets port, in one read of the
+    // events' window that the shipped issues take their slice of.
     has(&gh, "filterBy: {states: [CLOSED], since: $since}");
     has(&gh, "-F owner=acme -F name=widget -f since=");
     // The count comes from the search for the label, whose answer says 0 here.
     has(
         &gh,
-        "q=repo:acme/widget is:issue is:closed label:tehas:shipped",
+        "q=repo:acme/widget is:issue is:closed label:\"tehas:shipped\"",
     );
     has(&gh, "first: 0) { issueCount }");
     assert_eq!(sr(&w, ".completedCount"), "0");
@@ -666,11 +560,20 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
     ok(&w.status());
     assert_eq!(sr(&w, ".completed | length"), "50");
     assert_eq!(sr(&w, ".completedCount"), "138");
-    // The count's search, the tickets port's read of the closed tickets, and
-    // the read of the epics beside them.
-    assert_eq!(gh_count(&w, "api graphql -f q="), 1);
+    // The two searches that answer with `q` (the list of issues in work and
+    // the count), the tickets port's one read of closed tickets (the events'
+    // candidates and the shipped ones its slice), the read of the epics, the
+    // control issue's parent, and the repository's name asked once before
+    // the shipped marks are put on.
+    assert_eq!(gh_count(&w, "api graphql -f q="), 2);
     assert_eq!(gh_count(&w, "filterBy: {states: [CLOSED], since: "), 1);
-    assert_eq!(gh_count(&w, "api graphql"), 3);
+    let named = w
+        .gh()
+        .lines()
+        .filter(|l| l.ends_with("{ databaseId nameWithOwner } }"))
+        .count();
+    assert_eq!(named, 1);
+    assert_eq!(gh_count(&w, "api graphql"), 6);
 }
 
 // The figure is published as a whole number of issues, or no key at all: an
@@ -905,7 +808,10 @@ fn a_label_that_cannot_be_given_leaves_the_snapshot_written() {
 }
 
 #[test]
-fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale() {
+fn without_the_read_of_the_closed_issues_both_parts_are_kept_and_said_stale() {
+    // The run's one read of the closed issues serves the lists and the
+    // shipped part: when it fails, both are kept, and the shipped issues'
+    // own read fails too.
     let w = World::new("shipped-down");
     w.status();
     let lists_before = lists(&w);
@@ -915,8 +821,11 @@ fn without_the_search_for_shipped_work_the_completed_part_is_kept_and_said_stale
     ok(&r);
     assert_eq!(lists(&w), lists_before);
     assert_eq!(done_part(&w), done_before);
-    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
+    has(&r.out, "WARN status: the issues closed since ");
     has(&r.out, "WARN status: the shipped issues closed since ");
+    // An answer with errors does not read: the lists are this run's, and
+    // the shipped issues' own read takes the same page.
     w.fx(
         "shipped.json",
         "{\"errors\": [{\"message\": \"rate limited\"}]}\n",
@@ -937,19 +846,14 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     let lists_before = lists(&w);
     let read_at = sr(&w, ".queueAt");
     fs::remove_file(w.live_file("health.json")).unwrap();
-    // The stub answers the search of the issues in work from issues.json and
-    // the word cloud of every issue from all.json: only the first file is
-    // gone here, so the read of the lists fails and the one it can do without
-    // does not.
-    w.rm_fx("issues.json");
+    // The stub answers the search of the issues in work from
+    // issues-page.json, which is gone here, so the read of the lists fails.
+    w.rm_fx("issues-page.json");
     w.fx("paused", "true\n");
     let r = w.status();
     ok(&r);
-    has(
-        &w.gh(),
-        "issue list --repo acme/widget --state all --limit 200",
-    );
-    has(&r.out, "WARN status: gh issue list failed");
+    has(&w.gh(), "sort:updated-desc");
+    has(&r.out, "WARN status: the list of issues was not read");
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
     assert_eq!(sr(&w, ".queueAt"), read_at);
@@ -960,8 +864,50 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();
-    assert_eq!(failures.join("\n"), "a call to GitHub failed");
+    assert_eq!(failures.join("\n"), "GitHub failed with a server error");
     assert_eq!(hr(&w, ".checks.github.failed"), "1");
+}
+
+#[test]
+fn a_failed_read_of_the_closed_issues_keeps_the_lists_of_work_and_not_the_completed_part() {
+    let w = World::new("closed-down");
+    w.status();
+    let lists_before = lists(&w);
+    w.shipped(&[closed(20, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, "")]);
+    issues(&w, &[]);
+    w.touch("closed-down");
+    let r = w.status();
+    ok(&r);
+    has(&r.out, "WARN status: the issues closed since ");
+    assert_eq!(lists(&w), lists_before);
+    assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
+    assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
+}
+
+/// One closed issue with more closing references than the read holds cuts
+/// the events' read on every run, for days: the lists of work are still
+/// this run's, and only the closed events go unread.
+#[test]
+fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_work() {
+    let w = World::new("closed-cut");
+    let cut = closed(9, "2099-01-02T00:00:00Z", "", "").replace(
+        r#""closedByPullRequestsReferences": {"totalCount": 0"#,
+        r#""closedByPullRequestsReferences": {"totalCount": 21"#,
+    );
+    assert!(cut.contains(r#"{"totalCount": 21"#));
+    w.fx("closed.json", &closed_page(&[cut]));
+    let r = w.status();
+    ok(&r);
+    has(&r.out, "WARN status: the issues closed since ");
+    assert_eq!(sc(&w, ".stale"), "null");
+    assert_eq!(sr(&w, ".queued | length"), "2");
+    issues(&w, &[]);
+    let r = w.status();
+    ok(&r);
+    has(&r.out, "WARN status: the issues closed since ");
+    assert_eq!(lists(&w), "[[],[],[],[],[],0]");
+    assert_eq!(sc(&w, ".stale"), "null");
+    assert_eq!(hr(&w, ".status"), "pass");
 }
 
 #[test]
@@ -984,14 +930,12 @@ fn an_answer_of_what_closed_these_issues_that_is_no_list_keeps_the_completed_par
 #[test]
 fn a_read_on_a_bad_minute_is_tried_once_more_and_the_snapshot_is_whole() {
     let w = World::new("bad-minute");
-    w.status();
-    fs::remove_file(w.live_file("health.json")).unwrap();
-    // As the shell case had it: the calls are counted from the start of the
-    // case, so call 1 is the first run's.
+    // The first call of the run is the search of the issues in work: it
+    // fails on a bad minute and the runner asks it once more.
     w.gh_fail(1, 1, "HTTP 502: Bad Gateway");
     let r = w.status();
     ok(&r);
-    assert_eq!(gh_count(&w, "--limit 200"), 2);
+    assert_eq!(gh_count(&w, "sort:updated-desc"), 2);
     assert_eq!(sc(&w, ".stale"), "null");
     lacks(&r.out, "WARN status");
     assert!(!w.at().state(State::GithubFailures).exists());
@@ -1002,9 +946,7 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     let w = World::new("gh-down");
     w.status();
     let lists_before = lists(&w);
-    // And when the word list was read, so this run asks for it too.
     fs::remove_file(w.live_file("health.json")).unwrap();
-    fs::remove_file(w.at().state(State::Buzzwords)).unwrap();
     w.touch("gh-down");
     let r = status_and_summary(&w);
     ok(&r);
@@ -1013,13 +955,43 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     assert_eq!(hr(&w, ".status"), "warn");
     has(
         &hr(&w, ".output"),
-        "GitHub failed 6 calls in the last 10 min, the last: a call to GitHub failed",
+        "GitHub failed 6 calls in the last 10 min, the last: GitHub failed with a server error",
     );
     has(
         &r.out,
         "queue     stale: queue and completed and pause kept from an earlier read, GitHub did not answer",
     );
     has(&r.out, "github    6 failed calls in the last 10 min");
+}
+
+#[test]
+fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
+    // The record of failed calls shows the kind the answer named: a spent
+    // budget says so in its own line, where reading the logged words back
+    // could only guess "a call to GitHub failed".
+    let w = World::new("issues-limited");
+    // The first call of the run is the search of the issues in work: the site
+    // has spent the budget. An answer that says a limit has explained itself,
+    // so the runner asks it no second time.
+    w.gh_fail(1, 1, "secondary rate limit exceeded");
+    let r = w.status();
+    ok(&r);
+    assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
+    let failures: Vec<String> = w
+        .read_home(w.at().state(State::GithubFailures))
+        .lines()
+        .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
+        .collect();
+    assert_eq!(failures.join("\n"), "GitHub's rate limit was reached");
+    assert_eq!(hr(&w, ".checks.github.failed"), "1");
+    assert_eq!(
+        hr(&w, ".checks.github.last"),
+        "GitHub's rate limit was reached"
+    );
+    has(
+        &r.out,
+        "WARN status: the list of issues was not read: the budget is spent until later",
+    );
 }
 
 #[test]
@@ -1054,11 +1026,11 @@ fn the_poll_s_token_alone_does_not_leave_the_health_file_to_the_poll() {
 #[test]
 fn the_poll_s_name_leaves_the_analytics_of_the_trap_alone() {
     let w = World::new("poll-analytics");
-    w.stub_analytics(r#"printf "%s\n" "{\"report\":1}""#);
+    w.stub_analytics("");
     let st = w.status_cmd();
     w.set_env(&[&format!("TEHAS_STATUS_CMD={st}"), "TEHAS_ANALYTICS=on"]);
     ok(&w.sh(&format!("export TEHAS_FROM_POLL=1; {st}")));
-    assert_eq!(w.calls("analytics").lines().count(), 3);
+    assert_eq!(w.calls("analytics").lines().count(), 2);
 }
 
 #[test]

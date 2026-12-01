@@ -4,9 +4,11 @@
 //! which the analytics writer reads too. A log's file name is never returned.
 
 use crate::args::{Arg, Args};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
+use crate::spec::Spec;
 use crate::tools::{self, Dirs, Links, ToolError};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -67,7 +69,7 @@ const fn contract<const N: usize>(
 
 /// The scalar fields of a session, `concurrent` last. A summary and an attempt
 /// answer a subset of them, named below.
-const FIELDS: [(&str, &str, &str); 40] = contract(tehas_core::snapshot::RUN_FIELDS);
+const FIELDS: [(&str, &str, &str); 39] = contract(tehas_core::snapshot::RUN_FIELDS);
 /// What a summary of a session answers: a subset of `FIELDS`. A name here
 /// that is not a field of the contract would answer nothing for it, so the
 /// tests check these names against the contract.
@@ -91,7 +93,7 @@ pub const SUMMARY: [&str; 17] = [
     "imageBuilt",
 ];
 const STEP: [(&str, &str, &str); 5] = contract(tehas_core::snapshot::STEP_FIELDS);
-const ROLE: [(&str, &str, &str); 11] = contract(tehas_core::snapshot::ROLE_FIELDS);
+const ROLE: [(&str, &str, &str); 10] = contract(tehas_core::snapshot::ROLE_FIELDS);
 
 fn field(f: (&str, &str, &str)) -> (String, Value) {
     (f.0.to_string(), json!({"type": f.1, "description": f.2}))
@@ -391,38 +393,106 @@ fn bad(why: &str) -> ToolError {
 
 /// The session `id` as the snapshot has it, inside the window. The id is
 /// checked before anything is opened.
-pub fn find(snap: &Snapshot, id: &str) -> Result<Value, ToolError> {
+pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ToolError> {
     if !ID.is_match(id) {
         return Err(bad("id is like work-12-1792485967"));
     }
     snap.sessions()
-        .find(|s| s["id"].as_str() == Some(id))
+        .find(|s| s.text("id") == Some(id))
         .ok_or_else(|| bad(&format!("no session {id} in the last {} days", snap.days)))
 }
 
-/// A live file through `tools::read`, or `None` when it is not there. A file
-/// that is there and cannot be read or parsed is the tool's error: "I could
-/// not look" is never answered as "it is not listed".
-pub(crate) fn published(dirs: &Dirs, file: &str) -> Result<Option<Value>, ToolError> {
-    match std::fs::metadata(dirs.live.join(file)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        _ => tools::read(&dirs.live, file).map(Some),
-    }
+/// `live/status.json`, read for the server: the repository whose items an
+/// answer links, and the numbers the dashboard lists under each stage.
+#[derive(Deserialize, Default)]
+pub(crate) struct Status {
+    #[serde(default)]
+    pub repo: Loose<String>,
+    #[serde(flatten)]
+    pub stages: BTreeMap<String, Many<StageRow>>,
 }
 
-fn repo_of(status: &Option<Value>) -> Option<String> {
-    status.as_ref()?["repo"].as_str().map(str::to_string)
+/// One row of a stage list: its number and its title, each as a scalar: the
+/// readers compare the number as `as_i64` compared it, so a whole-valued
+/// fraction still matches, and `tools::title` serves the title on one line.
+#[derive(Deserialize, Default)]
+pub(crate) struct StageRow {
+    #[serde(default)]
+    pub number: Fact,
+    #[serde(default)]
+    pub title: Fact,
+}
+
+/// `live/running.json`, read for the server: the cycles it says are running.
+#[derive(Deserialize, Default)]
+pub(crate) struct Running {
+    #[serde(default)]
+    pub cycles: Many<CycleRow>,
+}
+
+/// One cycle of the running file: the issue it runs, whether it runs, the
+/// store's start its id is built from, and the step and status word the
+/// dashboard gives it.
+#[derive(Deserialize, Default)]
+pub(crate) struct CycleRow {
+    #[serde(default)]
+    pub issue: Fact,
+    #[serde(default)]
+    pub running: Loose<bool>,
+    #[serde(rename = "startedAt", default)]
+    pub started_at: Fact,
+    #[serde(default)]
+    pub step: Fact,
+    #[serde(default)]
+    pub status: Fact,
+}
+
+/// `live/health.json`, read for the server: the issues of the planning check.
+#[derive(Deserialize, Default)]
+pub(crate) struct Health {
+    #[serde(default)]
+    pub checks: Loose<Checks>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct Checks {
+    #[serde(default)]
+    pub plans: Many<Planned>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct Planned {
+    #[serde(default)]
+    pub issue: Fact,
+}
+
+/// A published file, read and typed: a file the host has not written reads as
+/// the empty reading, and a field of another type than the one named reads as
+/// nothing - what indexing a document gave for any shape this file is not. A
+/// file that is there and cannot be read or parsed is the tool's error: "I
+/// could not look" is never answered as "it is not listed".
+pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
+    dirs: &Dirs,
+    file: &str,
+) -> Result<T, ToolError> {
+    match std::fs::metadata(dirs.live.join(file)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        _ => tools::read(&dirs.live, file).map(|v| serde_json::from_value(v).unwrap_or_default()),
+    }
 }
 
 /// The links of the repository the published status names.
 fn linker(dirs: &Dirs) -> Result<Linker, ToolError> {
-    let repo = repo_of(&published(dirs, "status.json")?);
-    Ok(Linker::of(dirs.links, repo.as_deref()))
+    let status = live::<Status>(dirs, "status.json")?;
+    Ok(Linker::of(
+        dirs.links,
+        status.repo.get().map(String::as_str),
+    ))
 }
 
-fn session_links(links: &Linker, s: &Value) -> (Option<String>, Option<String>) {
-    match s["issue"].as_i64() {
-        Some(n) => (links.issue(n), s["pr"].as_i64().and_then(|p| links.pr(p))),
+fn session_links(links: &Linker, s: &Session) -> (Option<String>, Option<String>) {
+    match s.count("issue") {
+        Some(n) => (links.issue(n), s.count("change").and_then(|p| links.pr(p))),
         None => (None, None),
     }
 }
@@ -441,10 +511,6 @@ fn one_of(args: &Args, key: &str, allowed: &[&str]) -> Result<Option<String>, To
         Arg::Text(s) if allowed.contains(&s) => Ok(Some(s.to_string())),
         _ => Err(bad(&format!("{key} is one of {}", allowed.join(", ")))),
     }
-}
-
-fn spec(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
 }
 
 fn open(dirs: &Dirs) -> Result<Snapshot, ToolError> {
@@ -518,7 +584,31 @@ impl ListArgs {
     }
 }
 
-pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_sessions`: the window, its page of summaries and
+/// where the next page begins. A summary's keys are the contract's, named by
+/// `tehas_core::snapshot`, so its rows stay documents copied field by field.
+#[derive(Serialize)]
+pub(crate) struct ListAnswer {
+    days: i64,
+    stale: bool,
+    sessions: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Value>,
+    #[serde(rename = "leftOut", skip_serializing_if = "Option::is_none")]
+    left_out: Option<u64>,
+}
+
+impl From<ListAnswer> for Map<String, Value> {
+    fn from(answer: ListAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolError> {
     let ListArgs {
         outcome,
         kind,
@@ -532,19 +622,28 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
         before,
     } = asked;
     let (limit, before) = (*limit, before.as_deref());
+    let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
 
     let snap = open(dirs)?;
     let links = linker(dirs)?;
-    let eq = |s: &Value, key: &str, want: &Option<String>| {
-        want.as_deref().is_none_or(|w| s[key].as_str() == Some(w))
+    let eq = |s: &Session, key: &str, want: &Option<String>| {
+        want.as_deref().is_none_or(|w| s.text(key) == Some(w))
     };
-    let keys = spec(&SUMMARY);
     let item = summary_schema();
-    let summary = |s: &Value| {
-        let mut o = pick_object(s, &keys);
+    let summary = |s: &Session| {
+        let mut o = Map::new();
+        for k in SUMMARY {
+            if let Some(f) = s.field(k) {
+                o.insert(k.to_string(), json_of(f));
+            }
+        }
         let (i, p) = session_links(&links, s);
-        insert_opt(&mut o, "issueUrl", i);
-        insert_opt(&mut o, "prUrl", p);
+        if let Some(v) = i {
+            o.insert("issueUrl".into(), json!(v));
+        }
+        if let Some(v) = p {
+            o.insert("prUrl".into(), json!(v));
+        }
         Value::Object(o)
     };
     let mut passed = before.is_none();
@@ -552,7 +651,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
     let mut left_out = 0u64;
     for s in snap.sessions() {
         if !passed {
-            passed = s["id"].as_str() == before;
+            passed = s.text("id") == before;
             continue;
         }
         let keep = eq(&s, "outcome", outcome)
@@ -561,15 +660,14 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
             && eq(&s, "failureKind", failure_kind)
             && eq(&s, "tehasVersion", tehas)
             && rukas.as_deref().is_none_or(|w| {
-                s["rukasVersion"].as_str() == Some(w) || s["rukasCommit"].as_str() == Some(w)
+                s.text("rukasVersion") == Some(w) || s.text("rukasCommit") == Some(w)
             })
             && image.as_deref().is_none_or(|w| {
-                s["image"]
-                    .as_str()
+                s.text("image")
                     .and_then(|i| i.strip_prefix("sha256:"))
                     .is_some_and(|i| i.starts_with(w))
             })
-            && issue.is_none_or(|n| s["issue"].as_i64() == Some(n));
+            && issue.is_none_or(|n| s.count("issue") == Some(n));
         if !keep {
             continue;
         }
@@ -595,45 +693,13 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
         .then(|| found.last().map(|s| s["id"].clone()))
         .flatten();
 
-    let mut out = Map::new();
-    out.insert("days".into(), json!(snap.days));
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("sessions".into(), Value::Array(found));
-    if let Some(n) = next {
-        out.insert("next".into(), n);
-    }
-    if left_out > 0 {
-        out.insert("leftOut".into(), json!(left_out));
-    }
-    Ok(out)
-}
-
-fn insert_opt(o: &mut Map<String, Value>, key: &str, v: Option<String>) {
-    if let Some(v) = v {
-        o.insert(key.into(), json!(v));
-    }
-}
-
-/// As `insert_opt`, for a value copied from another JSON value as it is.
-fn put(o: &mut Map<String, Value>, key: &str, v: Option<Value>) {
-    if let Some(v) = v {
-        o.insert(key.into(), v);
-    }
-}
-
-/// A value `pick` names a scalar: a word, a count or a yes. `pick` refuses an
-/// object or an array at the key it is given, so these are the only values a
-/// named key can hold; the check is repeated on the answer so one key of a
-/// hand-edited or malformed snapshot cannot serve a whole subtree.
-fn scalar(v: &Value) -> bool {
-    v.is_string() || v.is_i64() || v.is_u64() || v.is_f64() || v.is_boolean()
-}
-
-fn pick_object(src: &Value, spec: &Value) -> Map<String, Value> {
-    match tools::pick(src, spec) {
-        Some(Value::Object(m)) => m,
-        _ => Map::new(),
-    }
+    Ok(ListAnswer {
+        days: snap.days,
+        stale: snap.stale,
+        sessions: found,
+        next,
+        left_out: (left_out > 0).then_some(left_out),
+    })
 }
 
 /// What `factory_session` takes: the id of one session.
@@ -655,42 +721,84 @@ impl OneArgs {
     }
 }
 
-pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_session`: the window and the one session. The
+/// session's keys are the contract's, named by `tehas_core::snapshot`, so it
+/// stays a document copied field by field.
+#[derive(Serialize)]
+pub(crate) struct SessionAnswer {
+    stale: bool,
+    session: Value,
+}
+
+impl From<SessionAnswer> for Map<String, Value> {
+    fn from(answer: SessionAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolError> {
+    let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
     let raw = find(&snap, id)?;
-    let keys: Vec<&str> = FIELDS.iter().map(|f| f.0).collect();
-    let mut spec = spec(&keys);
-    spec["steps"] = json!([spec_of(&STEP)]);
-    spec["roles"] = json!([spec_of(&ROLE)]);
-    spec["filed"] = json!([{"issue": true, "url": true}]);
-    let mut s = pick_object(&raw, &spec);
-    let logs: Vec<Value> = raw["logs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| {
-            let file = l["word"].as_str()?;
-            Some(json!({"file": file, "bytes": l["bytes"].as_u64()?}))
-        })
+    let mut s = Map::new();
+    for (k, _, _) in FIELDS {
+        if let Some(f) = raw.field(k) {
+            s.insert(k.to_string(), json_of(f));
+        }
+    }
+    // The three lists of the session, each element copied with its named keys,
+    // as `pick` copied them: a key the line holds as an object, an array or
+    // null is left out, and one of another scalar type travels to the check.
+    let step_keys: Vec<&str> = STEP.iter().map(|f| f.0).collect();
+    let role_keys: Vec<&str> = ROLE.iter().map(|f| f.0).collect();
+    for (key, named, rows) in [
+        ("steps", &step_keys[..], raw.steps()),
+        ("roles", &role_keys[..], raw.roles()),
+        ("filed", &["issue", "url"][..], raw.filed()),
+    ] {
+        if let Some(rows) = rows {
+            let a: Vec<Value> = rows
+                .iter()
+                .map(|row| {
+                    let mut o = Map::new();
+                    for k in named {
+                        if let Some(f) = row.get(*k) {
+                            o.insert((*k).to_string(), json_of(f));
+                        }
+                    }
+                    Value::Object(o)
+                })
+                .collect();
+            s.insert(key.to_string(), Value::Array(a));
+        }
+    }
+    let logs: Vec<Value> = raw
+        .logs()
+        .iter()
+        .filter_map(|l| Some(json!({"file": l.word()?, "bytes": l.bytes()?})))
         .collect();
     s.insert("logs".into(), Value::Array(logs));
     let (i, p) = session_links(&linker(dirs)?, &raw);
-    insert_opt(&mut s, "issueUrl", i);
-    insert_opt(&mut s, "prUrl", p);
+    if let Some(v) = i {
+        s.insert("issueUrl".into(), json!(v));
+    }
+    if let Some(v) = p {
+        s.insert("prUrl".into(), json!(v));
+    }
     let s = Value::Object(s);
     crate::conform::check(&s, &session_schema()).map_err(|why| ToolError::File {
         file: crate::snapshot::FILE.into(),
         why: format!("has session {id} that does not match the schema: {why}"),
     })?;
-    let mut out = Map::new();
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("session".into(), s);
-    Ok(out)
-}
-
-fn spec_of(fields: &[(&str, &str, &str)]) -> Value {
-    spec(&fields.iter().map(|f| f.0).collect::<Vec<_>>())
+    Ok(SessionAnswer {
+        stale: snap.stale,
+        session: s,
+    })
 }
 
 #[derive(Default)]
@@ -725,13 +833,62 @@ impl FailuresArgs {
     }
 }
 
-pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<Map<String, Value>, ToolError> {
+/// One cause of the failures, with the issues it names.
+#[derive(Serialize)]
+struct CauseAnswer {
+    cause: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    n: u64,
+    issues: Vec<String>,
+}
+
+/// One version pair, or one image, of the failures answer.
+#[derive(Serialize)]
+struct VersionAnswer {
+    #[serde(rename = "tehasVersion", skip_serializing_if = "Option::is_none")]
+    tehas_version: Option<String>,
+    #[serde(rename = "rukasVersion", skip_serializing_if = "Option::is_none")]
+    rukas_version: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    image: String,
+    #[serde(rename = "imageBuilt", skip_serializing_if = "Option::is_none")]
+    image_built: Option<String>,
+    runs: u64,
+    outcomes: BTreeMap<String, u64>,
+    #[serde(rename = "outcomesUnknown")]
+    outcomes_unknown: u64,
+    #[serde(rename = "failureKinds")]
+    failure_kinds: BTreeMap<String, u64>,
+    causes: Vec<CauseAnswer>,
+}
+
+/// The answer of `factory_failures`: the window and the groups, newest story
+/// first, each its own counts.
+#[derive(Serialize)]
+pub(crate) struct FailuresAnswer {
+    days: i64,
+    stale: bool,
+    versions: Vec<VersionAnswer>,
+}
+
+impl From<FailuresAnswer> for Map<String, Value> {
+    fn from(answer: FailuresAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ToolError> {
     let (by_image, only) = (asked.by_image, &asked.only);
     let snap = open(dirs)?;
     let links = linker(dirs)?;
     let mut pairs: BTreeMap<(Option<String>, Option<String>, String), Pair> = BTreeMap::new();
-    for s in snap.sessions().filter(|s| s["kind"] == "work") {
-        let text = |k: &str| s[k].as_str().map(str::to_string);
+    for s in snap.sessions().filter(|s| s.text("kind") == Some("work")) {
+        let text = |k: &str| s.text(k).map(str::to_string);
         if only.as_deref().is_some_and(|w| {
             text("rukasVersion").as_deref() != Some(w) && text("rukasCommit").as_deref() != Some(w)
         }) {
@@ -760,7 +917,7 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<Map<String, 
         if let Some(cause) = text("failureCause") {
             let c = p.causes.entry((cause, kind)).or_default();
             c.n += 1;
-            if let Some(i) = s["issue"].as_i64() {
+            if let Some(i) = s.count("issue") {
                 if c.issues.len() < CAUSE_ISSUES && !c.issues.contains(&i) {
                     c.issues.push(i);
                 }
@@ -769,54 +926,47 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<Map<String, 
     }
     let mut ordered: Vec<_> = pairs.into_iter().collect();
     ordered.sort_by_key(|((t, r, _), p)| (t.is_none() || r.is_none(), std::cmp::Reverse(p.runs)));
-    let versions: Vec<Value> = ordered
+    let versions: Vec<VersionAnswer> = ordered
         .into_iter()
         .map(|((tehas, rukas, image), p)| {
             let mut causes: Vec<_> = p.causes.into_iter().collect();
             causes.sort_by_key(|a| std::cmp::Reverse(a.1.n));
-            let causes: Vec<Value> = causes
+            let causes = causes
                 .into_iter()
                 .take(TOP_CAUSES)
                 .map(|((cause, kind), c)| {
                     let issues: Vec<String> =
                         c.issues.iter().filter_map(|i| links.issue(*i)).collect();
-                    let mut o = Map::new();
-                    o.insert("cause".into(), json!(cause));
-                    insert_opt(&mut o, "kind", kind);
-                    o.insert("n".into(), json!(c.n));
-                    o.insert("issues".into(), json!(issues));
-                    Value::Object(o)
+                    CauseAnswer {
+                        cause,
+                        kind,
+                        n: c.n,
+                        issues,
+                    }
                 })
                 .collect();
-            let mut o = Map::new();
-            insert_opt(&mut o, "tehasVersion", tehas);
-            insert_opt(&mut o, "rukasVersion", rukas);
-            if !image.is_empty() {
-                o.insert("image".into(), json!(image));
-                insert_opt(&mut o, "imageBuilt", p.built);
+            VersionAnswer {
+                tehas_version: tehas,
+                rukas_version: rukas,
+                image_built: if image.is_empty() { None } else { p.built },
+                image,
+                runs: p.runs,
+                outcomes: p.outcomes,
+                outcomes_unknown: p.outcomes_unknown,
+                failure_kinds: p.kinds,
+                causes,
             }
-            o.insert("runs".into(), json!(p.runs));
-            o.insert("outcomes".into(), json!(p.outcomes));
-            o.insert("outcomesUnknown".into(), json!(p.outcomes_unknown));
-            o.insert("failureKinds".into(), json!(p.kinds));
-            o.insert("causes".into(), Value::Array(causes));
-            Value::Object(o)
         })
         .collect();
-    let mut out = Map::new();
-    out.insert("days".into(), json!(snap.days));
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("versions".into(), Value::Array(versions));
-    Ok(out)
+    Ok(FailuresAnswer {
+        days: snap.days,
+        stale: snap.stale,
+        versions,
+    })
 }
 
 /// The stage lists of the dashboard, in the order `factory_issues` gives them.
 pub(crate) const ISSUE_STAGES: [&str; 5] = [QUEUED, RUNNING, AWAITING, STOPPED, COMPLETED];
-
-/// The named keys of one value, copied as they are: a time, a word or a count.
-fn copied(src: &Value, key: &str) -> Option<Value> {
-    tools::pick(&src[key], &json!(true))
-}
 
 // The attempt's fields this tool copies as the snapshot gives them, as
 // `SUMMARY` is for a summary: a name here that is not a field of the contract
@@ -838,9 +988,14 @@ pub const ATTEMPT_KEYS: [&str; 11] = [
     "parkReason",
 ];
 
-pub(crate) fn issue_spec() -> Value {
-    let mut s = Map::new();
-    for k in [
+pub(crate) fn issue_spec() -> Spec {
+    // `id` and `prUrl` are named by the schema and written here, so they are
+    // named in the allowlist too: `pick` never sees either, as both come from
+    // outside the record.
+    let attempt = Spec::keys(&ATTEMPT_KEYS)
+        .with("id", Spec::Keep)
+        .with("prUrl", Spec::Keep);
+    Spec::keys(&[
         "issue",
         "issueUrl",
         "stage",
@@ -848,17 +1003,9 @@ pub(crate) fn issue_spec() -> Value {
         "firstSeen",
         "lastSeen",
         "outcome",
-    ] {
-        s.insert(k.into(), json!(true));
-    }
-    s.insert("running".into(), json!({"step": true, "status": true}));
-    let mut attempt = spec(&ATTEMPT_KEYS);
-    // Named by the schema and written here, so they are named in the allowlist
-    // too: `pick` never sees either, as both come from outside the record.
-    attempt["id"] = json!(true);
-    attempt["prUrl"] = json!(true);
-    s.insert("attempts".into(), json!([attempt]));
-    Value::Object(s)
+    ])
+    .with("running", Spec::keys(&["step", "status"]))
+    .with("attempts", Spec::each(attempt))
 }
 
 /// What `factory_issue` takes: the issue's number.
@@ -874,57 +1021,125 @@ impl IssueArgs {
     }
 }
 
+/// The running cycle of the issue answer: its step and status, as the running
+/// file writes them and the status vocabulary reads them.
+#[derive(Serialize)]
+struct RunningAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+}
+
 /// One issue's story: the stage the dashboard lists it under, the cycle that
 /// owns it now, and its runs of the snapshot's window. The caller does not
-/// join `factory_issues`, `factory_sessions` and `factory_session`.
-pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>, ToolError> {
+/// join `factory_issues`, `factory_sessions` and `factory_session`. The
+/// attempt rows are the contract's fields, so they stay documents.
+#[derive(Serialize)]
+pub(crate) struct IssueAnswer {
+    issue: i64,
+    #[serde(rename = "issueUrl", skip_serializing_if = "Option::is_none")]
+    issue_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningAnswer>,
+    attempts: Vec<AttemptAnswer>,
+    #[serde(rename = "firstSeen", skip_serializing_if = "Option::is_none")]
+    first_seen: Option<Scalar>,
+    #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
+    last_seen: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+}
+
+/// One run of an issue's story: the fields of `ATTEMPT_KEYS` as the snapshot
+/// gives them, its `id`, and `prUrl`, the link of its pull request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttemptAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    how: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_cause: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    park_reason: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr_url: Option<Scalar>,
+}
+
+impl From<IssueAnswer> for Map<String, Value> {
+    fn from(answer: IssueAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolError> {
     let issue = asked.issue;
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
     let snap = open(dirs)?;
-    let status = published(dirs, "status.json")?;
-    let links = Linker::of(dirs.links, repo_of(&status).as_deref());
-    let st = status.unwrap_or(Value::Null);
+    let status = live::<Status>(dirs, "status.json")?;
+    let links = Linker::of(dirs.links, status.repo.get().map(String::as_str));
 
     // The first list that holds the number, as the dashboard shows it. The
     // planning list is not in status.json: it gives a count, so the numbers
     // come from the poll's plans, as `factory_issues` takes them.
     let mut stage: Option<&'static str> = None;
-    let mut row = Value::Null;
+    let mut title: Option<Scalar> = None;
     for name in ISSUE_STAGES {
-        if st[name]
-            .as_array()
+        let row = status
+            .stages
+            .get(name)
             .into_iter()
-            .flatten()
-            .any(|r| r["number"].as_i64() == Some(issue))
-        {
+            .flat_map(|m| m.list())
+            .find(|r| r.number.count() == Some(issue));
+        if let Some(r) = row {
             stage = Some(name);
-            row = st[name]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|r| r["number"].as_i64() == Some(issue))
-                .cloned()
-                .unwrap_or(Value::Null);
+            title = r.title.0.clone();
             break;
         }
     }
-    let running_cycle = published(dirs, "running.json")?.and_then(|r| {
-        r["cycles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|c| c["issue"].as_i64() == Some(issue))
-            .cloned()
-    });
+    let running = live::<Running>(dirs, "running.json")?;
+    let running_cycle = running
+        .cycles
+        .list()
+        .iter()
+        .find(|c| c.issue.count() == Some(issue));
     if stage.is_none() && running_cycle.is_none() {
-        let planning = published(dirs, "health.json")?.is_some_and(|h| {
-            h["checks"]["plans"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| p["issue"].as_i64() == Some(issue))
-        });
+        let planning = live::<Health>(dirs, "health.json")?
+            .checks
+            .into_inner()
+            .is_some_and(|c| {
+                c.plans
+                    .list()
+                    .iter()
+                    .any(|p| p.issue.count() == Some(issue))
+            });
         if planning {
             stage = Some("planning");
         }
@@ -932,49 +1147,39 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>
     // A row of the running file is the dashboard's own word for the issue:
     // its step and status are served whatever the stage, but only a cycle
     // that is running counts as the `running` stage.
-    if stage.is_none()
-        && running_cycle
-            .as_ref()
-            .is_some_and(|c| c["running"].as_bool() == Some(true))
-    {
+    if stage.is_none() && running_cycle.is_some_and(|c| c.running.get() == Some(&true)) {
         stage = Some("running");
     }
 
-    let attempt_spec = issue_spec();
-    let keys = attempt_spec["attempts"]
-        .as_array()
-        .expect("a list of attempts")[0]
-        .clone();
-    let mut attempts: Vec<Value> = snap
+    // The attempt's fields the answer copies, as the snapshot gives them, with
+    // the two the answer writes: `prUrl`, whose link the snapshot does not
+    // hold, is named here too so one of a hand-written line is no more served
+    // than `pick` once served it, until the link replaces it.
+    let mut attempts: Vec<AttemptAnswer> = snap
         .sessions()
-        .filter(|s| s["issue"].as_i64() == Some(issue))
+        .filter(|s| s.count("issue") == Some(issue))
         .map(|s| {
-            let mut o = pick_object(&s, &keys);
-            o.retain(|_, v| scalar(v));
-            insert_opt(&mut o, "prUrl", s["pr"].as_i64().and_then(|p| links.pr(p)));
-            Value::Object(o)
+            let f = |k: &str| s.field(k).cloned();
+            let link = s.count("change").and_then(|p| links.pr(p));
+            AttemptAnswer {
+                kind: f("kind"),
+                attempt: f("attempt"),
+                how: f("how"),
+                started: f("started"),
+                ended: f("ended"),
+                seconds: f("seconds"),
+                outcome: f("outcome"),
+                failed_step: f("failedStep"),
+                failure_kind: f("failureKind"),
+                failure_cause: f("failureCause"),
+                park_reason: f("parkReason"),
+                id: f("id"),
+                pr_url: link.map(Scalar::Text).or_else(|| f("prUrl")),
+            }
         })
         .collect();
     // The snapshot is newest first; the story reads oldest first.
     attempts.reverse();
-
-    let mut out = Map::new();
-    out.insert("issue".into(), json!(issue));
-    insert_opt(&mut out, "issueUrl", links.issue(issue));
-    if let Some(s) = stage {
-        out.insert("stage".into(), json!(s));
-    }
-    put(&mut out, "title", tools::title(copied(&row, "title")));
-    if let Some(c) = &running_cycle {
-        let mut r = Map::new();
-        put(&mut r, "step", copied(c, "step"));
-        put(&mut r, "status", copied(c, "status"));
-        tools::cycle_status_in(&mut r);
-        if !r.is_empty() {
-            out.insert("running".into(), Value::Object(r));
-        }
-    }
-    out.insert("attempts".into(), Value::Array(attempts.clone()));
     if stage.is_none() && attempts.is_empty() {
         // The dashboard lists it nowhere and it has not run in the window.
         return Err(bad(&format!(
@@ -982,12 +1187,73 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>
             snap.days
         )));
     }
-    if let Some(first) = attempts.first() {
-        put(&mut out, "firstSeen", copied(first, "started"));
-        if let Some(last) = attempts.last() {
-            put(&mut out, "lastSeen", copied(last, "started"));
-            put(&mut out, "outcome", copied(last, "outcome"));
+    // The named fields copied as they are: an attempt holds only scalars, so
+    // the field is the value or nothing, which is all `pick` with `true` made.
+    let first_seen = attempts.first().and_then(|f| f.started.clone());
+    let (last_seen, outcome) = match attempts.last() {
+        Some(last) => (last.started.clone(), last.outcome.clone()),
+        None => (None, None),
+    };
+    let running = running_cycle.map(|c| {
+        let status = c.status.0.clone().map(|f| match f {
+            Scalar::Text(w) => Scalar::Text(tehas_core::outcome::status(&w).to_string()),
+            other => other,
+        });
+        RunningAnswer {
+            step: c.step.0.clone(),
+            status,
         }
+    });
+    let running = running.filter(|r| r.step.is_some() || r.status.is_some());
+    Ok(IssueAnswer {
+        issue,
+        issue_url: links.issue(issue),
+        stage,
+        title: tools::title(title.as_ref().and_then(Scalar::text)),
+        running,
+        attempts,
+        first_seen,
+        last_seen,
+        outcome,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AttemptAnswer, ATTEMPT_KEYS};
+    use crate::snapshot::Scalar;
+
+    // The run of a story names the keys of `ATTEMPT_KEYS` with `id` and
+    // `prUrl`, which the spec of `factory_issue` names too: a field the
+    // struct adds or drops would be served or lost with no spec to say so.
+    #[test]
+    fn an_attempt_names_the_attempt_keys() {
+        let w = || Some(Scalar::Flag(true));
+        let full = AttemptAnswer {
+            kind: w(),
+            attempt: w(),
+            how: w(),
+            started: w(),
+            ended: w(),
+            seconds: w(),
+            outcome: w(),
+            failed_step: w(),
+            failure_kind: w(),
+            failure_cause: w(),
+            park_reason: w(),
+            id: w(),
+            pr_url: w(),
+        };
+        let served = serde_json::to_value(full).expect("an attempt serialises");
+        let mut keys: Vec<&str> = served
+            .as_object()
+            .expect("an attempt is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut want: Vec<&str> = ATTEMPT_KEYS.into_iter().chain(["id", "prUrl"]).collect();
+        keys.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(keys, want);
     }
-    Ok(out)
 }

@@ -8,6 +8,23 @@
  ],
  "cases": [
   {
+   "case": "a start names the label event its approval rests on, for the claim to find again",
+   "queue": ["7"],
+   "expect": {
+    "picked": [7],
+    "actions": [{"start": 7, "credit": {"kind": "start", "issue": 7}}],
+    "no_actions": [{"start": 7, "attention": true}]
+   }
+  },
+  {
+   "case": "a start on a list read whole that shows needs-human-attention says the approval answers it",
+   "queue": ["7 needs-human-attention"],
+   "expect": {
+    "picked": [7],
+    "actions": [{"start": 7, "attention": true}]
+   }
+  },
+  {
    "case": "a dry run picks the issue an allowed account labelled",
    "dry": true,
    "expect": {
@@ -401,7 +418,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: gh issue view failed"
+     "ERROR: the labels of the control issue #1 could not be read"
     ]
    }
   },
@@ -416,7 +433,40 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: gh issue list failed"
+     "ERROR: the list of issues awaiting merge could not be read"
+    ]
+   }
+  },
+  {
+   "case": "when the ready list cannot be read nothing is dispatched",
+   "snapshot": {
+    "ready": {
+     "failed": true
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the list of issues marked as ready could not be read"
+    ]
+   }
+  },
+  {
+   "case": "when the blocked list cannot be read nothing is dispatched",
+   "snapshot": {
+    "ready": [],
+    "blocked": {
+     "failed": true
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the list of issues marked as blocked could not be read"
     ]
    }
   },
@@ -434,7 +484,10 @@
    "expect": {
     "exit": 1,
     "picked": [],
-    "nothing": true
+    "nothing": true,
+    "log": [
+     "ERROR: the label events of #7 could not be read"
+    ]
    }
   },
   {
@@ -584,7 +637,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: gh api repos/acme/widget/issues/7 failed"
+     "ERROR: the issue #7 could not be read to see that it is still open"
     ]
    }
   },
@@ -1715,6 +1768,291 @@
      "would run a cycle for #8"
     ]
    }
+  },
+  {
+   "case": "an application with no event id starts nothing",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z",
+        "id": null
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: its label event carries no id"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an application of another label id starts nothing when the current label is pinned",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready",
+         "id": "LA_bug"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: its label event is of another label"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "two accounts in one second start nothing",
+   "settings": {
+    "TEHAS_ALLOWED_LABELERS": "alice bob"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "bob"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: two events of the label share its newest second"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an unstamped application starts nothing",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": null
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: an event of the label has no time"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "tehas:blocked starts only with a whole label list without ready",
+   "snapshot": {
+    "ready": [],
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       }
+      ]
+     }
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "carried_unknown": [
+    7
+   ],
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a driver label on an issue whose labels are not whole starts nothing",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "body": {
+    "7": "Words."
+   },
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "wait #7: its labels were not read whole, so tehas:lean chooses no driver this poll"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "view": {
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        },
+        {
+         "name": "tehas:lean"
+        }
+       ]
+      },
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:lean"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ],
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+       "links": [],
+       "driver": "lean"
+      }
+     }
+    }
+   },
+   "settings": {
+    "TEHAS_LEAN": "on",
+    "TEHAS_TEST_FEATURES": "lean"
+   },
+   "carried_unknown": [
+    7
+   ]
   }
  ]
 }

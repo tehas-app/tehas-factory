@@ -11,17 +11,25 @@
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{in_window, iso, window_order};
-use crate::read::host::{epoch, held};
+use crate::read::host::held;
 use crate::read::run::{gh_env, run_grace_env, run_quiet};
 use crate::settings::account;
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
+use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tehas_core::credit::{Credit, GrantLabel};
+use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
-use tehas_core::issue_pull::names_issue;
-use tehas_ports::{TicketKey, Write};
+use tehas_core::issue_pull::names_change;
+use tehas_core::time::from_iso;
+use tehas_core::units;
+use tehas_core::verb::Verb;
+use tehas_ports::{
+    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, TicketKey, Window, Write, ALL_MAX,
+};
 
 /// What a claim answers when a poll before T4.7 made it whole: its parts
 /// after the mark are done already.
@@ -136,6 +144,10 @@ struct Term {
     grace: Duration,
 }
 
+/// Why a start on an approval comment did not run when its used mark could
+/// not be posted.
+const USED_MARK_FAILED: &str = "the mark that its approval comment is used could not be posted";
+
 impl Term {
     /// A host command of the poll: the same bound the status is run under.
     const HOST: Term = Term {
@@ -172,6 +184,33 @@ enum Then {
     /// The store cannot be used: no issue after this one starts.
     Unusable,
 }
+
+/// What `approval` takes: the row's time, what the person last acted on the
+/// ticket, and the comment id when the start rests on an approval comment.
+type ApprovalTaken = (
+    i64,
+    Option<tehas_ports::events::TicketActed>,
+    Option<String>,
+);
+
+/// The proof a person's label start is recorded with: the label event, its
+/// label and the label's id, and how far the start uses up the issue's
+/// applications.
+#[derive(Debug, PartialEq, Eq)]
+struct Claim {
+    label: GrantLabel,
+    event_id: String,
+    label_id: String,
+    through: Option<i64>,
+    /// The word of the proof when the credit rests on something but a
+    /// label event: the comment approval's word. None lets the store
+    /// derive the proof, as a label start always does.
+    proof: Option<&'static str>,
+}
+
+/// What a start's action names of its credit: the query, its issue and the
+/// event the decision read.
+type Named<'a> = (Option<&'a str>, Option<u64>, Option<&'a str>);
 
 /// An id as a store argument: a number or a string, as jq -r prints it.
 fn id(v: Option<&Value>) -> String {
@@ -308,15 +347,18 @@ fn review_as_comment(r: &Value) -> Option<Value> {
     Some(c)
 }
 
-/// Whether a permission answer of `collaborators/{login}/permission` lets the
-/// account write: write, maintain or admin. `role_name` names maintain, which
-/// `permission` folds into write.
-fn may_write(answer: &Value) -> Option<bool> {
-    let role = answer
-        .get("role_name")
-        .and_then(Value::as_str)
-        .or_else(|| answer.get("permission").and_then(Value::as_str))?;
-    Some(matches!(role, "admin" | "maintain" | "write"))
+/// A port time as the site's own stamp, the shape `date -u` gives; empty
+/// for seconds out of its range, which the window then leaves out.
+fn stamp(at: At) -> String {
+    iso(at.secs().max(0) as u64)
+}
+
+/// A comment of the ports in the shape `window` reads: its number where
+/// the site's is one, its author's login, its text as it was read, its
+/// times as the site's words, and its link.
+/// The number of a change, when it is one.
+fn change_no(n: u64) -> Option<ChangeNo> {
+    NonZeroU64::new(n).map(ChangeNo::from)
 }
 
 /// The newest items whose text fits `RECORD_TEXT`, oldest first, and how many
@@ -496,7 +538,7 @@ impl Writer {
         } else {
             "cycle"
         };
-        if tehas_core::read_only::record(&self.home, n, how, &crate::decide::iso_now()).is_err() {
+        if tehas_core::read_only::record(&self.home, n, how, &crate::clock::iso_now()).is_err() {
             log.push(format!(
                 "WARN: read-only: the record of the start of #{n} could not be written"
             ));
@@ -632,10 +674,14 @@ impl Writer {
             }
         }
         let mut left_out = Vec::new();
-        let recorded = match self.approval(n, a, &mut left_out, log) {
-            Ok(at) => at,
+        let (recorded, pending_act, used_comment) = match self.approval(n, a, &mut left_out, log) {
+            Ok((at, pending, used)) => (at, pending, used),
             Err((w, line)) => {
                 return match w.as_str() {
+                    "refused" => {
+                        log.push(format!("skip #{n}: {line}, so nothing starts"));
+                        Then::Skipped
+                    }
                     "used" => {
                         let at = text(a, "at");
                         let at = if at.is_empty() { "now" } else { at };
@@ -664,7 +710,7 @@ impl Writer {
                 };
             }
         };
-        let before = match self.calls.store(&["cycle-show", &n.to_string()]) {
+        let before = match self.calls.store(&Verb::CycleShow { issue: n }) {
             Ok(v) => match v.pointer("/cycle/attempt").cloned().unwrap_or(json!(0)) {
                 Value::Number(x) if x.as_u64().is_some_and(|a| a < 1_000_000_000) => x.as_u64(),
                 Value::Null => Some(0),
@@ -714,7 +760,14 @@ impl Writer {
         let assign = !owner.is_empty() && refresh_pr.is_none();
         let wrote = self.claim_mark(n, &removed, assign.then_some(owner.as_str()), log);
         match wrote {
-            Wrote::Done(_) => {}
+            Wrote::Done(_) => {
+                // The claim took the issue: this is the process that
+                // started the cycle the person approved, and their act is
+                // raised here, once, whatever the rest of this start does.
+                if let Some(p) = pending_act {
+                    self.raise_one(p, log);
+                }
+            }
             other => {
                 if matches!(other, Wrote::Unrecorded) {
                     log.push(Writer::unrecorded(n));
@@ -738,7 +791,7 @@ impl Writer {
         // A record starts one cycle, and any start of the issue spends it.
         self.plan_start_drop(n);
         if park_now {
-            if let Err(f) = self.store_try(3, &["park-retry", &n.to_string()]) {
+            if let Err(f) = self.store_try(3, &Verb::ParkRetry { issue: n }) {
                 if word(&f) != "unparked" {
                     log.push(format!(
                         "WARN: #{n}: the retry of its park could not be spent ({})",
@@ -782,7 +835,20 @@ impl Writer {
                 say(&line);
             }
         }
-        let why = match self.unit_start(n, before, log) {
+        // The comment that approved this start is marked used where a person
+        // can see it before the cycle starts: a copy of the store put back
+        // finds the mark beside the row. A mark that cannot be posted, asked
+        // twice, starts nothing.
+        let marked = used_comment.as_ref().is_none_or(|id| {
+            let mark = tehas_core::approval::used_mark_text(id);
+            self.say(n, &mark, log) || self.say(n, &mark, log)
+        });
+        let started = if marked {
+            self.unit_start(n, before, log)
+        } else {
+            Err(USED_MARK_FAILED.to_string())
+        };
+        let why = match started {
             Ok(()) => {
                 self.analytics(&["event".into(), n.to_string(), "started".into()], log);
                 return Then::Started;
@@ -791,7 +857,7 @@ impl Writer {
         };
         // A unit that comes up after this finds its approval gone and runs
         // nothing; when the approval stays on record, the unit is stopped.
-        if !self.restore(n, recorded, log) && !self.unit_stop(n) {
+        if !self.restore(n, recorded, true, log) && !self.unit_stop(n) {
             log.push(format!(
                 "WARN: could not stop tehas-cycle@{n}.service: a late start may still use its approval"
             ));
@@ -813,12 +879,68 @@ impl Writer {
         } else {
             "apply `tehas:ready`".to_string()
         };
-        self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        if marked {
+            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        } else {
+            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: {why}. See `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
+        }
         Then::Failed
     }
 
+    /// The proof of a person's label start, from this poll's credits and
+    /// never from the action: the action names only which credit it rests
+    /// on, and the event it was decided on. Err with why when the credits
+    /// give none, or another event.
+    fn claimed(&self, n: u64, named: &Named<'_>) -> Result<Claim, String> {
+        let Some(credits) = self.credits.as_ref() else {
+            return Err("this poll read no credit of an approval".to_string());
+        };
+        let (kind, on, decided) = *named;
+        let credit = match (kind, on) {
+            (Some("start"), Some(i)) if i == n => credits.start_credit(n),
+            (Some("plan"), Some(i)) if i == n => credits.last_application(n, GrantLabel::Plan),
+            (Some("parent"), Some(p)) if p != n => credits.standing_past_bot(p, GrantLabel::Ready),
+            _ => return Err("its start names no credit of an approval".to_string()),
+        };
+        let c = match credit {
+            Credit::Credited(c) => c,
+            Credit::Not(why) => {
+                return Err(format!(
+                    "its approval is not credited now: {}",
+                    crate::decide::refusal_words(why)
+                ))
+            }
+        };
+        if decided != Some(c.event_id()) {
+            return Err(
+                "the label event credited now is not the one its start was decided on".to_string(),
+            );
+        }
+        let proof = matches!(c.proof(), tehas_core::credit::Proof::Comment)
+            .then_some(tehas_core::approval::PROOF_COMMENT);
+        let through = credits.used_through(n);
+        // A comment start uses up no label application: its own id is what
+        // it uses up once, and the store keeps that mark. Only a label
+        // row carries the mark of the applications the start used up; the
+        // store refuses `--consumed-through` on a comment row, as it names
+        // no label event a consumption could belong to.
+        if through.is_none() && on == Some(n) && proof.is_none() {
+            return Err("its label history gives no mark of what the start uses up".to_string());
+        }
+        Ok(Claim {
+            label: c.label(),
+            event_id: c.event_id().to_string(),
+            label_id: c.label_id().to_string(),
+            through: proof.map(|_| None).unwrap_or(through),
+            proof,
+        })
+    }
+
     /// approved_record: the approval on record with its inputs. Its time,
-    /// or the store's word and line; an empty word is a read that failed.
+    /// the act its record would raise once the start takes the issue, and
+    /// the id of the approval comment the claim used when the start rests
+    /// on one, which the reply that marks it used names; or the store's
+    /// word and line, an empty word being a read that failed.
     /// `left_out` gets the authors of a comments retry whose permission on
     /// the repository could not be read, so the start comment can name them.
     fn approval(
@@ -827,17 +949,69 @@ impl Writer {
         a: &Value,
         left_out: &mut Vec<String>,
         log: &mut Vec<String>,
-    ) -> Result<i64, (String, String)> {
+    ) -> Result<ApprovalTaken, (String, String)> {
         let none = || (String::new(), String::new());
         if a.get("text") != Some(&json!(true)) {
             return Err(none());
         }
         let given = text(a, "given").to_string();
         let given_at = text(a, "at").to_string();
+        let refused = |why: String| ("refused".to_string(), why);
+        let claim = match given.as_str() {
+            "approved" => {
+                let named = (
+                    a.pointer("/credit/kind").and_then(Value::as_str),
+                    a.pointer("/credit/issue").and_then(Value::as_u64),
+                    a.pointer("/credit/event_id").and_then(Value::as_str),
+                );
+                Some(self.claimed(n, &named).map_err(refused)?)
+            }
+            _ => None,
+        };
+        // The retry of a parked cycle rests on the root its cycle started
+        // from: that row is read again from the store, never taken from the
+        // action. The store copies its proof, event id and label id and
+        // refuses a root of no proof; the row must be the parked cycle's own.
+        let rests = if given == "outage-retry" {
+            let attempt = a.get("rests_attempt").and_then(Value::as_u64);
+            let v = self
+                .calls
+                .store(&Verb::ApprovalCurrent { issue: n })
+                .map_err(|f| {
+                    refused(format!(
+                        "the approval it would rest on could not be read ({})",
+                        word(&f)
+                    ))
+                })?;
+            let cur = v.get("current").filter(|c| c.is_object()).ok_or_else(|| {
+                refused("there is no approval of the parked cycle to rest on".to_string())
+            })?;
+            if cur.get("used_by").and_then(Value::as_u64) != attempt {
+                return Err(refused(
+                    "the approval on record is not the one the parked cycle ran on".to_string(),
+                ));
+            }
+            let root = match v.get("rests_on") {
+                Some(r) if r.is_object() => r.clone(),
+                _ => cur.clone(),
+            };
+            let root_at = root
+                .get("at")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| refused("the row it would rest on names no time".to_string()))?;
+            Some(root_at.to_string())
+        } else {
+            None
+        };
         let mut input = Map::new();
         input.insert("links".into(), a.get("links").cloned().unwrap_or(json!([])));
         if let Some(v) = a.get("driver") {
             input.insert("driver".into(), v.clone());
+        }
+        // The decision saw the attention label on a list read whole, and
+        // this approval answers it: the cycle may take it off (N4).
+        if a.get("attention") == Some(&json!(true)) {
+            input.insert("attention".into(), json!(true));
         }
         let mut retry = Value::Null;
         let alone = issue_alone(a, log, n);
@@ -887,66 +1061,96 @@ impl Writer {
                 a.get("refresh_of").cloned().unwrap_or(Value::Null),
             );
         }
-        let at = match given.as_str() {
+        // A time the record borrows from the label event, when it has one:
+        // an act is keyed on it, so a fall-back to now() names no act.
+        let label_at = match given.as_str() {
             "refresh" | "outage-retry" => None,
-            _ => epoch(&given_at),
+            _ => from_iso(&given_at),
         }
-        .filter(|t| (1..100_000_000_000).contains(t))
-        .unwrap_or(tehas_core::time::now());
+        .filter(|t| (1..100_000_000_000).contains(t));
+        // A label start keeps the label event's own time: one that cannot be
+        // read is no time to record, and now() would be no approval's.
+        if claim.is_some() && label_at.is_none() {
+            return Err(refused(format!(
+                "the time of its approval cannot be read ({})",
+                if given_at.is_empty() {
+                    "none"
+                } else {
+                    given_at.as_str()
+                }
+            )));
+        }
+        let at = label_at.unwrap_or_else(tehas_core::time::now);
         let Some(file) = self.input_file(&Value::Object(input).to_string()) else {
             return Err(none());
         };
         let f = file.to_string_lossy().into_owned();
-        let mut args: Vec<String> = vec![
-            "approval-record".into(),
-            n.to_string(),
-            "--at".into(),
-            at.to_string(),
-            "--by".into(),
-            // The store keeps one form of an App's login.
-            account(text(a, "by")).into(),
-            "--how".into(),
-            given.clone(),
-            "--body-sha".into(),
-            text(a, "body_sha256").into(),
-            "--input-file".into(),
-            f,
-        ];
-        if given == "approved" {
-            let label = a
-                .get("approved_label")
-                .and_then(Value::as_str)
-                .unwrap_or("tehas:ready");
-            args.extend(["--label".into(), label.into()]);
-        }
-        if let Some(t) = a.get("title_sha256").and_then(Value::as_str) {
-            args.extend(["--title-sha".into(), t.into()]);
-        }
+        let label = claim.as_ref().map(|c| c.label.name().to_string());
+        let title_sha = a
+            .get("title_sha256")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let comment = id(a.get("comment"));
-        if !comment.is_empty()
+        let comment_id = (!comment.is_empty()
             && !comment.starts_with('0')
             && comment.len() <= 16
-            && comment.bytes().all(|b| b.is_ascii_digit())
-        {
-            args.extend(["--comment-id".into(), comment]);
-        }
-        if let Some(pr) = a.get("refresh_pr").and_then(Value::as_u64) {
+            && comment.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(comment);
+        let refresh = a.get("refresh_pr").and_then(Value::as_u64).map(|pr| {
             let head = a
                 .pointer("/refresh_of/head_sha")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            args.extend([
-                "--refresh-pr".into(),
-                pr.to_string(),
-                "--refresh-head".into(),
-                head.into(),
-            ]);
-        }
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let r = self.calls.store(&refs);
+            (pr.to_string(), head.to_string())
+        });
+        let (refresh_pr, refresh_head) = match refresh {
+            Some((pr, head)) => (Some(pr), Some(head)),
+            None => (None, None),
+        };
+        let r = self.calls.store(&Verb::ApprovalClaim {
+            issue: n,
+            at: at.to_string(),
+            // The store keeps one form of an App's login.
+            by: account(text(a, "by")).to_string(),
+            how: given.clone(),
+            body_sha: text(a, "body_sha256").to_string(),
+            input_file: f,
+            label,
+            title_sha,
+            comment_id,
+            refresh_pr,
+            refresh_head,
+            event: claim
+                .as_ref()
+                .map(|c| (c.event_id.clone(), c.label_id.clone())),
+            proof: claim.as_ref().and_then(|c| c.proof),
+            consumed_through: claim
+                .as_ref()
+                .and_then(|c| c.through)
+                .map(|t| t.to_string()),
+            // Every start's sum is of the text as the site holds it.
+            raw_form: true,
+            rests_issue_at: rests,
+        });
         let _ = std::fs::remove_file(&file);
         match r {
-            Ok(_) => Ok(at),
+            Ok(v) => {
+                // The person's approval is an act of theirs, but this call
+                // records it, it does not yet start anything: the act is
+                // raised by `start`, once the claim takes the issue, so a
+                // start that gives up before the claim raises nothing and
+                // the next poll's start raises it once (T11.9). Only an
+                // approval of a person with a label event behind it is an
+                // act: the other givens are the factory's own.
+                let pending = (given == "approved" && label_at.is_some())
+                    .then(|| tehas_core::raise::approved(&v.to_string()))
+                    .flatten();
+                let comment_used = claim
+                    .as_ref()
+                    .filter(|c| c.proof.is_some())
+                    .map(|c| c.event_id.clone());
+                Ok((at, pending, comment_used))
+            }
             Err(f) => {
                 let w = word(&f);
                 let w = if w.is_empty() { "unusable".into() } else { w };
@@ -1004,9 +1208,40 @@ impl Writer {
         None
     }
 
+    /// The comments of the issue, in the shape `window` reads: the ticket's
+    /// notes, or, where ticket and blueprint are one item and the ticket
+    /// answers no notes, the item's comments as the blueprints give them.
+    /// None when the read failed.
     fn comments(&mut self, n: u64) -> Option<Value> {
-        let path = format!("repos/{}/issues/{n}/comments?per_page=100", self.repo);
-        self.calls.gh(&["api", &path, "--paginate"]).ok()
+        let key = super::ticket(n)?;
+        let h = self.ports.as_mut()?;
+        let mut items = match h.tickets.notes(&key, Window::Whole(ALL_MAX)) {
+            Ok(t) => t.items,
+            Err(_) => return None,
+        };
+        if items.is_empty() {
+            if let Some(no) = key.same_item() {
+                match h.blueprints.comments(no, ALL_MAX) {
+                    Ok(w) => items = w.into_items(),
+                    Err(_) => return None,
+                }
+            }
+        }
+        Some(Value::Array(
+            items
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id.as_str().parse::<u64>().ok(),
+                        "user": c.author.as_ref().map(|a| json!({"login": a.login.as_str()})),
+                        "body": c.raw.clone().unwrap_or_else(|| c.body.clone()),
+                        "created_at": stamp(c.created),
+                        "updated_at": stamp(c.edited.unwrap_or(c.created)),
+                        "html_url": c.link.as_str(),
+                    })
+                })
+                .collect(),
+        ))
     }
 
     /// What a comments retry is given, as {links, context, left_out}: the
@@ -1035,41 +1270,76 @@ impl Writer {
         for c in window(list, "", at, &who)? {
             items.push(item(&c, "issue-comment", None));
         }
-        let authors = [bot.clone()];
+        // The bot's pull requests for the issue: its own changes whose head
+        // names the issue, or whose body closes it.
         let mut mine: Vec<u64> = Vec::new();
-        for author in &authors {
-            let prs = self
-                .calls
-                .gh(&[
-                    "pr",
-                    "list",
-                    "--repo",
-                    &repo,
-                    "--author",
-                    author,
-                    "--state",
-                    "all",
-                    "--json",
-                    "number,body,headRefName",
-                    "--limit",
-                    "100",
-                ])
-                .ok()?;
-            mine.extend(
-                prs.as_array()?
-                    .iter()
-                    .filter(|p| p.is_object() && names_issue(p, n))
-                    .filter_map(|p| p.get("number").and_then(Value::as_u64)),
-            );
+        {
+            let h = self.ports.as_mut()?;
+            let filter = ChangeFilter {
+                states: ChangeStates::All,
+                author: Some(Author::Me),
+                bodies: true,
+                ..Default::default()
+            };
+            let all = h.code_host.changes(&filter, ALL_MAX).ok()?;
+            for d in all.into_items() {
+                if names_change(d.head.as_str(), d.body.as_deref(), n) {
+                    mine.push(d.no.get());
+                }
+            }
         }
         mine.sort_unstable();
         mine.dedup();
         for pr in mine {
-            for c in window(&self.comments(pr)?, "", at, &who)? {
+            let no = change_no(pr)?;
+            // The conversation: GitHub's comments of the pull request page.
+            let talk = {
+                let h = self.ports.as_mut()?;
+                let got = h.code_host.conversation(no, ALL_MAX).ok()?;
+                Value::Array(
+                    got.into_items()
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id.as_str().parse::<u64>().ok(),
+                                "user": c
+                                    .author
+                                    .as_ref()
+                                    .map(|a| json!({"login": a.login.as_str()})),
+                                "body": c.raw.clone().unwrap_or_else(|| c.body.clone()),
+                                "created_at": stamp(c.created),
+                                "updated_at": stamp(c.edited.unwrap_or(c.created)),
+                                "html_url": c.link.as_str(),
+                            })
+                        })
+                        .collect(),
+                )
+            };
+            for c in window(&talk, "", at, &who)? {
                 items.push(item(&c, "pr-comment", Some(pr)));
             }
-            let path = format!("repos/{repo}/pulls/{pr}/reviews?per_page=100");
-            let reviews = self.calls.gh(&["api", &path, "--paginate"]).ok()?;
+            // The review bodies, oldest first, in the shape `window` reads.
+            let reviews = {
+                let h = self.ports.as_mut()?;
+                let got = h.code_host.reviews(no, ALL_MAX).ok()?;
+                Value::Array(
+                    got.into_items()
+                        .iter()
+                        .map(|r| {
+                            json!({
+                                "id": r.id,
+                                "user": r
+                                    .by
+                                    .as_ref()
+                                    .map(|a| json!({"login": a.login.as_str()})),
+                                "body": r.body,
+                                "submitted_at": stamp(r.at),
+                                "html_url": r.link.as_str(),
+                            })
+                        })
+                        .collect(),
+                )
+            };
             let reviews: Vec<Value> = reviews
                 .as_array()?
                 .iter()
@@ -1078,8 +1348,31 @@ impl Writer {
             for c in window(&Value::Array(reviews), "", at, &who)? {
                 items.push(item(&c, "review", Some(pr)));
             }
-            let path = format!("repos/{repo}/pulls/{pr}/comments?per_page=100");
-            let inline = self.calls.gh(&["api", &path, "--paginate"]).ok()?;
+            // The notes reviewers left on files.
+            let inline = {
+                let h = self.ports.as_mut()?;
+                let got = h.code_host.review_comments(no, ALL_MAX).ok()?;
+                Value::Array(
+                    got.into_items()
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id,
+                                "user": c
+                                    .by
+                                    .as_ref()
+                                    .map(|a| json!({"login": a.login.as_str()})),
+                                "body": c.body,
+                                "created_at": stamp(c.at),
+                                "updated_at": stamp(c.edited.unwrap_or(c.at)),
+                                "html_url": c.link.as_str(),
+                                "path": c.path.as_ref().map(|p| p.as_str()),
+                                "line": c.line.map(|l| l as u64),
+                            })
+                        })
+                        .collect(),
+                )
+            };
             for c in window(&inline, "", at, &who)? {
                 items.push(item(&c, "review-comment", Some(pr)));
             }
@@ -1094,14 +1387,11 @@ impl Writer {
         let mut keep = Vec::new();
         let mut left_out = Vec::new();
         for login in authors {
-            let path = format!("repos/{repo}/collaborators/{login}/permission");
-            match self
-                .calls
-                .gh(&["api", &path])
-                .ok()
-                .as_ref()
-                .and_then(may_write)
-            {
+            let answer = {
+                let h = self.ports.as_mut()?;
+                h.code_host.may_write(&Login::new(&login))
+            };
+            match answer.ok() {
                 Some(true) => keep.push(login),
                 Some(false) => {}
                 None => {
@@ -1144,7 +1434,7 @@ impl Writer {
     ) -> Result<(bool, Option<String>), String> {
         let park = self
             .calls
-            .store(&["park-show", &n.to_string()])
+            .store(&Verb::ParkShow { issue: n })
             .map_err(|f| word(&f))?;
         let Some(p) = park.get("park").filter(|p| !p.is_null()) else {
             return Ok((false, None));
@@ -1153,13 +1443,10 @@ impl Writer {
         if q.is_empty() {
             return Ok((true, None));
         }
-        match self.calls.store(&[
-            "question-answered",
-            &n.to_string(),
-            "--id",
-            &q,
-            "--withdraw",
-        ]) {
+        match self.calls.store(&Verb::QuestionWithdrawn {
+            issue: n,
+            id: q.clone(),
+        }) {
             Ok(_) => Ok((true, Some(q))),
             Err(f) if word(&f) == "unknown" => Ok((true, None)),
             Err(f) => {
@@ -1180,14 +1467,12 @@ impl Writer {
         };
         match self.store_try(
             3,
-            &[
-                "question-asked",
-                &n.to_string(),
-                "--id",
-                q,
-                "--kind",
-                "park",
-            ],
+            &Verb::QuestionReasked {
+                issue: n,
+                id: q.to_string(),
+                kind: "park".into(),
+                offers: None,
+            },
         ) {
             Ok(v) => {
                 self.raise_asked(n, &v.to_string(), log);
@@ -1209,13 +1494,13 @@ impl Writer {
     /// `tehas start`, and this poll recorded onto that row: it stays, so the
     /// next poll tries the start again.
     fn withdraw(&mut self, n: u64, a: &Value, recorded: i64, log: &mut Vec<String>) {
-        if text(a, "given") == crate::decide::HOST && epoch(text(a, "at")) == Some(recorded) {
+        if text(a, "given") == crate::decide::HOST && from_iso(text(a, "at")) == Some(recorded) {
             log.push(format!(
                 "the host's approval of #{n} stays on record: the next poll tries it again"
             ));
             return;
         }
-        self.restore(n, recorded, log);
+        self.restore(n, recorded, false, log);
     }
 
     /// The claim's running mark, as a write of the tickets port. A 1.x
@@ -1312,17 +1597,20 @@ impl Writer {
         settle::read(write, h, since, bound) == Some(Found::Landed)
     }
 
-    /// restore_record: the approval this poll recorded, off the record again.
-    fn restore(&mut self, n: u64, at: i64, log: &mut Vec<String>) -> bool {
+    /// restore_record: the approval this poll recorded, off the record
+    /// again. After a unit that did not come up `keep_mark` is true: the row
+    /// of the issue's newest consumed mark stays out of reach, so a failed
+    /// unmark of the label cannot start again on one approval. A start that
+    /// gave up before its unit keeps nothing: its label is recorded again by
+    /// the next poll.
+    fn restore(&mut self, n: u64, at: i64, keep_mark: bool, log: &mut Vec<String>) -> bool {
         match self.store_try(
             3,
-            &[
-                "approval-record",
-                &n.to_string(),
-                "--undo",
-                "--at",
-                &at.to_string(),
-            ],
+            &Verb::ApprovalUndo {
+                issue: n,
+                at: at.to_string(),
+                keep_mark,
+            },
         ) {
             Ok(_) => true,
             Err(f) => {
@@ -1346,11 +1634,7 @@ impl Writer {
             Some(cmd) => run_quiet(cmd, &[n.to_string()], None, bound),
             None => run_quiet(
                 &self.host.systemctl,
-                &[
-                    "--user".into(),
-                    "start".into(),
-                    format!("tehas-cycle@{n}.service"),
-                ],
+                &["--user".into(), "start".into(), units::cycle(n)],
                 None,
                 bound,
             ),
@@ -1371,7 +1655,7 @@ impl Writer {
         let mut unusable: Option<String> = None;
         let began = Instant::now();
         while began.elapsed() < self.host.start_wait {
-            match self.calls.store(&["cycle-show", &n.to_string()]) {
+            match self.calls.store(&Verb::CycleShow { issue: n }) {
                 Ok(v) => {
                     unanswered = None;
                     if v.pointer("/cycle/attempt")
@@ -1391,7 +1675,7 @@ impl Writer {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        if held(&Home::new(&self.home).cycle_note(n, "lock")) {
+        if held(&Home::new(&self.home).cycle_note(n, Note::Lock)) {
             log.push(format!(
                 "WARN: the cycle for #{n} holds its lock but did not say so in {wait}s; taking it as started"
             ));
@@ -1410,11 +1694,7 @@ impl Writer {
             Some(cmd) => run_quiet(cmd, &[n.to_string()], None, Duration::from_secs(30)),
             None => run_quiet(
                 &self.host.systemctl,
-                &[
-                    "--user".into(),
-                    "stop".into(),
-                    format!("tehas-cycle@{n}.service"),
-                ],
+                &["--user".into(), "stop".into(), units::cycle(n)],
                 None,
                 Duration::from_secs(30),
             ),

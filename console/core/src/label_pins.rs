@@ -233,6 +233,35 @@ mod tests {
     use super::*;
     use crate::home::Home;
     use crate::testdir::TestDir;
+    use crate::text::tables::label_of;
+
+    const READY: &str = GRANTING[0];
+    const PLAN: &str = GRANTING[1];
+    const BLOCKED: &str = GRANTING[4];
+    const LEAN: &str = GRANTING[5];
+
+    /// A label no grant is.
+    fn running() -> &'static str {
+        label_of("State::Running")
+    }
+
+    /// The granting labels are the labels of the acts that ask for work and
+    /// of the driver choices, as the table names them.
+    #[test]
+    fn the_granting_labels_are_the_tables() {
+        let words = [
+            "Act::Approve",
+            "Act::Plan",
+            "Act::Refine",
+            "Act::Finish",
+            "Act::Block",
+            "Choice::Lean",
+            "Choice::Classic",
+        ];
+        assert_eq!(GRANTING, words.map(label_of));
+        assert!(!granting(running()));
+        assert!(!granting(label_of("Act::Pause")));
+    }
 
     fn pins(home: &Path) -> Pins {
         load(home).unwrap().pins()
@@ -262,34 +291,34 @@ mod tests {
         let (said, whole) = pin_made(
             d.path(),
             &[
-                seen("tehas:ready", Some("LA_r"), Some("LA_r")),
-                seen("tehas:plan", None, None),
-                seen("tehas:running", None, Some("LA_x")),
-                seen("tehas:lean", None, Some("LA_l")),
+                seen(READY, Some("LA_r"), Some("LA_r")),
+                seen(PLAN, None, None),
+                seen(running(), None, Some("LA_x")),
+                seen(LEAN, None, Some("LA_l")),
             ],
         )
         .unwrap();
         assert!(!whole);
         assert_eq!(
             said[0],
-            "pinned the label tehas:ready as LA_r in state/labels"
+            format!("pinned the label {READY} as LA_r in state/labels")
         );
-        assert_eq!(said[1], "not pinned: the label tehas:plan was not found");
+        assert_eq!(
+            said[1],
+            format!("not pinned: the label {PLAN} was not found")
+        );
         assert_eq!(
             said[2],
-            "pinned the label tehas:lean as LA_l in state/labels"
+            format!("pinned the label {LEAN} as LA_l in state/labels")
         );
         assert_eq!(said.len(), 3);
         assert_eq!(
             pins(d.path()),
-            Pins::from([
-                ("tehas:ready".into(), "LA_r".into()),
-                ("tehas:lean".into(), "LA_l".into())
-            ])
+            Pins::from([(READY.into(), "LA_r".into()), (LEAN.into(), "LA_l".into())])
         );
     }
 
-    // tehas:plan has no pin and a label of that name is there: it may be a
+    // The plan label has no pin and a label of that name is there: it may be a
     // person's `bug` a container renamed, so it is not pinned.
     #[test]
     fn once_the_file_exists_only_a_label_this_run_made_is_pinned() {
@@ -299,38 +328,39 @@ mod tests {
         let (said, whole) = pin_made(
             d.path(),
             &[
-                seen("tehas:ready", Some("LA_other"), Some("LA_other")),
-                seen("tehas:plan", Some("LA_bug"), Some("LA_bug")),
-                seen("tehas:lean", None, Some("LA_lean")),
+                seen(READY, Some("LA_other"), Some("LA_other")),
+                seen(PLAN, Some("LA_bug"), Some("LA_bug")),
+                seen(LEAN, None, Some("LA_lean")),
             ],
         )
         .unwrap();
         assert!(!whole);
-        assert!(said[0].starts_with(
-            "not pinned: the label tehas:ready is LA_other, and state/labels pins LA_r"
-        ));
-        assert!(said[1]
-            .starts_with("not pinned: the label tehas:plan (LA_bug) was there before with no pin"));
+        assert!(said[0].starts_with(&format!(
+            "not pinned: the label {READY} is LA_other, and state/labels pins LA_r"
+        )));
+        assert!(said[1].starts_with(&format!(
+            "not pinned: the label {PLAN} (LA_bug) was there before with no pin"
+        )));
         assert_eq!(
             said[2],
-            "pinned the label tehas:lean as LA_lean in state/labels"
+            format!("pinned the label {LEAN} as LA_lean in state/labels")
         );
         let pins = pins(d.path());
-        assert_eq!(pins["tehas:ready"], "LA_r");
-        assert!(!pins.contains_key("tehas:plan"));
+        assert_eq!(pins[READY], "LA_r");
+        assert!(!pins.contains_key(PLAN));
         let (said, whole) = pin_made(
             d.path(),
             &[
-                seen("tehas:ready", Some("LA_r"), Some("LA_r")),
-                seen("tehas:lean", Some("LA_lean"), Some("LA_lean")),
+                seen(READY, Some("LA_r"), Some("LA_r")),
+                seen(LEAN, Some("LA_lean"), Some("LA_lean")),
             ],
         )
         .unwrap();
         assert!(whole && said.is_empty());
     }
 
-    // A host pinned the labels before tehas:blocked joined GRANTING. The run
-    // that made tehas:ready made tehas:blocked 8 s later, so it is adopted.
+    // A host pinned the labels before the blocked label joined GRANTING. The
+    // run that made the ready label made it 8 s later, so it is adopted.
     #[test]
     fn a_label_made_with_a_pinned_one_is_pinned() {
         let d = TestDir::new("pins-same-run");
@@ -339,17 +369,19 @@ mod tests {
         let (said, whole) = pin_made(
             d.path(),
             &[
-                made("tehas:ready", Some("LA_r"), Some("LA_r"), Some(1_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_b"), Some(1_008)),
+                made(READY, Some("LA_r"), Some("LA_r"), Some(1_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_b"), Some(1_008)),
             ],
         )
         .unwrap();
         assert!(whole);
         assert_eq!(
             said,
-            ["pinned the label tehas:blocked as LA_b in state/labels: it was made with the pinned labels"]
+            [format!(
+                "pinned the label {BLOCKED} as LA_b in state/labels: it was made with the pinned labels"
+            )]
         );
-        assert_eq!(pins(d.path())["tehas:blocked"], "LA_b");
+        assert_eq!(pins(d.path())[BLOCKED], "LA_b");
     }
 
     // Each is refused: made long before or after the pinned label, of no
@@ -360,28 +392,28 @@ mod tests {
         let cases: [(&str, Seen, Seen); 5] = [
             (
                 "made a day before",
-                made("tehas:ready", Some("LA_r"), Some("LA_r"), Some(90_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_b"), Some(3_600)),
+                made(READY, Some("LA_r"), Some("LA_r"), Some(90_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_b"), Some(3_600)),
             ),
             (
                 "made just past the bound",
-                made("tehas:ready", Some("LA_r"), Some("LA_r"), Some(1_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_b"), Some(1_061)),
+                made(READY, Some("LA_r"), Some("LA_r"), Some(1_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_b"), Some(1_061)),
             ),
             (
                 "no time",
-                made("tehas:ready", Some("LA_r"), Some("LA_r"), Some(1_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_b"), None),
+                made(READY, Some("LA_r"), Some("LA_r"), Some(1_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_b"), None),
             ),
             (
                 "the pinned name is another label now",
-                made("tehas:ready", Some("LA_x"), Some("LA_x"), Some(1_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_b"), Some(1_000)),
+                made(READY, Some("LA_x"), Some("LA_x"), Some(1_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_b"), Some(1_000)),
             ),
             (
                 "another label by the end of the run",
-                made("tehas:ready", Some("LA_r"), Some("LA_r"), Some(1_000)),
-                made("tehas:blocked", Some("LA_b"), Some("LA_c"), Some(1_000)),
+                made(READY, Some("LA_r"), Some("LA_r"), Some(1_000)),
+                made(BLOCKED, Some("LA_b"), Some("LA_c"), Some(1_000)),
             ),
         ];
         for (why, ready, blocked) in cases {
@@ -392,14 +424,12 @@ mod tests {
             assert!(!whole, "{why}");
             assert!(
                 said.iter()
-                    .all(|l| !l.starts_with("pinned the label tehas:blocked")),
+                    .all(|l| !l.starts_with(&format!("pinned the label {BLOCKED}"))),
                 "{why}: {said:?}"
             );
-            assert!(!pins(d.path()).contains_key("tehas:blocked"), "{why}");
+            assert!(!pins(d.path()).contains_key(BLOCKED), "{why}");
         }
     }
-
-    const READY: &str = GRANTING[0];
 
     type Case = (&'static str, Box<dyn Fn(&Path)>);
 
@@ -505,8 +535,6 @@ mod tests {
         assert_eq!(pins(d.path())[READY], "LA_r");
     }
 
-    const PLAN: &str = GRANTING[1];
-
     /// Pinned by 1.x until 2.0 dropped the label.
     const PROTOTYPE: &str = "tehas:prototype";
 
@@ -518,14 +546,14 @@ mod tests {
     /// Every file 1.x could write: `save` was the one writer from
     /// v1.0.0-beta.1 to v1.4.0, a `<name>\t<id>\n` line per pin in name
     /// order, and an empty file when a poll read no granting label. The
-    /// betas pinned no blocked label (GRANTING[4]); every 1.x pinned the
+    /// betas pinned no blocked label; every 1.x pinned the
     /// prototype label.
     #[test]
     fn every_file_1x_wrote_reads_as_its_pins() {
         let beta: Vec<&str> = GRANTING
             .iter()
             .copied()
-            .filter(|n| *n != GRANTING[4])
+            .filter(|n| *n != BLOCKED)
             .chain([PROTOTYPE])
             .collect();
         let all: Vec<&str> = GRANTING.iter().copied().chain([PROTOTYPE]).collect();
@@ -635,7 +663,7 @@ mod tests {
             };
             let line = u.to_string();
             assert!(
-                line.starts_with(&format!("the label pins in {FILE} cannot be read (")),
+                line.starts_with("the label pins in state/labels cannot be read ("),
                 "{why}: {line}"
             );
             assert!(line.contains("run tehas labels"), "{why}: {line}");

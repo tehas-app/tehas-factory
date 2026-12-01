@@ -11,16 +11,17 @@ use crate::git;
 use crate::keys::{Authenticated, Keys};
 use crate::logs::LogGuard;
 use crate::plugins;
+use crate::snapshot::Loose;
 use crate::tickets;
 use crate::tools::{self, Dirs, Output, Scope, ToolError};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Number, Value};
 use std::path::Path;
 
 pub const MODERN: &str = "2026-07-28";
 pub const LEGACY: &str = "2025-11-25";
 pub const MAX_BODY: usize = 65536;
-const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const LIST_TTL_MS: u64 = 30000;
 
 /// Sent in both handshakes: how to use the tools.
@@ -123,6 +124,71 @@ enum Id {
     Null,
 }
 
+/// A request as JSON-RPC 2.0 frames it. Each member is read for what it is,
+/// and one of another kind reads as absent, so a frame is refused in the
+/// protocol's words and never a reader's.
+#[derive(Default, Deserialize)]
+struct Frame {
+    /// None when the frame names no id, which makes it a notification; a
+    /// null id is an id.
+    #[serde(default, deserialize_with = "given")]
+    id: Option<Loose<Id>>,
+    #[serde(default)]
+    jsonrpc: Loose<String>,
+    #[serde(default)]
+    method: Loose<String>,
+    #[serde(default)]
+    params: Members<Params>,
+}
+
+#[derive(Default, Deserialize)]
+struct Params {
+    #[serde(rename = "_meta", default)]
+    meta: Members<Asked>,
+    #[serde(default)]
+    name: Loose<String>,
+    /// What the tool is given, null among them; absent, an empty object.
+    #[serde(default, deserialize_with = "given")]
+    arguments: Option<Args>,
+}
+
+/// The version a modern request names in its `_meta`.
+#[derive(Default, Deserialize)]
+struct Asked {
+    #[serde(rename = "io.modelcontextprotocol/protocolVersion", default)]
+    version: Loose<String>,
+}
+
+impl Params {
+    fn arguments(&self) -> Args {
+        self.arguments
+            .clone()
+            .unwrap_or_else(|| Args::from(json!({})))
+    }
+}
+
+/// A member that is given, be it null: `Some`, where `Option` alone would
+/// read null as absent.
+fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// A JSON object read as `T`, and anything else as `T`'s default. serde
+/// would read a list as a struct's fields in order, which no frame means.
+#[derive(Default)]
+struct Members<T>(T);
+
+impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Members<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(Members(if v.is_object() {
+            serde_json::from_value(v).unwrap_or_default()
+        } else {
+            T::default()
+        }))
+    }
+}
+
 /// The reply to a request that is answered.
 #[derive(Serialize)]
 struct Success<'a, R> {
@@ -201,12 +267,13 @@ struct Discovered {
     cache_scope: &'static str,
 }
 
-/// The answer to `tools/list`: the tools' entries, with their JSON Schemas.
+/// The answer to `tools/list`: the tools' entries, with their JSON Schemas,
+/// which are documents by the protocol's own definition.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     result_type: &'static str,
-    tools: Value,
+    tools: Vec<Value>,
     ttl_ms: u64,
     cache_scope: &'static str,
 }
@@ -352,21 +419,24 @@ pub fn answer_in(
     if req.body.len() > MAX_BODY {
         return Response::empty(413);
     }
-    let Ok(msg) = serde_json::from_slice::<Value>(req.body) else {
+    let Ok(Members(frame)) = serde_json::from_slice::<Members<Frame>>(req.body) else {
         return error(400, &Id::Null, -32700, "Parse error", None);
     };
-    let id = match msg.get("id").map(Id::deserialize).transpose() {
-        Ok(id) => id.unwrap_or(Id::Null),
-        Err(_) => return error(400, &Id::Null, -32600, "Invalid Request", None),
+    let notification = frame.id.is_none();
+    let id = match frame.id {
+        None => Id::Null,
+        Some(Loose(Some(id))) => id,
+        Some(Loose(None)) => return error(400, &Id::Null, -32600, "Invalid Request", None),
     };
-    let method = match (&msg["jsonrpc"], &msg["method"]) {
-        (Value::String(v), Value::String(m)) if v == "2.0" => m.as_str(),
+    let method = match (frame.jsonrpc.get(), frame.method.get()) {
+        (Some(v), Some(m)) if v == "2.0" => m.as_str(),
         _ => return error(400, &id, -32600, "Invalid Request", None),
     };
-    let params = msg.get("params").cloned().unwrap_or(json!({}));
-    let modern = match params["_meta"][VERSION_KEY].as_str() {
+    let Members(params) = &frame.params;
+    let name = params.name.get().map(String::as_str);
+    let modern = match params.meta.0.version.get() {
         Some(v) => {
-            if let Some(r) = check_modern(req, &id, v, method, params["name"].as_str()) {
+            if let Some(r) = check_modern(req, &id, v, method, name) {
                 return r;
             }
             true
@@ -378,7 +448,7 @@ pub fn answer_in(
             false
         }
     };
-    if msg.get("id").is_none() {
+    if notification {
         return Response::empty(202);
     }
     let info = ServerInfo {
@@ -423,21 +493,15 @@ pub fn answer_in(
             );
         }
         ("ping", false) => Outcome::Pong(Empty {}),
-        ("tools/list", _) => Outcome::Listed(Listed {
-            result_type: "complete",
-            tools: with_plugins(tools::list_scoped(key.scope()), key.scope(), broker),
-            ttl_ms: LIST_TTL_MS,
-            cache_scope: "private",
-        }),
+        ("tools/list", _) => Outcome::Listed(listed(key.scope(), broker)),
         ("tools/call", _) => {
             // One read of the body's name, shared by the dispatch and the log
             // so the two cannot name different tools. Only the name goes to
             // the log: the arguments can carry an issue number or text from a
             // private repository, and are never copied.
-            let name = params["name"].as_str();
             if let Some((t, socket)) = plugin_tool(name, key.scope(), broker) {
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let result = match plugins::call(socket, &t, &args, key.fingerprint()) {
+                let result = match plugins::call(socket, &t, &params.arguments(), key.fingerprint())
+                {
                     Ok(v) => complete(v),
                     Err(why) => Outcome::Failed(tool_error(&why)),
                 };
@@ -445,8 +509,7 @@ pub fn answer_in(
             }
             if let Some(n) = name.and_then(|n| git::NAMES.into_iter().find(|g| *g == n)) {
                 if git::serves(key.scope(), n) {
-                    let args = Args::from(params.get("arguments").cloned().unwrap_or(json!({})));
-                    let result = match git::call(n, &args)
+                    let result = match git::call(n, &params.arguments())
                         .and_then(|a| serde_json::to_value(a).map_err(|e| e.to_string()))
                     {
                         Ok(v) => complete(v),
@@ -457,9 +520,9 @@ pub fn answer_in(
             }
             if let Some(n) = name.and_then(|n| tickets::NAMES.into_iter().find(|t| *t == n)) {
                 if tickets::serves(key.scope(), n) {
-                    let args = Args::from(params.get("arguments").cloned().unwrap_or(json!({})));
-                    let result = match tickets::Call::read(n, &args)
+                    let result = match tickets::Call::read(n, &params.arguments())
                         .and_then(|call| tickets::run(&dirs.sessions, &call))
+                        .and_then(|a| serde_json::to_value(a).map_err(|e| e.to_string()))
                     {
                         Ok(v) => complete(v),
                         Err(why) => Outcome::Failed(tool_error(&why)),
@@ -478,7 +541,7 @@ pub fn answer_in(
                 Some(_) => "?".into(),
                 None => "-".into(),
             });
-            let args = Args::from(params.get("arguments").cloned().unwrap_or(json!({})));
+            let args = params.arguments();
             // A tool outside the key's scope is answered exactly as one the
             // server does not have, so the scope is not probeable tool by
             // tool. Its arguments are not looked at: only a tool the key may
@@ -555,16 +618,24 @@ fn finish(
 
 /// The server's tools, the ticket tools, the checkout's while it has one,
 /// then the plugin tools the scope is served.
-fn with_plugins(own: Value, scope: Scope, broker: Option<&Path>) -> Value {
-    let mut all = own.as_array().cloned().unwrap_or_default();
-    all.extend(tickets::entries(scope));
-    all.extend(git::entries(scope));
-    all.extend(
+fn listed(scope: Scope, broker: Option<&Path>) -> Listed {
+    let mut tools = match tools::list_scoped(scope) {
+        Value::Array(own) => own,
+        _ => vec![],
+    };
+    tools.extend(tickets::entries(scope));
+    tools.extend(git::entries(scope));
+    tools.extend(
         plugins::for_scope(scope, broker)
             .iter()
             .filter_map(|t| serde_json::to_value(t.entry()).ok()),
     );
-    Value::Array(all)
+    Listed {
+        result_type: "complete",
+        tools,
+        ttl_ms: LIST_TTL_MS,
+        cache_scope: "private",
+    }
 }
 
 /// The plugin tool a `tools/call` names, when the key's scope is served it.

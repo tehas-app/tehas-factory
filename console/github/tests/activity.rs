@@ -6,8 +6,14 @@
 //! the same answers. Beside them, the adapter's own cases: every kind of
 //! event, the pages each window asks, and how a failed or odd answer
 //! reads. `live/` holds live read-only answers of a public repository,
-//! one person's login and id replaced; the rest are made by hand, or made
-//! by the runner (`many`, `huge`, `endless`).
+//! one person's login and id replaced; `tests/synthetic/activity/` holds
+//! that answer with one fault each and the answers that are not JSON (its
+//! README says which), a file there read in place of the recording of the
+//! same name; the rest are made by hand, or made by the runner (`many`,
+//! `huge`, `endless`).
+
+mod answers;
+mod killed;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -93,15 +99,15 @@ impl Replay {
                 _ => panic!("no recording answers {args:?}"),
             }
         };
-        let at = here().join("tests/recorded/activity").join(&self.state);
-        if let Ok(out) = std::fs::read_to_string(at.join(format!("{name}.json"))) {
+        let read =
+            |file: String| std::fs::read_to_string(answers::at("activity", &self.state, &file));
+        if let Ok(out) = read(format!("{name}.json")) {
             return Ok(out);
         }
-        let text =
-            std::fs::read_to_string(at.join(format!("{name}.fail"))).map_err(|_| Failed {
-                why: format!("no recording of {name} in {}", self.state),
-                answer: None,
-            })?;
+        let text = read(format!("{name}.fail")).map_err(|_| Failed {
+            why: format!("no recording of {name} in {}", self.state),
+            answer: None,
+        })?;
         let (why, said) = text.split_once('\n').unwrap_or((&text, ""));
         Err(Failed {
             why: why.to_string(),
@@ -576,7 +582,7 @@ fn past_all_max_the_newest_n_read_as_all_max_with_more() {
 fn gh_s_answer_beside_a_failure_names_it_and_the_rest_settle_by_rest() {
     let spent = Outcome::Spent {
         pool: Pool::Priced,
-        until: At::new(replay_now()),
+        until: At::new(replay_now() + 60),
     };
     // A rate limit and an issue's number are read from gh's answer, with
     // no request more.
@@ -606,11 +612,48 @@ fn gh_s_answer_beside_a_failure_names_it_and_the_rest_settle_by_rest() {
     );
 }
 
+/// A question killed after gh printed its answer is a failed read: its
+/// rate limit or its `NOT_FOUND` is never read from what it printed, and
+/// no REST read settles it.
+#[test]
+fn gh_s_answer_beside_a_killed_call_names_nothing() {
+    let failed = Outcome::Unavailable {
+        why: tehas_ports::Passing::Server,
+        sent: tehas_ports::Sent::Maybe,
+    };
+    let killed_in = |state: &str| {
+        let asked = Asked::default();
+        let replay = Replay {
+            state: state.to_string(),
+            asked: Arc::clone(&asked),
+        };
+        let killed = killed::killed(Box::new(replay), |args| args.get(1) == Some(&"graphql"));
+        (
+            GitHub::new(PROJECT, Box::new(killed)).on_clock(replay_now),
+            asked,
+        )
+    };
+    for state in ["rate-limited", "issue"] {
+        let (mut gh, asked) = killed_in(state);
+        assert_eq!(
+            gh.activity(twenty(), whole(10)),
+            Err(failed.clone()),
+            "{state}"
+        );
+        assert_eq!(asked.lock().unwrap().len(), 1, "{state}");
+    }
+    let (mut gh, asked) = killed_in("branch");
+    assert_eq!(gh.branch(&Branch::new("gone").unwrap()), Err(failed));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn an_odd_answer_is_unread_never_an_event_less() {
     let malformed = Outcome::Unread(Unread::Malformed);
     let inconsistent = Outcome::Unread(Unread::Inconsistent);
-    let cases = [
+    // The synthetic states are the live recording, read whole, with one
+    // fault each.
+    let synthetic = [
         ("null-node", inconsistent.clone()),
         ("no-type", inconsistent.clone()),
         ("no-time", malformed.clone()),
@@ -618,11 +661,17 @@ fn an_odd_answer_is_unread_never_an_event_less() {
         ("no-label", malformed.clone()),
         ("no-commit-time", malformed.clone()),
         ("no-review-state", malformed.clone()),
-        ("untimed", inconsistent.clone()),
         ("other-number", inconsistent.clone()),
         ("no-page-info", inconsistent.clone()),
         ("no-cursor", inconsistent.clone()),
-        ("repeated-cursor", inconsistent.clone()),
+    ];
+    for (state, want) in synthetic {
+        let got = adapter(state).0.activity(live(), whole(100));
+        assert_eq!(got, Err(want), "{state}");
+    }
+    let cases = [
+        ("untimed", inconsistent.clone()),
+        ("repeated-cursor", inconsistent),
         ("garbled", malformed),
         ("no-pull", Outcome::NotFound),
     ];

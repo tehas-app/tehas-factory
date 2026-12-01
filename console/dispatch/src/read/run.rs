@@ -13,6 +13,7 @@ pub use tehas_core::call::{
     gh_env, gh_why, run, run_grace, run_grace_env, run_input, run_input_bounded, run_input_env,
     run_quiet, wait, Ran,
 };
+use tehas_core::verb::Verb;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -752,23 +753,8 @@ impl Calls {
         Ok(parse(&outcome.ran.out))
     }
 
-    /// gh's output as JSON, whatever its exit status: the bash reads some
-    /// answers so, keeping what came back of a partial one.
-    pub fn gh_any(&mut self, args: &[&str]) -> Option<Value> {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        if !gh_reads(&args) {
-            return None;
-        }
-        self.gh_count += 1;
-        let extra = gh_env(self.gh_token.as_deref());
-        let r = run_input_env(&self.gh, &args, None, self.bound, &extra);
-        let mut v = serde_json::from_str(&r.out).ok()?;
-        tehas_core::accounts::vouch(&mut v);
-        Some(v)
-    }
-
     /// The answers of several store reads, asked in one run of the store
-    /// (`store batch`, #941). Each element is the arguments of one call, given
+    /// (`store batch`, #941). Each element is one call of the store, given
     /// back in the same order as `store` would have answered it, so a caller
     /// reads an answer exactly as it reads the answer of the single call. The
     /// failure of the batch as a whole is the failure of any one of its calls:
@@ -780,7 +766,7 @@ impl Calls {
     /// its own bound, so the whole of a queue's briefs is a legal answer of one
     /// batch. Nothing past the bound of the store's own request is read, and an
     /// answer that goes past it is the garbled answer it is.
-    pub fn store_batch(&mut self, calls: &[Vec<String>]) -> Result<Vec<Value>, Value> {
+    pub fn store_batch(&mut self, calls: &[Verb]) -> Result<Vec<Value>, Value> {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
@@ -797,7 +783,7 @@ impl Calls {
         let request = serde_json::Value::Array(
             calls
                 .iter()
-                .map(|c| serde_json::Value::Array(c.iter().map(|a| json!(a)).collect()))
+                .map(|c| serde_json::Value::Array(c.args().iter().map(|a| json!(a)).collect()))
                 .collect(),
         )
         .to_string();
@@ -869,16 +855,19 @@ impl Calls {
     /// a poll exports it to its whole environment, so a `Calls` that means a
     /// store of its own cannot leave the child to inherit whatever the process
     /// carries.
-    pub fn store(&mut self, args: &[&str]) -> Result<Value, Value> {
-        let verb = args.first().copied().unwrap_or("");
-        self.store_answering(args, verb)
+    pub fn store(&mut self, call: &Verb) -> Result<Value, Value> {
+        let words = call.args();
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        self.store_words(&args)
     }
 
-    /// [`Calls::store`] for a verb whose answer names another word.
-    pub fn store_answering(&mut self, args: &[&str], answer: &str) -> Result<Value, Value> {
+    /// [`Calls::store`] in the words a call becomes: the seam the closures of
+    /// `tehas_core::journal` call the store through (T5 types that seam there).
+    pub(crate) fn store_words(&mut self, args: &[&str]) -> Result<Value, Value> {
+        let verb = args.first().copied().unwrap_or("");
         let home = self.home.as_deref();
         let extra: Vec<(&str, &str)> = home.map(|h| ("TEHAS_HOME", h)).into_iter().collect();
-        call::store_answering(&self.store, args, answer, self.store_bound, GRACE, &extra)
+        call::store_answering(&self.store, args, verb, self.store_bound, GRACE, &extra)
     }
 }
 
@@ -937,6 +926,10 @@ pub(super) mod tests {
     /// The cases of the poll's token read and write one environment variable,
     /// so one of them runs at a time.
     static TOKEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The bound of every stub call and token read of these cases. It bounds a
+    /// hang, not the speed of a stub, so a slow runner never fails a case.
+    const STUB_BOUND: Duration = Duration::from_secs(30);
 
     fn a(x: &[&str]) -> Vec<String> {
         x.iter().map(|s| s.to_string()).collect()
@@ -1022,11 +1015,12 @@ pub(super) mod tests {
     /// beside it answers a read with the token it was given. `counter` asks for
     /// The program of a case that only fails it does not need.
     /// The directory is named by the case, so two cases never share a counter.
-    fn token_home(name: &str, counter: bool) -> Option<TestDir> {
+    /// A setup that fails panics with its reason: a case that returned early
+    /// would pass having checked nothing.
+    fn token_home(name: &str, counter: bool) -> TestDir {
         let dir = TestDir::new(name);
-        if std::fs::create_dir_all(dir.join("bin")).is_err() {
-            return None;
-        }
+        std::fs::create_dir_all(dir.join("bin"))
+            .unwrap_or_else(|e| panic!("the token home's bin is made: {e}"));
         let token = dir.join("bin/tehasbot");
         // The program of a case that fails at making one says its reason on the
         // error stream and ends non-zero, as `tehasbot github-token` does.
@@ -1038,13 +1032,14 @@ pub(super) mod tests {
             "#!/bin/sh\n\
              printf 'tehas: no GitHub App is set\\n' >&2\nexit 1\n"
         };
-        tehas_core::testing::write_exe(&token, body).ok()?;
+        tehas_core::testing::write_exe(&token, body)
+            .unwrap_or_else(|e| panic!("the token program is written: {e}"));
         tehas_core::testing::write_exe(
             dir.join("gh"),
             "#!/bin/sh\nprintf '%s\\n' \"${TEHAS_GH_TOKEN:-untouched}\"\n",
         )
-        .ok()?;
-        Some(dir)
+        .unwrap_or_else(|e| panic!("the stub gh is written: {e}"));
+        dir
     }
 
     /// The clock of a case of a retry: the case clock of `Case`, held so the case
@@ -1069,8 +1064,9 @@ pub(super) mod tests {
     /// A `gh` of one case: its first `times` calls fail as GitHub does on a bad
     /// minute and every call after them answers the read with one issue. One
     /// `/bin/sh` script with no sleep in it, counting its own calls in a file the
-    /// case reads to say how many processes a poll started.
-    fn failing_gh(name: &str, times: u32) -> Option<TestDir> {
+    /// case reads to say how many processes a poll started. A stub that could not
+    /// be written panics with its reason, as `token_home` does.
+    fn failing_gh(name: &str, times: u32) -> TestDir {
         let dir = TestDir::new(name);
         let gh = dir.join("gh");
         let count = dir.join("gh.count").to_string_lossy().into_owned();
@@ -1085,8 +1081,9 @@ n=$((n + 1)); echo "$n" >"$c"
 printf '[{{"number":1}}]\n'
 "#
         );
-        tehas_core::testing::write_exe(&gh, body).ok()?;
-        Some(dir)
+        tehas_core::testing::write_exe(&gh, body)
+            .unwrap_or_else(|e| panic!("the stub gh is written: {e}"));
+        dir
     }
 
     /// How many calls the stub of a retry case has answered. Its own exit names
@@ -1105,7 +1102,7 @@ printf '[{{"number":1}}]\n'
     /// The calls of a snapshot that asks its reads of the stub gh of `home`.
     fn calls_of(home: &Path) -> Calls {
         let mut calls = Calls::idle(
-            Duration::from_secs(5),
+            STUB_BOUND,
             home.join("store").to_string_lossy().into_owned(),
         );
         calls.gh = home.join("gh").to_string_lossy().into_owned();
@@ -1125,10 +1122,7 @@ printf '[{{"number":1}}]\n'
         // `Calls`' own.
         let _measured = measured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = match failing_gh("retry-once", 1) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = failing_gh("retry-once", 1);
         let mut calls = calls_of(&home);
         let got = calls
             .gh(&["api", "rate_limit"])
@@ -1157,10 +1151,7 @@ printf '[{{"number":1}}]\n'
         // bound of one attempt.
         let _measured = measured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = match failing_gh("retry-note", 9) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = failing_gh("retry-note", 9);
         let mut calls = calls_of(&home);
         let err = calls
             .gh(&["api", "rate_limit"])
@@ -1216,10 +1207,7 @@ printf '[{{"number":1}}]\n'
         // reason was printed only past one attempt and the line was bare.
         let _unmeasured = unmeasured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = match failing_gh("stopped-no-clock", 9) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = failing_gh("stopped-no-clock", 9);
         let mut calls = calls_of(&home);
         let err = calls
             .gh(&["api", "rate_limit"])
@@ -1254,10 +1242,7 @@ printf '[{{"number":1}}]\n'
         // it, not only that the read failed.
         let _measured = measured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = match failing_gh("stopped-no-budget", 9) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = failing_gh("stopped-no-budget", 9);
         let mut calls = spent_calls_of(&home);
         let err = calls
             .gh(&["api", "rate_limit"])
@@ -1302,11 +1287,8 @@ printf '[{{"number":1}}]\n'
 
         // One run of the token program covers the whole
         // poll, and every gh call of it sees the same token.
-        let home = match token_home("token-once", true) {
-            Some(d) => d,
-            None => return,
-        };
-        let taken = read_gh_token(&home, Duration::from_secs(5));
+        let home = token_home("token-once", true);
+        let taken = read_gh_token(&home, STUB_BOUND);
         assert_eq!(taken.as_deref(), Some("ghs_1"));
         let mut calls = calls_of(&home);
         calls.gh_token = taken.clone();
@@ -1319,10 +1301,7 @@ printf '[{{"number":1}}]\n'
         // program: the poll's gh calls were served by the token it kept. A
         // second take asks the program again, which is why the poll keeps what
         // it took instead of asking for every call.
-        assert_eq!(
-            read_gh_token(&home, Duration::from_secs(5)).as_deref(),
-            Some("ghs_2")
-        );
+        assert_eq!(read_gh_token(&home, STUB_BOUND).as_deref(), Some("ghs_2"));
         let n = std::fs::read_to_string(home.join("bin/tehasbot.count"))
             .unwrap_or_default()
             .trim()
@@ -1330,19 +1309,16 @@ printf '[{{"number":1}}]\n'
         assert_eq!(n, "2", "the poll ran the token program once for its calls");
 
         // A write of the poll is given the token in the same way.
-        let home = match token_home("token-write", true) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = token_home("token-write", true);
         let mut calls = calls_of(&home);
-        calls.gh_token = read_gh_token(&home, Duration::from_secs(5));
+        calls.gh_token = read_gh_token(&home, STUB_BOUND);
         let gh = calls.gh.clone();
         let extra = gh_env(calls.gh_token.as_deref());
         let r = run_input_env(
             &gh,
             &a(&["issue", "comment", "7"]),
             Some("a body"),
-            Duration::from_secs(5),
+            STUB_BOUND,
             &extra,
         );
         assert!(r.ok());
@@ -1352,17 +1328,14 @@ printf '[{{"number":1}}]\n'
     #[test]
     fn a_token_that_could_not_be_had_leaves_the_calls_as_they_were() {
         let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = match token_home("token-failed", false) {
-            Some(d) => d,
-            None => return,
-        };
+        let home = token_home("token-failed", false);
         let program = home.join("bin/tehasbot");
         let mut calls = calls_of(&home);
 
         // The program is not there at all: nothing is kept, and the calls go
         // as they always did, each asking for a token of its own.
         std::fs::remove_file(&program).ok();
-        calls.gh_token = read_gh_token(&home, Duration::from_secs(5));
+        calls.gh_token = read_gh_token(&home, STUB_BOUND);
         assert_eq!(calls.gh_token, None);
         assert_eq!(given(&mut calls), "untouched");
 
@@ -1375,7 +1348,7 @@ printf '[{{"number":1}}]\n'
             "#!/bin/sh\nprintf 'tehas: no GitHub App is set\\n' >&2\nexit 1\n",
         ] {
             tehas_core::testing::write_exe(&program, body).expect("the token program is written");
-            calls.gh_token = read_gh_token(&home, Duration::from_secs(5));
+            calls.gh_token = read_gh_token(&home, STUB_BOUND);
             assert_eq!(calls.gh_token, None, "a failed run of {body}");
             assert_eq!(given(&mut calls), "untouched");
         }
@@ -1481,7 +1454,7 @@ printf '[{{"number":1}}]\n'
         // and the caller is given a failure, not an empty answer as gh's own.
         let _measured = measured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut calls = Calls::idle(Duration::from_secs(5), "store".into());
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
         calls.run_gh = always_unread;
         let err = calls
             .gh(&["api", "rate_limit"])
@@ -1497,7 +1470,7 @@ printf '[{{"number":1}}]\n'
         assert_eq!(calls.retry.taken(), vec![err.line.clone()]);
 
         // The parallel path gives the same failure for the same answer.
-        let mut calls = Calls::idle(Duration::from_secs(5), "store".into());
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
         calls.run_gh = always_unread;
         let got = calls.gh_all(&[a(&["api", "rate_limit"])]);
         let err = match &got[..] {
@@ -1519,7 +1492,7 @@ printf '[{{"number":1}}]\n'
         let _measured = measured();
         let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         UNREAD_ONCE.store(0, Ordering::SeqCst);
-        let mut calls = Calls::idle(Duration::from_secs(5), "store".into());
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
         calls.run_gh = unread_once;
         let got = calls.gh_all(&[a(&["api", "rate_limit"])]);
         match &got[..] {

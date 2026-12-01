@@ -4,6 +4,7 @@
 //! this decides which, with what answer, and says it.
 
 use super::clean::iso;
+use super::known::{Known, Reason};
 
 /// Why the millwright may not answer this session's question, empty when it may.
 fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
@@ -35,13 +36,14 @@ fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
 fn millwright_answer_why(c: &Settings, view: &Value) -> String {
     millwright_why(c, crate::snapshot::plan_view(view).as_ref())
 }
-use super::{has, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
+use super::{has, issue_unread, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
 use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
 use crate::snapshot::shape;
-use crate::snapshot::{Given, PlanList, PlanRow, PlanView, View};
+use crate::snapshot::{Given, PlanList, PlanRow, PlanView, Raw, View};
 use crate::text;
+#[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
@@ -103,17 +105,27 @@ impl Poll<'_> {
         fresh
     }
 
-    /// A session whose issue lost its question label, or was closed, is over.
+    /// A session whose issue was read closed this poll, or read open with
+    /// its history saying the question mark came off, is over. One whose
+    /// issue is missing, unread, or open with no such word stays open.
     pub(super) fn plan_over(&mut self, fresh: &[u64], asking: &[u64]) {
         for s in self.s.sessions.clone() {
             let n = s.issue;
             if fresh.contains(&n) || asking.contains(&n) {
                 continue;
             }
+            let why = match self.known(n) {
+                Known::Closed(r) => Reason::IssueClosed(r),
+                Known::Open(r) => match r.question_off().map(str::to_string) {
+                    Some(at) => Reason::QuestionOff { read: r, at },
+                    None => continue,
+                },
+                Known::Missing | Known::Unread(_) => continue,
+            };
             // A dry run closes nothing: the session stays open for the rules
             // after this one.
             if !self.dry {
-                self.act(Action::PlanClose(n));
+                self.act(Action::PlanClose { issue: n, why });
                 self.plan_closed.push(n);
             }
         }
@@ -295,12 +307,16 @@ impl Poll<'_> {
         Err(End(0))
     }
 
-    /// The title and body of the view the poll read, which a first turn's
-    /// brief is written from.
-    fn brief_text(&self, n: u64) -> (Option<String>, Option<String>) {
+    /// The title and the text as the site holds it of the view the poll
+    /// read, which a first turn's brief is written from. None when the view
+    /// gave no such text: the turn waits.
+    fn brief_text(&self, n: u64) -> Option<(Option<String>, String)> {
         match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
-            Some(View::Read(v)) => (v.title, v.body),
-            _ => (None, None),
+            Some(View::Read(v)) => match v.raw {
+                Raw::Text(raw) => Some((v.title, raw)),
+                Raw::Missing | Raw::Unreadable => None,
+            },
+            _ => None,
         }
     }
 
@@ -361,6 +377,9 @@ impl Poll<'_> {
             if !room.slice_ok {
                 break;
             }
+            if self.unread(n) {
+                continue;
+            }
             if self.control_ask(n, &format!("`{label}`")) {
                 continue;
             }
@@ -381,15 +400,23 @@ impl Poll<'_> {
                     return Ok(());
                 }
                 Some(View::Failed) => {
-                    return Err(self.fail("ERROR: gh issue view failed", 1));
+                    return Err(self.fail(issue_unread(n, "before its planning turn"), 1));
                 }
                 Some(View::Read(_)) => {}
             }
             let mut on_epic = String::new();
             let mut epic = None;
+            // The label event's moment, carried to the turn so its act is
+            // keyed on the time the tickets port's history gives it. The
+            // epic path asks the millwright, so no label of the issue's own
+            // stands behind its turn.
+            let mut at = None;
             let who = match self.approval(n, label)? {
-                Ok((who, _)) => who,
-                Err(Some(refused)) if !refused.is_empty() && self.c.is_millwright(&refused) => {
+                Ok((who, when)) => {
+                    at = Some(when);
+                    who
+                }
+                Err(Some(refused)) if !refused.is_empty() && self.millwright_applied(n, label) => {
                     match self.epic_plan(n, label, &refused)? {
                         Some((who, said, e)) => {
                             on_epic = said;
@@ -419,15 +446,18 @@ impl Poll<'_> {
             }
             let to = if refine { ", to refine it" } else { "" };
             let to = format!("{on_epic}{to}");
+            // The text the label approved goes in the brief; the line is
+            // logged once the brief is written, as the bash does.
+            let Some((title, body)) = self.brief_text(n) else {
+                self.text_waits(n, None);
+                continue;
+            };
             if self.dry {
                 self.log(format!(
                     "would start a planning session for #{n} (labelled by {who}{to})"
                 ));
                 return Err(End(0));
             }
-            // The text the label approved goes in the brief; the line is
-            // logged once the brief is written, as the bash does.
-            let (title, body) = self.brief_text(n);
             let log = format!("start planning #{n} (labelled by {who}{to})");
             self.act(Action::PlanTurn {
                 issue: n,
@@ -436,11 +466,12 @@ impl Poll<'_> {
                     by: who,
                     refine,
                     title,
-                    body,
+                    body: Some(body),
                     log,
                     brief_extra: refine.then(|| self.refine_path()),
                     epic,
                     auto: None,
+                    at,
                 },
             });
             return Err(End(0));
@@ -462,8 +493,11 @@ impl Poll<'_> {
     ) -> Step<Option<(String, String, u64)>> {
         match self.epic_part(n)? {
             super::EpicPart::Granted(g) => {
-                let ev = self.events(n)?;
-                let (who, at) = super::standing_actor(&ev, label);
+                self.events(n)?;
+                let (who, at) = tehas_core::credit::GrantLabel::named(label)
+                    .and_then(|l| self.credits.applier(n, l))
+                    .map(|(who, at)| (who, tehas_core::time::iso(at)))
+                    .unwrap_or_default();
                 if !self.unchanged_since(
                     n,
                     &at,
@@ -550,6 +584,9 @@ impl Poll<'_> {
                 break;
             }
             self.mesh_ok()?;
+            if self.unread(n) {
+                continue;
+            }
             if self.park_ticked.contains(&n) {
                 self.log(format!(
                     "skip #{n}: not refined: a choice was made on its park question"
@@ -577,17 +614,22 @@ impl Poll<'_> {
             ) {
                 why = "it is the control issue".into();
             } else {
-                let view = match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
+                let view = match self.owed_view(n) {
                     None => {
-                        self.need("view");
-                        return Ok(());
+                        self.log(format!(
+                            "skip #{n}: its refine waits: its issue could not be read this poll"
+                        ));
+                        continue;
                     }
                     Some(View::Failed) => {
-                        return Err(self.fail("ERROR: gh issue view failed", 1));
+                        return Err(
+                            self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)
+                        );
                     }
                     Some(View::Read(v)) => v,
                 };
                 let have = &view.labels;
+                let raw = view.raw.text();
                 for l in [
                     "tehas:ready",
                     "tehas:running",
@@ -607,13 +649,7 @@ impl Poll<'_> {
                 if qid == "-" {
                     why = "its park question was answered".into();
                 }
-                let line = view
-                    .body
-                    .as_deref()
-                    .unwrap_or("")
-                    .split('\n')
-                    .next()
-                    .unwrap_or("");
+                let line = raw.unwrap_or("").split('\n').next().unwrap_or("");
                 // rtrimstr("\r"): one carriage return.
                 let first = line.strip_suffix('\r').unwrap_or(line).to_string();
                 let replaces = first
@@ -625,7 +661,15 @@ impl Poll<'_> {
                 if !self.c.allowed(&by) {
                     why = format!("its cycle was not started by an account that may label ({by})");
                 }
-                if sum != "-" && sum != text::body_sha256(&json!({"body": view.body})) {
+                // As in `park_holds`: the fallback holds only while the body
+                // was never edited since the approval. A refine row written
+                // before the site held its own text records the rendered
+                // text, so it holds on that; a body changed since, by tehas's
+                // own marker included, needs one fresh approval.
+                let old = sum != "-"
+                    && !matches!(self.text(n).last_edited, tehas_core::events::Stamp::At(_))
+                    && text::body_sum(view.body.as_deref().unwrap_or("")) == sum;
+                if raw.is_some_and(|r| sum != "-" && sum != text::body_sum(r) && !old) {
                     why = "its text changed since its cycle began".into();
                 }
                 // Last: a closed issue is not in the page, so nothing else of
@@ -633,11 +677,65 @@ impl Poll<'_> {
                 if view.state.as_deref() != Some("OPEN") {
                     why = "it is closed".into();
                 }
+                // With no reason that needs no text, what happens rests on
+                // the text: the refine waits for it.
+                if raw.is_none() && why.is_empty() {
+                    self.text_waits(n, None);
+                    continue;
+                }
+                // The refine rests on the root approval the parked cycle
+                // started from: its row must hold proof and its account must
+                // stand on the list now, and nothing may have changed since
+                // the root. A row of no proof is no base: the refine stops
+                // for a person, said once.
+                let mut root_at = iso(started);
+                let mut approver = by.clone();
+                if why.is_empty() {
+                    let record = match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
+                        None => {
+                            self.need("approval");
+                            return Ok(());
+                        }
+                        Some(Err(())) => {
+                            self.log(format!(
+                                "skip #{n}: its refine waits: its approval could not be read this poll"
+                            ));
+                            continue;
+                        }
+                        Some(Ok(None)) => {
+                            why = "its cycle rests on no approval on record".into();
+                            None
+                        }
+                        Some(Ok(Some(r))) => Some(r),
+                    };
+                    if let Some(record) = record {
+                        if record.used_by != p.attempt {
+                            self.log(format!(
+                                "skip #{n}: its refine waits: its approval names a different cycle than its park"
+                            ));
+                            continue;
+                        }
+                        match record
+                            .base(self.c.comment_approval)
+                            .filter(|b| self.c.allowed(&b.by))
+                        {
+                            Some(b) => {
+                                root_at = b.at.clone();
+                                approver = b.approver().to_string();
+                            }
+                            None => {
+                                why =
+                                    "its cycle rests on no approval of a person the list names now"
+                                        .into();
+                            }
+                        }
+                    }
+                }
                 if why.is_empty()
                     && !self.unchanged_since(
                         n,
-                        &iso(started),
-                        &by,
+                        &root_at,
+                        &approver,
                         "its last cycle began",
                         "apply tehas:refine",
                     )?
@@ -669,11 +767,14 @@ impl Poll<'_> {
             }
             // Spent once its brief is written, before the session begins: a
             // poll that fails after it never starts a second session.
+            let Some((title, body)) = self.brief_text(n) else {
+                self.text_waits(n, None);
+                continue;
+            };
             self.act(Action::ParkRetry {
                 issue: n,
                 how: Spend::Refine,
             });
-            let (title, body) = self.brief_text(n);
             self.act(Action::PlanTurn {
                 issue: n,
                 turn: Turn::First {
@@ -681,11 +782,14 @@ impl Poll<'_> {
                     by,
                     refine: true,
                     title,
-                    body,
+                    body: Some(body),
                     log: format!("start {line}"),
                     brief_extra: Some(self.refine_path()),
                     epic: None,
                     auto: Some(reason),
+                    // The poll's own refine: no label event stands behind it,
+                    // so the turn records no act of a person.
+                    at: None,
                 },
             });
             return Err(End(0));

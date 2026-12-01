@@ -8,9 +8,11 @@
 //! After a write the replay answers from `made/` where the state has it,
 //! so the law reads the site the write left. `.json` is gh's answer,
 //! `.fail` the reason it failed and `.answer.json` what gh printed beside
-//! it. No test calls GitHub.
+//! it. No test calls GitHub. `tests/synthetic/prepare-one/garbled/`
+//! holds the answer that is not JSON.
 
-use std::path::PathBuf;
+mod answers;
+
 use std::sync::{Arc, Mutex};
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_github::{table, GitHub};
@@ -41,14 +43,11 @@ fn field<'a>(args: &'a [&str], name: &str) -> Option<&'a str> {
 impl Replay {
     /// The recording a call is answered from, by its read.
     fn read(&self, name: &str) -> Option<String> {
-        let at = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/recorded/prepare-one")
-            .join(&self.state);
-        let made = at.join("made").join(name);
+        let made = answers::at("prepare-one", &self.state, &format!("made/{name}"));
         let at = if self.made && made.exists() {
             made
         } else {
-            at.join(name)
+            answers::at("prepare-one", &self.state, name)
         };
         std::fs::read_to_string(at).ok()
     }
@@ -59,7 +58,9 @@ impl Replay {
             ["api", "-X", "PATCH", _, "--input", "-"] => "rename",
             ["api", "graphql", ..] => {
                 let query = field(args, "query").expect("a query");
-                if query.contains("label(name: $label)") {
+                if query.ends_with("{ databaseId nameWithOwner } }") {
+                    "name"
+                } else if query.contains("label(name: $label)") {
                     assert_eq!(field(args, "owner"), Some("acme"));
                     assert_eq!(field(args, "name"), Some("widget"));
                     "label"
@@ -83,6 +84,10 @@ impl GhRunner for Replay {
             .unwrap()
             .push(args.iter().map(|a| a.to_string()).collect());
         let name = Self::name(args);
+        if name == "name" {
+            let at = answers::at("repository", "here", "name.json");
+            return Ok(std::fs::read_to_string(at).unwrap());
+        }
         if let Some(out) = self.read(&format!("{name}.json")) {
             if name == "create" || name == "rename" {
                 self.made = true;
@@ -161,11 +166,12 @@ fn the_law_holds_on_the_recording() {
         laws::marks::prepare_one_makes_the_mark_held(&mut gh, &ESCALATED),
         Ok(())
     );
-    // The marks, the label read and made, the marks, the label read again
-    // and right; the project's own mark asks nothing.
+    // The marks, the label read, the repository's name asked once and the
+    // label made, the marks, the label read again and right; the project's
+    // own mark asks nothing.
     assert_eq!(
         calls(&asked),
-        ["labels", "label", "create", "labels", "label"]
+        ["labels", "label", "name", "create", "labels", "label"]
     );
 }
 
@@ -173,11 +179,11 @@ fn the_law_holds_on_the_recording() {
 fn a_missing_label_is_made_as_prepare_makes_it() {
     let (mut gh, asked) = adapter("missing");
     assert_eq!(gh.prepare_one(&ESCALATED), Ok(()));
+    assert_eq!(calls(&asked), ["label", "name", "create"]);
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 2);
     let read: Vec<&str> = asked[0].iter().map(String::as_str).collect();
     assert_eq!(field(&read, "label"), Some("tehas:millwright-escalated"));
-    assert_eq!(asked[1].join(" "), the_write());
+    assert_eq!(asked[2].join(" "), the_write());
 }
 
 #[test]
@@ -185,9 +191,8 @@ fn a_label_with_another_colour_or_text_is_brought_back() {
     for state in ["wrong-colour", "wrong-text", "no-text"] {
         let (mut gh, asked) = adapter(state);
         assert_eq!(gh.prepare_one(&ESCALATED), Ok(()), "{state}");
-        let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 2, "{state}");
-        assert_eq!(asked[1].join(" "), the_write(), "{state}");
+        assert_eq!(calls(&asked), ["label", "name", "create"], "{state}");
+        assert_eq!(asked.lock().unwrap()[2].join(" "), the_write(), "{state}");
     }
 }
 
@@ -195,9 +200,9 @@ fn a_label_with_another_colour_or_text_is_brought_back() {
 fn a_label_named_in_another_case_is_renamed_in_one_write_and_then_left() {
     let (mut gh, asked, input) = adapter_input("other-case");
     assert_eq!(gh.prepare_one(&ESCALATED), Ok(()));
-    assert_eq!(calls(&asked), ["label", "rename"]);
+    assert_eq!(calls(&asked), ["label", "name", "rename"]);
     assert_eq!(
-        asked.lock().unwrap()[1],
+        asked.lock().unwrap()[2],
         [
             "api",
             "-X",
@@ -218,7 +223,7 @@ fn a_label_named_in_another_case_is_renamed_in_one_write_and_then_left() {
     );
     // The second call finds the label right and writes nothing.
     assert_eq!(gh.prepare_one(&ESCALATED), Ok(()));
-    assert_eq!(calls(&asked), ["label", "rename", "label"]);
+    assert_eq!(calls(&asked), ["label", "name", "rename", "label"]);
 }
 
 #[test]
@@ -228,9 +233,9 @@ fn a_rename_that_fails_is_its_outcome() {
         (
             Err(Outcome::Spent {
                 pool: Pool::Writes,
-                until: At::new(replay_now()),
+                until: At::new(replay_now() + 60),
             }),
-            vec!["label", "rename"]
+            vec!["label", "name", "rename"]
         )
     );
 }
@@ -268,7 +273,7 @@ fn a_failure_is_its_outcome_and_nothing_is_written_after_a_failed_read() {
             "rate-limited",
             Outcome::Spent {
                 pool: Pool::Priced,
-                until: At::new(replay_now()),
+                until: At::new(replay_now() + 60),
             },
         ),
         (
@@ -288,7 +293,7 @@ fn a_failure_is_its_outcome_and_nothing_is_written_after_a_failed_read() {
     }
     assert_eq!(
         prepare("create-fails"),
-        (Err(Outcome::Forbidden), vec!["label", "create"])
+        (Err(Outcome::Forbidden), vec!["label", "name", "create"])
     );
 }
 

@@ -6,10 +6,10 @@
 //! its path, why a start with no approval stops, if it does, and the driver
 //! the start runs. A driver this tehas does not know is 78.
 //!
-//! [`text`] reads the issue once, holds its words to the approval, and measures
-//! them into state/sizes.jsonl. It says why a start stopped on the issue and
-//! gives 4, or gives a private file that holds GitHub's answer, which is the
-//! one read the images and files are fetched from too. By hand, with no record
+//! [`text`] reads the issue once, through the ports, and holds its words to
+//! the approval. It says why a start stopped on the issue and gives 4, or
+//! gives a private file that holds what the attach program reads of that one
+//! read, the read the images and files are fetched from too. By hand, with no record
 //! on this host, the run is its own approval: GitHub is asked for nothing and
 //! there is no file.
 //!
@@ -17,19 +17,22 @@
 //! that cannot be read is never taken for a run by hand. Run on its own the
 //! approval of the issue's latest start counts, and none is a run by hand.
 
+use crate::apply::{Handles, HandlesOf};
 use crate::host;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tehas_core::approval::{self, Refusal};
-use tehas_core::call;
+use tehas_core::call::GRACE;
 use tehas_core::driver::Driver;
-use tehas_core::home::{Home, State};
 use tehas_core::text::disarm;
+use tehas_core::verb::Verb;
+use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation};
 
 /// `[1-9][0-9]{0,8}`: an attempt as the store gives it.
 pub fn attempt_shaped(a: &str) -> bool {
@@ -46,30 +49,30 @@ pub fn private_file(home: &Path, name: &str, text: &[u8]) -> Option<PathBuf> {
     if !m.is_dir() {
         return None;
     }
-    for i in 0..100u32 {
+    let next = |i| {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .ok()?
+            .map_err(|_| std::io::ErrorKind::Other)?
             .subsec_nanos();
-        let file = dir.join(format!("{name}.{}{nanos}{i}", std::process::id()));
-        let made = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file);
-        match made {
-            Ok(mut f) => {
-                if f.write_all(text).is_err() {
-                    let _ = fs::remove_file(&file);
-                    return None;
-                }
-                return Some(file);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
-        }
+        Ok(format!("{name}.{}{nanos}{i}", std::process::id()))
+    };
+    let mut opened = None;
+    let file = tehas_core::file::fresh(&dir, 100, next, |p| {
+        opened = Some(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(p)?,
+        );
+        Ok(())
+    })
+    .ok()?;
+    if !matches!(opened.as_mut().map(|f| f.write_all(text)), Some(Ok(()))) {
+        let _ = fs::remove_file(&file);
+        return None;
     }
-    None
+    Some(file)
 }
 
 /// What the store has of an approval.
@@ -81,11 +84,14 @@ pub enum View {
 
 /// The store's approval-view.
 fn view(home: &Path, issue: &str, attempt: Option<&str>) -> View {
-    let mut args = vec!["approval-view", issue];
-    if let Some(a) = attempt {
-        args.extend(["--attempt", a]);
-    }
-    let Ok(answer) = host::store_said(home, &args) else {
+    let Ok(n) = issue.parse::<u64>() else {
+        return View::Unread;
+    };
+    let call = Verb::ApprovalView {
+        issue: n,
+        attempt: attempt.map(str::to_string),
+    };
+    let Ok(answer) = host::store_said(home, &call) else {
         return View::Unread;
     };
     match answer.get("view") {
@@ -115,9 +121,13 @@ fn read_record(home: &Path, issue: &str, attempt: &str) -> (Option<PathBuf>, &'s
         View::Unread => (None, "the approval of this start could not be read"),
         // None used by this start: one by hand, as the store has it, or one
         // whose approval is gone.
-        View::None => match host::store_said(home, &["cycle-show", issue]) {
-            Err(_) => (None, "the approval of this start could not be read"),
-            Ok(shown) => {
+        View::None => match issue
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| host::store_said(home, &Verb::CycleShow { issue: n }).ok())
+        {
+            None => (None, "the approval of this start could not be read"),
+            Some(shown) => {
                 let cycle = shown.get("cycle").filter(|c| !c.is_null());
                 let this = cycle.filter(|c| {
                     c.get("attempt").and_then(Value::as_f64) == attempt.parse::<f64>().ok()
@@ -201,40 +211,74 @@ pub struct Text {
     pub why: String,
     pub log: PathBuf,
     pub wait: u64,
-    pub console: String,
 }
 
-/// The answer read for the issue, or why a start stops for it.
-fn read_issue(t: &Text) -> Result<Vec<u8>, String> {
+/// The issue read through the ports, or the words a start stops with. A
+/// pull request's number is no blueprint: the ports are asked what the number
+/// is, so a pull request is said as one and a number that names nothing as a
+/// refused read. A failed read's outcome, in the ports' words, is kept beside
+/// the cycle's log.
+fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
+    let words = "the issue could not be read for its text";
+    let refused = format!("{words}: GitHub refused the read");
+    let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
+    let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
+        Ok(b) => return Ok(b),
+        Err(e) => e,
+    };
+    keep_outcome(t, &e);
+    Err(match e {
+        Outcome::NotFound => match NonZeroU64::new(t.issue).map(|n| h.tickets.what_is(n)) {
+            Some(Ok(Item::Change(_))) => not_open(t),
+            _ => refused,
+        },
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => format!("{words}: no answer within {}s", t.wait),
+        Outcome::Unread(_) => words.to_string(),
+        _ => refused,
+    })
+}
+
+/// The outcome of a failed read, beside the cycle's log.
+fn keep_outcome(t: &Text, e: &Outcome) {
     let to = side(&t.log, ".err");
-    let err = match OpenOptions::new().create(true).append(true).open(&to) {
-        Ok(f) => Stdio::from(f),
-        Err(e) => {
-            eprintln!(
-                "tehas work: could not open {} ({e}), what GitHub says on reading the issue is not kept",
-                to.display()
-            );
-            Stdio::null()
-        }
-    };
-    let out = Command::new("timeout")
-        .args(["-k", "10", &t.wait.to_string(), "gh", "api"])
-        .arg(format!("repos/{}/issues/{}", t.repo, t.issue))
-        .stdin(Stdio::null())
-        .stderr(err)
-        .output();
-    let refused = "the issue could not be read for its text: GitHub refused the read";
-    let Ok(out) = out else {
-        return Err(refused.to_string());
-    };
-    match out.status.code() {
-        Some(0) => Ok(out.stdout),
-        Some(124 | 137) => Err(format!(
-            "the issue could not be read for its text: no answer within {}s",
-            t.wait
-        )),
-        _ => Err(refused.to_string()),
+    let kept = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&to)
+        .and_then(|mut f| writeln!(f, "tehas work: the read of the issue: {}", e.line()));
+    if let Err(err) = kept {
+        eprintln!(
+            "tehas work: could not write to {} ({err}), how the read of the issue failed is not kept",
+            to.display()
+        );
     }
+}
+
+fn not_open(t: &Text) -> String {
+    format!(
+        "#{} is not an open issue, as GitHub answers for it",
+        t.issue
+    )
+}
+
+/// How the author of an issue stands to the project, in GitHub's word, as
+/// the attach program reads it: none of the three is NONE.
+pub fn association(r: Option<Relation>) -> &'static str {
+    match r {
+        Some(Relation::Owner) => "OWNER",
+        Some(Relation::Member) => "MEMBER",
+        Some(Relation::Collaborator) => "COLLABORATOR",
+        _ => "NONE",
+    }
+}
+
+/// What the attach program is given of the issue a start read: its text as
+/// the site holds it, and how its author stands to the project.
+pub fn attach_input(b: &Blueprint) -> String {
+    attach::take::issue_input(b.raw.as_deref(), association(b.author_relation))
 }
 
 /// `<file>` with `end` on its name.
@@ -244,74 +288,16 @@ fn side(file: &Path, end: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// What a start stops for, in the answer for the issue. An answer that is a pull
-/// request, or an issue nobody can start a cycle on, is refused before its text
-/// is hashed.
-fn held(t: &Text, answer: &[u8]) -> Result<Value, (String, bool)> {
-    let unread = || {
-        (
-            "the issue could not be read for its text".to_string(),
-            false,
-        )
-    };
-    let text = String::from_utf8_lossy(answer);
-    let mut values = crate::loose::values::<Value>(&text).ok_or_else(unread)?;
-    if values.len() != 1 {
-        return Err(unread());
-    }
-    let issue = values.remove(0);
-    if !issue.is_object()
-        || !matches!(
-            issue.get("body"),
-            None | Some(Value::Null | Value::String(_))
-        )
-    {
-        return Err(unread());
-    }
-    let open = issue.get("state").and_then(Value::as_str) == Some("open");
-    if !matches!(issue.get("pull_request"), None | Some(Value::Null)) || !open {
-        return Err((
-            format!(
-                "#{} is not an open issue, as GitHub answers for it",
-                t.issue
-            ),
-            false,
-        ));
+/// What a start stops for, in the issue read: one that is not open is
+/// refused before its text is hashed. The text is held as the site holds it,
+/// our markers in it, as the approval summed it.
+fn held(t: &Text, b: &Blueprint) -> Result<(), (String, bool)> {
+    if !b.open {
+        return Err((not_open(t), false));
     }
     let record = record_value(Path::new(&t.record));
-    match approval::hold(record.as_ref(), &issue) {
-        Ok(()) => Ok(issue),
-        Err(r) => Err((r.why().to_string(), r == Refusal::Record)),
-    }
-}
-
-/// What the cycle starts with, measured. A line that cannot be written is one
-/// line on the error stream: the measure is a record of the start, never a
-/// reason to stop one.
-fn measure(home: &Path, t: &Text, issue: &Value) {
-    let ledger = Home::new(home).state(State::Sizes);
-    let _ = fs::create_dir_all(Home::new(home).state_dir());
-    let body = issue.get("body").and_then(Value::as_str).unwrap_or("");
-    let input = format!("{}\n", body.trim_end_matches('\n'));
-    let args = vec![
-        "size".to_string(),
-        "record".to_string(),
-        t.issue.to_string(),
-        ledger.to_string_lossy().into_owned(),
-    ];
-    let ran = call::run_input(&t.console, &args, Some(&input), Duration::from_secs(120));
-    if !ran.ok() {
-        let word = if ran.out.trim() == "ledger" {
-            "ledger"
-        } else {
-            "measure"
-        };
-        eprintln!(
-            "tehas work: could not record the size of #{} in {} ({word}), starting the cycle all the same",
-            t.issue,
-            ledger.display()
-        );
-    }
+    approval::hold(record.as_ref(), b.raw.as_deref(), Some(&b.title))
+        .map_err(|r| (r.why().to_string(), r == Refusal::Record))
 }
 
 /// The words of that comment. `why` can quote an issue, a comment or a
@@ -338,9 +324,10 @@ pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
     }
 }
 
-/// The `text` step: the private file of GitHub's answer, none for a run by
-/// hand; or the exit status.
-pub fn text(home: &Path, t: &Text) -> Result<Option<PathBuf>, i32> {
+/// The `text` step: the private file of what the attach program is given of
+/// the issue, none for a run by hand; or the exit status. The issue is read
+/// once, through the handles `handles` makes.
+pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>, i32> {
     let stop = |why: &str, path: bool| {
         let shown = if path {
             format!("{why} ({})", t.record)
@@ -361,16 +348,20 @@ pub fn text(home: &Path, t: &Text) -> Result<Option<PathBuf>, i32> {
         );
         return Ok(None);
     }
-    let answer = match read_issue(t) {
-        Ok(a) => a,
+    let read = handles(home, &t.repo, Duration::from_secs(t.wait), GRACE)
+        .map_err(|e| {
+            keep_outcome(t, &e);
+            "the issue could not be read for its text: GitHub refused the read".to_string()
+        })
+        .and_then(|mut h| read_issue(t, &mut h));
+    let issue = match read {
+        Ok(b) => b,
         Err(why) => return stop(&why, false),
     };
-    let issue = match held(t, &answer) {
-        Ok(i) => i,
-        Err((why, path)) => return stop(&why, path),
-    };
-    measure(home, t, &issue);
-    match private_file(home, "issue", &answer) {
+    if let Err((why, path)) = held(t, &issue) {
+        return stop(&why, path);
+    }
+    match private_file(home, "issue", attach_input(&issue).as_bytes()) {
         Some(f) => Ok(Some(f)),
         None => {
             eprintln!("tehas work: the issue's answer could not be kept, not starting a cycle");
@@ -401,6 +392,137 @@ mod tests {
 
     fn home(name: &str) -> TestDir {
         TestDir::new(&format!("start-{name}"))
+    }
+
+    /// The handles of `site`, as the wiring makes them.
+    fn handles(site: &impl tehas_ports::Site) -> Handles {
+        use tehas_ports::{Actor, Caller, Scope};
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("start"));
+        Handles {
+            writes: Box::new(tehas_ports::ReadOnly),
+            tickets: site.tickets(&by, c).unwrap(),
+            blueprints: site.blueprints(&by, c).unwrap(),
+            code_host: site.code_host(&by, c).unwrap(),
+            board: site.board(&by, c).unwrap(),
+        }
+    }
+
+    /// The start of #7 in `h`, held to an approval of `body` and `title`.
+    fn text_in(h: &TestDir, body: &str, title: &str) -> Text {
+        let record = h.join("record.json");
+        let r = serde_json::json!({"at": "2026-10-14T00:00:00Z", "by": "alice", "how": "approved",
+            "links": [], "body_sha256": approval::body_sum(body),
+            "title_sha256": approval::title_sum(Some(title))});
+        fs::write(&record, r.to_string()).unwrap();
+        Text {
+            issue: 7,
+            repo: "acme/widget".to_string(),
+            record: record.to_string_lossy().into_owned(),
+            why: String::new(),
+            log: h.join("work-7.jsonl"),
+            wait: 30,
+        }
+    }
+
+    #[test]
+    fn an_open_issue_is_read_once_and_held_to_the_approval_on_its_raw_text() {
+        use tehas_ports::fake::{FakeSite, Faulty, World};
+        let h = home("read-once");
+        let raw = "Words.\r\n<!-- a marker -->";
+        let w = World::new().ticket(7, |t| t.title("T").text("Words.").raw(raw));
+        let site = Faulty::new(FakeSite::new(&w));
+        let b = read_issue(&text_in(&h, raw, "T"), &mut handles(&site)).unwrap();
+        assert_eq!(site.requests(), 1);
+        assert_eq!(held(&text_in(&h, raw, "T"), &b), Ok(()));
+        // The text without our markers is not the text the approval summed.
+        let other = held(&text_in(&h, "Words.", "T"), &b).unwrap_err();
+        assert!(
+            other.0.starts_with("the issue's text is not the text"),
+            "{other:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_issue_and_a_pull_request_are_refused_as_not_open() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::CloseReason;
+        let h = home("not-open");
+        let not_open = "#7 is not an open issue, as GitHub answers for it".to_string();
+        let closed = World::new().ticket(7, |t| t.text("Words.").closed(CloseReason::Done));
+        let site = FakeSite::new(&closed);
+        let t = text_in(&h, "Words.", "");
+        let b = read_issue(&t, &mut handles(&site)).unwrap();
+        assert_eq!(held(&t, &b), Err((not_open.clone(), false)));
+        let pull = World::new().change(7, "feature/x", |c| c);
+        let site = FakeSite::new(&pull);
+        assert_eq!(read_issue(&t, &mut handles(&site)).err(), Some(not_open));
+    }
+
+    #[test]
+    fn a_number_that_names_nothing_is_a_refused_read() {
+        use tehas_ports::fake::{FakeSite, World};
+        let h = home("nothing");
+        let site = FakeSite::new(&World::new());
+        let t = text_in(&h, "Words.", "");
+        assert_eq!(
+            read_issue(&t, &mut handles(&site)).err().as_deref(),
+            Some("the issue could not be read for its text: GitHub refused the read")
+        );
+    }
+
+    #[test]
+    fn a_read_that_times_out_says_the_bound_and_keeps_the_outcome_beside_the_log() {
+        use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
+        let h = home("timeout");
+        let w = World::new().ticket(7, |t| t.text("Words."));
+        let t = text_in(&h, "Words.", "");
+        for (fault, words) in [
+            (
+                Fault::Timeout,
+                "the issue could not be read for its text: no answer within 30s",
+            ),
+            (Fault::Malformed, "the issue could not be read for its text"),
+            (
+                Fault::Forbidden,
+                "the issue could not be read for its text: GitHub refused the read",
+            ),
+        ] {
+            let site =
+                Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
+            assert_eq!(
+                read_issue(&t, &mut handles(&site)).err().as_deref(),
+                Some(words)
+            );
+        }
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert!(kept.contains("timed out before sending"), "{kept}");
+        assert!(kept.contains("the answer does not read"), "{kept}");
+    }
+
+    #[test]
+    fn the_kept_answer_is_the_attach_input() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::Relation;
+        let h = home("kept");
+        let w = World::new()
+            .relation("alice", Relation::Member)
+            .ticket(7, |t| t.author("alice").text("Words."));
+        let b = read_issue(&text_in(&h, "Words.", ""), &mut handles(&FakeSite::new(&w))).unwrap();
+        let v: Value = serde_json::from_str(&attach_input(&b)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"author_association": "MEMBER", "body": "Words."})
+        );
+        for (r, word) in [
+            (Some(Relation::Owner), "OWNER"),
+            (Some(Relation::Member), "MEMBER"),
+            (Some(Relation::Collaborator), "COLLABORATOR"),
+            (Some(Relation::Outside), "NONE"),
+            (Some(Relation::Unknown), "NONE"),
+            (None, "NONE"),
+        ] {
+            assert_eq!(association(r), word, "{r:?}");
+        }
     }
 
     #[test]

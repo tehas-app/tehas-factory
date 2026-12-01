@@ -312,18 +312,16 @@ pub(crate) fn temp_dir(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     let seed = u64::from(std::process::id()) << 32 | u64::from(nanos);
-    for n in 0..64u64 {
-        let dir = parent.join(format!(
+    let next = |n| {
+        let n = u64::from(n);
+        Ok(format!(
             "{prefix}{:06x}",
             seed.wrapping_add(n).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40
-        ));
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::ErrorKind::AlreadyExists.into())
+        ))
+    };
+    tehas_core::file::fresh(parent, 64, next, |dir| {
+        fs::DirBuilder::new().mode(0o700).create(dir)
+    })
 }
 
 /// The settings an update reads. `TEHAS_HOME` is what the script's `tehas_load`
@@ -454,10 +452,30 @@ fn parse(given: &[String]) -> Result<Option<Asked>, u8> {
     }))
 }
 
+/// Reading `state/update-hold`. The file's text is never read: its being
+/// there is the hold. Only a name the file system does not know is no hold;
+/// a name it knows but cannot read through, such as a dangling link or one
+/// below a plain file, is taken as a hold, as every hold of `state/` is.
+enum Hold {
+    Missing,
+    Held,
+    Unreadable,
+}
+
+fn read_hold(file: &Path) -> Hold {
+    match fs::symlink_metadata(file) {
+        Ok(_) => Hold::Held,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Hold::Missing,
+        Err(_) => Hold::Unreadable,
+    }
+}
+
 /// What is decided with the settings loaded, before the lock. --to names its
 /// version, so it is not held: the hold keeps a plain update from moving the host
 /// on after a person moved it. --pending moves nothing either, so a host rolled
 /// back by hand still finishes the follow-ups install.sh recorded for it.
+/// Only a hold file that is not there is no hold: one that cannot be read
+/// holds as well as one that can, so damage cannot let an update through.
 fn pass(host: &Host, asked: &Asked) -> u8 {
     if asked.mode == Mode::Pending {
         return 0;
@@ -471,18 +489,36 @@ fn pass(host: &Host, asked: &Asked) -> u8 {
         return 64;
     }
     let hold = Home::new(&host.home).state(State::UpdateHold);
-    if hold.exists() && asked.to.is_none() {
-        if asked.mode == Mode::Update {
-            tell(&format!(
-                "tehas update: {} exists, the platform is held where it is; nothing was changed. Remove the file to update.",
-                hold.display()
-            ));
-            return 1;
+    if asked.to.is_none() {
+        match read_hold(&hold) {
+            Hold::Missing => {}
+            Hold::Held => {
+                if asked.mode == Mode::Update {
+                    tell(&format!(
+                        "tehas update: {} exists, the platform is held where it is; nothing was changed. Remove the file to update.",
+                        hold.display()
+                    ));
+                    return 1;
+                }
+                tell(&format!(
+                    "tehas update: {} exists; an update will not move the checkout until it is removed",
+                    hold.display()
+                ));
+            }
+            Hold::Unreadable => {
+                if asked.mode == Mode::Update {
+                    tell(&format!(
+                        "tehas update: {} cannot be read, and is taken as a hold; nothing was changed. Remove the file to update.",
+                        hold.display()
+                    ));
+                    return 1;
+                }
+                tell(&format!(
+                    "tehas update: {} cannot be read, and is taken as a hold; an update will not move the checkout until it is removed",
+                    hold.display()
+                ));
+            }
         }
-        tell(&format!(
-            "tehas update: {} exists; an update will not move the checkout until it is removed",
-            hold.display()
-        ));
     }
     // .git is a directory in a clone and a file in a worktree or a submodule.
     let checkout = host.checkout();
@@ -740,6 +776,24 @@ mod tests {
         }
     }
 
+    fn asked(mode: Mode, to: Option<&str>) -> Asked {
+        Asked {
+            mode,
+            to: to.map(str::to_string),
+            accept: Vec::new(),
+        }
+    }
+
+    /// A host that runs from a release, so `pass` asks nothing of a checkout.
+    /// `state/` is there to hold a hold file, or to be made into one.
+    fn release_host(d: &testing::Dir) -> Host {
+        use std::os::unix::fs::symlink;
+        d.file("versions/v1.0.0/VERSION", "v1.0.0\n");
+        symlink("versions/v1.0.0", d.0.join("current")).unwrap();
+        fs::create_dir(Home::new(d.0.path()).state_dir()).unwrap();
+        home(d)
+    }
+
     #[test]
     fn a_hold_stops_a_plain_update_and_neither_to_nor_pending_nor_check() {
         use std::os::unix::fs::symlink;
@@ -748,15 +802,51 @@ mod tests {
         d.file("versions/v1.0.0/VERSION", "v1.0.0\n");
         symlink("versions/v1.0.0", d.0.join("current")).unwrap();
         let h = home(&d);
-        let asked = |mode, to: Option<&str>| Asked {
-            mode,
-            to: to.map(str::to_string),
-            accept: Vec::new(),
-        };
         assert_eq!(pass(&h, &asked(Mode::Update, None)), 1);
         assert_eq!(pass(&h, &asked(Mode::Check, None)), 0);
         assert_eq!(pass(&h, &asked(Mode::Update, Some("v1.0.0"))), 0);
         assert_eq!(pass(&h, &asked(Mode::Pending, None)), 0);
+    }
+
+    #[test]
+    fn only_a_hold_that_is_not_there_is_no_hold() {
+        let d = dir("gate-hold-missing");
+        let h = release_host(&d);
+        let hold = Home::new(d.0.path()).state(State::UpdateHold);
+        // Nothing at the name: no hold.
+        assert_eq!(pass(&h, &asked(Mode::Update, None)), 0);
+        assert_eq!(pass(&h, &asked(Mode::Check, None)), 0);
+        // A file that is there holds whatever its text: it is never read.
+        fs::write(&hold, "held until the alpha runs\n").unwrap();
+        assert_eq!(pass(&h, &asked(Mode::Update, None)), 1);
+        assert_eq!(pass(&h, &asked(Mode::Check, None)), 0);
+    }
+
+    #[test]
+    fn a_hold_the_system_cannot_read_holds_the_update() {
+        use std::os::unix::fs::symlink;
+        let d = dir("gate-hold-unreadable");
+        let h = release_host(&d);
+        let hold = Home::new(d.0.path()).state(State::UpdateHold);
+        // A dangling link is a name the system knows and cannot read
+        // through: it holds, where exists() let a plain update through.
+        symlink("no-such-target", &hold).unwrap();
+        assert_eq!(pass(&h, &asked(Mode::Update, None)), 1);
+        assert_eq!(pass(&h, &asked(Mode::Check, None)), 0);
+        // --to names its version, so it is not held whatever the file is.
+        assert_eq!(pass(&h, &asked(Mode::Update, Some("v1.0.0"))), 0);
+        fs::remove_file(&hold).unwrap();
+        // A directory at the name is a name the system knows: it holds.
+        fs::create_dir(&hold).unwrap();
+        assert_eq!(pass(&h, &asked(Mode::Update, None)), 1);
+        fs::remove_dir(&hold).unwrap();
+        // A name below a plain file is one the system cannot read through:
+        // it holds too. Here state is a file, not a directory.
+        fs::remove_dir(hold.parent().unwrap()).unwrap();
+        fs::write(hold.parent().unwrap(), "state").unwrap();
+        assert_eq!(pass(&h, &asked(Mode::Update, None)), 1);
+        assert_eq!(pass(&h, &asked(Mode::Check, None)), 0);
+        assert_eq!(pass(&h, &asked(Mode::Update, Some("v1.0.0"))), 0);
     }
 
     #[test]

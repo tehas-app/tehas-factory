@@ -8,7 +8,7 @@
 mod common;
 mod releases;
 
-use common::{git, has, lacks, root, s, Host, Run, MINIMAL};
+use common::{git, github_words, has, lacks, root, s, Host, Run, MINIMAL, SYSTEMCTL_BIN};
 use releases::*;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -159,7 +159,7 @@ fn stubs(h: &Host) {
   esac
   exit "${IMAGE_RC:-1}" ;; esac"#,
     );
-    h.stub("systemctl", "");
+    h.stub(SYSTEMCTL_BIN, "");
 }
 
 fn upd(h: &Host, args: &str) -> Run {
@@ -650,7 +650,10 @@ fn gh_not_signed_in_the_list_and_the_download_come_from_the_public_address() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &h.calls("curl"),
-        "https://api.github.com/repos/tehas-app/tehas-factory/releases?per_page=100",
+        &format!(
+            "{}repos/tehas-app/tehas-factory/releases?per_page=100",
+            github_words::API
+        ),
     );
     let asset = asset_of("v1.2.0");
     assert_eq!(

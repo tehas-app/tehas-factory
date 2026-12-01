@@ -162,8 +162,8 @@ and whether the installation reaches `TEHAS_REPO`, and never the token itself.
 
 With `TEHAS_BRANCH_CHECK` set, each poll reads that check on the branch's
 head commit: its check runs, the commit's statuses and the workflow runs of
-GitHub Actions that the check runs belong to. GitHub needs these repository
-permissions on the app for it:
+GitHub Actions that the check runs belong to, in one GraphQL question. GitHub
+needs these repository permissions on the app for it:
 
 | Permission | Access | What the poll reads with it |
 | --- | --- | --- |
@@ -203,8 +203,9 @@ are refused: any command stops with exit 78 and says
 make or give the app as above, and run any command again.
 `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
 `TEHAS_MILLWRIGHT_LOGIN` are not settings: the installation is looked up and
-both logins are the one in `~/tehas/state/github/login`. Since tehas 1.0 a
-line that sets one stops every command with exit 78; take them out too.
+both logins are the one in `~/tehas/state/github/login`, unless
+`TEHAS_MILLWRIGHT_APP` names a second app as the millwright. Since tehas 1.0
+a line that sets one stops every command with exit 78; take them out too.
 `tehas setup --token-file` and `--app-installation` are unknown options (exit 64).
 
 ## What tehas does with it
@@ -256,8 +257,9 @@ line that sets one stops every command with exit 78; take them out too.
   lock after its cycle is gone.
 - The dispatcher and the refresh take the bot's login from
   `~/tehas/state/github/login`, because an installation token cannot ask
-  GitHub who it is. The millwright is that same login (see
-  [the millwright](/operating#the-millwright)).
+  GitHub who it is. The millwright is that same login unless
+  `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
+  can start an epic's parts (see [the millwright](/operating#the-millwright)).
 - When a new token finds the app renamed (see
   [the commands page](/tools-github)), the bot's user id in
   `~/tehas/state/account-ids` is recorded under the new login before
@@ -314,9 +316,9 @@ granting label, as the next section says.
 The dispatcher keeps the GitHub node id of each label whose application
 grants work (`tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`,
 `tehas:blocked`, `tehas:lean` and `tehas:classic`) in `~/tehas/state/labels`,
-one `<name><tab><id>` line each. The first page of each poll reads the
-repository's `tehas:` labels with their ids, and the label events read from
-GraphQL carry the id of their label:
+one `<name><tab><id>` line each. The queue read of each poll asks the
+tickets for the repository's `tehas:` labels with their ids, and the label
+events read from GitHub carry the id of their label:
 
 - `tehas labels`, which `install.sh` runs and `tehas update` runs when the
   table of labels changes, makes the labels and then pins them, and prints

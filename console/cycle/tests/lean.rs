@@ -10,14 +10,23 @@ use tehas_cycle::report::{report, Action, Given};
 use tehas_cycle::{progress, Facts, Report};
 use tehas_ports::{Mark, State};
 
+mod templates;
+
 const PR: &str = "https://github.com/acme/widget/pull/41";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
 /// these cases starts at 1000, so `createdAt` is after it: the report takes
 /// only what its own cycle opened (#1747).
 fn pr(state: &str, draft: bool) -> Value {
-    json!([{"url": PR, "state": state, "isDraft": draft, "headRefName": "lean/issue-7",
-            "body": "Closes #7", "createdAt": "2026-10-01T00:00:00Z"}])
+    serde_json::from_str(&templates::render(
+        include_str!("fixtures/templates/lean-pr.json"),
+        &[
+            ("@URL@", &format!("\"{PR}\"")),
+            ("@STATE@", &format!("\"{state}\"")),
+            ("@DRAFT@", &draft.to_string()),
+        ],
+    ))
+    .unwrap()
 }
 
 /// The result of the ending `name`.
@@ -85,8 +94,9 @@ fn said(r: &Report) -> (Vec<Mark>, String) {
 }
 
 fn end_arg(r: &Report, flag: &str) -> Option<String> {
-    let i = r.end.iter().position(|a| a == flag)?;
-    r.end.get(i + 1).cloned()
+    let w = r.end.as_ref()?.args();
+    let i = w.iter().position(|a| a == flag)?;
+    w.get(i + 1).cloned()
 }
 
 #[test]
@@ -198,7 +208,7 @@ fn a_lean_run_that_found_the_issue_not_ready_asks_for_a_pi_spec_block() {
         "{comment}"
     );
     let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.args.clone()),
+        Action::Park(p) => Some(p.record_words()),
         _ => None,
     });
     assert!(park
@@ -262,7 +272,7 @@ fn a_lean_run_declined_for_the_repository_s_setup_says_the_issue_is_fine() {
         "{comment}"
     );
     let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.args.clone()),
+        Action::Park(p) => Some(p.record_words()),
         _ => None,
     });
     assert!(park
