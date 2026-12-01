@@ -7,7 +7,8 @@
 //!
 //! 1. the words: a name not in [`NAMES`], a pair with no `=` or a name given
 //!    twice is 64;
-//! 2. the settings in force load, or 78;
+//! 2. the settings in force load and instance.env is a regular file, not a
+//!    link the rename would replace, or 78;
 //! 3. each value holds its rule, or 78;
 //! 4. each line that sets a given name is a plain top-level `NAME=value`,
 //!    or 78: such a line is the whole of one assignment, so the new file
@@ -175,6 +176,11 @@ fn set(
     let mut now = start.clone();
     load::load(&mut now, host, uid).map_err(refused)?;
     let file = format!("{}/instance.env", now.text("TEHAS_INSTANCE_DIR"));
+    if fs::symlink_metadata(&file).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(refused(format!(
+            "{file} is not a regular file; tehas config set writes only a plain instance.env"
+        )));
+    }
     let before = fs::read(&file).map_err(|e| Refused(exit::FAILED, format!("{file}: {e}")))?;
     let Ok(text) = String::from_utf8(before.clone()) else {
         return Err(refused(format!("{file} is not UTF-8 text")));
@@ -536,6 +542,31 @@ mod tests {
             fs::read_to_string(&f.file).unwrap(),
             text.replace("TEHAS_MAX_CYCLES=2", "TEHAS_MAX_CYCLES=3")
         );
+    }
+
+    #[test]
+    fn a_linked_instance_env_is_78_and_link_and_target_are_kept() {
+        let f = factory("link", ENV);
+        let target = f.file.with_file_name("kept.env");
+        fs::rename(&f.file, &target).unwrap();
+        std::os::unix::fs::symlink("kept.env", &f.file).unwrap();
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "3")], &slice_of(48 * GIB)).unwrap_err();
+        assert_eq!(got.0, 78);
+        assert!(
+            got.1.ends_with(
+                "is not a regular file; tehas config set writes only a plain instance.env"
+            ),
+            "{}",
+            got.1
+        );
+        assert!(fs::symlink_metadata(&f.file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_link(&f.file).unwrap(), Path::new("kept.env"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), ENV);
+        assert!(!again(&f).exists());
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 2);
     }
 
     #[test]

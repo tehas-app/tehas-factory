@@ -55,8 +55,9 @@ file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
 container ceiling. Each line that sets one of the two names must be a plain
 `NAME=value` from the start of the line, the whole of one assignment: one
 that is indented, as inside an `if`, starts with `export`, or shares its line
-with another command is 78, and you edit the file and run `tehas setup`. A
-refusal is 78. It then rewrites those lines, keeps
+with another command is 78, and you edit the file and run `tehas setup`. An
+`instance.env` that is a symbolic link is 78 too: the write would replace the
+link with a file. A refusal is 78. It then rewrites those lines, keeps
 every other line as it was, puts the file in place whole at mode 600, and
 asks for a poll. The next poll takes the counts, and `capacity` in
 `tehas status --json` shows them. Nothing is stopped: a lower count only
