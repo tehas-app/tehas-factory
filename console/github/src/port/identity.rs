@@ -184,11 +184,11 @@ impl Identity for GitHub {
         Err(Outcome::Unread(Unread::Inconsistent))
     }
 
-    /// The minting of a token is the outsource, a building feature: the
-    /// fake models a mint and the laws drive it there, while the adapter
-    /// mints and keeps no token yet and refuses before any request, as
-    /// the test holds. The port methods stay for it: nothing leaves a
-    /// port after the freeze of 2026-11-30.
+    /// The minting of a token served outsource, which 2.0 removed. The
+    /// adapter mints no token and refuses before any request, as the test
+    /// holds; the fake models a mint for the laws. The port methods stay
+    /// only because nothing leaves a port after the freeze of 2026-11-30
+    /// (Decided 81); 2.1 decides their use or their removal.
     fn token(&mut self, _: Scope) -> Got<Token> {
         unsupported()
     }

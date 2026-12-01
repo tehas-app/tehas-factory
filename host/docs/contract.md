@@ -666,7 +666,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `api/status.outsourced.json`, the MCP tool `factory_contractors`,
   `live/contractors.json`, and the vipune stand-in of the sandbox image. Its
   ten settings are dropped with a warning. The state store's step to 29
-  drops its tables, and analytics 6 drops `runs.contractor_id`.
+  drops its tables, and analytics 6 drops `runs.contractor_id`. The port
+  methods `Identity::token` and `Identity::token_over` stay under the freeze
+  of the ports. The GitHub adapter of 2.0 answers `Refused(Unsupported)`.
   Readers: adopters, the consumer that runs many factories, the consumer
   that reads the analytics copies, MCP clients, the end-to-end suite.
   Adopter action: run `tehas update`, which stops and removes
