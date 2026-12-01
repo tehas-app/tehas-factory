@@ -2,12 +2,13 @@
 # shellcheck disable=SC2034  # the variables here are read by the test files
 # The readers of a container's docker arguments, shared by the tests of the
 # four containers an agent runs in: the cycle, the planning turn, the manual
-# session and the push check. Sourced by test/work_lib.sh (the cycle's tests)
-# and by test/plan_lib.sh, so the documented security options have one home
-# in the tests: the literal below. It is not read from
+# session and the push check. Sourced by test/work_lib.sh (the cycle's
+# tests), so the documented security options have one home in the tests: the
+# literal below. It is not read from
 # console/core/src/sandbox.rs, which is the code under test. The manual
-# session is tested in Rust now (console/tests/dev.rs), against the same
-# literal of console/cycle/tests/docker_args/.
+# session and the planning turn are tested in Rust now (console/tests/dev.rs
+# and console/tests/plan_turns.rs), against the same literal of
+# console/cycle/tests/docker_args/.
 #
 # Every helper reads the arguments of one docker call on standard input, one
 # argument per line, as the stub of docker records them (test/lib.sh).
