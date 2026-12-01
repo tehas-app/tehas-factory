@@ -1,8 +1,8 @@
 # The docker stub of console/tests/plan.rs: it answers `info` and
 # `--capabilities` from the case's files, records each call under calls/,
 # and plays the container of a planning turn. It is a fixture, not a
-# command: no shebang, so the shell check does not read it and its three
-# `git -C` lines stay out of the git-argv count.
+# command: no shebang, so the shell check skips it. The git-argv count
+# never covered console/tests/fixtures either way.
 if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
 case " $* " in *" --capabilities "*) cat "$T/caps.json" 2>/dev/null; exit ;; esac
 n=0
