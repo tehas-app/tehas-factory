@@ -721,7 +721,7 @@ fn try_until(
 
 /// The issues whose cycles hold their locks, lowest first. A lock that cannot
 /// be probed counts as held: drained is never said on a guess.
-fn cycles_running(dir: &Path) -> Vec<u64> {
+pub(crate) fn cycles_running(dir: &Path) -> Vec<u64> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

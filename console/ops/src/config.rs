@@ -1,0 +1,551 @@
+//! `tehas config set NAME=VALUE [NAME=VALUE...]`: change the counts of a
+//! running factory in its instance.env. Only TEHAS_MAX_CYCLES and
+//! TEHAS_SLICE_CONTAINERS may be set this way; every other setting is
+//! changed in the file and taken by `tehas setup`.
+//!
+//! Every check comes before the one write:
+//!
+//! 1. the words: a name not in [`NAMES`], a pair with no `=` or a name given
+//!    twice is 64;
+//! 2. the settings in force load, or 78;
+//! 3. each value holds its rule, or 78;
+//! 4. the file with the new lines loads, checked in memory and never
+//!    written first: what one setting refuses with another, such as
+//!    TEHAS_WORKSTREAMS above 1 with TEHAS_MAX_CYCLES above 1, is 78;
+//! 5. the slice takes the new count: the reserve fits under the new
+//!    container ceiling, or 78;
+//! 6. a smaller container ceiling while a cycle runs is 75: such a cycle
+//!    reads the slice's memory again at its next container, but divides it
+//!    by the count it started under, so its containers would be bigger than
+//!    the new ones the slice is shared out for. A raise of
+//!    TEHAS_SLICE_CONTAINERS therefore waits until no cycle runs. A ceiling
+//!    that stays or grows passes, and so does any change of
+//!    TEHAS_MAX_CYCLES alone;
+//! 7. the file is read again just before the write: changed since the
+//!    command read it, it is 75 and nothing is written.
+//!
+//! The file is then written whole, mode 0600, through a temporary file and a
+//! rename, every other line as it was. The command asks for a poll, as
+//! `tehas wake` does, and prints a line for each name and the new container
+//! ceiling. The next poll takes the counts; a cycle that runs keeps going.
+//!
+//! Exit: 0 written; 1 the file could not be read or written; 64 a bad
+//! argument; 75 nothing written, try again later (step 6 or 7); 78 a setting
+//! refused, nothing written.
+
+use crate::{holds, settings};
+use std::fs::{self, File};
+use std::path::Path;
+use tehas_core::env_file;
+use tehas_core::exit;
+use tehas_core::file::{write_atomic, Temp};
+use tehas_core::home::{Home, State};
+use tehas_core::settings::load::{self, Host, Sourced, Vars};
+use tehas_core::settings::rules;
+use tehas_core::slice::{self, Probe};
+
+/// The settings `tehas config set` changes.
+pub const NAMES: [&str; 2] = ["TEHAS_MAX_CYCLES", "TEHAS_SLICE_CONTAINERS"];
+
+const USAGE: &str = "usage: tehas config set NAME=VALUE [NAME=VALUE...]";
+const MIB: u64 = 1_048_576;
+
+/// The pairs of `set`, or 64 with the usage or the line that says why.
+pub fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
+    let Some(("set", pairs)) = given
+        .split_first()
+        .map(|(verb, rest)| (verb.as_str(), rest))
+    else {
+        eprintln!("{USAGE}");
+        return Err(exit::USAGE);
+    };
+    if pairs.is_empty() {
+        eprintln!("{USAGE}");
+        return Err(exit::USAGE);
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for pair in pairs {
+        let Some((name, value)) = pair.split_once('=') else {
+            eprintln!("tehas config: {pair} is no NAME=VALUE\n{USAGE}");
+            return Err(exit::USAGE);
+        };
+        if !NAMES.contains(&name) {
+            eprintln!(
+                "tehas config: {name} is not changed on a running factory; edit instance.env and run tehas setup. This command sets {}",
+                NAMES.join(" and ")
+            );
+            return Err(exit::USAGE);
+        }
+        if out.iter().any(|(n, _)| n == name) {
+            eprintln!("tehas config: {name} is given twice");
+            return Err(exit::USAGE);
+        }
+        out.push((name.to_string(), value.to_string()));
+    }
+    Ok(out)
+}
+
+pub fn main(given: &[String], uid: &str, bash: &str) -> u8 {
+    let pairs = match words(given) {
+        Ok(pairs) => pairs,
+        Err(rc) => return rc,
+    };
+    let mut host = settings::quiet_host(bash);
+    let start = settings::this_environment();
+    match set(&pairs, &start, uid, &mut host, &slice::Host::here()) {
+        Ok(done) => {
+            for line in &done.lines {
+                tehas_core::outln!("{line}");
+            }
+            if let Some(warn) = done.warn {
+                eprintln!("tehas config: {warn}");
+            }
+            exit::OK
+        }
+        Err(Refused(rc, line)) => {
+            eprintln!("tehas config: {line}");
+            rc
+        }
+    }
+}
+
+/// A status and the line that says why nothing was written.
+#[derive(Debug, PartialEq)]
+struct Refused(u8, String);
+
+/// What a set that wrote says: its lines, and a line for standard error when
+/// the poll could not be asked for.
+#[derive(Debug)]
+struct Done {
+    lines: Vec<String>,
+    warn: Option<String>,
+}
+
+/// A load of instance.env as it will be: the file's text is `text`, and the
+/// names of `set` hold their new values after the file is run as shell. Every
+/// other read and the run itself are `inner`'s, on the file as it is.
+struct Candidate<'a> {
+    inner: &'a mut dyn Host,
+    file: String,
+    text: Vec<u8>,
+    set: &'a [(String, String)],
+}
+
+impl Host for Candidate<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if path == self.file {
+            return Some(self.text.clone());
+        }
+        self.inner.read(path)
+    }
+
+    fn source(&mut self, file: &str, env: &Vars) -> Sourced {
+        let mut sourced = self.inner.source(file, env);
+        if file == self.file && !sourced.vars.is_empty() {
+            for (name, value) in self.set {
+                sourced.vars.retain(|(n, _)| n != name.as_bytes());
+                sourced
+                    .vars
+                    .push((name.clone().into_bytes(), value.clone().into_bytes()));
+            }
+        }
+        sourced
+    }
+
+    fn cpus(&mut self) -> i64 {
+        self.inner.cpus()
+    }
+
+    fn warn(&mut self, line: &str) {
+        self.inner.warn(line);
+    }
+}
+
+/// The steps of the module's head, from the environment `start`.
+fn set(
+    pairs: &[(String, String)],
+    start: &Vars,
+    uid: &str,
+    host: &mut dyn Host,
+    probe: &impl Probe,
+) -> Result<Done, Refused> {
+    let refused = |line: String| Refused(exit::SETTINGS, line);
+    let mut now = start.clone();
+    load::load(&mut now, host, uid).map_err(refused)?;
+    let file = format!("{}/instance.env", now.text("TEHAS_INSTANCE_DIR"));
+    let before = fs::read(&file).map_err(|e| Refused(exit::FAILED, format!("{file}: {e}")))?;
+    let Ok(text) = String::from_utf8(before.clone()) else {
+        return Err(refused(format!("{file} is not UTF-8 text")));
+    };
+    for (name, value) in pairs {
+        rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+    }
+    let after = pairs.iter().fold(text, |text, (name, value)| {
+        env_file::with_line(&text, name, &format!("{name}={value}"))
+    });
+    let mut next = start.clone();
+    let mut candidate = Candidate {
+        inner: host,
+        file: file.clone(),
+        text: after.clone().into_bytes(),
+        set: pairs,
+    };
+    load::load(&mut next, &mut candidate, uid).map_err(refused)?;
+    let containers = next.text("TEHAS_SLICE_CONTAINERS");
+    let usable = slice::usable(probe, &next.text("TEHAS_CYCLE_RESERVE"), &containers)
+        .map_err(|why| refused(format!("TEHAS_SLICE_CONTAINERS={containers}: {why}")))?;
+    let ceiling = usable.ceiling_mb;
+    let was = slice::num(&now.text("TEHAS_SLICE_CONTAINERS"))
+        .filter(|n| *n > 0)
+        .map(|n| usable.max / n / MIB);
+    let home = Home::new(now.text("TEHAS_HOME"));
+    if was.is_none_or(|was| ceiling < was) {
+        let running = holds::cycles_running(&home.cycles_dir());
+        if !running.is_empty() {
+            let was = was.map_or("an unknown size".to_string(), |w| format!("{w} MiB"));
+            return Err(Refused(
+                exit::config::LATER,
+                format!(
+                    "the container ceiling would fall from {was} to {ceiling} MiB while {}: grow the machine first so the ceiling holds, or wait until the running cycles end",
+                    match running.len() {
+                        1 => "1 cycle runs".to_string(),
+                        n => format!("{n} cycles run"),
+                    }
+                ),
+            ));
+        }
+    }
+    let mut warn = None;
+    if after.as_bytes() != before {
+        if fs::read(&file).ok().as_deref() != Some(&before[..]) {
+            return Err(Refused(
+                exit::config::LATER,
+                format!("{file} changed while this command ran; nothing is written, run it again"),
+            ));
+        }
+        write_atomic(Path::new(&file), after.as_bytes(), 0o600, &Temp::Unique)
+            .map_err(|e| Refused(exit::FAILED, format!("could not write {file}: {e}")))?;
+        let again = home.state(State::DispatchAgain);
+        if let Err(e) = File::create(&again) {
+            warn = Some(format!(
+                "could not ask for a poll at {}: {e}; the next timed poll takes the change",
+                again.display()
+            ));
+        }
+    }
+    let mut lines: Vec<String> = pairs
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{name} {} -> {value}: the next poll takes it",
+                now.text(name)
+            )
+        })
+        .collect();
+    lines.push(match was {
+        Some(was) if was != ceiling => {
+            format!("container ceiling {ceiling} MiB, was {was} MiB, for each container started from now")
+        }
+        _ => format!("container ceiling {ceiling} MiB"),
+    });
+    Ok(Done { lines, warn })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tehas_core::slice::{Reading, Show};
+    use tehas_core::testdir::TestDir;
+
+    fn w(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn pairs(a: &[(&str, &str)]) -> Vec<(String, String)> {
+        a.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_words_are_set_and_pairs_of_the_two_counts() {
+        assert_eq!(
+            words(&w(&["set", "TEHAS_MAX_CYCLES=4"])),
+            Ok(pairs(&[("TEHAS_MAX_CYCLES", "4")]))
+        );
+        assert_eq!(
+            words(&w(&["set", "TEHAS_SLICE_CONTAINERS=6", "TEHAS_MAX_CYCLES="])),
+            Ok(pairs(&[
+                ("TEHAS_SLICE_CONTAINERS", "6"),
+                ("TEHAS_MAX_CYCLES", "")
+            ]))
+        );
+        for bad in [
+            &[][..],
+            &["set"],
+            &["get", "TEHAS_MAX_CYCLES=4"],
+            &["set", "TEHAS_MAX_CYCLES"],
+            &["set", "TEHAS_REPO=acme/widget"],
+            &["set", "tehas_max_cycles=4"],
+            &["set", "TEHAS_MAX_CYCLES=4", "TEHAS_MAX_CYCLES=5"],
+            &["set", "TEHAS_MAX_CYCLES=4", "--json"],
+        ] {
+            assert_eq!(words(&w(bad)), Err(64), "{bad:?}");
+        }
+    }
+
+    /// A factory's home and instance directory, with instance.env holding
+    /// `text`, and the environment a command starts from there.
+    struct Factory {
+        _dir: TestDir,
+        file: std::path::PathBuf,
+        home: std::path::PathBuf,
+        start: Vars,
+    }
+
+    const ENV: &str = "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nexport TEHAS_MAX_CYCLES=2\nTEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n";
+
+    fn factory(name: &str, text: &str) -> Factory {
+        let dir = TestDir::new(&format!("config-{name}"));
+        let instance = dir.join("instance");
+        let home = dir.join("tehas");
+        fs::create_dir_all(&instance).unwrap();
+        fs::create_dir_all(Home::new(&home).cycles_dir()).unwrap();
+        fs::create_dir_all(home.join(State::DispatchAgain.relative()).parent().unwrap()).unwrap();
+        let file = instance.join("instance.env");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let start = Vars::new([
+            (b"HOME".to_vec(), dir.path().as_os_str().as_encoded_bytes().to_vec()),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+            (
+                b"TEHAS_HOME".to_vec(),
+                home.as_os_str().as_encoded_bytes().to_vec(),
+            ),
+            (
+                b"TEHAS_INSTANCE_DIR".to_vec(),
+                instance.as_os_str().as_encoded_bytes().to_vec(),
+            ),
+        ]);
+        Factory {
+            _dir: dir,
+            file,
+            home,
+            start,
+        }
+    }
+
+    /// A slice of `max` bytes on a host that can run containers.
+    fn slice_of(max: u64) -> Reading {
+        Reading {
+            show: Some(Show {
+                fragment_path: "/etc/systemd/system/tehas.slice".into(),
+                active_state: "active".into(),
+                memory_max: max.to_string(),
+            }),
+            docker: Some("systemd 2\n8".into()),
+            controllers: Some("cpu memory pids".into()),
+            cpus: Some("8".into()),
+            root: "/sys/fs/cgroup".into(),
+            ..Reading::default()
+        }
+    }
+
+    const GIB: u64 = 1_073_741_824;
+
+    fn run(f: &Factory, set_: &[(&str, &str)], probe: &Reading) -> Result<Done, Refused> {
+        let mut host = settings::quiet_host("bash");
+        set(&pairs(set_), &f.start, "1000", &mut host, probe)
+    }
+
+    fn again(f: &Factory) -> std::path::PathBuf {
+        Home::new(&f.home).state(State::DispatchAgain)
+    }
+
+    /// A cycle of `issue` holding its lock, for as long as the handle lives.
+    fn running(f: &Factory, issue: u64) -> tehas_core::lock::Held {
+        let lock = Home::new(&f.home).cycles_dir().join(format!("{issue}.lock"));
+        tehas_core::lock::Held::take(File::create(lock).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_set_rewrites_its_lines_alone_at_0600_and_asks_for_a_poll() {
+        let f = factory("good", ENV);
+        let done = run(
+            &f,
+            &[("TEHAS_MAX_CYCLES", "4"), ("TEHAS_SLICE_CONTAINERS", "4")],
+            &slice_of(48 * GIB),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&f.file).unwrap(),
+            "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nTEHAS_MAX_CYCLES=4\nTEHAS_SLICE_CONTAINERS=4\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n"
+        );
+        let mode = fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(again(&f).exists());
+        assert_eq!(
+            done.lines,
+            [
+                "TEHAS_MAX_CYCLES 2 -> 4: the next poll takes it",
+                "TEHAS_SLICE_CONTAINERS 2 -> 4: the next poll takes it",
+                "container ceiling 12288 MiB, was 24576 MiB, for each container started from now",
+            ]
+        );
+        assert!(done.warn.is_none());
+        let leftovers: Vec<_> = fs::read_dir(f.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(leftovers, ["instance.env"]);
+    }
+
+    #[test]
+    fn a_lower_count_passes_while_cycles_run() {
+        let f = factory("lower", ENV);
+        let _held = running(&f, 7);
+        let done = run(&f, &[("TEHAS_MAX_CYCLES", "1")], &slice_of(24 * GIB)).unwrap();
+        assert_eq!(done.lines[1], "container ceiling 12288 MiB");
+        let done = run(&f, &[("TEHAS_SLICE_CONTAINERS", "2")], &slice_of(24 * GIB)).unwrap();
+        assert_eq!(done.lines[0], "TEHAS_SLICE_CONTAINERS 2 -> 2: the next poll takes it");
+        let f = factory("lower-slice", &ENV.replace("CONTAINERS=2", "CONTAINERS=4"));
+        let _held = running(&f, 8);
+        let done = run(&f, &[("TEHAS_SLICE_CONTAINERS", "2")], &slice_of(24 * GIB)).unwrap();
+        assert_eq!(
+            done.lines,
+            [
+                "TEHAS_SLICE_CONTAINERS 4 -> 2: the next poll takes it",
+                "container ceiling 12288 MiB, was 6144 MiB, for each container started from now"
+            ]
+        );
+    }
+
+    /// The file is as the factory wrote it and no poll was asked for.
+    fn untouched(f: &Factory, text: &str) {
+        assert_eq!(fs::read_to_string(&f.file).unwrap(), text);
+        let mode = fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert!(!again(&f).exists());
+        let names = fs::read_dir(f.file.parent().unwrap()).unwrap().count();
+        assert_eq!(names, 1);
+    }
+
+    #[test]
+    fn a_smaller_ceiling_while_a_cycle_runs_is_75_and_writes_nothing() {
+        let f = factory("raise", ENV);
+        let held = running(&f, 7);
+        let got = run(&f, &[("TEHAS_SLICE_CONTAINERS", "4")], &slice_of(24 * GIB));
+        assert_eq!(
+            got.unwrap_err(),
+            Refused(
+                75,
+                "the container ceiling would fall from 12288 MiB to 6144 MiB while 1 cycle runs: grow the machine first so the ceiling holds, or wait until the running cycles end".into()
+            )
+        );
+        untouched(&f, ENV);
+        // A running cycle reads the slice again at its next container, with
+        // the count it started under: a bigger slice is a bigger ceiling for
+        // it too, so the raise still waits.
+        let got = run(&f, &[("TEHAS_SLICE_CONTAINERS", "4")], &slice_of(48 * GIB));
+        assert_eq!(got.unwrap_err().0, 75);
+        untouched(&f, ENV);
+        // Fewer containers, or the same count, never shrink the ceiling.
+        assert!(run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(24 * GIB)).is_ok());
+        drop(held);
+        assert!(run(&f, &[("TEHAS_SLICE_CONTAINERS", "4")], &slice_of(24 * GIB)).is_ok());
+    }
+
+    #[test]
+    fn a_value_its_rule_refuses_is_78_and_writes_nothing() {
+        for (name, value) in [
+            ("TEHAS_MAX_CYCLES", "0"),
+            ("TEHAS_MAX_CYCLES", "auto"),
+            ("TEHAS_MAX_CYCLES", "two"),
+            ("TEHAS_SLICE_CONTAINERS", "1"),
+            ("TEHAS_SLICE_CONTAINERS", "17"),
+        ] {
+            let f = factory("rule", ENV);
+            let got = run(&f, &[(name, value)], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(got.0, 78, "{name}={value}");
+            assert!(got.1.starts_with(&format!("{name}={value}: ")), "{}", got.1);
+            untouched(&f, ENV);
+        }
+    }
+
+    #[test]
+    fn what_another_setting_refuses_is_78_and_writes_nothing() {
+        let text = format!("{ENV}TEHAS_WORKSTREAMS=2\nTEHAS_MAX_CYCLES=1\n");
+        let f = factory("together", &text);
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+        assert_eq!(got.0, 78);
+        assert!(got.1.contains("TEHAS_WORKSTREAMS"), "{}", got.1);
+        untouched(&f, &text);
+    }
+
+    #[test]
+    fn a_settings_file_that_does_not_load_now_is_78() {
+        let text = format!("{ENV}TEHAS_SLICE_CONTAINERS=99\n");
+        let f = factory("now", &text);
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+        assert_eq!(got.0, 78);
+        untouched(&f, &text);
+    }
+
+    #[test]
+    fn a_reserve_above_the_new_ceiling_is_78_and_writes_nothing() {
+        let f = factory("reserve", ENV);
+        let got = run(&f, &[("TEHAS_SLICE_CONTAINERS", "16")], &slice_of(8 * GIB)).unwrap_err();
+        assert_eq!(got.0, 78);
+        assert!(
+            got.1.starts_with("TEHAS_SLICE_CONTAINERS=16: TEHAS_CYCLE_RESERVE=2g is more than"),
+            "{}",
+            got.1
+        );
+        untouched(&f, ENV);
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "3")], &Reading::default()).unwrap_err();
+        assert_eq!(got.0, 78);
+        untouched(&f, ENV);
+    }
+
+    #[test]
+    fn a_file_changed_during_the_command_is_75_and_keeps_the_other_writer() {
+        let f = factory("race", ENV);
+        // The other writer comes in through the slice's probe, after the
+        // command has read the file and before it writes.
+        struct Racing<'a>(&'a Factory, Reading);
+        impl Probe for Racing<'_> {
+            fn show(&self) -> Option<Show> {
+                fs::write(&self.0.file, "TEHAS_REPO=acme/other\n").unwrap();
+                self.1.show()
+            }
+            fn docker(&self) -> Option<String> {
+                self.1.docker()
+            }
+            fn controllers(&self) -> Option<String> {
+                self.1.controllers()
+            }
+            fn cpus(&self) -> Option<String> {
+                self.1.cpus()
+            }
+            fn root(&self) -> &str {
+                self.1.root()
+            }
+        }
+        let mut host = settings::quiet_host("bash");
+        let got = set(
+            &pairs(&[("TEHAS_MAX_CYCLES", "4")]),
+            &f.start,
+            "1000",
+            &mut host,
+            &Racing(&f, slice_of(48 * GIB)),
+        );
+        assert_eq!(got.unwrap_err().0, 75);
+        assert_eq!(
+            fs::read_to_string(&f.file).unwrap(),
+            "TEHAS_REPO=acme/other\n"
+        );
+        assert!(!again(&f).exists());
+    }
+}
