@@ -120,6 +120,8 @@ fn a_search_finds_the_text_in_any_case_newest_change_first() {
         .map(|t| (t["number"].as_u64().unwrap(), t["in"].clone()))
         .collect();
     assert_eq!(got, vec![(8, json!(["title"])), (5, json!(["comments"]))]);
+    // The row names the key the answer is ordered by, as the file wrote it.
+    assert_eq!(v["tickets"][0]["updatedAt"], "2026-11-03T00:00:00Z");
     assert_eq!(v["read"], 3);
     assert_eq!(v["more"], false);
     let v = ask(&d, SEARCH, json!({"grep": "gate", "kind": "pull"}));
