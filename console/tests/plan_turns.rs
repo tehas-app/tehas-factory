@@ -648,7 +648,7 @@ fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
         &read(p.t().join("keep/draft.json"))
             .trim_end_matches('\n')
             .to_string(),
-        r###"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"##,
+        r###"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"###,
     );
 }
 
