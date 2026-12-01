@@ -194,7 +194,7 @@ fn a_work_directory_tehas_did_not_make_is_left_alone() {
 fn an_invalid_instance_starts_no_container() {
     let w = World::new("invalid");
     w.clear_calls();
-    w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&[]);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(format!("{}{}", w.calls("docker"), w.calls("systemctl")), "");
