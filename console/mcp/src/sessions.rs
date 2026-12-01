@@ -1046,13 +1046,46 @@ pub(crate) struct IssueAnswer {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     running: Option<RunningAnswer>,
-    attempts: Vec<Value>,
+    attempts: Vec<AttemptAnswer>,
     #[serde(rename = "firstSeen", skip_serializing_if = "Option::is_none")]
-    first_seen: Option<Value>,
+    first_seen: Option<Scalar>,
     #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
-    last_seen: Option<Value>,
+    last_seen: Option<Scalar>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    outcome: Option<Value>,
+    outcome: Option<Scalar>,
+}
+
+/// One run of an issue's story: the fields of `ATTEMPT_KEYS` as the snapshot
+/// gives them, its `id`, and `prUrl`, the link of its pull request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttemptAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    how: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_cause: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    park_reason: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr_url: Option<Scalar>,
 }
 
 impl From<IssueAnswer> for Map<String, Value> {
@@ -1067,7 +1100,6 @@ impl From<IssueAnswer> for Map<String, Value> {
 
 pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolError> {
     let issue = asked.issue;
-    let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
     let snap = open(dirs)?;
@@ -1123,20 +1155,27 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
     // the two the answer writes: `prUrl`, whose link the snapshot does not
     // hold, is named here too so one of a hand-written line is no more served
     // than `pick` once served it, until the link replaces it.
-    let mut attempts: Vec<Value> = snap
+    let mut attempts: Vec<AttemptAnswer> = snap
         .sessions()
         .filter(|s| s.count("issue") == Some(issue))
         .map(|s| {
-            let mut o = Map::new();
-            for k in ATTEMPT_KEYS.into_iter().chain(["id", "prUrl"]) {
-                if let Some(f) = s.field(k) {
-                    o.insert(k.to_string(), json_of(f));
-                }
+            let f = |k: &str| s.field(k).cloned();
+            let link = s.count("change").and_then(|p| links.pr(p));
+            AttemptAnswer {
+                kind: f("kind"),
+                attempt: f("attempt"),
+                how: f("how"),
+                started: f("started"),
+                ended: f("ended"),
+                seconds: f("seconds"),
+                outcome: f("outcome"),
+                failed_step: f("failedStep"),
+                failure_kind: f("failureKind"),
+                failure_cause: f("failureCause"),
+                park_reason: f("parkReason"),
+                id: f("id"),
+                pr_url: link.map(Scalar::Text).or_else(|| f("prUrl")),
             }
-            if let Some(u) = s.count("change").and_then(|p| links.pr(p)) {
-                o.insert("prUrl".into(), json!(u));
-            }
-            Value::Object(o)
         })
         .collect();
     // The snapshot is newest first; the story reads oldest first.
@@ -1148,11 +1187,11 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
             snap.days
         )));
     }
-    // The named keys copied as they are: an attempt holds only scalars, so
-    // the key is the value or nothing, which is all `pick` with `true` made.
-    let first_seen = attempts.first().and_then(|f| f.get("started").cloned());
+    // The named fields copied as they are: an attempt holds only scalars, so
+    // the field is the value or nothing, which is all `pick` with `true` made.
+    let first_seen = attempts.first().and_then(|f| f.started.clone());
     let (last_seen, outcome) = match attempts.last() {
-        Some(last) => (last.get("started").cloned(), last.get("outcome").cloned()),
+        Some(last) => (last.started.clone(), last.outcome.clone()),
         None => (None, None),
     };
     let running = running_cycle.map(|c| {
@@ -1177,4 +1216,44 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
         last_seen,
         outcome,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AttemptAnswer, ATTEMPT_KEYS};
+    use crate::snapshot::Scalar;
+
+    // The run of a story names the keys of `ATTEMPT_KEYS` with `id` and
+    // `prUrl`, which the spec of `factory_issue` names too: a field the
+    // struct adds or drops would be served or lost with no spec to say so.
+    #[test]
+    fn an_attempt_names_the_attempt_keys() {
+        let w = || Some(Scalar::Flag(true));
+        let full = AttemptAnswer {
+            kind: w(),
+            attempt: w(),
+            how: w(),
+            started: w(),
+            ended: w(),
+            seconds: w(),
+            outcome: w(),
+            failed_step: w(),
+            failure_kind: w(),
+            failure_cause: w(),
+            park_reason: w(),
+            id: w(),
+            pr_url: w(),
+        };
+        let served = serde_json::to_value(full).expect("an attempt serialises");
+        let mut keys: Vec<&str> = served
+            .as_object()
+            .expect("an attempt is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut want: Vec<&str> = ATTEMPT_KEYS.into_iter().chain(["id", "prUrl"]).collect();
+        keys.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(keys, want);
+    }
 }

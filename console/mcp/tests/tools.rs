@@ -1297,20 +1297,22 @@ fn the_disk_answer_is_the_golden() {
 // that is missing, a number, null or too long, and a member that is no
 // object. Each answer is pinned as the bytes the wire carries, before the
 // schema is asked, so an odd row a client is never served still pins.
-fn wire(live: &Path, name: &str, args: Value) -> String {
+fn wire(live: &Path, name: &str, args: &str) -> String {
     let dirs = Dirs {
         live: live.to_path_buf(),
         sessions: empty_snapshot(),
         logs: live.join("no-logs"),
         links: crate::common::fake_links,
     };
+    let args: Value = serde_json::from_str(args).expect("the arguments are JSON");
     match mcp::tools::call(&dirs, name, &args.into()) {
         Ok(Output::Json(v)) => serde_json::to_string(&v).expect("an answer serialises"),
         other => panic!("{name} gave {other:?}"),
     }
 }
 
-fn odd_rows() -> Value {
+// The rows, as the text of a list.
+fn odd_rows() -> String {
     json!([
         {"issue": 7, "status": "bogus", "step": "develop", "startedAt": 1.5, "time": 2.0},
         {"issue": 8, "step": "verify", "running": false},
@@ -1320,16 +1322,18 @@ fn odd_rows() -> Value {
         {"issue": 11, "status": "failed", "secretKey": "SECRET", "time": 18446744073709551615u64},
         {"issue": -12, "status": "MERGED", "startedAt": {"at": 1}},
     ])
+    .to_string()
 }
 
 fn odd_live() -> TestDir {
     let d = copy("odd-shapes");
     let mut health: Value =
         serde_json::from_str(&std::fs::read_to_string(d.join("health.json")).unwrap()).unwrap();
-    health["checks"]["cycles"] = odd_rows();
-    health["checks"]["failed"] = odd_rows();
+    let rows: Value = serde_json::from_str(&odd_rows()).unwrap();
+    health["checks"]["cycles"] = rows.clone();
+    health["checks"]["failed"] = rows;
     std::fs::write(d.join("health.json"), health.to_string()).unwrap();
-    std::fs::write(d.join("endings.json"), odd_rows().to_string()).unwrap();
+    std::fs::write(d.join("endings.json"), odd_rows()).unwrap();
     let long = "\u{e9}".repeat(250);
     let mut st: Value =
         serde_json::from_str(&std::fs::read_to_string(d.join("status.json")).unwrap()).unwrap();
@@ -1368,16 +1372,16 @@ fn odd_live() -> TestDir {
 fn the_typed_rows_keep_the_bytes_of_odd_shapes() {
     let d = odd_live();
     let got = [
-        wire(&d, "factory_status", json!({})),
-        wire(&d, "factory_endings", json!({})),
-        wire(&d, "factory_issues", json!({})),
-        wire(&d, "factory_issues", json!({"stage": "queued"})),
-        wire(&d, "factory_console", json!({"issue": 7})),
-        wire(&d, "factory_console", json!({"issue": 8})),
-        wire(&d, "factory_console", json!({"issue": 9})),
-        wire(&d, "factory_console", json!({"issue": 10})),
-        wire(&d, "factory_console", json!({"issue": 11})),
-        wire(&d, "factory_console", json!({"issue": 12})),
+        wire(&d, "factory_status", "{}"),
+        wire(&d, "factory_endings", "{}"),
+        wire(&d, "factory_issues", "{}"),
+        wire(&d, "factory_issues", r#"{"stage": "queued"}"#),
+        wire(&d, "factory_console", r#"{"issue": 7}"#),
+        wire(&d, "factory_console", r#"{"issue": 8}"#),
+        wire(&d, "factory_console", r#"{"issue": 9}"#),
+        wire(&d, "factory_console", r#"{"issue": 10}"#),
+        wire(&d, "factory_console", r#"{"issue": 11}"#),
+        wire(&d, "factory_console", r#"{"issue": 12}"#),
     ];
     let want: [&str; 10] = [
         r#"{"api":1,"cycles":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"running":false,"step":"verify"},{"issue":9,"running":true,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}],"demand":{"oldest":"2026-10-20T01:38:49Z","time":"2026-10-20T08:46:07Z","waiting":2},"generatedAt":"2026-10-20T08:46:04Z","held":[{"clear":"edit the body, or reply to the park comment with the word of one of its retries","issue":21,"text":"its last cycle parked on `gate` and the body has not changed since","why":"parked"}],"hold":{"text":"holding: 5 cycles are running (limit 5)","why":"count"},"hostMessages":{"list":[{"at":"2026-10-20T08:00:00Z","id":"move","level":"warn","link":"https://example.com/move","text":"The factory moves at 18:00."}]},"limit":{"state":"none"},"manager":{"name":"industry","version":"v0.9.0"},"output":"Working on #7.","paused":false,"planning":1,"platform":{"behind":0,"commit":"9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9","fetchedAt":"2026-10-20T08:36:59Z","upstream":"origin/main"},"queue":{"building":1,"inLine":2,"review":1,"stopped":1,"time":"2026-10-20T08:46:04Z"},"repo":"example/demo","rukas":{"behind":false,"clone":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","follow":"release:0","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","imageVersion":"v0.14.54","instanceLayer":"sha256:2","layer":"sha256:1","layerMoved":true,"target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","targetVersion":"v0.14.54"},"stale":true,"status":"pass","time":"2026-01-01T00:00:00Z"}"#,
