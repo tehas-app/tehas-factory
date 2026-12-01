@@ -35,6 +35,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
+use tehas_core::hold::{KEY_CEILING_MB, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
@@ -666,13 +667,14 @@ fn capacity(slice: &J) -> J {
             .as_f64()
             .filter(|n| *n >= 0.0 && n.fract() == 0.0)
     };
-    let (Some(cycles), Some(containers)) = (whole("maxCycles"), whole("sliceContainers")) else {
+    let (Some(cycles), Some(containers)) = (whole(KEY_MAX_CYCLES), whole(KEY_SLICE_CONTAINERS))
+    else {
         return J::Null;
     };
     obj(vec![
         ("maxCycles", J::num(cycles)),
         ("sliceContainers", J::num(containers)),
-        ("ceilingMb", whole("ceilingMb").map_or(J::Null, J::num)),
+        ("ceilingMb", whole(KEY_CEILING_MB).map_or(J::Null, J::num)),
     ])
 }
 
