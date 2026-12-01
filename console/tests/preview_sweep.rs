@@ -16,10 +16,6 @@ fn removed(w: &World) -> String {
     jq_r(".removed", &pdir(w).join("sweep.json"))
 }
 
-fn fs_mkdirs(w: &World, rel: &str) {
-    fs::create_dir_all(fx(w).join(rel)).unwrap();
-}
-
 #[test]
 fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
     let w = host("merged");
@@ -35,7 +31,7 @@ fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
     );
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-31"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-31"), 0);
     assert_eq!(count(&pdir(&w), "31"), 0);
     assert_eq!(cat(&fx_file(&w, "docker/container-32")), b);
     has(&r.out, "#31: swept, the pull request is closed");
@@ -48,7 +44,7 @@ fn a_pull_request_github_does_not_know_is_removed() {
     let w = host("unknown-40");
     left(&w, "40", "0000000000000000000000000000000000000040");
     let r = preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-40"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-40"), 0);
     has(&r.out, "#40: swept, there is no such pull request");
 }
 
@@ -59,7 +55,7 @@ fn no_answer_keeps_everything() {
     touch(&w, "gh-down");
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-41"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-41"), 2);
     has(&r.out, "#41: no answer from GitHub, kept");
 }
 
@@ -70,7 +66,7 @@ fn an_answer_that_is_a_failure_keeps_everything() {
     put(&w, "pull-42.json", "{}\n");
     touch(&w, "pull-42.rc");
     preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-42"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-42"), 2);
 }
 
 #[test]
@@ -80,7 +76,7 @@ fn an_empty_answer_with_exit_0_is_no_answer_and_keeps_everything() {
     touch(&w, "pull-46.json");
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-46"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-46"), 2);
     assert_eq!(count(&pdir(&w), "46"), 1);
     has(&r.out, "#46: no answer from GitHub, kept");
 }
@@ -92,7 +88,7 @@ fn a_pull_request_that_moved_to_a_fork_is_removed() {
     pull_repo(&w, 43, &a, "stranger/widget", "MEMBER");
     left(&w, "43", &a);
     preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-43"), 0);
 }
 
 fn an_open_pull_request_opened_by_an_outsider_is_removed(who: &str) {
@@ -102,7 +98,7 @@ fn an_open_pull_request_opened_by_an_outsider_is_removed(who: &str) {
     left(&w, "43", &a);
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-43"), 0);
     assert_eq!(count(&pdir(&w), "43"), 0);
     has(
         &r.out,
@@ -124,7 +120,7 @@ fn an_open_pull_request_of_the_repositorys_own_people_is_kept(who: &str) {
     pull_repo(&w, 43, &a, "acme/widget", who);
     left(&w, "43", &a);
     let r = preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-43"), 2);
     assert_eq!(count(&pdir(&w), "43"), 1);
     lacks(&r.out, "#43");
 }
@@ -142,7 +138,7 @@ fn an_open_answer_that_does_not_say_who_opened_it_keeps_everything() {
     pull_repo(&w, 43, &a, "acme/widget", "");
     left(&w, "43", &a);
     let r = preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-43"), 2);
     assert_eq!(count(&pdir(&w), "43"), 1);
     has(&r.out, "#43: no answer from GitHub, kept");
     for odd in ["null", "7", "[\"NONE\"]", "{\"x\":\"NONE\"}"] {
@@ -153,7 +149,7 @@ fn an_open_answer_that_does_not_say_who_opened_it_keeps_everything() {
             &fx_file(&w, "pull-43.json"),
         );
         let r = preview(&w, "--sweep");
-        assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 2);
+        assert_eq!(count(&docker_fx(&w), "*-43"), 2);
         has(&r.out, "#43: no answer from GitHub, kept");
     }
 }
@@ -164,7 +160,7 @@ fn a_fork_is_a_fork_whoever_opened_it(who: &str) {
     pull_repo(&w, 43, &a, "stranger/widget", who);
     left(&w, "43", &a);
     let r = preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-43"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-43"), 0);
     has(&r.out, "#43: swept, its branch is not in acme/widget");
 }
 
@@ -177,10 +173,10 @@ cases!(a_fork_is_a_fork_whoever_opened_it {
 #[test]
 fn an_image_with_no_container_and_no_directory_is_removed() {
     let w = host("image-44");
-    fs_mkdirs(&w, "docker");
+    fs::create_dir_all(docker_fx(&w)).unwrap();
     put(&w, "docker/image-44", "sha256:img44\n");
     preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "image-44"), 0);
+    assert_eq!(count(&docker_fx(&w), "image-44"), 0);
 }
 
 #[test]
@@ -214,7 +210,7 @@ fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
             cid("c0de0d")
         ),
     );
-    fs_mkdirs(&w, "docker");
+    fs::create_dir_all(docker_fx(&w)).unwrap();
     put(&w, "extra-images", "sha256:big tehas-preview:1234567890\n");
     let r = preview(&w, "--sweep");
     rc(&r, 0);
@@ -267,7 +263,7 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
         "extra-containers",
         "--volumes 7 other/thing foreign\ntehas-preview-64 64 acme/widget extra\nC0DE05 65 acme/widget other\nc0de05 65 acme/widget short\n0 7 other/thing one\n",
     );
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     let r = preview(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(grep_c(&r.out, "^an id that is not one, skipped$"), 5);
@@ -310,7 +306,7 @@ fn the_image_a_re_tag_left_dangling_is_listed_and_removed() {
     preview(&w, "");
     unput(&w, "run-fails");
     assert_eq!(untagged(&w, "66"), first);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "--sweep");
     assert_eq!(image_rm_calls_of(&w, &first), 1);
     assert_eq!(untagged(&w, "66"), "");
@@ -333,7 +329,7 @@ fn a_stopped_commit_leaves_no_image_for_the_sweep() {
         format!("{} {}", image_id(&w, "67"), untagged(&w, "67")),
         " "
     );
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "--sweep");
     has(&docker(&w), "image ls --filter label=tehas.preview");
     assert_eq!(image_rm_calls(&w), 0);

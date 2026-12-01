@@ -109,7 +109,7 @@ fn first_preview(w: &World) -> String {
 
 /// An unchanged commit, after the first case.
 fn unchanged(w: &World) {
-    rm_calls(w, "docker");
+    rm_calls(w, DOCKER_BIN);
     preview(w, "");
     assert_eq!(builds(w), 0);
     assert_eq!(runs(w), 0);
@@ -272,7 +272,7 @@ fn a_failed_build_keeps_the_old_preview_serving_and_is_not_tried_again_for_that_
     assert_eq!(state_of(&w, "12"), "build-failed");
     assert_eq!(container_of(&w, "12"), a);
     has(&cat(&log_of(&w, "12")), "step 2 failed");
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(builds(&w), 0);
     unput(&w, "build-fails");
@@ -291,7 +291,7 @@ fn a_recipe_that_declares_a_volume_elsewhere_is_not_run_and_the_old_preview_keep
     let a2 = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a2)]);
     put(&w, "volumes", "{\"/config\":{},\"/stuff\":{}}\n");
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     let r = preview(&w, "");
     rc(&r, 0);
     assert_eq!(state_of(&w, "12"), "build-failed");
@@ -304,7 +304,7 @@ fn a_recipe_that_declares_a_volume_elsewhere_is_not_run_and_the_old_preview_keep
     assert_eq!(grep_c(&docker(&w), "^rm "), 0);
     // The image that was built goes, and the commit is not tried again.
     has(&docker(&w), "image rm tehas-preview:12");
-    assert_eq!(count(&fx_file(&w, "docker"), "image-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "image-12"), 0);
     assert_eq!(count(&pdir(&w).join("12"), ".retry"), 0);
     // The path is text of the recipe's own. It stays in this pull request's build
     // log, and never reaches its description, where the bot's own account would be
@@ -318,7 +318,7 @@ fn a_recipe_that_declares_a_volume_elsewhere_is_not_run_and_the_old_preview_keep
         &writes(&w),
         "The recipe declares a volume outside /tmp, /config and /data",
     );
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(builds(&w), 0);
 }
@@ -405,7 +405,7 @@ fn volumes_unread(odd: &str) {
         "The image's volumes could not be read."
     );
     assert_eq!(runs(&w), 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "image-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "image-12"), 0);
 }
 
 cases!(volumes_unread {
@@ -440,7 +440,7 @@ fn the_volumes_are_asked_for_after_the_build_and_before_anything_is_removed_or_r
     preview(&w, "");
     let a2 = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a2)]);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     // grep -n -e '^build ' -e 'Config.Volumes' -e '^rm ' -e '^run ', then
     // sed 's/^[0-9]*:\([a-z]*\) .*/\1/' and tr '\n' ' '.
@@ -479,6 +479,6 @@ fn a_commit_without_the_recipe_has_no_preview_and_an_older_one_of_it_stops() {
     pulls(&w, &[&pull(&w, 12, &a2)]);
     preview(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     assert_eq!(jq_r(".previews[0].address", &previews_json(&w)), "null");
 }

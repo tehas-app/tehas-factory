@@ -55,7 +55,7 @@ pub fn host(name: &str) -> World {
     }
     w.gh_stub(GH);
     w.stub("gh-verdict", VERDICT);
-    w.stub("docker", DOCKER);
+    w.stub(DOCKER_BIN, DOCKER);
     w.stub("df", DF);
     w.stub("sleep", ":");
     reset(&w);
@@ -72,6 +72,12 @@ pub fn fx(w: &World) -> PathBuf {
 /// `$T/fx/<rel>`.
 pub fn fx_file(w: &World, rel: &str) -> PathBuf {
     fx(w).join(rel)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `$T/fx/docker`, where the docker stub keeps its images and containers.
+pub fn docker_fx(w: &World) -> PathBuf {
+    fx_file(w, "docker")
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -495,7 +501,7 @@ fn glob(pattern: &str, name: &str) -> bool {
 #[allow(dead_code)] // each test file uses a part of this module
 /// `$(t_calls docker)`: the docker calls, one a line.
 pub fn docker(w: &World) -> String {
-    w.calls("docker").trim_end_matches('\n').to_string()
+    w.calls(DOCKER_BIN).trim_end_matches('\n').to_string()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
