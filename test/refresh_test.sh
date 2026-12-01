@@ -132,7 +132,7 @@ t_contains "$t_out" "Usage:"
 # was the 78 of a tehas-dispatch that cannot run.
 t_case "the refresh text is the words it has"
 t_eq "$(sha256sum <"$T_ROOT/console/dispatch/src/usage/refresh.txt" | cut -d' ' -f1)" \
-  "a96583168befd694cbc49a3eb435a3c711fdf012b38c7bf90d9c699e7bf1fd4f"
+  "6db7ce20411e236c4ca6d671b9773d05ce8b5f812ab40ff11e34b51ea29a94c8"
 
 t_case "the refresh text says drafts are kept, as the rule keeps them"
 t_lacks "$(cat "$T_ROOT/console/dispatch/src/usage/refresh.txt")" "no draft"
