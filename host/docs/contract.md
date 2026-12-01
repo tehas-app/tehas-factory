@@ -81,8 +81,10 @@ A program answers a question an issue waits on for a person with
 [tehas question](/api#tehas-question).
 
 No other path starts work for a person. The millwright's own `tehas:ready`
-starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`; on any
-other issue the poll takes it off, as it does an outsider's.
+starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`, and only
+when the millwright is a second app (`TEHAS_MILLWRIGHT_APP`): a `tehas:ready`
+the factory's own bot applies is never the millwright's. On any other issue
+the poll takes it off, as it does an outsider's.
 
 ## What is frozen and how
 
@@ -721,7 +723,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   wrote: the poll takes the label off as it does an outsider's. The
   millwright still answers planning questions in a session a person
   started, asks for a finish on a person's approval of the text as it is,
-  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`. Its
+  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on` when it
+  is a second app (`TEHAS_MILLWRIGHT_APP`). Its
   `action=retry` and `action=change` comments do nothing; `action=answer`
   and `action=finish` work as before. `TEHAS_MILLWRIGHT_MAX_RETRIES`,
   `TEHAS_MILLWRIGHT_FEED` and `TEHAS_MILLWRIGHT_MAX_FEEDS` are dropped with a
@@ -734,6 +737,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   them. A program that applied `tehas:ready` as the millwright to start or
   retry work for a person runs `tehas start` for a signed-in person
   instead; one that checks `features` for `millwright-grant` finds it gone.
+  A host with `TEHAS_MILLWRIGHT_EPICS=on` and no `TEHAS_MILLWRIGHT_APP` sets
+  it to a second app's login, or the bot's labels on an epic's parts start
+  nothing.
 - **Four work-run ends move.**
   #2903.
   One function, `tehas_core::outcome::end`, decides a work run's end, and
