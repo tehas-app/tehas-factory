@@ -12,7 +12,7 @@
 
 use crate::comments;
 use crate::fetch::{self, Full};
-use crate::given::{self, Linked, Ordered};
+use crate::given::{self, AsLeaf, Linked, Ordered};
 use crate::link;
 use crate::manifest::{self, Given};
 use crate::unpack;
@@ -799,13 +799,7 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
             .first()
             .filter(|r| r.is_object())
             .ok_or_else(not_read)?;
-        let plain = |key: &str| match record[key].clone() {
-            Value::Null => Ordered::Null,
-            Value::Bool(b) => Ordered::Bool(b),
-            Value::Number(n) => Ordered::Num(n),
-            Value::String(s) => Ordered::Str(s),
-            v => Ordered::Many(v.to_string()),
-        };
+        let plain = |key: &str| record[key].as_leaf();
         let approval = Ordered::map([
             ("at", plain("at")),
             ("by", plain("by")),
@@ -915,13 +909,7 @@ pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
     let given = write_comments(dir, run.record, &number, run.repo).map_err(|()| written())?;
     let counts = given.as_ref().map_or((0, 0), |(_, c)| *c);
     let entry = given.map(|(e, _)| e);
-    let plain = |key: &str| match record[key].clone() {
-        Value::Null => Ordered::Null,
-        Value::Bool(b) => Ordered::Bool(b),
-        Value::Number(n) => Ordered::Num(n),
-        Value::String(s) => Ordered::Str(s),
-        v => Ordered::Many(v.to_string()),
-    };
+    let plain = |key: &str| record[key].as_leaf();
     let approval = Ordered::map([
         ("at", plain("at")),
         ("by", plain("by")),
