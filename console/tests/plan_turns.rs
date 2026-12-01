@@ -381,13 +381,13 @@ impl Plan {
 
     /// tehas plan with these words, as a host runs it. No program the gate
     /// denies is reached.
-    fn plan(&self, words: &[String]) -> Run {
+    fn plan<S: AsRef<str>>(&self, words: &[S]) -> Run {
         self.plan_at(&self.t().join("tree"), words)
     }
 
     /// tehas plan with these words, run from the bin of `tree`.
-    fn plan_at(&self, tree: &Path, words: &[String]) -> Run {
-        let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
+    fn plan_at<S: AsRef<str>>(&self, tree: &Path, words: &[S]) -> Run {
+        let words: Vec<String> = words.iter().map(|w| quote(w.as_ref())).collect();
         let cmd = tree.join("bin/tehas");
         let r = self
             .w
@@ -1197,6 +1197,26 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
         "124",
     );
     p.w.rm_fx("live");
+}
+
+// The twelve calls that are not a turn, from the shell world's loop over bad
+// words, run through the harness helper its owner holds. Each is refused with
+// 64 before a container is made; the helper asserts that on every case.
+#[test]
+fn the_twelve_calls_that_are_not_a_turn_are_refused_before_anything_runs() {
+    let p = Plan::new("not-a-turn");
+    refused_calls(
+        &RefusedCalls {
+            calls: p.t().join("calls"),
+            work: p.w.home.join("work"),
+            logs: p.w.home.join("logs"),
+            out_json: p.t().join("out.json"),
+        },
+        |words| {
+            p.reset();
+            p.plan(words)
+        },
+    );
 }
 
 // --- Without a usable slice ----------------------------------------------------
