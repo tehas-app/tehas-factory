@@ -1,21 +1,22 @@
-// The versions at the foot of the dashboard, and the host messages
-// at its top, read from the factory's health (/live/health.json, written by
-// tehasbot health): tehas from checks.platform, the pi-rukas the sandbox image
-// runs from checks.rukas, the program that manages the factory from
-// checks.manager, when there is one, and the messages of tehas host-message
-// from checks.hostMessages. So the footer, the banner, /health and the MCP
-// server tell one story.
+// The versions at the foot of the dashboard and the host messages at its
+// top come from the factory's health (/live/health.json, tehasbot health):
+// tehas from checks.platform, the pi-rukas the image runs from checks.rukas,
+// the managing program from checks.manager, and the messages of tehas
+// host-message from checks.hostMessages. Footer, banner, /health and MCP
+// tell one story.
 //
-// line() and messages() are pure steps to the text; draw() sets the banner
-// through the document it is given. All are tested without a browser
+// line() and messages() are pure steps; draw() sets the banner through the
+// document it is given. All tested without a browser
 // (test/versions_test.mjs). From the network: a value of another shape is
-// left out, and every word is set as text.
+// left out; words are set as text.
 (() => {
   const VERSION = /^v[0-9]{1,6}(\.[0-9]{1,6}){1,3}(-[0-9A-Za-z.]{1,32})?$/;
   const COMMIT = /^[0-9a-f]{7,40}$/;
+  const NAME = /^[A-Za-z0-9._-]{1,40}$/;
   const WEB = /^https?:\/\/[^\s]+$/;
   const LEVELS = { alert: "Alert", warn: "Warning", info: "Notice" };
   const version = (v) => (typeof v === "string" && VERSION.test(v) ? v : null);
+  const name = (v) => (typeof v === "string" && NAME.test(v) ? v : "manager");
   const commit = (c) => (typeof c === "string" && COMMIT.test(c) ? c.slice(0, 7) : null);
   const object = (o) => (o !== null && typeof o === "object" ? o : {});
   const text = (s) => (typeof s === "string" ? s.slice(0, 200) : "");
@@ -30,7 +31,7 @@
     const parts = [
       ["tehas", version(platform.release) ?? commit(platform.commit)],
       ["pi-rukas", version(rukas.imageVersion) ?? commit(rukas.image)],
-      [text(mgr.name).trim() || "manager", version(mgr.version)],
+      [name(mgr.name), version(mgr.version)],
     ];
     const said = parts.filter(([, v]) => v).map(([name, v]) => `${name} ${v}`);
     return said.length ? said.join(" · ") : null;

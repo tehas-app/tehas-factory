@@ -571,7 +571,10 @@ When `install.sh --check` exits 1, `--check` says which kind it found.
 running the update
 leaves them as they are. A refused home prints `Dependencies:`, `Installed:`
 and `Tests:` as `not checked` under it, and nothing else: the script trusts
-nothing under a home it cannot prove is tehas's.
+nothing under a home it cannot prove is tehas's. When `TEHAS_MANAGER_NAME` is
+set to something other than 1 to 40 bytes of letters, digits, dot, dash and
+underscore, `--check` adds a `Manager: NOT SHOWN` line naming the setting and
+the shape it wants; the line is said, not counted, and changes no exit status.
 
 | Exit | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |
