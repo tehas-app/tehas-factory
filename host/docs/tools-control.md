@@ -200,7 +200,7 @@ of its lock, and removes the container `tehas-work-12` when it is still there.
 Then it removes what says a cycle runs, owes something, or is parked:
 `~/tehas/state/cycles/12.lock` with `.cid`, `.done`, `.stalled`,
 `.timed`, `.signal`, `.oom`, `.forks`, `.disk`, `.nostart`, `.lean-refused`,
-`.refused`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
+`.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
 workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
@@ -457,6 +457,16 @@ signed in signs in again. A restart that fails is said, and the update goes
 on.
 The edge router sends the two names to it: see
 [Plugins' views](/edge#plugins-views) for the address the router reaches.
+
+The gate serves 64 connections at once and answers one more with 503. It
+reads a request's body only on a press and a sign-out, the routes that take
+one: at most 16 KiB, with the rest of the request, within 10 seconds of the
+connection, or it answers 408. At most 16 connections read a body at once; a
+press or a sign-out past that is 503, so slow bodies cannot take the
+connections the views need. The edge router passes a body on as it comes, so
+these limits are the gate's own. After an answer the gate waits up to a
+second for the rest of a request it did not read, so closing does not reset
+the connection and lose the answer.
 
 The gate serves a view only when its `_tehas/commit` is the pin, so a view
 made at another commit, under that commit's grants, is 404, and so is one

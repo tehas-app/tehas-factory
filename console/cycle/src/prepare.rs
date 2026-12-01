@@ -292,22 +292,11 @@ fn scratch_path(p: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
 }
 
-/// The note of a start that stopped because `state/account-ids` is there and
-/// cannot be read.
-pub const IDS_UNREADABLE: &str = "account-ids-unreadable";
-
 /// The words a park says of the note [`refuse`] left, or None when the text is
 /// not one. Only words the check wrote are said, each line checked again.
 pub fn refused_said(text: &str) -> Option<Refused> {
     let mut lines = text.lines();
     let first = lines.next()?;
-    if first == IDS_UNREADABLE {
-        let file = tehas_core::accounts::FILE;
-        return Some(Refused::of(
-            format!("`{file}` on the host cannot be read, so tehas work read nothing of the issue. The run log on the host has the line that says what to repair."),
-            &format!("{file} cannot be read"),
-        ));
-    }
     if first == "tree-not-ours" {
         return Some(Refused::of("The directory that holds the workspaces exists and was not made by tehas, so tehas work did not touch it.".into(), "the directory of the workspaces is not tehas's"));
     }
@@ -1941,16 +1930,6 @@ mod tests {
         ] {
             assert_eq!(refused_said(bad), None, "{bad:?}");
         }
-    }
-
-    #[test]
-    fn an_account_ids_note_names_the_file_and_sends_the_reader_to_the_host() {
-        let r = refused_said(&format!("{IDS_UNREADABLE}\n")).unwrap();
-        let file = tehas_core::accounts::FILE;
-        assert_eq!(r.short, format!("{file} cannot be read"));
-        assert!(r.said.contains(&format!("`{file}`")), "{}", r.said);
-        assert!(r.said.contains("run log on the host"), "{}", r.said);
-        assert!(!r.fault);
     }
 
     #[test]

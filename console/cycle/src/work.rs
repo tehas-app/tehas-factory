@@ -77,8 +77,10 @@
 //!                record. Where the instance gives a cycle the issue's
 //!                images: one could not be fetched, the issue could not
 //!                be read for them, or a file is not the one first fetched for
-//!                that approval. In both cases the issue is told which, with no
-//!                host path in what it is told.
+//!                that approval. Where an issue links a plugin's filed files:
+//!                they are not the ones their record pins, which leaves
+//!                state/cycles/<issue>.plugin-files-changed. In every case the
+//!                issue is told which, with no host path in what it is told.
 //!              5 a cycle for this issue is running already; nothing was
 //!                touched.
 //!
@@ -569,19 +571,16 @@ fn reap(mut child: Child) {
     let _ = child.wait();
 }
 
-/// The label a person applies to start an issue again, as the refusals name it.
-const READY: &str = "`tehas:ready`";
-
 /// The comment of a start that could not get the issue's images.
 /// `why` can quote what an issue links, so a marker in it is broken.
 fn images_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply {READY}.", disarm(why))
+    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply `tehas:ready`.", disarm(why))
 }
 
 /// The comment of a start whose plugin's files are not the ones a person
 /// filed: a retry gives the same files, so a person files them again.
 fn files_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply {READY}.", disarm(why))
+    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply `tehas:ready`.", disarm(why))
 }
 
 /// The words of the comment on a start the issue's files refused.
@@ -593,9 +592,17 @@ fn refused_comment(why: &str) -> String {
     }
 }
 
+/// A start refused for changed plugin files leaves
+/// `state/cycles/<issue>.plugin-files-changed`, which the report parks on.
+fn note_refusal(home: &Path, issue: u64, why: &str) {
+    if why.starts_with(gives::FILES_CHANGED) {
+        let _ = fs::write(Home::new(home).cycle_note(issue, gives::FILES_CHANGED), "");
+    }
+}
+
 /// The comment of a retry that could not get the issue's comments.
 fn comments_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
+    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply `tehas:ready`.", disarm(why))
 }
 
 /// A comment on the issue, bounded. Its failure is said, never a stop.
@@ -662,8 +669,6 @@ struct Files<'a> {
     inside: &'a str,
     kept: &'a Path,
     text_wait: u64,
-    /// The ids `state/account-ids` records, read once as the start began.
-    ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
 }
@@ -696,12 +701,13 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
-                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer, f.ids))
+                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer))
         }
     };
     if let Err(why) = ok {
         let _ = fs::remove_dir_all(f.dir);
         eprintln!("tehas work: {why}, not starting a cycle");
+        note_refusal(f.home, n, &why);
         comment(n, f.text_wait, &refused_comment(&why));
         return Err(i32::from(NOT_STARTED));
     }
@@ -881,6 +887,10 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         eprintln!("tehas work: TEHAS_WORK_TIMEOUT and TEHAS_WORK_STALL are not whole seconds, not starting a cycle");
         return 78;
     };
+    let rc = github_token(&console);
+    if rc != 0 {
+        return rc;
+    }
     let made = fs::create_dir_all(home.join("logs"))
         .and_then(|()| fs::create_dir_all(Home::new(home).cycles_dir()));
     if made.is_err() {
@@ -908,29 +918,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     });
     if stop.came() {
         return STOPPED;
-    }
-    // The ids a plugin's filed files are checked against. A file that is there
-    // and cannot be read stops a start with an approval before GitHub is asked.
-    let ids = if start::is_record(&record) {
-        match tehas_core::accounts::read_checked(home) {
-            Ok(ids) => ids,
-            Err(u) => {
-                let line = u.says(tehas_core::accounts::FILE);
-                eprintln!(
-                    "tehas work: {}, not starting a cycle",
-                    line.trim_start_matches("tehas: ")
-                );
-                let note = Home::new(home).cycle_note(n, Note::Refused);
-                let _ = fs::write(note, format!("{}\n", prepare::IDS_UNREADABLE));
-                return 78;
-            }
-        }
-    } else {
-        Default::default()
-    };
-    let rc = github_token(&console);
-    if rc != 0 {
-        return rc;
     }
 
     // The images' directory, given to the container when the instance gives
@@ -1005,7 +992,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
-            ids: &ids,
             handles: g.handles,
         };
         image_opts = match comments_alone(&f) {
@@ -1022,7 +1008,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
-            ids: &ids,
             handles: g.handles,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
@@ -1182,6 +1167,21 @@ mod tests {
             other.contains("This instance gives a cycle the images"),
             "{other}"
         );
+    }
+
+    #[test]
+    fn a_start_refused_for_changed_plugin_files_leaves_its_note_and_no_other_does() {
+        let d = tehas_core::testdir::TestDir::new("files-changed-note");
+        let note = Home::new(d.path()).cycle_note(7, gives::FILES_CHANGED);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        note_refusal(d.path(), 7, "the link could not be read");
+        assert!(!note.exists());
+        let why = format!(
+            "{}: the files of pageticket/p-1 are not the ones filed",
+            gives::FILES_CHANGED
+        );
+        note_refusal(d.path(), 7, &why);
+        assert!(note.is_file());
     }
 
     fn words(line: &str) -> Vec<String> {

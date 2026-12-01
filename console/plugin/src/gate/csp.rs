@@ -9,10 +9,8 @@
 use sha2::{Digest, Sha256};
 use tehas_core::file::base64;
 
-/// `Permissions-Policy` of every answer of the gate.
-pub const PERMISSIONS: &str = "camera=(), microphone=(), geolocation=()";
-/// `Permissions-Policy` of a page.
-pub const PAGE_PERMISSIONS: &str =
+/// `Permissions-Policy` of every answer of the gate, a page or not.
+pub const PERMISSIONS: &str =
     "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
 pub const OPENER: &str = "same-origin-allow-popups";
 

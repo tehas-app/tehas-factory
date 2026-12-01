@@ -28,8 +28,8 @@ const T0: u64 = 1_000_000;
 
 #[derive(Default)]
 struct Hub {
-    // The level GitHub answers, None for 404; Err for an error.
-    level: Option<Got<Option<Level>>>,
+    // The standing GitHub answers, None for 404; Err for an error.
+    level: Option<Got<Option<Standing>>>,
     public: bool,
     // The id the permission answer is about, when not the person's.
     other_id: Option<&'static str>,
@@ -62,10 +62,10 @@ impl GitHub for Stub {
         let mut h = lock(&self.0);
         h.permission_calls += 1;
         let id = AccountId::new(h.other_id.unwrap_or("7"));
-        match h.level.clone().unwrap_or(Ok(Some(Level::Write))) {
+        match h.level.clone().unwrap_or(Ok(Some(Standing::Write))) {
             Err(e) => Err(e),
             Ok(None) => Ok(Permission::None),
-            Ok(Some(l)) => Ok(Permission::Of(id, Some(l), "write".into())),
+            Ok(Some(l)) => Ok(Permission::Of(id, l, "write".into())),
         }
     }
     fn public(&self) -> Got<bool> {
@@ -353,6 +353,12 @@ fn sign_in_full(f: &Fix, host: &str, now: u64) -> (String, String) {
     )
 }
 
+/// The list the web part names; every answer carries it, a page or not.
+/// Written out, not `csp::PERMISSIONS`, so the constant cannot drift from
+/// the spec unnoticed.
+const PERMISSIONS: &str =
+    "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
+
 const BASE: [(&str, &str); 5] = [
     ("Cache-Control", "private, no-store"),
     ("Vary", "Cookie"),
@@ -365,10 +371,10 @@ fn assert_base(r: &Response, what: &str) {
     for (k, v) in BASE {
         assert_eq!(r.header(k), Some(v), "{k} on {what}");
     }
-    let pp = r.header("Permissions-Policy").unwrap_or("");
-    assert!(
-        pp.starts_with(csp::PERMISSIONS),
-        "Permissions-Policy on {what}: {pp}"
+    assert_eq!(
+        r.header("Permissions-Policy"),
+        Some(PERMISSIONS),
+        "Permissions-Policy on {what}"
     );
     assert!(
         r.header("Content-Security-Policy").is_some(),
@@ -455,11 +461,11 @@ fn every_answer_carries_the_gates_headers_errors_included() {
 }
 
 #[test]
-fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
+fn a_page_carries_the_browsers_policy_and_the_same_permissions_as_a_file() {
     let f = fixture();
     let c = sign_in(&f, P, T0);
     let r = f.gate.answer(&nav(P, "/", &c), T0);
-    assert_eq!(r.header("Permissions-Policy"), Some(csp::PAGE_PERMISSIONS));
+    assert_eq!(r.header("Permissions-Policy"), Some(PERMISSIONS));
     assert_eq!(
         r.header("Cross-Origin-Opener-Policy"),
         Some("same-origin-allow-popups")
@@ -474,7 +480,19 @@ fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
         js.header("Content-Type"),
         Some("text/javascript; charset=utf-8")
     );
-    assert_eq!(js.header("Permissions-Policy"), Some(csp::PERMISSIONS));
+    assert_eq!(
+        js.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
+    let kept = f.dir.join("plugins/floorplan/keep/p-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("v2.html"), "<p>v2</p>").unwrap();
+    let framed = f.gate.answer(&fetch(P, "/_frame/p-1/v2.html", &c), T0);
+    assert_eq!(framed.status, 200);
+    assert_eq!(
+        framed.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
 }
 
 #[test]
@@ -826,6 +844,65 @@ fn a_session_ends_after_two_hours_unused_or_twelve_in_all() {
     assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
 }
 
+/// A hand-off to another name keeps the GitHub sign-in's start: the new
+/// session ends 12 hours after that sign-in, not 12 hours after the hand-off.
+#[test]
+fn a_hand_off_keeps_the_first_sign_ins_start() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 3600;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late,
+    );
+    assert_eq!(took.status, 303);
+    let d = format!("{}={}", auth::SESSION, set(&took, auth::SESSION).unwrap());
+    let ok = |t| f.gate.answer(&fetch(Q, "/_session", &d), t).status;
+    assert_eq!(ok(T0 + auth::TOTAL), 200);
+    assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
+}
+
+/// A code made in the last seconds of the 12 hours and taken after them
+/// opens no session.
+#[test]
+fn a_hand_off_taken_after_the_twelve_hours_is_refused() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 10;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late + 30,
+    );
+    assert_eq!(took.status, 403);
+    assert!(set(&took, auth::SESSION).is_none());
+}
+
 #[test]
 fn access_is_checked_again_every_ten_minutes_by_user_id() {
     let f = fixture();
@@ -935,7 +1012,7 @@ fn an_account_without_an_id_is_nobody_to_the_session_book() {
     let mut book = auth::Memory::default();
     let mut alice = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
     alice.id = Some(AccountId::new("7"));
-    let id = book.open(Site::SignIn, alice.clone(), T0, T0).unwrap();
+    let id = book.open(Site::SignIn, alice.clone(), T0, T0, T0).unwrap();
     let nobody = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
     book.checked(&nobody, T0 + 60);
     book.end(&nobody);
@@ -1139,7 +1216,7 @@ fn the_persons_token_comes_from_the_flows_code() {
     assert!(set(&cb, auth::SESSION).is_none());
 }
 
-fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
+fn level_lets_in(access: Level, has: Got<Option<Standing>>, public: bool) -> u16 {
     let f = fixture_with(access, DOMAIN, false);
     f.hub.set(|h| {
         h.level = Some(has);
@@ -1164,18 +1241,22 @@ fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
 #[test]
 fn a_person_gets_in_with_at_least_the_access_asked() {
     use Level::*;
-    assert_eq!(level_lets_in(Write, Ok(Some(Read)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Triage)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), false), 303);
-    assert_eq!(level_lets_in(Write, Ok(Some(Admin)), false), 303);
-    assert_eq!(level_lets_in(Admin, Ok(Some(Maintain)), false), 403);
-    assert_eq!(level_lets_in(Read, Ok(Some(Read)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Read)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Triage)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Admin)), false), 303);
+    assert_eq!(
+        level_lets_in(Admin, Ok(Some(Standing::Maintain)), false),
+        403
+    );
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Read)), false), 303);
     assert_eq!(level_lets_in(Write, Ok(None), false), 403);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::None)), false), 403);
     assert_eq!(level_lets_in(Write, Err(down()), false), 503);
     // A public repository gives every account read.
-    assert_eq!(level_lets_in(Read, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Triage, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), true), 303);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Triage, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), true), 303);
 }
 
 #[test]
@@ -1369,7 +1450,7 @@ fn a_press_asks_for_a_refresh_and_answers_by_the_spec() {
     );
     // No access on the press: 403, and signed out.
     let d = sign_in(&f, Q, T0);
-    f.hub.set(|h| h.level = Some(Ok(Some(Level::Read))));
+    f.hub.set(|h| h.level = Some(Ok(Some(Standing::Read))));
     assert_eq!(
         f.gate.answer(&post(Q, "/_actions/refresh", &d), T0).status,
         403
@@ -1512,7 +1593,7 @@ fn the_listener_writes_the_answer_and_closes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let ask = |raw: &str| {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.write_all(raw.as_bytes()).unwrap();
@@ -1549,7 +1630,7 @@ fn a_whole_head_past_the_limit_is_431() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let pad = "a".repeat(super::http::MAX_HEAD);
     let raw = format!(
         "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nX-Pad: {pad}\r\n\r\n"
@@ -1626,7 +1707,7 @@ fn plugin_repo(home: &std::path::Path, labels: &[&str]) -> Vec<String> {
     let mut commits = Vec::new();
     for label in labels {
         let m = format!(
-            r#"{{"plugin": 1, "kind": "batch", "name": "floorplan", "label": "{label}", "build": "Dockerfile", "asks": ["view"], "timeout": 600, "view": {{"label": "Map"}}}}"#
+            r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "{label}", "asks": ["view:map"], "views": [{{"id": "map", "entry": "dist/view/map.js", "open": "dock"}}]}}"#
         );
         std::fs::write(work.join("tehas-plugin.json"), m).unwrap();
         git(&work, &["add", "tehas-plugin.json"]);
@@ -1663,22 +1744,30 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
     let mut grants = HashMap::new();
     grants.insert(
         "floorplan".to_string(),
-        tehas_core::plugin::grants(&format!("{d} view")).unwrap(),
+        tehas_core::plugin::grants(&format!("{d} view:map")).unwrap(),
     );
     let f = fixture_of(Level::Write, DOMAIN, false, dir, |home| {
         Box::new(catalog::Installed::new(home.to_path_buf(), pins, grants))
     });
+    // The 2.x view's folder, as a refresh's /out swap leaves it.
+    let map = f.dir.join("plugins/floorplan/view/map");
+    std::fs::create_dir_all(&map).unwrap();
+    std::fs::write(map.join("index.html"), "<!doctype html><p>map</p>").unwrap();
+    std::fs::write(map.join("app.js"), "console.log(1)").unwrap();
     let c_cookie = sign_in(&f, P, T0);
     let stamp = tehas_ops::plugin::runs::view_commit(&f.dir.join("plugins/floorplan/view"));
     // A view from before the record says no commit.
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 404);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 404);
     std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
     std::fs::write(&stamp, format!("{c}\n")).unwrap();
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 404);
-    assert_eq!(f.gate.answer(&nav(P, "/app.js", &c_cookie), T0).status, 404);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 404);
+    assert_eq!(
+        f.gate.answer(&nav(P, "/map/app.js", &c_cookie), T0).status,
+        404
+    );
     // A refresh at D swaps its view in; state.json is as it was.
     std::fs::write(&stamp, format!("{d}\n")).unwrap();
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 200);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 200);
     // The record itself is the gate's path, never served.
     assert_eq!(
         f.gate
@@ -1686,4 +1775,296 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
             .status,
         404
     );
+}
+
+/// A gate listening on the loopback, `most` connections and `bodies` of them
+/// reading a body.
+fn listening(most: usize, bodies: usize) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(fixture().gate);
+    std::thread::spawn(move || serve(listener, gate, most, bodies));
+    addr
+}
+
+/// Sends `raw` and reads the answer, given at most 5 seconds.
+fn exchange(addr: std::net::SocketAddr, raw: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out
+}
+
+#[test]
+fn a_route_that_takes_no_body_is_answered_without_reading_one() {
+    let f = fixture();
+    let with = |method: &str, host: &str, target: &str| {
+        let mut r = post(host, target, "");
+        r.method = method.into();
+        f.gate.takes_body(&r)
+    };
+    assert!(with("POST", P, "/_actions/refresh"));
+    assert!(with("POST", P, "/_signout"));
+    assert!(with("POST", S, "/_signout"));
+    assert!(!with("GET", P, "/_actions/refresh"));
+    assert!(!with("HEAD", P, "/"));
+    assert!(!with("POST", P, "/"));
+    assert!(!with("POST", P, "/_session"));
+    assert!(!with("POST", P, "/_auth/take"));
+    assert!(!with("POST", S, "/_actions/refresh"));
+    assert!(!with("POST", "plugin-other.example.org", "/_signout"));
+    assert!(!with("PUT", P, "/_signout"));
+
+    // A body announced and never sent: the answer comes at once, not at the
+    // request's deadline.
+    let addr = listening(4, 1);
+    let started = std::time::Instant::now();
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nContent-Length: 16384\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_body_is_read_under_one_total_deadline_and_refused_past_it() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A byte every 50 ms: no single read waits long, so only a deadline for
+    // the whole body stops it.
+    std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(
+            b"POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nContent-Length: 64\r\n\r\n",
+        )
+        .unwrap();
+        for _ in 0..64 {
+            std::thread::sleep(Duration::from_millis(50));
+            if s.write_all(b"x").is_err() {
+                return;
+            }
+        }
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    let head = http::read_head(&mut stream, Instant::now() + Duration::from_secs(5)).unwrap();
+    assert_eq!(head.length, 64);
+    let started = Instant::now();
+    let read = http::read_body(&mut stream, head, started + Duration::from_millis(400));
+    assert_eq!(read.err(), Some(408));
+    assert!(started.elapsed() < Duration::from_millis(1500));
+
+    // A body sent in time is read, and the route answers.
+    let addr = listening(4, 1);
+    let out = exchange(
+        addr,
+        "POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nOrigin: https://plugins.example.org\r\nContent-Length: 5\r\n\r\nhello",
+    );
+    assert!(out.starts_with("HTTP/1.1 401 "), "{out}");
+}
+
+#[test]
+fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let addr = listening(8, 2);
+    // Fewer slow presses than the gate has connections, so every 503 comes
+    // from the body limit. Each announces a body and sends none of it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut held = Vec::new();
+    for _ in 0..6 {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(b"POST /_actions/refresh HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n")
+            .unwrap();
+        let mut reader = s.try_clone().unwrap();
+        held.push(s);
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = reader.read_to_string(&mut out);
+            let _ = tx.send(out);
+        });
+    }
+    // Two read their bodies; every other is refused at once.
+    for _ in 0..4 {
+        let out = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    drop(held);
+}
+
+#[test]
+fn an_answer_reaches_the_client_before_a_body_the_gate_did_not_read() {
+    use std::io::{Read, Write};
+    // A route that takes no body, and a press refused at the body limit:
+    // part of the body is sent with the head and never read. Closing on
+    // unread bytes would reset the connection and lose the answer.
+    let cases = [
+        ("/_session", listening(4, 1), "HTTP/1.1 "),
+        ("/_actions/refresh", listening(4, 0), "HTTP/1.1 503 "),
+    ];
+    for (target, addr, want) in cases {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = format!(
+            "POST {target} HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 8192));
+        s.write_all(&raw).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut out = String::new();
+        let read = s.read_to_string(&mut out);
+        assert!(read.is_ok(), "{target}: {read:?}");
+        assert!(out.starts_with(want), "{target}: {out}");
+    }
+}
+
+/// `n` asks on `host`, each from a new browser: the state each sends on.
+fn asks(f: &Fix, host: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(&nav(host, "/_auth/ask?back=/", ""), now);
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+/// `n` passes for the ask `state` with no session: GitHub's state of each.
+fn flows(f: &Fix, state: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(
+                &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+                now,
+            );
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+/// `n` flows from fresh asks on `Q`, [`auth::PER_ASK`] for each ask.
+fn flood(f: &Fix, n: usize, now: u64) {
+    let states = asks(f, Q, n.div_ceil(auth::PER_ASK), now);
+    for (i, state) in states.iter().enumerate() {
+        flows(f, state, auth::PER_ASK.min(n - i * auth::PER_ASK), now);
+    }
+}
+
+#[test]
+fn an_ask_gets_a_few_flows_and_keeps_them() {
+    let f = fixture();
+    let state = asks(&f, P, 1, T0).remove(0);
+    let kept = flows(&f, &state, auth::PER_ASK, T0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::PER_ASK);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    // Another ask still gets its flows.
+    let other = asks(&f, P, 1, T0).remove(0);
+    assert_eq!(flows(&f, &other, 1, T0).len(), 1);
+}
+
+#[test]
+fn a_full_ask_table_refuses_a_new_ask_and_keeps_every_ask() {
+    let f = fixture();
+    let kept = asks(&f, P, auth::MOST, T0);
+    let r = f.gate.answer(&nav(P, "/_auth/ask?back=/", ""), T0 + 1);
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::ASK).is_none());
+    assert_base(&r, "a refused ask");
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.asks.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.asked(s, T0 + 1).is_some()));
+    drop(m);
+    // Room again once the old asks are too old.
+    let r = f
+        .gate
+        .answer(&nav(P, "/_auth/ask?back=/", ""), T0 + auth::FLOW + 1);
+    assert_eq!(r.status, 303);
+}
+
+#[test]
+fn a_full_flow_table_refuses_a_new_flow_and_keeps_every_flow() {
+    let f = fixture();
+    flood(&f, auth::MOST, T0);
+    let kept: Vec<String> = lock(&f.gate.memory).flows.keys().cloned().collect();
+    let state = asks(&f, P, 1, T0 + 1).remove(0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0 + 1,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    assert_base(&r, "a refused pass");
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    // Room again once the flood's flows are too old.
+    assert_eq!(flows(&f, &state, 1, T0 + auth::FLOW + 1).len(), 1);
+}
+
+#[test]
+fn a_sign_in_begun_before_the_tables_filled_still_completes() {
+    let f = fixture();
+    let ask = f.gate.answer(&nav(P, "/_auth/ask?back=/sub/", ""), T0);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), ""), T0);
+    let signin = set(&pass, auth::SIGNIN).unwrap();
+    let github_state = q(&location(&pass), "state");
+
+    // Someone fills both tables while the person is on GitHub's page.
+    flood(&f, auth::MOST - 1, T0 + 1);
+    let open = lock(&f.gate.memory).asks.len();
+    asks(&f, Q, auth::MOST - open, T0 + 1);
+    assert_eq!(lock(&f.gate.memory).flows.len(), auth::MOST);
+    assert_eq!(
+        f.gate
+            .answer(&nav(Q, "/_auth/ask?back=/", ""), T0 + 1)
+            .status,
+        503
+    );
+
+    let cb = f.gate.answer(
+        &nav(
+            S,
+            &format!("/_auth/callback?code=good&state={github_state}"),
+            &format!("{}={signin}", auth::SIGNIN),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(cb.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            P,
+            &target(&location(&cb)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(took.status, 303);
+    assert_eq!(location(&took), format!("https://{P}/sub/"));
+    assert!(set(&took, auth::SESSION).is_some());
 }

@@ -116,7 +116,7 @@ pub fn record(home: &Path, issue: u64, how: &str, at: &str) -> io::Result<()> {
 /// The issues a start is on record for, in order. A file whose name is not a
 /// number is not a record. A directory that is not there holds no record;
 /// one that cannot be listed, or an entry that cannot be read, is the error,
-/// so a reader stops or says so rather than read it as none.
+/// so a reader that starts work stops rather than read it as none.
 pub fn recorded_checked(home: &Path) -> io::Result<Vec<u64>> {
     let rd = match fs::read_dir(records(home)) {
         Ok(rd) => rd,
@@ -134,15 +134,21 @@ pub fn recorded_checked(home: &Path) -> io::Result<Vec<u64>> {
     Ok(v)
 }
 
+/// [`recorded_checked`], with a directory that cannot be read taken as no
+/// record: for the status listing and the callers that have not moved to
+/// the checked read yet. It goes once they have.
+pub fn recorded(home: &Path) -> Vec<u64> {
+    recorded_checked(home).unwrap_or_default()
+}
+
 /// The records themselves, for the status: each file that reads as an object.
-/// Err when the records cannot be listed, as [`recorded_checked`] says.
-pub fn read_records(home: &Path) -> io::Result<Vec<serde_json::Value>> {
-    Ok(recorded_checked(home)?
+pub fn read_records(home: &Path) -> Vec<serde_json::Value> {
+    recorded(home)
         .into_iter()
         .filter_map(|n| fs::read_to_string(records(home).join(format!("{n}.json"))).ok())
         .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .filter(serde_json::Value::is_object)
-        .collect())
+        .collect()
 }
 
 /// The file the image's gh leaves in a workspace's git directory for the pull
@@ -155,9 +161,9 @@ pub const BODY_MAX: usize = 4000;
 /// What a read-only start left, for the status: each record, with the title,
 /// branch and body of the change its cycle would have opened when the
 /// workspace `<work_dir>-<issue>` holds one, under `change`. The branch
-/// itself is in that workspace. Err when the records cannot be listed.
-pub fn results(home: &Path, work_dir: &str) -> io::Result<Vec<serde_json::Value>> {
-    Ok(read_records(home)?
+/// itself is in that workspace.
+pub fn results(home: &Path, work_dir: &str) -> Vec<serde_json::Value> {
+    read_records(home)
         .into_iter()
         .map(|mut r| {
             let n = r
@@ -175,7 +181,7 @@ pub fn results(home: &Path, work_dir: &str) -> io::Result<Vec<serde_json::Value>
             }
             r
         })
-        .collect())
+        .collect()
 }
 
 /// The most of the file that is read.
@@ -231,17 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn results_say_records_that_cannot_be_read() {
-        let h = dir("results-unread");
-        assert!(results(&h, "").unwrap().is_empty());
-        fs::create_dir_all(records(&h).parent().unwrap()).unwrap();
-        fs::write(records(&h), "").unwrap();
-        let e = results(&h, "").unwrap_err();
-        assert_ne!(e.kind(), io::ErrorKind::NotFound, "{e}");
-        let _ = fs::remove_dir_all(&h);
-    }
-
-    #[test]
     fn only_a_record_directory_that_is_not_there_is_no_record() {
         let h = dir("checked");
         assert_eq!(recorded_checked(&h).unwrap(), Vec::<u64>::new());
@@ -253,6 +248,7 @@ mod tests {
         fs::write(records(&h), "").unwrap();
         let e = recorded_checked(&h).unwrap_err();
         assert_ne!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        assert_eq!(recorded(&h), Vec::<u64>::new());
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -283,8 +279,8 @@ mod tests {
         record(&h, 7, "plan", "2026-11-06T10:00:00Z").unwrap();
         record(&h, 12, "cycle", "2026-11-06T11:00:00Z").unwrap();
         fs::write(records(&h).join("notes.json"), "{}").unwrap();
-        assert_eq!(recorded_checked(&h).unwrap(), vec![7, 12]);
-        let r = read_records(&h).unwrap();
+        assert_eq!(recorded(&h), vec![7, 12]);
+        let r = read_records(&h);
         assert_eq!(r[1]["at"], "2026-11-06T10:00:00Z");
         assert_eq!(r[0]["how"], "plan");
         let _ = fs::remove_dir_all(&h);
@@ -303,7 +299,7 @@ mod tests {
             "# Fix the thing\n\nBranch: feature/issue-7\n\nThe body.\nTwo lines.\n",
         )
         .unwrap();
-        let r = results(&h, work.to_str().unwrap()).unwrap();
+        let r = results(&h, work.to_str().unwrap());
         assert_eq!(r[0]["change"]["title"], "Fix the thing");
         assert_eq!(r[0]["change"]["branch"], "feature/issue-7");
         assert_eq!(r[0]["change"]["body"], "The body.\nTwo lines.");
@@ -330,7 +326,7 @@ mod tests {
         fs::copy(&secret, elsewhere.join(PR_FILE)).unwrap();
         fs::create_dir_all(h.join("work/widget-8")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, h.join("work/widget-8/.git")).unwrap();
-        let r = results(&h, work.to_str().unwrap()).unwrap();
+        let r = results(&h, work.to_str().unwrap());
         assert!(r[0].get("change").is_none(), "{}", r[0]);
         assert!(r[1].get("change").is_none(), "{}", r[1]);
         let _ = fs::remove_dir_all(&h);
@@ -344,8 +340,6 @@ mod tests {
 
     #[test]
     fn no_directory_is_no_record() {
-        assert!(recorded_checked(Path::new("/nonexistent/tehas"))
-            .unwrap()
-            .is_empty());
+        assert!(recorded(Path::new("/nonexistent/tehas")).is_empty());
     }
 }

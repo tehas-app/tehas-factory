@@ -169,7 +169,7 @@ of a manifest changes the table in the same commit.
 | --- | --- | --- |
 | tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
-| tehas-review-render | nothing of the workspace | |
+| tehas-plugin-api | nothing of the workspace | |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
@@ -217,7 +217,6 @@ leaves them alone.
 | `console/items` | the lab plugin's issue feed and page writer |
 | `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
 | `console/describe` | the `given` plugin's image descriptions |
-| `console/review-render` | the `review` plugin's issue body |
 | `console/wiki-collect` | the `history:` grant's raw sources |
 | `console/wiki-render` | the `wiki` plugin's check, render and keep rules |
 | `console/mesh-feed` | the host-made `feed:mesh` |
@@ -863,7 +862,7 @@ Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this bran
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (485, 372 below), gh-argv (125, 283 below), label-words (1093, 785 below), home-layout (35, 1321 below), untyped-signatures (898, 523 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (407, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (485, 372 below), gh-argv (125, 283 below), label-words (1095, 783 below), home-layout (35, 1321 below), untyped-signatures (898, 523 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 

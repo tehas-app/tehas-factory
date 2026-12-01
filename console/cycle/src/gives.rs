@@ -329,16 +329,13 @@ fn takes(
 /// The lines are read from `data`, the issue as the start held it to the
 /// approval's body hash, never from a fresh read. A line no such record
 /// matches gives nothing. Err, [`FILES_CHANGED`], when a record's files are
-/// not what its hash pins: no cycle starts on files no one filed. `ids` are
-/// the pairs of `state/account-ids`, which the start read before GitHub was
-/// asked.
+/// not what its hash pins: no cycle starts on files no one filed.
 pub fn plugin_files(
     home: &Path,
     issue: u64,
     dir: &Path,
     record: &str,
     data: &str,
-    ids: &std::collections::BTreeMap<String, u64>,
 ) -> Result<(), String> {
     plugin_files_of(
         home,
@@ -347,7 +344,6 @@ pub fn plugin_files(
         record,
         data,
         &env("TEHAS_ALLOWED_LABELERS"),
-        ids,
     )
 }
 
@@ -358,7 +354,6 @@ fn plugin_files_of(
     record: &str,
     data: &str,
     allowed: &str,
-    ids: &std::collections::BTreeMap<String, u64>,
 ) -> Result<(), String> {
     if !is_record(record) {
         return Ok(());
@@ -386,9 +381,10 @@ fn plugin_files_of(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let ids = tehas_core::accounts::read(home);
     let mut given = Vec::new();
     for line in &lines {
-        let Some(r) = rows.iter().find(|r| takes(r, issue, line, allowed, ids)) else {
+        let Some(r) = rows.iter().find(|r| takes(r, issue, line, allowed, &ids)) else {
             continue;
         };
         let src = Home::new(home)
@@ -834,7 +830,6 @@ mod tests {
     }
 
     fn take(f: &Filed) -> Result<(), String> {
-        let ids = tehas_core::accounts::read_checked(f.d.path()).unwrap();
         plugin_files_of(
             f.d.path(),
             7,
@@ -842,7 +837,6 @@ mod tests {
             &f.record,
             &f.answer,
             "alice bob",
-            &ids,
         )
     }
 
@@ -939,17 +933,6 @@ mod tests {
         )
         .unwrap();
         assert!(take(&f).unwrap_err().starts_with(FILES_CHANGED));
-    }
-
-    /// A file that is not there records no id: nothing is given, and the
-    /// start goes on. One there that cannot be read stops the start before
-    /// this is asked (tests/work_approval.rs).
-    #[test]
-    fn an_account_ids_file_that_is_not_there_gives_nothing() {
-        let f = filed("ids-none", |_| {});
-        fs::remove_file(Home::new(f.d.path()).state(State::AccountIds)).unwrap();
-        assert_eq!(take(&f), Ok(()));
-        assert!(!f.d.path().join("given/plugin-files").exists());
     }
 
     fn person(by: &str) -> Value {

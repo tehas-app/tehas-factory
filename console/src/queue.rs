@@ -751,18 +751,6 @@ fn start_records<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<Vec<Start
     <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
 }
 
-/// The starts a read-only instance lists. Err is the line to log when the
-/// start records cannot be read: the status then lists none, and says why.
-fn read_only_starts(home: &Path, work: &str) -> Result<Vec<StartRecord>, String> {
-    let results = tehas_core::read_only::results(home, work).map_err(|e| {
-        format!(
-            "WARN {} cannot be read: {e}. The read-only starts are not listed",
-            HomeState::ReadOnly.relative()
-        )
-    })?;
-    Ok(start_records(serde_json::Value::Array(results)).unwrap_or_default())
-}
-
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
 /// with what each of its starts left: `readOnly: {on, starts}`. An instance
 /// that is not read-only has no such key, as before.
@@ -1095,10 +1083,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = carried(snapshot, &previous, &said);
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-        read_only_starts(home, &work).unwrap_or_else(|line| {
-            log(&line);
-            Vec::new()
-        })
+        start_records(serde_json::Value::Array(tehas_core::read_only::results(
+            home, &work,
+        )))
+        .unwrap_or_default()
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1331,28 +1319,6 @@ mod tests {
         assert!(start_records(serde_json::json!([good.clone(), serde_json::json!("[]")])).is_err());
         assert!(start_records(serde_json::json!([[1, 2]])).is_err());
         assert!(start_records(serde_json::json!([])).unwrap().is_empty());
-    }
-
-    #[test]
-    fn start_records_that_cannot_be_read_are_said_not_listed_as_none() {
-        let d = temp("ro-unread");
-        assert!(read_only_starts(d.path(), "").unwrap().is_empty());
-        let records = tehas_core::read_only::records(d.path());
-        fs::create_dir_all(records.parent().unwrap()).unwrap();
-        fs::write(&records, "").unwrap();
-        let line = read_only_starts(d.path(), "").err().unwrap();
-        assert!(line.starts_with("WARN "), "{line}");
-        assert!(
-            line.contains(&format!(
-                "{} cannot be read",
-                HomeState::ReadOnly.relative()
-            )),
-            "{line}"
-        );
-        assert!(
-            !line.contains(&d.path().to_string_lossy().into_owned()),
-            "{line}"
-        );
     }
 
     const NOW: i64 = 1_790_000_000;
