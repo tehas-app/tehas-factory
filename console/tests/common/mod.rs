@@ -86,6 +86,15 @@ pub const GH_ISSUE_EDIT: &str = "issue edit";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const GH_API_GRAPHQL: &str = "api graphql";
 
+/// The marker files that make the `GH_API_GRAPHQL` call fail or hang. The
+/// harness owns the names, as it owns the words of the call it marks: the
+/// stub and a case that plants one read these, so the call's name is
+/// spelled once here and not re-spelt in a test file.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const FX_GRAPHQL_FAILS: &str = "fx/graphql-fails";
+#[allow(dead_code)] // each test file uses a part of this module
+pub const FX_GRAPHQL_HANGS: &str = "fx/graphql-hangs";
+
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
     // No sandbox image: the label of the one cycles run is not found.
@@ -1268,6 +1277,28 @@ pub fn closed_page(nodes: &[String]) -> String {
     include_str!("../fixtures/closed-page.json")
         .trim_end()
         .replace("@NODES@", &nodes.join(","))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One closed issue's node of the closer read's answer, from
+/// `tests/fixtures/closer-node.json`: GitHub's answer to the adapter's
+/// question of what closed the issue. The closer is the only part a case
+/// chooses.
+pub fn closer_node(n: u64, closer: &str) -> String {
+    include_str!("../fixtures/closer-node.json")
+        .trim_end()
+        .replace("@N@", &n.to_string())
+        .replace("@CLOSER@", closer)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A pull request of this project as a closer, from
+/// `tests/fixtures/closer-pull.json`, merged when `merged`.
+pub fn closer_pull(pr: u64, merged: bool) -> String {
+    include_str!("../fixtures/closer-pull.json")
+        .trim_end()
+        .replace("@PR@", &pr.to_string())
+        .replace("@MERGED@", &merged.to_string())
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

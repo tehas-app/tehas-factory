@@ -144,9 +144,9 @@ fn tidy_gh() -> String {
     cat "$T/fx/closed.json" ;;
   "{edit} "*)
     [ "$3" != "$(cat "$T/fx/edit-fails-on" 2>/dev/null)" ] || exit 1 ;;
-  "{gql} "*)
-    [ ! -e "$T/fx/closer-fails" ] || exit 1
-    [ ! -e "$T/fx/closer-hangs" ] || exec sleep 20
+  "{GH_API_GRAPHQL} "*)
+    [ ! -e "$T/{FX_GRAPHQL_FAILS}" ] || exit 1
+    [ ! -e "$T/{FX_GRAPHQL_HANGS}" ] || exec sleep 20
     query=""
     for a in "$@"; do case $a in query=*) query=${{a#query=}} ;; esac; done
     nodes=""
@@ -161,7 +161,6 @@ fn tidy_gh() -> String {
 esac"#,
         list = GH_ISSUE_LIST,
         edit = GH_ISSUE_EDIT,
-        gql = GH_API_GRAPHQL,
     )
 }
 
@@ -198,33 +197,26 @@ fn closed_answer(rows: &[String]) -> String {
     format!("[{}]", rows.join(","))
 }
 
-/// One closed issue's node of the closer answer, as GitHub answers the
-/// adapter's question. The closer is the only part a case chooses, so the
-/// rest is written once.
-fn node(n: u64, closer: &str) -> String {
-    format!(
-        r#"{{"number":{n},"title":"t","body":"","state":"CLOSED","stateReason":"COMPLETED","url":"https://github.com/acme/widget/{seg}/{n}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":0,"nodes":[]}},"parent":null,"closes":{{"nodes":[{{"__typename":"ClosedEvent","actor":null,"stateReason":"COMPLETED","closer":{closer}}}]}}}}"#,
-        seg = "issues",
-    )
-}
-
 fn pull(n: u64, merged: bool) -> String {
-    let pr = 10000 + n;
-    format!(
-        r#"{{"__typename":"PullRequest","number":{pr},"merged":{merged},"url":"https://github.com/acme/widget/pull/{pr}","repository":{{"databaseId":7001,"nameWithOwner":"acme/widget"}}}}"#
-    )
+    closer_pull(10000 + n, merged)
 }
 
 fn merged(w: &World, n: u64) {
-    w.fx(&format!("fx/closer-{n}.json"), &node(n, &pull(n, true)));
+    w.fx(
+        &format!("fx/closer-{n}.json"),
+        &closer_node(n, &pull(n, true)),
+    );
 }
 
 fn unmerged(w: &World, n: u64) {
-    w.fx(&format!("fx/closer-{n}.json"), &node(n, &pull(n, false)));
+    w.fx(
+        &format!("fx/closer-{n}.json"),
+        &closer_node(n, &pull(n, false)),
+    );
 }
 
 fn by_hand(w: &World, n: u64) {
-    w.fx(&format!("fx/closer-{n}.json"), &node(n, "null"));
+    w.fx(&format!("fx/closer-{n}.json"), &closer_node(n, "null"));
 }
 
 /// The line of a read that answered and named no merged closer.
@@ -683,7 +675,7 @@ fn the_label_is_still_given_when_the_search_forgot_to_list_it_so_a_race_adds_it_
 #[test]
 fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_failed() {
     let w = poll_host("read-fails");
-    w.fx("fx/closer-fails", "");
+    w.fx(FX_GRAPHQL_FAILS, "");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -711,7 +703,7 @@ fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_f
 #[test]
 fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_goes_on() {
     let w = poll_host("read-hangs");
-    w.fx("fx/closer-hangs", "");
+    w.fx(FX_GRAPHQL_HANGS, "");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(42, Some("CLOSED"), &[QUESTION])]),
