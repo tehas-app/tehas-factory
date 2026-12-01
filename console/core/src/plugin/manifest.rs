@@ -1162,7 +1162,7 @@ fn vendor(v: &Value, out: &mut Refusals) -> Vec<Vendor> {
 /// name grants a destination, never these bytes.
 fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
     let Some(m) = v.as_object() else {
-        out.say("origins: expected an object of id to {{url, credential, methods, body}}");
+        out.say("origins: expected an object of id to {url, credential, methods, body}");
         return Vec::new();
     };
     let mut got: Vec<Origin> = Vec::new();
