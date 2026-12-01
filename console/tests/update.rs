@@ -183,7 +183,12 @@ fn missing_settings_stop_it_before_git_install_sh_docker_or_systemctl() {
 #[test]
 fn a_required_setting_left_commented_out_stops_it_before_git_and_install_sh() {
     let mut h = Host::new("commented");
-    h.instance_with(&MINIMAL[..4]);
+    let without_model: Vec<&str> = MINIMAL
+        .iter()
+        .filter(|l| !l.starts_with("PI_ENSEMBLE_SUBAGENT_MODEL="))
+        .copied()
+        .collect();
+    h.instance_with(&without_model);
     h.platform(2, "");
     let before = h.state();
     let r = h.update(&[]);
