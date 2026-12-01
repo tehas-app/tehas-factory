@@ -18,10 +18,9 @@ fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("store-test-{name}"))
 }
 
-/// The front of the line the debug store writes per first wait on the write
-/// lock when `db::TEST_BUSY_REPORT` asks, before the count of the try. The
-/// tests that wait read this; the writer of it is `db` itself.
-pub(crate) const TEST_BUSY_PREFIX: &str = "store debug: busy retry ";
+/// The front of the busy notice, spelled once in `db`; the tests that wait
+/// read the line through it.
+pub(crate) use db::TEST_BUSY_PREFIX;
 
 fn settings() -> Settings {
     Settings {

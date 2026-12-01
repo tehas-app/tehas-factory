@@ -11,10 +11,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::Home;
+use tehas_core::testing::install_gh_shim;
 use work::{has, lacks, World, A, GIF, JPG, PNG, WANT};
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    install_gh_shim(&w.home).unwrap();
     w.stub_github();
     w
 }

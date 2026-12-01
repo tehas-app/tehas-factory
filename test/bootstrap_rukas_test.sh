@@ -24,8 +24,7 @@ t_case "an existing pi-rukas clone is fetched from the repository in versions.en
 all_present
 behind_head
 mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_contains "$(t_calls git)" "remote set-url origin $PI_RUKAS_REPO"
@@ -52,8 +51,7 @@ t_stub git "case \"\$*\" in
   *) echo 'git version 2.53.0' ;;
 esac"
 mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_eq "$t_rc" 1
@@ -75,8 +73,7 @@ rukas_lost() {
   *) echo 'git version 2.53.0' ;;
 esac"
   mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-  printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-  chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+  printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
   rm -f "$T"/calls/* "$T/fetched-by-id" "$T/checked-out"
 }
 
@@ -104,8 +101,7 @@ t_case "check reports a pi-rukas behind its newest release"
 all_present
 behind_head
 mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 t_run "$bootstrap check"
 t_eq "$t_rc" 1
 t_contains "$t_out" "$rukas_head"
@@ -215,8 +211,7 @@ all_present
 behind_head
 t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=commit:$rukas_pin"
 mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_contains "$t_out" "installing pi-rukas $rukas_pin"
