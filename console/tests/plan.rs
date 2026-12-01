@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+use tehas_core::testing::PIRUKAS_JSON;
 
 /// The runner the turn starts in its container.
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
@@ -947,7 +948,7 @@ fn a_first_turn_writes_the_session_the_turns_text_and_the_planners_question() {
     let exclude = read(p.t().join("calls/exclude.seen"));
     has(&exclude, "/.tehas/brief.md");
     has(&exclude, "/.tehas/answer.md");
-    let own: Vec<&str> = exclude.lines().filter(|l| l == "/.tehas/").collect();
+    let own: Vec<&str> = exclude.lines().filter(|l| *l == "/.tehas/").collect();
     assert_eq!(own, Vec::<&str>::new());
     has(
         &read(p.t().join("calls/tree.status.definition")),

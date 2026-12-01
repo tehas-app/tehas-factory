@@ -94,10 +94,9 @@ pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 
-/// The name of the systemctl program the tests stub and read the calls of,
-/// and the json flag of the pi-rukas runner. Owned by
-/// `tehas_core::testing`; a case says `SYSTEMCTL_BIN` or `PIRUKAS_JSON`.
-pub use tehas_core::testing::{PIRUKAS_JSON, SYSTEMCTL_BIN};
+/// The name of the systemctl program the tests stub and read the calls of.
+/// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
+pub use tehas_core::testing::SYSTEMCTL_BIN;
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
