@@ -13,8 +13,11 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to the baseline. A second test holds every
-//! public command to an exit table in host/docs/contract.md.
+//! not fails until it is appended to the baseline. A name the product no
+//! longer makes keeps its baseline line and joins api/frozen-2.x.txt, whose
+//! lines the surface adds: kept accepted with a warning, gone in 3.0. A
+//! second test holds every public command to an exit table in
+//! host/docs/contract.md.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -24,6 +27,7 @@ use serde_json::Value;
 use tehas_core::features::{Feature, Stage, FEATURES};
 
 const BASELINE: &str = "api/surface-2.0.txt";
+const FROZEN: &str = "api/frozen-2.x.txt";
 
 /// Fields of a building feature's `--json` output, with the feature. When the
 /// feature ships its row goes and the field joins the surface.
@@ -213,7 +217,20 @@ fn schemas() -> Vec<(String, Value)> {
         .collect()
 }
 
+/// The names held to 3.0 by the one owner of frozen names: each is a line
+/// of the baseline whose pin the product took out, kept accepted with a
+/// warning until it goes in 3.0.
+fn frozen() -> BTreeSet<String> {
+    rows(&read(FROZEN)).map(str::to_string).collect()
+}
+
 fn surface() -> BTreeSet<String> {
+    let mut out = derived_surface();
+    out.extend(frozen());
+    out
+}
+
+fn derived_surface() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
@@ -257,9 +274,27 @@ fn no_name_of_the_baseline_is_gone() {
     assert!(
         gone.is_empty(),
         "{BASELINE}: within 2.x a public name is never removed, renamed or made \
-         internal, and a building feature's is not public. Gone:\n{}",
+         internal, and a building feature's is not public. A name the product no \
+         longer makes keeps its line here and joins {FROZEN}, where the surface \
+         holds it until 3.0. Gone:\n{}",
         gone.join("\n")
     );
+}
+
+#[test]
+fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
+    let derived = derived_surface();
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    for name in frozen() {
+        assert!(
+            listed.contains(&name),
+            "{FROZEN}: {name} is no line of {BASELINE}"
+        );
+        assert!(
+            !derived.contains(&name),
+            "{FROZEN}: {name} is derived again; take the line out"
+        );
+    }
 }
 
 #[test]
