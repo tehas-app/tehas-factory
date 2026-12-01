@@ -161,17 +161,20 @@ const NO_TURNS: [&str; 4] = [
 /// holds no quoted flag form the architecture test counts against GitHub.
 fn work_caps() -> String {
     let json_flag = "--".to_string() + "json";
+    let inputs = [
+        "SANDBOX_MODE", "WORKSPACE_ROOT", "MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS",
+        "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS",
+        "SUBAGENT_MODEL", "SUBAGENT_PROVIDER", "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS",
+        "CYCLE_DEADLINE", "VERIFY_CONCURRENCY", "SPAWN_TIMEOUT_MS",
+    ]
+    .iter()
+    .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
+    .collect::<Vec<_>>();
     json!({
         "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
                       "ndjson": {"stable": {"version": 1}}},
         "verbs": {"work": {"flags": ["--restart", json_flag, "--timeout"]}},
-        "inputs": ["SANDBOX_MODE", "WORKSPACE_ROOT", "MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS",
-                   "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS",
-                   "SUBAGENT_MODEL", "SUBAGENT_PROVIDER", "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS",
-                   "CYCLE_DEADLINE", "VERIFY_CONCURRENCY", "SPAWN_TIMEOUT_MS"]
-            .iter()
-            .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
-            .collect::<Vec<_>>(),
+        "inputs": inputs,
         "features": {"handoffChannel": true, "cycleDeadline": true},
     })
     .to_string()
