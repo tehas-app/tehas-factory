@@ -160,11 +160,17 @@ fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, 
             return 78;
         }
     };
-    let program = crate::forge::gh_program(
+    let program = match crate::forge::gh_program(
         Some(&settings.home),
         &env::var("PATH").unwrap_or_default(),
         word,
-    );
+    ) {
+        Ok(program) => program,
+        Err(why) => {
+            eprintln!("tehas: {why}");
+            return 78;
+        }
+    };
     // With no gh to run, the search is what fails, and the log says so.
     let bounded = || Bounded {
         program: program.clone().unwrap_or_else(|| word.to_string()),

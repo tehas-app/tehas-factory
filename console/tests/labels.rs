@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
+use tehas_core::testing::install_gh_shim;
 
 /// gh for `tehas labels`, on top of the shared stub's answers. With GH_MADE
 /// set, a label exists only once a label create made it there; FAIL_ON fails
@@ -47,6 +48,7 @@ fn table() -> Vec<(String, String)> {
 /// in `allowed`, and the pinning cases read ids from GitHub.
 fn host(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
+    install_gh_shim(&w.home).unwrap();
     w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     w.gh_stub(&labels_gh());
     w
@@ -285,6 +287,7 @@ const EVENTS: &str = "api repos/acme/widget/issues/7/events?per_page=100 --pagin
 /// events-fail is there.
 fn events_host(name: &str) -> World {
     let w = World::new(&format!("labels-allowed-{name}"));
+    install_gh_shim(&w.home).unwrap();
     w.gh_stub(&format!(
         r#"case "$*" in
   "{EVENTS}")
@@ -388,4 +391,18 @@ fn events_that_cannot_be_read_are_2_not_a_refusal() {
     fs::remove_file(w.t().join("events-fail")).unwrap();
     fs::write(w.t().join("events.json"), r#"{"message":"Not Found"}"#).unwrap();
     assert_eq!(allowed(&w).rc, 2);
+}
+
+#[test]
+fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
+    // With TEHAS_HOME set the shim is the only road to GitHub: a home whose
+    // shim of the program cannot be run stops the question naming the path,
+    // and never asks the PATH's program past the bot's token and the write
+    // log (#3694, hard rule 2).
+    let w = events_host("no-shim");
+    fs::remove_file(w.home.join("shim/gh")).unwrap();
+    let r = allowed(&w);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "console label:");
+    has(&r.out, &w.home.join("shim/gh").display().to_string());
 }
