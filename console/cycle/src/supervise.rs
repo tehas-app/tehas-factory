@@ -166,22 +166,33 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
 /// The start on record, or the status to exit with.
 fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value, i32> {
     let n = issue.to_string();
-    // H2: a person's approval starts a cycle only while its account stands
-    // on the list the unit's environment holds now. The store checks the
-    // proof, which it keeps; the list lives here, in the settings.
+    // An approval starts a cycle only while the person it rests on stands
+    // on the list the unit's environment holds now: the row's own account,
+    // or for a derived row the root's, as gives.rs reads a base. The store
+    // checks the proof, which it keeps; the list lives here, in the settings.
+    // No row at all is the store's to refuse.
     if !by_hand() {
         match host::store_try(home, 3, &Verb::ApprovalCurrent { issue }) {
+            Ok(v) if v["approval"].is_null() => {}
             Ok(v) => {
                 let row = &v["approval"];
-                if row["how"] == "approved" {
-                    let by = row["by"].as_str().unwrap_or_default();
-                    let list = std::env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
-                    if !tehas_core::events::allowed_in(&list, by) {
-                        log(&format!(
-                            "refuse #{n}: the approval on record is by {by}, not on the list of accounts that may label"
-                        ));
-                        return Err(77);
-                    }
+                let list = std::env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+                let Some(root) = crate::gives::root(row, &v["rests_on"]) else {
+                    log(&format!(
+                        "refuse #{n}: the approval on record rests on no approval of a person"
+                    ));
+                    return Err(77);
+                };
+                let by = root["by"].as_str().unwrap_or_default();
+                if !crate::gives::stands(root["how"].as_str().unwrap_or_default(), by, &list) {
+                    let whose = match std::ptr::eq(root, row) {
+                        true => "is by",
+                        false => "rests on one by",
+                    };
+                    log(&format!(
+                        "refuse #{n}: the approval on record {whose} {by}, not on the list of accounts that may label"
+                    ));
+                    return Err(77);
                 }
             }
             Err(r) => {

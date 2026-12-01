@@ -687,6 +687,9 @@ impl Judged {
 enum Reads {
     /// Carried now, and not used up by a start.
     Now,
+    /// Carried now, used up or not: a driver label, which chooses the
+    /// driver and grants nothing a start spends.
+    Choice,
     /// Taken off since or not, used up or not: who applied it, a question
     /// about the past, and an epic's ready past the bot.
     Past,
@@ -694,11 +697,11 @@ enum Reads {
 
 impl Reads {
     fn carried(self) -> bool {
-        self == Reads::Now
+        self != Reads::Past
     }
 
     fn unspent(self) -> bool {
-        self != Reads::Past
+        self == Reads::Now
     }
 }
 
@@ -814,6 +817,17 @@ impl Credits {
     /// Whether the newest event of `label` is an application that credits.
     pub fn standing(&self, issue: u64, label: GrantLabel) -> Credit {
         verdict(self.newest(issue, label, Reads::Now, |_| true))
+    }
+
+    /// `standing` of a driver label, which a start does not use up: it
+    /// chooses the driver and grants nothing. Any other label reads as
+    /// `standing` reads it.
+    pub fn driver_standing(&self, issue: u64, label: GrantLabel) -> Credit {
+        let reads = match label {
+            GrantLabel::Lean | GrantLabel::Classic => Reads::Choice,
+            _ => Reads::Now,
+        };
+        verdict(self.newest(issue, label, reads, |_| true))
     }
 
     /// `standing`, but a removal by the factory's own account does not take
@@ -1414,6 +1428,43 @@ mod tests {
             Some("bob")
         );
         assert_eq!(why(c.standing(7, Plan)), Some(Why::Spent));
+    }
+
+    #[test]
+    fn a_driver_label_applied_before_a_start_still_chooses_after_it() {
+        use GrantLabel::{Classic, Lean};
+        for driver in [Lean, Classic] {
+            let history = vec![on(driver, "E1", "ann", 100), on(Ready, "E2", "ann", 101)];
+            let mut i = issue(&[Ready, driver], history);
+            i.consumed = Consumed::Through(101);
+            let c = judged(i);
+            let chose = c.driver_standing(7, driver);
+            assert_eq!(chose.credited().map(Credited::by), Some("ann"));
+            // The start still used up the labels that grant it.
+            assert_eq!(why(c.standing(7, Ready)), Some(Why::Spent));
+            assert_eq!(why(c.standing(7, driver)), Some(Why::Spent));
+            assert_eq!(why(c.driver_standing(7, Ready)), Some(Why::Spent));
+        }
+    }
+
+    #[test]
+    fn a_driver_label_still_refuses_its_account_after_a_start() {
+        use GrantLabel::Lean;
+        let refused = |history: Vec<Event>, carried: &[GrantLabel]| {
+            let mut i = issue(carried, history);
+            i.consumed = Consumed::Through(101);
+            why(judged(i).driver_standing(7, Lean))
+        };
+        let off_list = vec![on(Lean, "E1", "eve", 100), on(Ready, "E2", "ann", 101)];
+        assert_eq!(refused(off_list, &[Ready, Lean]), Some(Why::NotAllowed));
+        let by_bot = vec![on(Lean, "E1", "factory-bot", 100)];
+        assert_eq!(refused(by_bot, &[Ready, Lean]), Some(Why::Factory));
+        let by_mill = vec![on(Lean, "E1", "mill", 100)];
+        assert_eq!(refused(by_mill, &[Ready, Lean]), Some(Why::Millwright));
+        let taken_off = vec![on(Lean, "E1", "ann", 100), off(Lean, "E2", "ann", 101)];
+        assert_eq!(refused(taken_off, &[Ready, Lean]), Some(Why::TakenOff));
+        let not_on = vec![on(Lean, "E1", "ann", 100)];
+        assert_eq!(refused(not_on, &[Ready]), Some(Why::NotCarried));
     }
 
     #[test]
