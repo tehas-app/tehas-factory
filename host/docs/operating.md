@@ -286,9 +286,9 @@ that mark off without a word. The queue
 and the dashboard list open issues, so a closed one that still carries a
 factory label is not counted in line or as being worked on.
 
-The control issue, the one `TEHAS_CONTROL_ISSUE` names and the one that carries
-`tehas:pause`, is never worked on. It holds the pause switch and no outcome, so
-a cycle on it would spend a slot and model time on the switch itself. Whoever
+The control issue, the one `TEHAS_CONTROL_ISSUE` names, is never worked on. It
+holds no outcome, so a cycle on it would spend a slot and model time on
+nothing. Whoever
 applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
 its question, starts nothing: no cycle, no planning turn, no retry. The poll
 changes no label of it, and says so once, in one line of `logs/dispatch.log`
