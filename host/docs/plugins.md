@@ -67,9 +67,11 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. On a public
-   repository every GitHub account has `read`, so the gate lets no one in
-   with `read` or `triage` while the repository is public.
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
+   role counts as `read` at most, whatever it allows, as it does for the
+   dispatcher. On a public repository every GitHub account has `read`, so
+   the gate lets no one in with `read` or `triage` while the repository is
+   public.
 5. **Bound it.** `TEHAS_PLUGIN_LIMITS` is the most one run may have, by
    default `memory=2 cpus=2 disk=4` (GiB, cpus, GiB). `model:<tokens>` is
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
@@ -166,6 +168,37 @@ What to weigh:
 - **`hook:after:change.offered`.** The status's summary, 140 characters, is public to
   every reader of the repository. The findings stay behind the sign-in.
 
+### A skill's file
+
+A skill is a Markdown file under `skills/`, at most 2048 bytes. It opens
+with a frontmatter that says the line a chat shows for it and the chats it
+shows in:
+
+```
+---
+description: Interview the person, one question at a time
+chats: [obeya, wizard]
+---
+```
+
+- Each line is `key: value`, with a space after the colon. `key:value`
+  is not read as a key.
+- `description` is one line of at most 120 characters, not blank. Quote it
+  with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
+  as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
+  A quoted value holds no backslash and no inner quote of its own kind.
+  Quote a value YAML reads as a null, a bool or a number, such as `~`,
+  `null`, `yes`, `off` or `123`: plain, it is refused.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
+  with no empty item. A skill with no `chats` shows in no chat; the plugin
+  is not refused. An empty list, `chats: []`, is refused.
+- Any other key, a missing `description`, or an unknown chat refuses the
+  plugin at `tehas update`, and the reason names the field.
+
+A chat gets only the text after the frontmatter. That text keeps the
+rules a skill always had: no `#` or `##` heading and no HTML comment
+outside a fenced block.
+
 ### The build
 
 The image is built at `tehas update` from the pinned commit and nothing
@@ -191,21 +224,33 @@ else:
 ### The view and the sign-in
 
 A view is served only by the gate, `tehas-plugin-gate`, at
-`plugin-<name>.<domain>`, and only to a person who signed in with GitHub
-and has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes
-through the factory's GitHub App at `plugins.<domain>`. The gate checks the
-person's permission again every 10 minutes and on every press, by user id,
-and keeps no GitHub token. A session ends after 2 hours unused or 12 in all,
-and a restart of the gate signs everyone out. The gate reads its settings
-when it starts, so `tehas update` restarts a running gate: a changed
-`TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in signs in
-again.
+`plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
+has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
+the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+permission again every 10 minutes and on every press, by user id, and keeps
+no GitHub token. A session ends after 2 hours unused or 12 hours after the
+GitHub sign-in. Signing in on a second plugin name from the same sign-in
+does not start the 12 hours again, and a sign-in code taken after them opens
+nothing. A restart of the gate signs everyone out. The gate reads its
+settings when it starts, so `tehas update` restarts a running gate: a
+changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
+signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page that names
-another site loads nothing from it. No address carries a secret: the one
-value in an address is the sign-in's code, which lives 60 seconds and works
-once. A request from a preview or another site cannot press an action.
+inline blocks tehas saw when the view was swapped in. Every answer of the
+gate, a page, a file, an error or a redirect, denies the camera, the
+microphone, geolocation, USB, payment and reading the clipboard. A page that
+names another site loads nothing from it. No address carries a secret: the
+one value in an address is the sign-in's code, which lives 60 seconds and
+works once. A request from a preview or another site cannot press an action.
+
+The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
+and at most 4 trips to GitHub for one sign-in. When that many are open, a
+new one gets "Too many sign-ins under way" (503) and the ones already under
+way still finish, so a flood of requests cannot end a person's sign-in. A
+flood can hold off new sign-ins, though: about 1024 requests fill the gate
+for 10 minutes, and until they age out only people who already have a
+session get in.
 
 ### The model
 
@@ -336,6 +381,18 @@ check its manifest and Dockerfile against tehas's rules:
 git clone https://github.com/tehas-app/tehas-plugin-floorplan
 tehas plugin check tehas-plugin-floorplan
 ```
+
+The check reads the schedule and live-state asks of a version 2 manifest
+by their grammar, and names the ask it refuses:
+
+- `live:<name>` is one of `status`, `running`, `analytics` and `plugins`.
+- `every:<n>m` or `every:<n>h` runs from 1m to 720h, written in its largest
+  whole unit: `every:1h`, not `every:60m`. With a `model:<tokens>` ask the
+  floor is 1h.
+- `clock:<days>@<times>` takes `daily` or a comma list of `mon` to `sun`
+  and forward ranges such as `mon-fri`, then a comma list of `HH:MM` from
+  00:00 to 23:59. At most 4 `clock:` words and 24 times a day.
+- A plugin asks `every:` or `clock:`, not both.
 
 The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above

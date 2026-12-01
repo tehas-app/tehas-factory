@@ -25,8 +25,13 @@ pub const CHECK: u64 = 10 * 60;
 /// How long a sign-in may take, from the ask to GitHub's answer.
 pub const FLOW: u64 = 10 * 60;
 pub const CODE: u64 = 60;
-/// The most of each table. A full table drops its oldest.
+/// The most of each table. A full table of asks or flows refuses a new one,
+/// so a flood cannot end a sign-in under way; a full table of codes or
+/// sessions, which need a session to fill, drops its oldest.
 pub const MOST: usize = 1024;
+/// The most flows of one ask, so a flood of the flow table takes as many
+/// asks as flows, near enough.
+pub const PER_ASK: usize = 4;
 /// The most sessions at once.
 pub const SESSIONS_MOST: usize = 8192;
 
@@ -69,7 +74,19 @@ pub struct Code {
     pub back: String,
     pub person: Account,
     pub checked: u64,
+    /// When the session the code was made from signed in with GitHub.
+    pub started: u64,
     pub at: u64,
+}
+
+/// Why no ask or flow was made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The table holds [`MOST`] live entries, or the ask its
+    /// [`PER_ASK`] flows.
+    Full,
+    /// No random bytes could be read.
+    Random,
 }
 
 #[derive(Default)]
@@ -166,7 +183,16 @@ impl Memory {
         Some(s.clone())
     }
 
-    pub fn open(&mut self, site: Site, person: Account, checked: u64, now: u64) -> Option<String> {
+    /// A new session on `site`. `started` is when its GitHub sign-in was,
+    /// so a hand-off to another name keeps the 12 hours of that sign-in.
+    pub fn open(
+        &mut self,
+        site: Site,
+        person: Account,
+        checked: u64,
+        started: u64,
+        now: u64,
+    ) -> Option<String> {
         self.sessions.retain(|_, s| {
             now.saturating_sub(s.used) <= IDLE && now.saturating_sub(s.started) <= TOTAL
         });
@@ -177,7 +203,7 @@ impl Memory {
             Session {
                 site,
                 person,
-                started: now,
+                started,
                 used: now,
                 checked,
             },
@@ -206,10 +232,12 @@ impl Memory {
 
     /// A new ask of `plugin`: the nonce for its cookie. The ask is kept
     /// under the nonce's hash, the state sent on.
-    pub fn ask(&mut self, plugin: &str, now: u64) -> Option<String> {
+    pub fn ask(&mut self, plugin: &str, now: u64) -> Result<String, Refused> {
         self.asks.retain(|_, a| now.saturating_sub(a.at) <= FLOW);
-        keep(&mut self.asks, MOST, |a| a.at);
-        let nonce = random()?;
+        if self.asks.len() >= MOST {
+            return Err(Refused::Full);
+        }
+        let nonce = random().ok_or(Refused::Random)?;
         self.asks.insert(
             sha256(&nonce),
             Ask {
@@ -217,7 +245,7 @@ impl Memory {
                 at: now,
             },
         );
-        Some(nonce)
+        Ok(nonce)
     }
 
     /// The live ask of `state`.
@@ -230,11 +258,15 @@ impl Memory {
 
     /// A new flow for the ask `state`: GitHub's state and the nonce for the
     /// cookie.
-    pub fn flow(&mut self, ask: &str, back: &str, now: u64) -> Option<(String, String)> {
+    pub fn flow(&mut self, ask: &str, back: &str, now: u64) -> Result<(String, String), Refused> {
         self.flows.retain(|_, f| now.saturating_sub(f.at) <= FLOW);
-        keep(&mut self.flows, MOST, |f| f.at);
-        let state = random()?;
-        let nonce = random()?;
+        if self.flows.len() >= MOST
+            || self.flows.values().filter(|f| f.ask == ask).count() >= PER_ASK
+        {
+            return Err(Refused::Full);
+        }
+        let state = random().ok_or(Refused::Random)?;
+        let nonce = random().ok_or(Refused::Random)?;
         self.flows.insert(
             state.clone(),
             Flow {
@@ -244,7 +276,7 @@ impl Memory {
                 at: now,
             },
         );
-        Some((state, nonce))
+        Ok((state, nonce))
     }
 
     /// Takes the flow of `state` if the browser holds its nonce and it is
@@ -276,6 +308,7 @@ impl Memory {
                 back: back.to_string(),
                 person: s.person.clone(),
                 checked: s.checked,
+                started: s.started,
                 at: now,
             },
         );
@@ -283,7 +316,7 @@ impl Memory {
     }
 
     /// Takes `code` on `plugin`'s name, in the browser whose ask nonce is
-    /// `nonce`. Used up either way.
+    /// `nonce`, while its sign-in's 12 hours last. Used up either way.
     pub fn take(
         &mut self,
         code: &str,
@@ -294,7 +327,8 @@ impl Memory {
         let c = self.codes.remove(code)?;
         let ok = c.plugin == plugin
             && nonce.map(sha256).as_deref() == Some(c.ask.as_str())
-            && now.saturating_sub(c.at) <= CODE;
+            && now.saturating_sub(c.at) <= CODE
+            && now.saturating_sub(c.started) <= TOTAL;
         ok.then_some(c)
     }
 }

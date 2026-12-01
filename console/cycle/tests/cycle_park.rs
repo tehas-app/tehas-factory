@@ -1272,6 +1272,18 @@ fn a_start_that_never_ran_is_parked_as_one_that_never_ran_named_from_the_record(
 }
 
 #[test]
+fn a_start_refused_for_changed_plugin_files_parks_on_plugin_files_changed() {
+    let (w, r, said) = twin("park-files-changed", |w| {
+        never_ran(w, true);
+        w.work(r#": >"$T_CYCLES/7.plugin-files-changed""#);
+    });
+    has(&said, "Tehas started no cycle: tehas work refused the start before its runner ran (runner exit 4).");
+    has(&r.out, "#7: tehas work refused the start before its runner ran (exit 4): the files a plugin filed are not the ones its record pins");
+    assert_eq!(w.park()["reason"], "plugin-files-changed");
+    assert!(!w.state().join("7.plugin-files-changed").exists());
+}
+
+#[test]
 fn a_refresh_that_never_ran_names_the_persons_approval_it_rests_on_not_the_time_the_poll_decided_it(
 ) {
     let mut w = World::new("park-never-refresh");
