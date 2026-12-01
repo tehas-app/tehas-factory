@@ -657,7 +657,7 @@ fn golden_env(name: &str) -> Env {
 fn the_park_answer_is_the_golden() {
     let env = golden_env("golden");
     let out = env.call(json!({"issue": 7})).unwrap();
-    assert_eq!(common::golden("park"), out);
+    common::pin("park", &out);
 }
 
 #[test]
@@ -665,5 +665,5 @@ fn the_park_answer_without_its_result_is_the_golden() {
     let env = golden_env("golden-gone");
     std::fs::remove_file(env.dirs.logs.join(RESULT)).unwrap();
     let out = env.call(json!({"issue": 7})).unwrap();
-    assert_eq!(common::golden("park-gone"), out);
+    common::pin("park-gone", &out);
 }

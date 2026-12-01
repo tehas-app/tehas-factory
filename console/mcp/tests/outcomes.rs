@@ -575,7 +575,7 @@ fn the_version_grouping_is_the_golden() {
     let (_root, dir) = dirs("golden-version");
     write(&dir.sessions, "version", GOLDEN_AT, &version_entries());
     let out = ok(&dir, json!({}));
-    assert_eq!(common::golden("outcomes-version"), out);
+    common::pin("outcomes-version", &out);
 }
 
 #[test]
@@ -583,5 +583,5 @@ fn the_week_grouping_with_a_window_is_the_golden() {
     let (_root, dir) = dirs("golden-week");
     write(&dir.sessions, "week", GOLDEN_AT, &weeks_entries());
     let out = ok(&dir, json!({"by": "week", "since": "2026-10-01"}));
-    assert_eq!(common::golden("outcomes-week"), out);
+    common::pin("outcomes-week", &out);
 }

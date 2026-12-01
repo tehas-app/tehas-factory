@@ -356,5 +356,5 @@ fn the_schema_describes_the_answer() {
 #[test]
 fn the_decisions_answer_is_the_golden() {
     let out = call_in(&fixtures().join("logs"), &json!({})).unwrap();
-    assert_eq!(common::golden("decisions"), out);
+    common::pin("decisions", &out);
 }

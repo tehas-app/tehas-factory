@@ -1818,7 +1818,7 @@ fn the_list_answer_is_the_golden() {
     let env = Env::new("golden-list", Some("a/b"), &[]);
     golden_snapshot(&env, &rows);
     let out = env.call("factory_sessions", json!({"limit": 2})).unwrap();
-    assert_eq!(common::golden("sessions-list"), out);
+    common::pin("sessions-list", &out);
 }
 
 #[test]
@@ -1827,7 +1827,7 @@ fn the_one_session_answer_is_the_golden() {
     let env = Env::new("golden-one", Some("a/b"), &[]);
     golden_snapshot(&env, std::slice::from_ref(&s));
     let out = env.call("factory_session", json!({"id": s["id"]})).unwrap();
-    assert_eq!(common::golden("sessions-one"), out);
+    common::pin("sessions-one", &out);
 }
 
 #[test]
@@ -1870,7 +1870,7 @@ fn the_failures_by_image_answer_is_the_golden() {
     let out = env
         .call("factory_failures", json!({"by": "image"}))
         .unwrap();
-    assert_eq!(common::golden("sessions-failures"), out);
+    common::pin("sessions-failures", &out);
 }
 
 #[test]
@@ -1908,5 +1908,5 @@ fn the_issue_story_answer_is_the_golden() {
     );
     golden_snapshot(&env, &rows);
     let out = env.call("factory_issue", json!({"issue": 7})).unwrap();
-    assert_eq!(common::golden("sessions-issue"), out);
+    common::pin("sessions-issue", &out);
 }

@@ -33,11 +33,24 @@ fn golden_path(name: &str) -> std::path::PathBuf {
 
 /// The expected answer of a tool, captured once from the builders into
 /// `tests/fixtures/golden/<name>.json` and never written by hand. The
-/// compare is whole-tree: the fixture and the answer are read as values.
-pub fn golden(name: &str) -> Answer {
+/// compare is of bytes: `to_string_pretty` of the answer against the
+/// fixture, so the order of keys is pinned too, which a compare of parsed
+/// values cannot see once a builder serves a typed struct. Both sides are
+/// compared with their trailing newlines trimmed, so one of them is
+/// required.
+pub fn pin(name: &str, answer: &Answer) {
     let path = golden_path(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    assert_eq!(
+        trim_newlines(&serde_json::to_string_pretty(answer).expect("an answer serialises")),
+        trim_newlines(&text),
+        "{name} is not pinned by {}",
+        path.display()
+    );
+}
+
+fn trim_newlines(s: &str) -> &str {
+    s.trim_end_matches('\n')
 }
 
 /// The answer, after it is checked against the outputSchema its tool lists,

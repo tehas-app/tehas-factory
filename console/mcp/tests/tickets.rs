@@ -173,12 +173,12 @@ fn golden_one() -> TestDir {
 fn the_ticket_one_answer_is_the_golden() {
     let d = golden_one();
     let v = call(&d, ONE, &json!({"number": 8}).into()).unwrap();
-    assert_eq!(common::golden("tickets-one"), v);
+    common::pin("tickets-one", &v);
 }
 
 #[test]
 fn the_ticket_search_answer_is_the_golden() {
     let d = fixture("mcp-ticket-golden-search");
     let v = call(&d, SEARCH, &json!({"grep": "cache"}).into()).unwrap();
-    assert_eq!(common::golden("tickets-search"), v);
+    common::pin("tickets-search", &v);
 }

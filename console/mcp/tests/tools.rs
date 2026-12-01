@@ -1256,25 +1256,25 @@ fn every_issue_argument_has_one_bound() {
 #[test]
 fn the_status_answer_is_the_golden() {
     let out = call(&live(), "factory_status", &json!({})).unwrap();
-    assert_eq!(common::golden("status"), out);
+    common::pin("status", &out);
 }
 
 #[test]
 fn the_issues_answer_is_the_golden() {
     let out = call(&live(), "factory_issues", &json!({})).unwrap();
-    assert_eq!(common::golden("issues"), out);
+    common::pin("issues", &out);
 }
 
 #[test]
 fn the_endings_answer_is_the_golden() {
     let out = call(&live(), "factory_endings", &json!({})).unwrap();
-    assert_eq!(common::golden("endings"), out);
+    common::pin("endings", &out);
 }
 
 #[test]
 fn the_console_answer_is_the_golden() {
     let out = call(&live(), "factory_console", &json!({"issue": 7})).unwrap();
-    assert_eq!(common::golden("console"), out);
+    common::pin("console", &out);
 }
 
 #[test]
@@ -1289,5 +1289,5 @@ fn the_disk_answer_is_the_golden() {
     )
     .unwrap();
     let out = call(&c, "factory_disk", &json!({})).unwrap();
-    assert_eq!(common::golden("disk"), out);
+    common::pin("disk", &out);
 }
