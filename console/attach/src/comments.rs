@@ -18,9 +18,9 @@ pub const FILE: &str = "comments.json";
 
 /// The checks of the runner's `parseItem`, as they are on the line tehas
 /// follows (pi-rukas release 0.15,
-/// extension/src/work-driver-issue-comments.ts). An item that fails there is
-/// dropped and counted here, not written for the runner to drop without a
-/// word. The tests keep an independent mirror of the runner.
+/// extension/src/work-driver-issue-comments.ts). An item that fails there
+/// is left out here, not written for the runner to drop without a word. The
+/// tests keep an independent mirror of the runner.
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z").unwrap()
 });
