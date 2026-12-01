@@ -70,8 +70,9 @@ out of the snapshot. The key is absent whenever the search gave no such number, 
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists. The control
-issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list and every
-count: it holds the pause label and is not work, whatever label it carries.
+issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list status
+writes: it holds the pause label and is not work, whatever label it carries.
+`console tidy run` tidies it like any other issue.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest

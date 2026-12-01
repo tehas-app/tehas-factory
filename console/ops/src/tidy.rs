@@ -278,9 +278,9 @@ struct Settings {
     home: String,
 }
 
-/// What `tehas_require TEHAS_REPO` says of the setting, and the rule of the
-/// bound. `lib/config.sh` loaded it; a run without it stops here before it
-/// calls anything.
+/// The settings tidy reads, and the rule of the bound. `lib/config.sh`
+/// loaded them; a run without `TEHAS_REPO` stops here before it calls
+/// anything.
 fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let file = format!(
         "{}/instance.env",
