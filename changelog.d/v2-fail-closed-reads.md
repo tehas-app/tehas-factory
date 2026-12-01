@@ -10,3 +10,8 @@
   now ends the poll before it does anything. Before, it read as no records,
   so the same issue could start again on every poll. A directory that is not
   there still means no start is on record.
+- When `state/account-ids` cannot be read, the dispatcher no longer knows its
+  own questions by the bot's login. No answer counts on that poll: the
+  questions are skipped, a parked issue whose Retry would be read is held,
+  and the log says the bot's user id cannot be read. A file that is not
+  there still leaves the bot known by its login, as before the first record.

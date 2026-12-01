@@ -452,11 +452,20 @@ fn unread(u: &Unreadable) -> String {
     format!("{}. Until then no listed login counts", u.says(FILE))
 }
 
-/// The pairs recorded in `home`, for a reader that vouches. A file that
-/// cannot be read is said on standard error and gives no pairs, so no listed
-/// login counts until it is repaired.
+/// The pairs recorded in `home`: none for a file that is not there, as
+/// before the first record, and the error for one that is there and cannot
+/// be read, is not a regular file, is too large or is not settled. A reader
+/// that decides on them stops on the error rather than read it as no pairs.
+pub fn read_checked(home: &Path) -> Result<BTreeMap<String, u64>, Unreadable> {
+    settled(home).map(|p| p.ids)
+}
+
+/// [`read_checked`], for a reader that vouches. A file that cannot be read
+/// is said on standard error and gives no pairs, so no listed login counts
+/// until it is repaired. It stays for the callers that have not moved to the
+/// checked read yet, and goes once they have.
 pub fn read(home: &Path) -> BTreeMap<String, u64> {
-    settled(home).map(|p| p.ids).unwrap_or_else(|u| {
+    read_checked(home).unwrap_or_else(|u| {
         say_once(unread(&u));
         BTreeMap::new()
     })
@@ -506,6 +515,9 @@ impl Kind {
     }
 }
 
+/// What [`Accounts::of`] says of a list that names no account.
+pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN name no account";
+
 /// The listed logins and the pairs recorded for them, keyed as `key` and
 /// `folded` give them.
 #[derive(Debug, Default)]
@@ -549,26 +561,41 @@ impl Accounts {
         }
     }
 
-    /// The settings and the pairs this process was given: TEHAS_ALLOWED_LABELERS,
-    /// TEHAS_MILLWRIGHT_LOGIN and the file under TEHAS_HOME. A file that
-    /// cannot be read counts no listed login and says so.
-    pub fn from_env() -> Accounts {
+    /// The `listed` logins and the pairs recorded under `home`, none without
+    /// one. A list that names no account is refused with [`UNLISTED`], not
+    /// made a default. A file that cannot be read counts no listed login and
+    /// says so.
+    pub fn of(listed: Vec<String>, home: Option<&Path>) -> Result<Accounts, &'static str> {
+        if listed.is_empty() {
+            return Err(UNLISTED);
+        }
+        let Some(home) = home else {
+            return Ok(Accounts::new(listed, BTreeMap::new()));
+        };
+        Ok(match settled(home) {
+            Ok(p) => Accounts::new(listed, p.ids),
+            Err(u) => Accounts::unreadable(listed, &u),
+        })
+    }
+
+    /// [`Accounts::of`] the settings this process was given:
+    /// TEHAS_ALLOWED_LABELERS, TEHAS_MILLWRIGHT_LOGIN and the file under
+    /// TEHAS_HOME.
+    pub fn from_env_checked() -> Result<Accounts, &'static str> {
         let var = |k: &str| std::env::var(k).unwrap_or_default();
         let listed = listed(
             &var("TEHAS_ALLOWED_LABELERS"),
             &var("TEHAS_MILLWRIGHT_LOGIN"),
         );
-        if listed.is_empty() {
-            return Accounts::default();
-        }
         let home = var("TEHAS_HOME");
-        if home.is_empty() {
-            return Accounts::new(listed, BTreeMap::new());
-        }
-        match settled(Path::new(&home)) {
-            Ok(p) => Accounts::new(listed, p.ids),
-            Err(u) => Accounts::unreadable(listed, &u),
-        }
+        Accounts::of(listed, Some(Path::new(&home)).filter(|_| !home.is_empty()))
+    }
+
+    /// [`Accounts::from_env_checked`], with a list of no account taken as
+    /// an empty one. It stays for the finish's caller until that caller
+    /// builds its accounts from its own plan, and goes then.
+    pub fn from_env() -> Accounts {
+        Accounts::from_env_checked().unwrap_or_default()
     }
 
     /// The ids recorded for the listed logins, as text: none when the file
@@ -718,9 +745,15 @@ impl Accounts {
     }
 }
 
-/// `Accounts::from_env().vouch(v)`.
+/// [`Accounts::from_env_checked`]'s vouch of `v`. A list that names no
+/// account vouches nothing: a read deep in a call cannot stop its program,
+/// and the stop belongs to the entry that reads the list, as the dispatcher
+/// does. Every check of the list reads this same environment, so a process
+/// whose list is empty counts nobody there either.
 pub fn vouch(v: &mut Value) {
-    Accounts::from_env().vouch(v);
+    if let Ok(a) = Accounts::from_env_checked() {
+        a.vouch(v);
+    }
 }
 
 /// The line a doubt says, once a process for each login, id and reason.
@@ -930,6 +963,42 @@ mod tests {
         let mut again = v.clone();
         alice().vouch(&mut again);
         assert_eq!(again, v);
+    }
+
+    #[test]
+    fn read_checked_tells_a_file_that_cannot_be_read_from_one_that_is_not_there() {
+        use crate::home::{Home, State};
+        let h = crate::testdir::TestDir::new("accounts-checked");
+        assert!(read_checked(&h).unwrap().is_empty());
+        let file = Home::new(&*h).state(State::AccountIds);
+        std::fs::create_dir_all(&file).unwrap();
+        let u = read_checked(&h).unwrap_err();
+        assert!(
+            u.says(FILE).contains("not a regular file"),
+            "{}",
+            u.says(FILE)
+        );
+        assert!(read(&h).is_empty());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "code-host alice 1001\n").unwrap();
+        assert_eq!(id_of(&read_checked(&h).unwrap(), "alice"), Some(1001));
+    }
+
+    #[test]
+    fn a_list_of_no_account_is_refused_not_a_default() {
+        use crate::home::{Home, State};
+        assert_eq!(Accounts::of(listed("", ""), None).unwrap_err(), UNLISTED);
+        let a = Accounts::of(listed("alice", ""), None).unwrap();
+        let mut v = json!({"login": "alice", "id": 1001});
+        a.vouch(&mut v);
+        assert_ne!(v["login"], "alice", "an unrecorded id does not count");
+        let mut v = json!({"login": "mallory"});
+        a.vouch(&mut v);
+        assert_eq!(v["login"], "mallory");
+        let h = crate::testdir::TestDir::new("accounts-of");
+        std::fs::create_dir_all(Home::new(&*h).state(State::AccountIds)).unwrap();
+        let a = Accounts::of(listed("alice", ""), Some(&h)).unwrap();
+        assert!(a.unread().is_some());
     }
 
     #[test]
