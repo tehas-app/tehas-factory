@@ -49,8 +49,6 @@ const GH: &str = r####"gh_graphql() {
     # The search of the issues in work, newest moved first.
     *"sort:updated-desc"*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
       cat "$T/issues-page.json" ;;
-    # The parents' question of `several`: one answer, the control issue.
-    *"number parent { number repository"*) cat "$T/parent.json" ;;
     *) cat "$T/shipped.json" ;;
   esac
 }
@@ -374,10 +372,6 @@ impl World {
             issue(6, "needs-human-attention", "OPEN"),
         ];
         self.fx("issues-page.json", &search_page(&issues));
-        self.fx(
-            "parent.json",
-            "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}\n",
-        );
         self.fx("paused", "false\n");
         self.fx("events.json", "[]\n");
     }

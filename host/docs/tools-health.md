@@ -44,13 +44,11 @@ thousand, or an issue with more than twenty closing pull requests) or does not
 read keeps nothing, as it would fail the same way on every run: the lists are
 this run's, the run records no closed events, and the line
 `WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
-goes on no record of failed calls. When the read of the control issue's
-labels failed, its events say whether `tehas:pause` is on: it is when the last
-event of the label applied it. When that read failed too, `pause.label` and
-`pause.lifted` are the file's of the run before, and `paused` follows them.
-`stale` names each part kept so, `queue`, `completed` or `pause`, and is absent
-when every read answered. A part the file before did not hold is left out. The
-pause flag and the words are this run's. `planned` lists the open issues labelled `tehas:plan` or
+goes on no record of failed calls. `stale` names each part kept so, `queue` or
+`completed`, and is absent when every read answered. A part the file before
+did not hold is left out. The pause object is always this run's: `paused`
+follows the host's pause flag alone, and `pause.label` and `pause.lifted` are
+kept and false until the 2.0 contract drops them. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts
 them. `completed` lists the shipped issues, newest closed first, at most a hundred:
 an issue is shipped when a merged pull request of this repository closed it
@@ -69,9 +67,7 @@ platform reads go under; a call that fails or runs out of time leaves the key
 out of the snapshot. The key is absent whenever the search gave no such number, so
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
-lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists. The control
-issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list and every
-count: it holds the pause label and is not work, whatever label it carries.
+lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
