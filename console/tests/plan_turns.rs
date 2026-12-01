@@ -227,8 +227,8 @@ impl Plan {
         // the container limits.
         symlink(root().join("bin/tehas"), t.join("tree/bin/tehas")).unwrap();
         tehas_core::testing::link_exe(
-            &built("tehas-cycle", &CYCLE),
-            &t.join("tree/libexec/tehas-cycle"),
+            built("tehas-cycle", &CYCLE),
+            t.join("tree/libexec/tehas-cycle"),
         )
         .unwrap();
         w.fx(
@@ -247,7 +247,7 @@ impl Plan {
         // stubbed run ends.
         w.stub("sleep", r#"exec "$(command -pv sleep)" 0.05"#);
         // An issue's attachments are read by the real attachment checker.
-        tehas_core::testing::link_exe(&built("attach", &ATTACH), &w.home.join("libexec/attach"))
+        tehas_core::testing::link_exe(built("attach", &ATTACH), w.home.join("libexec/attach"))
             .unwrap();
         let tree = w.home.join("work/widget-plan-7");
         let ws = w.home.join("work/widget");
@@ -513,7 +513,7 @@ impl Plan {
         symlink(root().join("bin/tehas"), short.join("bin/tehas")).unwrap();
         symlink(root().join("bin/tehasbot"), short.join("bin/tehasbot")).unwrap();
         symlink(root().join("lib"), short.join("lib")).unwrap();
-        tehas_core::testing::link_exe(&self.w.console(), &short.join("libexec/console")).unwrap();
+        tehas_core::testing::link_exe(self.w.console(), short.join("libexec/console")).unwrap();
         let real = built("tehas-cycle", &CYCLE);
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let body = format!(
@@ -706,16 +706,12 @@ fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
     );
     eq(
         "the kept exit",
-        &read(p.t().join("keep/exit"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("keep/exit")).trim_end_matches('\n'),
         "12",
     );
     eq(
         "the kept draft",
-        &read(p.t().join("keep/draft.json"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("keep/draft.json")).trim_end_matches('\n'),
         r###"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"###,
     );
 }
@@ -763,9 +759,7 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     assert_eq!(p.containers(), 0, "{}", r.out);
     eq(
         "the gh call",
-        &read(p.t().join("calls/gh.args"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("calls/gh.args")).trim_end_matches('\n'),
         ISSUE_VIEW_LINE,
     );
     let o = out(&p);
@@ -946,9 +940,7 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     assert!(!p.t().join("keep/filing").exists());
     eq(
         "the kept exit",
-        &read(p.t().join("keep/exit"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("keep/exit")).trim_end_matches('\n'),
         "12",
     );
 }
@@ -1183,7 +1175,7 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
         .into_iter()
         .filter(|n| n.starts_with("docker.args."))
         .filter(|n| {
-            read(&p.t().join("calls").join(n))
+            read(p.t().join("calls").join(n))
                 .lines()
                 .any(|l| l == "stop")
         })
@@ -1191,9 +1183,7 @@ fn a_turn_that_runs_out_of_time_is_stopped_and_leaves_its_session() {
     assert_eq!(stopped, 1);
     eq(
         "the kept exit",
-        &read(p.t().join("keep/exit"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("keep/exit")).trim_end_matches('\n'),
         "124",
     );
     p.w.rm_fx("live");
@@ -1390,9 +1380,7 @@ fn a_first_turn_makes_the_session_directory_anew_and_notes_the_commit() {
     let head = git(&p.checkout, &["rev-parse", "origin/main"]);
     eq(
         "the noted commit",
-        &read(p.t().join("keep/commit"))
-            .trim_end_matches('\n')
-            .to_string(),
+        read(p.t().join("keep/commit")).trim_end_matches('\n'),
         &head,
     );
     eq("the head of the tree", &p.seen("head.seen"), &head);
@@ -1406,7 +1394,7 @@ fn a_first_turn_makes_the_session_directory_anew_and_notes_the_commit() {
     );
     eq(
         "the kept brief",
-        &read(p.t().join("keep/brief.md")).trim_end_matches('\n'),
+        read(p.t().join("keep/brief.md")).trim_end_matches('\n'),
         p.with_brief("# Faster search\n\nMake it fast.\n")
             .trim_end_matches('\n'),
     );
@@ -1423,7 +1411,7 @@ fn the_session_the_runner_keeps_is_carried_plain_files_at_most_1_mb() {
     );
     eq(
         "the carried record",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
+        read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.reset();
@@ -1536,7 +1524,7 @@ fn a_later_turn_is_at_the_session_s_commit_after_the_branch_moved_on() {
     eq("the kept record", &p.seen("sessions.first"), "{\"turn\":1}");
     eq(
         "the commit stays pinned",
-        &read(p.t().join("keep/commit")).trim_end_matches('\n'),
+        read(p.t().join("keep/commit")).trim_end_matches('\n'),
         &pinned,
     );
 }
@@ -1592,7 +1580,7 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
     );
     eq(
         "the carried session",
-        &read(keep.join("plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
+        read(keep.join("plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.w.rm_fx("keeps");
@@ -1676,7 +1664,7 @@ fn the_record_the_last_turn_kept_replaces_the_earlier_one() {
     assert_eq!(r.rc, 0, "{}", r.out);
     eq(
         "the kept record",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
+        read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":2}",
     );
     // A runner that leaves the directory empty: what was kept goes.
@@ -1702,7 +1690,7 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     eq(
         "the earlier record stands",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
+        read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     eq(
@@ -1716,7 +1704,7 @@ fn a_turn_whose_container_died_leaves_what_the_last_turn_kept() {
     assert_eq!(r.rc, 2, "rc: {}", r.rc);
     eq(
         "the earlier record stands",
-        &read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
+        read(p.t().join("keep/plan-sessions/abc-123/session.json")).trim_end_matches('\n'),
         "{\"turn\":1}",
     );
     p.w.rm_fx("keeps");
