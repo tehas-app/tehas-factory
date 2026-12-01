@@ -131,10 +131,10 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Each call that hangs is cut after a second. The default bound of 20
-    // seconds, or a call not cut at all, would take far longer. The report
-    // ignores TERM, so a bound that only sent TERM would not cut a call. The
-    // clock proves no more: three tries at a second would end in time too.
+    // The count of the four gh call kinds below proves one try a call. The
+    // 60 s ceiling only guards against a hung test. It does not catch a call
+    // that was not cut, or one at the default bound: either still ends inside
+    // it.
     assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that failed, or one GitHub may have
