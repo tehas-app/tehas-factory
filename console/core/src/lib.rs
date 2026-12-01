@@ -8,6 +8,7 @@ pub mod approval;
 pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;
+#[cfg(feature = "mask")]
 pub mod credit;
 pub mod cycle_notes;
 pub mod depth;
@@ -21,7 +22,9 @@ pub mod events;
 pub mod exit;
 pub mod features;
 pub mod file;
+#[cfg(feature = "mask")]
 pub mod forge;
+#[cfg(feature = "mask")]
 pub mod github_fails;
 pub mod grammar;
 pub mod grant;
@@ -77,5 +80,6 @@ pub mod text;
 pub mod textcheck;
 pub mod time;
 pub mod units;
+#[cfg(feature = "mask")]
 pub mod verb;
 pub mod version;
