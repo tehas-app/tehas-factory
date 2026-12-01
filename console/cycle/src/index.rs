@@ -1067,7 +1067,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let d = Dir::new("idle");
         let home = d.0.path();
-        fs::create_dir_all(home.join("state")).unwrap();
+        fs::create_dir_all(Home::new(home).state_dir()).unwrap();
         let lock = Home::new(home).state(HomeState::DispatchLock);
         let stop = Arc::new(AtomicBool::new(false));
         let spawners: Vec<_> = (0..4)
@@ -1104,7 +1104,7 @@ mod tests {
         use std::io::BufRead;
         let d = Dir::new("idle-held");
         let home = d.0.path();
-        fs::create_dir_all(home.join("state")).unwrap();
+        fs::create_dir_all(Home::new(home).state_dir()).unwrap();
         let lock = Home::new(home).state(HomeState::DispatchLock);
         fs::File::create(&lock).unwrap();
         let mut child = Command::new("flock")
