@@ -293,8 +293,8 @@ applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
 its question, starts nothing: no cycle, no planning turn, no retry. The poll
 changes no label of it, and says so once, in one line of `logs/dispatch.log`
 as it says a label from an account that is not allowed: `skip #N: the control
-issue is never worked on`. The dashboard and `tehas status` do not count it in
-line.
+issue is never worked on`. The dashboard and `tehas status` count it like any
+other issue.
 
 ## 3. What happens next
 
