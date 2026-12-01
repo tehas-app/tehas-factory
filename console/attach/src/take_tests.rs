@@ -932,6 +932,42 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     assert_eq!(m["leftOut"][0]["source"], "body");
 }
 
+/// The host reads the issue through its port and gives this crate only the
+/// two fields it reads: the same bytes in the manifest, and the same refusals,
+/// as GitHub's whole answer.
+#[test]
+fn the_hosts_two_field_input_gives_the_same_manifest_as_githubs_answer() {
+    let (_scratch, base) = scratch();
+    let net = Fake::default();
+    let bodies = [
+        Some("Words only.".to_string()),
+        Some(format!("![a]({})", file(1, "a.png"))),
+        Some(file(2, "notes.md")),
+        None,
+    ];
+    for body in &bodies {
+        for word in ["OWNER", "MEMBER", "COLLABORATOR", "NONE", ""] {
+            let whole = json!({"number": 7, "title": "T", "state": "open", "user": {"login": "a"},
+                "author_association": word, "body": body, "comments": 0});
+            let mut seen = Vec::new();
+            for (n, data) in [whole.to_string(), issue_input(body.as_deref(), word)]
+                .iter()
+                .enumerate()
+            {
+                let dir = format!("{base}/images-{n}");
+                let mut run = run_of(&dir, data, "");
+                run.approved = "";
+                let got = issue(&run, &net);
+                let manifest = fs::read(format!("{dir}/manifest.json")).ok();
+                seen.push((got, manifest));
+            }
+            assert_eq!(seen[0], seen[1], "{body:?} {word}");
+        }
+    }
+    let none: Value = serde_json::from_str(&issue_input(None, "NONE")).unwrap();
+    assert_eq!(none, json!({"author_association": "NONE", "body": null}));
+}
+
 /// What the children answered of each link and of each entry of an archive,
 /// as the manifest holds it, byte for byte.
 #[test]

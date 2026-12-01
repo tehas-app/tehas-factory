@@ -354,19 +354,26 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `~/tehas/libexec/store` and `~/tehas/state/tehas.db`, and stop at exit 78 before they ask GitHub
   anything. Run `install.sh`, which builds the store and makes the database.
 - `ERROR: the cycle for #N did not start: <why>`: the unit did not put a new
-  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock. The
-  reason says which: `its start exited <code>` or `its start did not end
-  within 300s or could not be run` is the `systemctl --user start` itself;
+  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock, or it
+  was never started. The reason says which: `the mark that its approval comment
+  is used could not be posted` is a start on an approval comment whose unit was
+  never started, as the mark goes on first; `its start exited <code>` or `its
+  start did not end within 300s or could not be run` is the `systemctl --user start` itself;
   `the store was still busy at the end of the <n>s wait` or `the store could
   not say whether it started (<word>)` is the state store, not the unit; `it
   put no new attempt on record` is a unit that started and did not record its
   start. The same reason is in the comment on the issue. The approval is
   taken off the record, or the unit is stopped when the store keeps it, and
   the issue gets `needs-human-attention`. Read
-  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: the state
-  store refused the start` (exit 77) is a unit started with no approval
-  waiting, such as one started by hand with `systemctl`; `the state store did
-  not take the start (busy)` (exit 75) is a store that stayed busy, and
+  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: there is
+  no approval on record to start on` (exit 77) is a unit started with no
+  approval waiting, such as one started by hand with `systemctl`; `the state
+  store refused the start` (exit 77) is a start the store would not take;
+  `the approval on record is a comment, and comment approval is off` (exit 77)
+  is a row that rests on an approval comment, recorded while
+  `TEHAS_COMMENT_APPROVAL` was on, after the setting was turned off;
+  `the state store did not take the start (busy)` (exit 75) is a store that
+  stayed busy, and
   `the state store took the start only after it timed out` (exit 75) is a
   start the store recorded too late: it is ended as refused and nothing ran.
 - `skip #N: its approval of <time> started a cycle already`: the label event
@@ -397,12 +404,12 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `ERROR: gh issue list failed: HTTP 502 (tried 2 times)`. After `failed`,
   that line names gh's own error when it is one of a fixed list (`HTTP 502`,
   `rate limit`, `timed out`, `connection reset`, `no such host`, `unexpected
-  EOF`); nothing else of gh's error is logged, since an agent can write it. A 5xx was tried once more already, and the
-  line ends `(tried 2 times)`. The poll ends there on purpose: the pause
-  switch, the limit and the labeller check are never decided on an answer
-  that did not come. When it repeats, `tehas status` shows a `github` line
-  with the count of the last ten minutes; GitHub's status page is often
-  green through these.
+  EOF`); nothing else of gh's error is logged, since an agent can write it.
+  A 5xx was tried once more already, and the line ends `(tried 2 times)`.
+  The poll ends there on purpose: the pause switch, the limit and the
+  labeller check are never decided on an answer that did not come. When it
+  repeats, `tehas status` shows a `github` line with the count of the last
+  ten minutes; GitHub's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
   of #N`, `pull request #N`): the poll holds no usable answer for that read
   and ends there, for the same reason. When a gh call is what failed, its

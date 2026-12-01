@@ -28,6 +28,10 @@ use tehas_ports::{
 /// A project of 102 open tickets, for a list of more than a page.
 const BUSY: &str = "acme/busy";
 
+/// The project of five tickets the list samples name, 20 to 25, its
+/// lists as they were before the live recordings took the project's own.
+const FIVE: &str = "acme/five";
+
 fn adapter() -> GitHub {
     adapter_of(PROJECT).0
 }
@@ -125,7 +129,6 @@ struct OfList {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_ticket_answers_as_each_sample_says() {
     for s in samples::<OfTicket>("own/tickets-ticket.json") {
         assert_eq!(s.op, "Tickets::ticket");
@@ -136,7 +139,6 @@ fn a_ticket_answers_as_each_sample_says() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_history_of_any_kind_answers_as_each_sample_says() {
     for s in samples::<OfHistory>("own/tickets-history-kinds.json") {
         assert_eq!(s.op, "Tickets::history");
@@ -166,7 +168,6 @@ fn the_marks_history_answers_the_same_through_the_port() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn the_parts_answer_as_each_sample_says() {
     for s in samples::<OfParts>("own/tickets-parts.json") {
         assert_eq!(s.op, "Tickets::parts");
@@ -182,12 +183,11 @@ fn the_parts_answer_as_each_sample_says() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_list_answers_as_each_sample_says() {
     for s in samples::<OfList>("own/tickets-list.json") {
         assert_eq!(s.op, "Tickets::list");
         assert!(matches!(s.actor, Actor::Ours(_)), "{}", s.fixture);
-        let got = adapter().list(&s.filter, s.bound);
+        let got = adapter_of(FIVE).0.list(&s.filter, s.bound);
         assert_eq!(got, s.answer, "{:?}: {}", s.filter, s.fixture);
     }
 }
@@ -336,9 +336,8 @@ fn a_ticket_costs_the_issues_read_and_one_question_a_page() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_name_no_mark_can_have_is_kept_once_to_report() {
-    let mut gh = adapter();
+    let mut gh = adapter_of(FIVE).0;
     gh.ticket(&key(20), Depth::All, None).unwrap();
     gh.list(&Filter::default(), bound(50)).unwrap();
     assert_eq!(gh.take_left_out(), ["not a label?"]);
@@ -346,7 +345,6 @@ fn a_name_no_mark_can_have_is_kept_once_to_report() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_list_of_more_than_a_page_is_whole_and_oldest_first() {
     let open = Filter {
         open: Some(true),

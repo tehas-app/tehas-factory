@@ -1030,6 +1030,10 @@ pub const READY_MARK: &str = "tehas:ready";
 #[allow(dead_code)] // only the planning worlds name it
 pub const PLAN_MARK: &str = "tehas:plan";
 
+/// gh's own words for a server failure, for a stub answer that is retried.
+#[allow(dead_code)] // only the poll's and the approval's tests give it
+pub const BAD_GATEWAY: &str = "HTTP 502: Bad Gateway";
+
 /// One host, as reset() leaves it.
 pub struct World {
     t: TestDir,

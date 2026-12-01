@@ -1139,3 +1139,4 @@ tool factory_status answer time
 setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
 tool factory_status answer manager.name
+setting TEHAS_COMMENT_APPROVAL
