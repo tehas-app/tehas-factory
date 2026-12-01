@@ -15,9 +15,11 @@ fn removed(w: &World) -> String {
     jq_r(".removed", &pdir(w).join("sweep.json"))
 }
 
-/// How many live processes name this world in their command line: a stub a
-/// stopped run left behind is one, and it would write into the world after the
-/// Drop of its TestDir (the leak of #3682). pgrep leaves itself out.
+/// How many live processes name this world in their command line: a late
+/// process of the run is one, and it would write into the world after the
+/// Drop of its TestDir (the leak of #3682). The gh stub is not seen here, its
+/// command line names the resolved program alone: the case waits it out by
+/// its own pids. This is the guard for the rest. pgrep leaves itself out.
 fn stray_writers(w: &World) -> usize {
     let out = std::process::Command::new("pgrep")
         .args(["-f", &w.t().display().to_string()])
@@ -492,12 +494,17 @@ if [ -n "$rest" ]; then printf 'live=%s\n' "$rest"; else printf 'live=none\n'; f
         ),
     );
     unput(&w, "slow");
+    unput(&w, "go");
     unput(&w, "held");
     has(&r.out, "rc=143");
     // The world is on its way to being removed when the case returns: no
     // process of the stopped run may be alive to write into it then.
     has(&r.out, "live=none");
-    assert_eq!(stray_writers(&w), 0, "process of the stopped run still alive");
+    assert_eq!(
+        stray_writers(&w),
+        0,
+        "process of the stopped run still alive"
+    );
     assert_eq!(count(&pdir(&w), "sweep.json"), 0);
     assert_eq!(home_tmp_count(&w), 0);
     assert_eq!(state_of(&w, "12"), "serving");
