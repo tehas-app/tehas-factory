@@ -483,8 +483,9 @@ fn container(
     argv
 }
 
-// The arguments of the gates' container. test/check_product_test.sh pins them
-// in order, and table() reads this file's rows of the table of runs off them.
+// The arguments of the gates' container. console/tests/check_product.rs pins
+// them in order, and table() reads this file's rows of the table of runs off
+// them.
 // <dir> holds the clone and the worktree of it the gates run in, as a cycle has
 // them.
 fn gates_run(dir: &str, image: &str, user: &str, limits: &[String], gates: &Gates) -> Vec<String> {
