@@ -139,17 +139,13 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
         return Ok(());
     }
     let held = read_flag(&file);
-    if held.state != "none" {
-        if held.by != BY {
-            // The person's own flag holds every start. The once goes on
-            // with it, so a resume cannot be undone by a stale label of
-            // a later read.
-            return write_marker(&marker);
-        }
-        // A flag of the carry itself: a live pause whose marker was lost,
-        // or the fail-closed hold of a failed read. The read is had again
-        // below: a carry writes both again, and an answer which finds no
-        // pause lifts the hold.
+    // A flag of the carry itself falls through to the read below: a carry
+    // writes both again, and an answer which finds no pause lifts the hold.
+    if held.state != "none" && held.by != BY {
+        // The person's own flag holds every start. The once goes on with
+        // it, so a resume cannot be undone by a stale label of a later
+        // read.
+        return write_marker(&marker);
     }
     let Some(raw) = control_setting() else {
         // No issue is named: nothing can hold a mark.
