@@ -1833,6 +1833,16 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
+### tehas config
+
+| Status | When |
+| --- | --- |
+| 0 | Written; a poll is asked for |
+| 1 | instance.env could not be read or written; it is as it was |
+| 64 | A bad argument, or a name `tehas config set` does not set; nothing is written |
+| 75 | Nothing is written, and the same command may pass later: the container ceiling would fall while cycles run, or instance.env changed while the command ran |
+| 78 | The settings, a value, the file as it would be, or the slice's room refused it; nothing is written |
+
 ### tehas order
 
 | Status | When |
