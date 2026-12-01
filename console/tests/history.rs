@@ -670,7 +670,6 @@ fn without_a_repository_to_name_its_pull_requests_it_is_exit_78_and_reads_nothin
     );
     w.instance(&[
         "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",
     ]);
     w.store_answers(

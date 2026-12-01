@@ -1174,7 +1174,7 @@ fn no_token_to_be_had_starts_no_container() {
 fn an_invalid_instance_starts_no_container() {
     let p = Plan::new("bad-instance");
     p.reset();
-    p.w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    p.w.instance(&["TEHAS_REPO=bad"]);
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 78, "rc: {}", r.rc);

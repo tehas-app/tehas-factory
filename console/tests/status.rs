@@ -162,13 +162,11 @@ fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_writ
     let all = [
         home.as_str(),
         "TEHAS_REPO=acme/widget",
-        "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=boss",
     ];
     for name in [
         "TEHAS_HOME",
         "TEHAS_REPO",
-        "TEHAS_CONTROL_ISSUE",
         "TEHAS_ALLOWED_LABELERS",
     ] {
         let given: Vec<&str> = all
@@ -1040,7 +1038,7 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
 #[test]
 fn status_with_invalid_settings_writes_nothing_exit_78() {
     let w = World::new("invalid");
-    w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_REPO=bad"]);
     let r = w.status();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(w.gh(), "");

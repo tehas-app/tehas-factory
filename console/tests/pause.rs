@@ -276,7 +276,6 @@ fn resume_without_the_labellers_stops_at_78_and_keeps_the_flag() {
     w.instance(&[
         "TEHAS_GITHUB_APP_ID=1",
         "TEHAS_REPO=acme/widget",
-        "TEHAS_CONTROL_ISSUE=1",
     ]);
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);

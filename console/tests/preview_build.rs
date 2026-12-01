@@ -14,7 +14,7 @@ use preview::*;
 #[test]
 fn invalid_settings_exit_78_before_github_or_docker_is_asked() {
     let w = host("invalid");
-    w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_REPO=bad"]);
     let r = preview(&w, "");
     rc(&r, 78);
     assert_eq!(format!("{}{}", gh_calls(&w), docker(&w)), "");
