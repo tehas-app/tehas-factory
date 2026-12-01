@@ -715,7 +715,10 @@ impl Poll<'_> {
                             ));
                             continue;
                         }
-                        match record.base().filter(|b| self.c.allowed(&b.by)) {
+                        match record
+                            .base(self.c.comment_approval)
+                            .filter(|b| self.c.allowed(&b.by))
+                        {
                             Some(b) => {
                                 root_at = b.at.clone();
                                 approver = b.approver().to_string();

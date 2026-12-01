@@ -225,7 +225,7 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
     let Some(record) = record else {
         return Ok(none());
     };
-    let Some(base) = record_base(record).filter(|b| base_stands(c, b)) else {
+    let Some(base) = record_base(record, c.comment_approval).filter(|b| base_stands(c, b)) else {
         return Ok(none());
     };
     let by = base["by"].as_str().unwrap_or("");

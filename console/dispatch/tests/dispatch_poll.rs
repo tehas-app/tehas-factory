@@ -330,8 +330,8 @@ fn a_read_the_poll_cannot_make_ends_the_poll_with_ghs_own_words() {
     let w = world();
     // The read of the queue (src/read/run.rs) owes a 5xx one retry, so both
     // answers are armed and the poll ends on the second.
-    w.gh_fail(1, 1, "HTTP 502: Bad Gateway");
-    w.gh_fail(2, 1, "HTTP 502: Bad Gateway");
+    w.gh_fail(1, 1, common::BAD_GATEWAY);
+    w.gh_fail(2, 1, common::BAD_GATEWAY);
     // The host's shim neither retries nor waits a 5xx (test/gh_shim_test.sh),
     // and is told which gh to ask.
     w.env("TEHAS_GH_BIN", &w.t().join("bin/gh").to_string_lossy());

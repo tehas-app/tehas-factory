@@ -7,10 +7,15 @@
 //! that is no word is refused here rather than in the middle of a push.
 
 use std::path::{Path, PathBuf};
+use tehas_core::accounts::Accounts;
 use tehas_core::text::disarm;
 
 /// The branch the finished work is pushed to, named for the issue alone.
 pub const BRANCH_PREFIX: &str = "finish/issue-";
+
+/// What a run whose `allowed` names no account is refused with. The
+/// command exits 78 with it, a missing setting (AGENTS.md hard rule 2).
+pub const UNALLOWED: &str = "TEHAS_ALLOWED_LABELERS names no account";
 
 /// What a run was given: the issue, the repository its work belongs to, the home
 /// whose scratch the run works beside, the kept workspace's name and the branch
@@ -68,7 +73,7 @@ impl Plan {
             return Err("the reason is nothing".to_string());
         }
         if self.allowed.is_empty() {
-            return Err("TEHAS_ALLOWED_LABELERS names no account".to_string());
+            return Err(UNALLOWED.to_string());
         }
         Ok(())
     }
@@ -103,6 +108,25 @@ impl Plan {
     /// The branch the finished work is pushed to.
     pub fn branch(&self) -> String {
         format!("{BRANCH_PREFIX}{}", self.issue)
+    }
+}
+
+/// The accounts a run counts: the plan's own `allowed` and `millwright`,
+/// with the ids recorded under the plan's `home`, the same source the run's
+/// own check of an open change and the code host's list of them read. A
+/// plan that allows no account is refused with [`UNALLOWED`] before any
+/// handle is made: the millwright alone is no allowed account. An ids file
+/// there that cannot be read is refused with its line, so no list is read
+/// with no person counted.
+pub fn accounts_of(plan: &Plan, millwright: &str) -> Result<Accounts, String> {
+    if plan.allowed.is_empty() {
+        return Err(UNALLOWED.to_string());
+    }
+    let listed = tehas_core::accounts::listed(&plan.allowed.join(" "), millwright);
+    let a = Accounts::of(listed, Some(&plan.home)).map_err(str::to_string)?;
+    match a.unread() {
+        Some(line) => Err(line.to_string()),
+        None => Ok(a),
     }
 }
 

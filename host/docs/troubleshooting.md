@@ -354,19 +354,26 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `~/tehas/libexec/store` and `~/tehas/state/tehas.db`, and stop at exit 78 before they ask GitHub
   anything. Run `install.sh`, which builds the store and makes the database.
 - `ERROR: the cycle for #N did not start: <why>`: the unit did not put a new
-  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock. The
-  reason says which: `its start exited <code>` or `its start did not end
-  within 300s or could not be run` is the `systemctl --user start` itself;
+  attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock, or it
+  was never started. The reason says which: `the mark that its approval comment
+  is used could not be posted` is a start on an approval comment whose unit was
+  never started, as the mark goes on first; `its start exited <code>` or `its
+  start did not end within 300s or could not be run` is the `systemctl --user start` itself;
   `the store was still busy at the end of the <n>s wait` or `the store could
   not say whether it started (<word>)` is the state store, not the unit; `it
   put no new attempt on record` is a unit that started and did not record its
   start. The same reason is in the comment on the issue. The approval is
   taken off the record, or the unit is stopped when the store keeps it, and
   the issue gets `needs-human-attention`. Read
-  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: the state
-  store refused the start` (exit 77) is a unit started with no approval
-  waiting, such as one started by hand with `systemctl`; `the state store did
-  not take the start (busy)` (exit 75) is a store that stayed busy, and
+  `~/tehas/logs/dispatch.log` for the cycle's own line: `refuse #N: there is
+  no approval on record to start on` (exit 77) is a unit started with no
+  approval waiting, such as one started by hand with `systemctl`; `the state
+  store refused the start` (exit 77) is a start the store would not take;
+  `the approval on record is a comment, and comment approval is off` (exit 77)
+  is a row that rests on an approval comment, recorded while
+  `TEHAS_COMMENT_APPROVAL` was on, after the setting was turned off;
+  `the state store did not take the start (busy)` (exit 75) is a store that
+  stayed busy, and
   `the state store took the start only after it timed out` (exit 75) is a
   start the store recorded too late: it is ended as refused and nothing ran.
 - `skip #N: its approval of <time> started a cycle already`: the label event

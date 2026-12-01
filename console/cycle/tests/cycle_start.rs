@@ -480,10 +480,14 @@ fn from_the_unit_no_approval_waiting_starts_nothing_exit_77_before_any_label_com
     w.env("TEHAS_CYCLE_FROM", "unit");
     let r = w.run7();
     assert_eq!(r.rc, 77);
+    // With no unused row on record the supervisor checked no account, so it
+    // does not ask the store to start: a row recorded after its read would
+    // start with no check that its account may approve now.
     has(
         &r.out,
-        "refuse #7: the state store refused the start: store: unapproved #7",
+        "refuse #7: there is no approval on record to start on",
     );
+    assert_eq!(starts(&w), 0);
     nothing_ran(&w);
     assert_eq!(cycle(&w, "7"), Value::Null);
     // A used approval is no approval for a second start (A3).
@@ -516,6 +520,55 @@ fn a_start_from_the_unit_refuses_an_approval_by_an_account_off_the_list() {
     w.approve("host", "host", 1_760_000_060, &[]);
     assert_eq!(w.run7().rc, 0);
     assert_eq!(cycle(&w, "7")["attempt"], 1);
+}
+
+/// A row whose proof is an approval comment, recorded by the poll while
+/// comment approval was on.
+fn comment_row(w: &World) {
+    w.approve(
+        "alice",
+        "approved",
+        1_760_000_000,
+        &[
+            "--event-id",
+            "C_12345",
+            "--label-id",
+            "LA_7",
+            "--proof",
+            "comment",
+        ],
+    );
+}
+
+/// A comment row starts a cycle while the instance has comment approval on.
+#[test]
+fn a_start_from_the_unit_takes_a_comment_row_with_comment_approval_on() {
+    let mut w = World::new("start-comment-on");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    w.env("TEHAS_COMMENT_APPROVAL", "on");
+    comment_row(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{:?}", r.out);
+    assert_eq!(work_calls(&w), "7");
+    assert_eq!(cycle(&w, "7")["started_by"], "alice");
+}
+
+/// A comment row recorded while comment approval was on starts nothing once
+/// it is off: the supervisor reads the setting as the unit holds it now.
+#[test]
+fn a_start_from_the_unit_refuses_a_comment_row_with_comment_approval_off() {
+    let mut w = World::new("start-comment-off");
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    comment_row(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 77, "{:?}", r.out);
+    has(
+        &r.out,
+        "refuse #7: the approval on record is a comment, and comment approval is off",
+    );
+    nothing_ran(&w);
+    assert_eq!(cycle(&w, "7"), Value::Null);
+    assert_eq!(starts(&w), 0);
 }
 
 /// The arguments that point an outage retry at the root [`started_on`]

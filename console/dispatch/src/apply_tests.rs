@@ -1952,6 +1952,7 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             },
             history,
             consumed: Consumed::Never,
+            approve: None,
         })
         .collect();
     let held: Got<Whole<MarkHeld>> = Ok(Whole::new(

@@ -301,7 +301,9 @@ it is not reported as cut off while it may be at work.
 
 A comment is a question only if the host has its id on record
 on the state store: the question of the issue's open planning session, or of
-its current park (`question-known`). An answer that begins a turn answers that
+its current park (`question-known`). The bot's own comment is known by the
+user id `state/account-ids` records for the bot. When that file cannot be
+read, no answer counts that poll. An answer that begins a turn answers that
 question on record, so a second answer to it runs nothing. A question of an earlier attempt, one taken off the record,
 one already answered and one of another issue are none of those: an answer to
 it starts nothing, and the bot says once that the factory is not waiting on
@@ -495,7 +497,8 @@ off, the change was made and the cycle starts.
 Before it marks an issue, the poll records what the start rests on in the
 state store (`~/tehas/state/tehas.db`, through `libexec/store`
 `approval-record`): `at` and `by`, when and by whom it was approved, `how`
-(`approved` for a label an allowed account applied, `reply` for a retry a person's reply answered, `answer` for one
+(`approved` for a label an allowed account applied or an approval comment
+an allowed account wrote, `reply` for a retry a person's reply answered, `answer` for one
 `tehas answer` gave, `millwright`, `refresh`, `outage-retry` for the one start
 after a provider outage, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
@@ -504,13 +507,17 @@ of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to GitHub's attachment storage in that body, and
 `driver` when the start [chose lean](/operating#choosing-the-driver). A record
 with no `driver` is classic. The record keeps a proof too: `event` for a
-start an approval gave and `host` for `tehas start`, and with it the id of the
-label event and of the label, and `consumed_through`, how far the start used
-up the issue's label applications. An `outage-retry` row names in
+start a label event credits, `comment` for a start an approval comment credits
+under `TEHAS_COMMENT_APPROVAL` (see [approving with a
+comment](/operating#approving-with-a-comment)), and `host` for `tehas start`,
+and with it the id of the label event or comment and of the label, and
+`consumed_through`, how far the start used up the issue's label applications
+(only a start of a label event has one). An `outage-retry` row names in
 `rests_issue_at` the `at` of the row it rests on; the store copies that row's
 proof, event id and label id into the new row, never what a caller gives for
 it, and refuses to record a row whose root holds no proof. `at` is
-the time GitHub gave the label or the answer; a refresh and the retry after an
+the time GitHub gave the label or the answer, or the time the approval comment
+was written; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last
 edited it come in the same call, so the record is the text the check passed.
