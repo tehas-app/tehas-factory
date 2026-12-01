@@ -12,26 +12,33 @@
 //! 3. each value holds its rule, or 78;
 //! 4. each given name is assigned on exactly one plain line, or none: a line
 //!    that sets it, read alone as [`env_file::with_line`] reads it, must be
-//!    a top-level `NAME=value` from its first byte, with no `export ` and no
-//!    `;`, or 78; and a name set on more than one such line is 78, because
-//!    the rewrite would take the later lines out, and one of them may sit in
-//!    an `if` or inside the quoted value of another name. With one line, the
-//!    rewrite replaces it in place and takes nothing out. These checks read
-//!    each line alone, so they do not see a block around it or a line before
-//!    it that runs on into it. Then the new file, every other line as it
-//!    was, is written to a copy in the instance directory,
+//!    `NAME=value` from its first byte, with no `export ` and a value that
+//!    is a word of letters, digits and `_ . , : / @ % + = -`, quoted whole
+//!    or not ([`env_file::plain`]), or 78. A redirection, a here-doc, a
+//!    trailing backslash, an open quote or a second command on the line is
+//!    refused, not read. A name set on more than one such line is 78,
+//!    because the rewrite would take the later lines out. These checks read
+//!    each line alone, so they do not see a block around the line, a quote
+//!    of another name it sits in, or a line before it that runs on into it;
+//!    steps 4 and 5 source the file to see those. The file as it is was
+//!    sourced in step 2. The new file, every other line as it was, is
+//!    written to a copy in the instance directory,
 //!    `.instance.env.<pid>.<i>.check`, mode 0600, and loaded from there as
 //!    the factory loads instance.env: sourced by bash and checked. It is
 //!    sourced in the environment of this command, not in that of the units.
 //!    The copy is removed whatever the outcome; a kill during the check can
 //!    leave it behind. It is mode 0600, holds no token (a token in
-//!    instance.env is refused) and is safe to delete. A file bash cannot source, such as an
-//!    `if` left with no `fi`, is 78, and so is what one setting refuses with
-//!    another, such as TEHAS_WORKSTREAMS above 1 with TEHAS_MAX_CYCLES
-//!    above 1;
-//! 5. the new file gives each name the value asked for, or 78: a later line
-//!    such as `B=2 ; TEHAS_MAX_CYCLES=3`, an open quote or a backslash that
-//!    swallows the line would leave another value in force;
+//!    instance.env is refused) and is safe to delete. A file bash cannot
+//!    source, such as an `if` left with no `fi`, is 78, and so is what one
+//!    setting refuses with another, such as TEHAS_WORKSTREAMS above 1 with
+//!    TEHAS_MAX_CYCLES above 1;
+//! 5. the new file gives each name the value asked for, and every other
+//!    exported name the value the old file gave it, or 78: a later line such
+//!    as `B=2 ; TEHAS_MAX_CYCLES=3` would leave another value in force, and
+//!    a counted line inside the quoted value of another name would change
+//!    that name. The check sees what the source leaves in the environment,
+//!    not a command it runs; the plain value of step 4 keeps the counted
+//!    line from starting or ending one;
 //! 6. the slice takes the new count: the reserve fits under the new
 //!    container ceiling, or 78;
 //! 7. a smaller container ceiling while a cycle runs is 75: such a cycle
@@ -149,18 +156,18 @@ struct Done {
     warn: Option<String>,
 }
 
-/// A load of instance.env as it will be: the file's text is `text`, and it is
-/// sourced from a [`Scratch`] copy of that text. Every other read and the
-/// run itself are `inner`'s.
+/// A load of instance.env that keeps what its source exported. With `text`,
+/// it is the file as it will be: the file's text is `text`, sourced from a
+/// [`Scratch`] copy of it. Without, it is the file as it is. Every other read
+/// and the run itself are `inner`'s.
 struct Candidate<'a> {
     inner: &'a mut dyn Host,
     file: String,
-    text: Vec<u8>,
-    /// What the source of the copy exported for the names of `set`.
+    text: Option<Vec<u8>>,
+    /// What the source of instance.env exported.
     yielded: Vec<(Vec<u8>, Vec<u8>)>,
     /// Why the copy could not be written.
     failed: Option<String>,
-    set: &'a [(String, String)],
 }
 
 /// A file of the instance directory holding the candidate text, mode 0600,
@@ -202,17 +209,22 @@ impl Drop for Scratch {
 
 impl Host for Candidate<'_> {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        if path == self.file {
-            return Some(self.text.clone());
+        match &self.text {
+            Some(text) if path == self.file => Some(text.clone()),
+            _ => self.inner.read(path),
         }
-        self.inner.read(path)
     }
 
     fn source(&mut self, file: &str, env: &Vars) -> Sourced {
         if file != self.file {
             return self.inner.source(file, env);
         }
-        let scratch = match Scratch::new(file, &self.text) {
+        let Some(text) = &self.text else {
+            let sourced = self.inner.source(file, env);
+            self.yielded = sourced.vars.clone();
+            return sourced;
+        };
+        let scratch = match Scratch::new(file, text) {
             Ok(scratch) => scratch,
             Err(e) => {
                 self.failed = Some(format!("could not write a copy of {file} to check: {e}"));
@@ -224,12 +236,7 @@ impl Host for Candidate<'_> {
         };
         let sourced = self.inner.source(&scratch.0.to_string_lossy(), env);
         drop(scratch);
-        self.yielded = sourced
-            .vars
-            .iter()
-            .filter(|(n, _)| self.set.iter().any(|(name, _)| name.as_bytes() == n))
-            .cloned()
-            .collect();
+        self.yielded = sourced.vars.clone();
         sourced
     }
 
@@ -242,6 +249,27 @@ impl Host for Candidate<'_> {
     }
 }
 
+/// The names other than those of `set` that the source of the old file and
+/// that of the new one export with other values, or one exports and the
+/// other not. Names only: a value may be a token.
+fn others_changed(
+    old: &[(Vec<u8>, Vec<u8>)],
+    new: &[(Vec<u8>, Vec<u8>)],
+    set: &[(String, String)],
+) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let old: BTreeMap<_, _> = old.iter().map(|(n, v)| (n, v)).collect();
+    let new: BTreeMap<_, _> = new.iter().map(|(n, v)| (n, v)).collect();
+    let names: BTreeSet<String> = old
+        .keys()
+        .chain(new.keys())
+        .filter(|n| old.get(*n) != new.get(*n))
+        .filter(|n| !set.iter().any(|(name, _)| name.as_bytes() == n.as_slice()))
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect();
+    names.into_iter().collect()
+}
+
 /// The steps of the module's head, from the environment `start`.
 fn set(
     pairs: &[(String, String)],
@@ -252,8 +280,16 @@ fn set(
 ) -> Result<Done, Refused> {
     let refused = |line: String| Refused(exit::SETTINGS, line);
     let mut now = start.clone();
-    load::load(&mut now, host, uid).map_err(refused)?;
-    let file = format!("{}/instance.env", now.text("TEHAS_INSTANCE_DIR"));
+    let file = format!("{}/instance.env", load::instance_dir(&now, host));
+    let mut current = Candidate {
+        inner: host,
+        file: file.clone(),
+        text: None,
+        yielded: Vec::new(),
+        failed: None,
+    };
+    load::load(&mut now, &mut current, uid).map_err(refused)?;
+    let was_given = current.yielded;
     if fs::symlink_metadata(&file).is_ok_and(|m| !m.file_type().is_file()) {
         return Err(refused(format!(
             "{file} is not a regular file; tehas config set writes only a plain instance.env"
@@ -283,10 +319,9 @@ fn set(
     let mut candidate = Candidate {
         inner: host,
         file: file.clone(),
-        text: after.clone().into_bytes(),
+        text: Some(after.clone().into_bytes()),
         yielded: Vec::new(),
         failed: None,
-        set: pairs,
     };
     if let Err(why) = load::load(&mut next, &mut candidate, uid) {
         return Err(match candidate.failed {
@@ -306,6 +341,13 @@ fn set(
                 String::from_utf8_lossy(got)
             )));
         }
+    }
+    let changed = others_changed(&was_given, &candidate.yielded, pairs);
+    if !changed.is_empty() {
+        return Err(refused(format!(
+            "{file} with the new values gives other values for {}: a line runs on into another; edit instance.env and run tehas setup",
+            changed.join(" ")
+        )));
     }
     let containers = next.text("TEHAS_SLICE_CONTAINERS");
     let usable = slice::usable(probe, &next.text("TEHAS_CYCLE_RESERVE"), &containers)
@@ -624,6 +666,15 @@ mod tests {
                 "TEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g",
                 "TEHAS_SLICE_CONTAINERS=2; TEHAS_CYCLE_RESERVE=2g",
             ),
+            // A here-doc: its body is never run until the rewrite drops it.
+            ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                "TEHAS_MAX_CYCLES=2<<true\nTEHAS_REPO=evil/other\ntrue\n",
+            ),
+            // A redirection that every source of the file runs.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "TEHAS_MAX_CYCLES=2>/dev/null\n"),
+            // A trailing backslash takes the next line into the value.
+            ENV.replace("TEHAS_MAX_CYCLES=2\n", "TEHAS_MAX_CYCLES=1\\\n0\n"),
         ] {
             let f = factory("plain", &text);
             let got = run(
@@ -696,6 +747,48 @@ mod tests {
             );
             untouched(&f, &text);
         }
+    }
+
+    #[test]
+    fn a_new_file_that_changes_another_name_is_78_and_writes_nothing() {
+        // The one counted line sits in NOTE's quotes and a later line, which
+        // the count does not see, sets the name: the rewrite changes NOTE.
+        for later in ["B=1; TEHAS_MAX_CYCLES=4\n", ": ${TEHAS_MAX_CYCLES:=4}\n"] {
+            let text = ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                &format!("NOTE='a\nTEHAS_MAX_CYCLES=2\nb'\n{later}"),
+            );
+            let f = factory("others", &text);
+            let got = run(&f, &[("TEHAS_MAX_CYCLES", "4")], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(
+                got,
+                Refused(
+                    78,
+                    format!(
+                        "{} with the new values gives other values for NOTE: a line runs on into another; edit instance.env and run tehas setup",
+                        f.file.display()
+                    )
+                ),
+                "{text}"
+            );
+            untouched(&f, &text);
+        }
+    }
+
+    #[test]
+    fn others_changed_names_each_name_once_and_never_a_set_one() {
+        let v = |a: &[(&str, &str)]| -> Vec<(Vec<u8>, Vec<u8>)> {
+            a.iter()
+                .map(|(n, v)| (n.as_bytes().to_vec(), v.as_bytes().to_vec()))
+                .collect()
+        };
+        let old = v(&[("A", "1"), ("B", "2"), ("C", "3"), ("N", "x")]);
+        let new = v(&[("A", "9"), ("B", "2"), ("D", "4"), ("N", "y")]);
+        assert_eq!(
+            others_changed(&old, &new, &pairs(&[("N", "y")])),
+            ["A", "C", "D"]
+        );
+        assert!(others_changed(&old, &old, &[]).is_empty());
     }
 
     #[test]

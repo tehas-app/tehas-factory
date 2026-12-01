@@ -53,19 +53,26 @@ The command checks everything before it writes: each value by its rule, the
 file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
 `TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
 container ceiling. Each of the two names it sets must be assigned on
-exactly one plain line, or not at all: a `NAME=value` from the start of the
-line. A line that is indented, starts with `export`, or shares its line with
-another command is 78, and so is a name set on more than one line, even
-inside an `if` or inside the quoted value of another setting; you edit the
-file and run `tehas setup`. The one line is then replaced in place. The
-file as it will be is sourced by bash, in the environment of the command and
-not of the units, from a copy beside it, `.instance.env.<pid>.<i>.check`,
-mode 600, removed afterwards. A kill during the check can leave the copy
-behind; it holds no token and is safe to delete. A file bash
-cannot source, such as an `if` left without its `fi`, is 78, and so is one
-that does not end up with the values asked for, as when a later line sets
-the name again or an open quote or a trailing backslash on the line before
-takes the line in. An
+exactly one plain line, or not at all: `NAME=value` from the start of the
+line, the value a number or a word of letters, digits and `_ . , : / @ % +
+= -`, quoted whole or not. A line that is indented, starts with `export`,
+shares its line with another command, or holds a redirection such as `<`,
+`>` or a here-doc, a `$`, an open quote or a trailing backslash is 78, and so
+is a name set on more than one line, even inside an `if` or inside the
+quoted value of another setting; you edit the file and run `tehas setup`.
+These checks read each line alone, so the command then sources the file
+twice: as it is, and as it will be, from a copy beside it,
+`.instance.env.<pid>.<i>.check`, mode 600, removed afterwards, both in the
+environment of the command and not of the units. A kill during the check
+can leave the copy behind; it holds no token and is safe to delete. A file
+bash cannot source, such as an `if` left without its `fi`, is 78. So is a
+new file that does not end up with the values asked for, as when a later
+line sets the name again or a trailing backslash on the line before takes
+the line in, and one that gives any other setting another value than the
+old file did, as when the line sits inside the quoted value of another
+setting. The check compares what the file leaves set, not the commands it
+runs; the plain line rule keeps the rewritten line from starting or ending
+one. An
 `instance.env` that is a symbolic link is 78 too: the write would replace the
 link with a file. A refusal is 78. It then rewrites those lines, keeps
 every other line as it was, puts the file in place whole at mode 600, and
