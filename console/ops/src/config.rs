@@ -293,7 +293,7 @@ mod tests {
             &["set", "TEHAS_REPO=acme/widget"],
             &["set", "tehas_max_cycles=4"],
             &["set", "TEHAS_MAX_CYCLES=4", "TEHAS_MAX_CYCLES=5"],
-            &["set", "TEHAS_MAX_CYCLES=4", "--json"],
+            &["set", "TEHAS_MAX_CYCLES=4", "--now"],
         ] {
             assert_eq!(words(&w(bad)), Err(64), "{bad:?}");
         }
