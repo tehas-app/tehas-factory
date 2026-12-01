@@ -24,13 +24,11 @@ pub const FILE: &str = "comments.json";
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z").unwrap()
 });
-static BY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap()
-});
+static BY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap());
 static URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
-static PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[^`\p{Cc}]{1,300}\z").unwrap());
+static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^`\p{Cc}]{1,300}\z").unwrap());
 /// A record written before #1492 names a comment `pr-comment:<id>`.
 static OLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pr-comment:([0-9]{1,20})\z").unwrap());
 
@@ -577,12 +575,7 @@ mod tests {
     /// blob holds only items the runner keeps.
     #[test]
     fn an_item_the_runner_would_drop_is_left_out_here() {
-        for bad_at in [
-            "2026",
-            "2026-11-03T09:00",
-            "2026-11-03 09:00:00Z",
-            "T",
-        ] {
+        for bad_at in ["2026", "2026-11-03T09:00", "2026-11-03 09:00:00Z", "T"] {
             let ctx = [said("issue-comment", 1, bad_at, "x")];
             assert_eq!(of("reply", &ctx), None, "{bad_at}");
         }
