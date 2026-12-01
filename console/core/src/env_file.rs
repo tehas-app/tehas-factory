@@ -191,7 +191,10 @@ mod tests {
     #[test]
     fn plain_takes_only_whole_top_level_assignments() {
         assert!(plain("", "A"));
-        assert!(plain("# A=0\nB=2 ; A=3\nA=1\nA='x y'\nA=\"x y\"\nAB=1;2\n", "A"));
+        assert!(plain(
+            "# A=0\nB=2 ; A=3\nA=1\nA='x y'\nA=\"x y\"\nAB=1;2\n",
+            "A"
+        ));
         for bad in [
             "if true; then\n  A=3\nfi\n",
             "export A=1\n",
