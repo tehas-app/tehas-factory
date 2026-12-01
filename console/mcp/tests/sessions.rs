@@ -494,12 +494,8 @@ fn normal(paths: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-// A row of the snapshot. The alias keeps the answer type's name out of the
-// lines of fn signatures, which the untyped-signatures count reads.
-type Row = Value;
-
 // The fields of a run that has recorded everything.
-fn full_extra() -> Map<String, Row> {
+fn full_extra() -> Map<String, Value> {
     let mut extra = Map::new();
     for (k, v) in [
         ("how", json!("refine")),
@@ -564,8 +560,8 @@ fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
 
 // As `full_session`, with the start planted: the golden of one session
 // pins the bytes of a run whose times do not move.
-fn full_session_at(kind: &str, issue: i64, started: i64) -> Row {
-    sess_at(kind, issue, started, Row::Object(full_extra()))
+fn full_session_at(kind: &str, issue: i64, started: i64) -> Value {
+    sess_at(kind, issue, started, Value::Object(full_extra()))
 }
 
 #[test]
@@ -1789,7 +1785,7 @@ const GOLDEN_T0: i64 = 1792485967;
 
 // The snapshot of a golden world: the same file `Env` writes, with the
 // header planted and the rows newest first.
-fn golden_snapshot(env: &Env, rows: &[Row]) {
+fn golden_snapshot(env: &Env, rows: &[Value]) {
     let mut text = json!({"api": 1, "days": 36_500, "generatedAt": "2020-01-01T00:00:00Z",
                           "sessions": SESSIONS_SHAPE})
     .to_string();
@@ -1834,7 +1830,7 @@ fn the_one_session_answer_is_the_golden() {
 fn the_failures_by_image_answer_is_the_golden() {
     // Two builds of one pi-rukas version and a run of before images were
     // recorded, with the causes the failures answer ranks.
-    let with_image = |issue: i64, started: i64, image: &str, extra: Row| {
+    let with_image = |issue: i64, started: i64, image: &str, extra: Value| {
         let mut s = sess_at("work", issue, started, extra);
         s["image"] = json!(image);
         s["imageBuilt"] = json!(if image == IMG_A {

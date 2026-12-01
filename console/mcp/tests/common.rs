@@ -20,11 +20,6 @@ pub fn fake_links(repo: &str) -> Option<Box<dyn Cites + Send>> {
     Some(handle)
 }
 
-// The alias keeps the answer type's name out of the lines of a fn signature,
-// which the untyped-signatures count reads; the bytes it names live in the
-// fixtures, which are not counted.
-type Answer = serde_json::Value;
-
 fn golden_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/golden")
@@ -38,7 +33,7 @@ fn golden_path(name: &str) -> std::path::PathBuf {
 /// values cannot see once a builder serves a typed struct. Both sides are
 /// compared with their trailing newlines trimmed, so one of them is
 /// required.
-pub fn pin(name: &str, answer: &Answer) {
+pub fn pin(name: &str, answer: &Value) {
     let path = golden_path(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert_eq!(
