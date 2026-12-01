@@ -36,7 +36,7 @@ fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
 fn millwright_answer_why(c: &Settings, view: &Value) -> String {
     millwright_why(c, crate::snapshot::plan_view(view).as_ref())
 }
-use super::{has, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
+use super::{has, issue_unread, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
 use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
@@ -400,7 +400,7 @@ impl Poll<'_> {
                     return Ok(());
                 }
                 Some(View::Failed) => {
-                    return Err(self.fail(format!("ERROR: the issue #{n} could not be read"), 1));
+                    return Err(self.fail(issue_unread(n, "before its planning turn"), 1));
                 }
                 Some(View::Read(_)) => {}
             }

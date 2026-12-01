@@ -459,7 +459,7 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: the issue #9 could not be read"
+     "ERROR: the issue #9 could not be read before it is parked"
     ],
     "no_actions": [
      {
