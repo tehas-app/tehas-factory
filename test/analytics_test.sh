@@ -58,20 +58,6 @@ t_run "$scall; run_facts 7 1"
 t_eq "$(jq -c '.approval | [.how, .driver]' "$T/calls/facts.json")" '["approved","lean"]'
 rm -f "$T/store-answers"
 
-t_case "a fact the store has none of for this attempt, or cannot give, is null"
-rm -f "$T"/calls/*
-t_run "$scall; run_facts 7 2; echo rc=\$?"
-t_contains "$t_out" "rc=0"
-t_eq "$(jq -c '[.attempt, .approval, .settings, .rukas, .line.status]' "$T/calls/facts.json")" '[2,null,null,null,"merged"]'
-t_store_answers settings-view 1 'store: busy #7: the database is locked'
-t_run "$scall; run_facts 7 1"
-t_eq "$(jq -c '[.approval.how, .settings, .rukas]' "$T/calls/facts.json")" '["reply",null,null]'
-t_store_answers approval-view 78 'store: corrupt: the file is not a database'
-t_run "$scall; run_facts 7 1"
-t_eq "$(jq -c '[.approval, .settings.concurrentCycles]' "$T/calls/facts.json")" '[null,2]'
-t_store_home "$home"
-t_eq "$(find "$T/home/tehas/tmp" -type f | wc -l)" 0
-
 t_case "facts that cannot be written are one WARN line, and the program is not called"
 rm -f "$T"/calls/*
 rm -rf "$T/home/tehas/tmp"

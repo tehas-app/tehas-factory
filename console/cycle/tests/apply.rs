@@ -2,12 +2,13 @@
 //! of its writes, its tries, and each try's row in the journal. The cases of
 //! the report's words are the shell tests', run a second time with it on.
 
+mod common;
+
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 
@@ -165,32 +166,20 @@ impl Host {
 
     /// `tehas-cycle after` as the cycle runs it, the words on its stdin.
     fn after(&self, words: &[&str]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tehas-cycle"))
-            .args(["after", "7"])
-            .env(
-                "PATH",
-                format!(
-                    "{}/bin:{}",
-                    self.dir.display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-            .env("TEHAS_HOME", self.dir.path())
-            .env("HOME", self.dir.path())
-            .env("TEHAS_ANALYTICS", "on")
-            .env("TEHAS_ANALYTICS_WAIT", "60")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        for word in words {
-            stdin.write_all(word.as_bytes()).unwrap();
-            stdin.write_all(b"\0").unwrap();
-        }
-        drop(stdin);
-        child.wait_with_output().unwrap()
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-cycle"));
+        c.env(
+            "PATH",
+            format!(
+                "{}/bin:{}",
+                self.dir.display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("TEHAS_HOME", self.dir.path())
+        .env("HOME", self.dir.path())
+        .env("TEHAS_ANALYTICS", "on")
+        .env("TEHAS_ANALYTICS_WAIT", "60");
+        common::after(c, words)
     }
 
     fn calls(&self) -> Vec<String> {
