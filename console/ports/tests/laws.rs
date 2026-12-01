@@ -157,14 +157,14 @@ fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
             wr.mark(&key, &Mark::Project(other.clone())).unwrap();
             drop(wr);
             let mut h = site.tickets(&full(), C).unwrap();
-            let d = h.several(&[key.clone()]).remove(0).1.unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
             assert_eq!(d.marks, vec![Mark::Project(ready.clone())]);
             // Take it off naming the third case: the mark was on.
             let mut wr = site.ticket_writes(&full(), C).unwrap();
             wr.unmark(&key, &Mark::Project(third.clone())).unwrap();
             drop(wr);
             let mut h = site.tickets(&full(), C).unwrap();
-            let d = h.several(&[key.clone()]).remove(0).1.unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
             assert!(d.marks.is_empty(), "{:?}", d.marks);
         }
         // Rename naming the other case renames the mark that is on.
