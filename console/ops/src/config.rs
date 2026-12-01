@@ -275,7 +275,11 @@ mod tests {
             Ok(pairs(&[("TEHAS_MAX_CYCLES", "4")]))
         );
         assert_eq!(
-            words(&w(&["set", "TEHAS_SLICE_CONTAINERS=6", "TEHAS_MAX_CYCLES="])),
+            words(&w(&[
+                "set",
+                "TEHAS_SLICE_CONTAINERS=6",
+                "TEHAS_MAX_CYCLES="
+            ])),
             Ok(pairs(&[
                 ("TEHAS_SLICE_CONTAINERS", "6"),
                 ("TEHAS_MAX_CYCLES", "")
@@ -317,7 +321,10 @@ mod tests {
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         let start = Vars::new([
-            (b"HOME".to_vec(), dir.path().as_os_str().as_encoded_bytes().to_vec()),
+            (
+                b"HOME".to_vec(),
+                dir.path().as_os_str().as_encoded_bytes().to_vec(),
+            ),
             (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
             (
                 b"TEHAS_HOME".to_vec(),
@@ -365,7 +372,9 @@ mod tests {
 
     /// A cycle of `issue` holding its lock, for as long as the handle lives.
     fn running(f: &Factory, issue: u64) -> tehas_core::lock::Held {
-        let lock = Home::new(&f.home).cycles_dir().join(format!("{issue}.lock"));
+        let lock = Home::new(&f.home)
+            .cycles_dir()
+            .join(format!("{issue}.lock"));
         tehas_core::lock::Held::take(File::create(lock).unwrap()).unwrap()
     }
 
@@ -409,7 +418,10 @@ mod tests {
         let done = run(&f, &[("TEHAS_MAX_CYCLES", "1")], &slice_of(24 * GIB)).unwrap();
         assert_eq!(done.lines[1], "container ceiling 12288 MiB");
         let done = run(&f, &[("TEHAS_SLICE_CONTAINERS", "2")], &slice_of(24 * GIB)).unwrap();
-        assert_eq!(done.lines[0], "TEHAS_SLICE_CONTAINERS 2 -> 2: the next poll takes it");
+        assert_eq!(
+            done.lines[0],
+            "TEHAS_SLICE_CONTAINERS 2 -> 2: the next poll takes it"
+        );
         let f = factory("lower-slice", &ENV.replace("CONTAINERS=2", "CONTAINERS=4"));
         let _held = running(&f, 8);
         let done = run(&f, &[("TEHAS_SLICE_CONTAINERS", "2")], &slice_of(24 * GIB)).unwrap();
@@ -427,7 +439,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&f.file).unwrap(), text);
         let mode = fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
-        assert!(!again(&f).exists());
+        assert!(!again(f).exists());
         let names = fs::read_dir(f.file.parent().unwrap()).unwrap().count();
         assert_eq!(names, 1);
     }
@@ -499,7 +511,8 @@ mod tests {
         let got = run(&f, &[("TEHAS_SLICE_CONTAINERS", "16")], &slice_of(8 * GIB)).unwrap_err();
         assert_eq!(got.0, 78);
         assert!(
-            got.1.starts_with("TEHAS_SLICE_CONTAINERS=16: TEHAS_CYCLE_RESERVE=2g is more than"),
+            got.1
+                .starts_with("TEHAS_SLICE_CONTAINERS=16: TEHAS_CYCLE_RESERVE=2g is more than"),
             "{}",
             got.1
         );

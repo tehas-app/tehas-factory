@@ -646,7 +646,10 @@ mod tests {
         );
         assert_eq!(check(&words(&["tehas", "limit", "set", "--bad"])), 0);
         assert_eq!(check(&words(&["tehas", "config"])), 64);
-        assert_eq!(check(&words(&["tehas", "config", "set", "TEHAS_REPO=a/b"])), 64);
+        assert_eq!(
+            check(&words(&["tehas", "config", "set", "TEHAS_REPO=a/b"])),
+            64
+        );
         assert_eq!(
             check(&words(&["tehas", "config", "set", "TEHAS_MAX_CYCLES=4"])),
             0

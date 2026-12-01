@@ -660,7 +660,12 @@ fn slice_line(h: &J, now: i64) -> String {
 /// The counts the last poll ran under: `capacity` of `--json`, null when the
 /// poll is too old or did not say them.
 fn capacity(slice: &J) -> J {
-    let whole = |key: &str| slice.get(key).as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0);
+    let whole = |key: &str| {
+        slice
+            .get(key)
+            .as_f64()
+            .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+    };
     let (Some(cycles), Some(containers)) = (whole("maxCycles"), whole("sliceContainers")) else {
         return J::Null;
     };
