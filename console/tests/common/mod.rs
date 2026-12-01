@@ -86,14 +86,13 @@ pub const GH_ISSUE_EDIT: &str = "issue edit";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const GH_API_GRAPHQL: &str = "api graphql";
 
-/// The marker files that make the `GH_API_GRAPHQL` call fail or hang. The
-/// harness owns the names, as it owns the words of the call it marks: the
-/// stub and a case that plants one read these, so the call's name is
-/// spelled once here and not re-spelt in a test file.
+/// The marker files that make the closer read fail or hang, named by what
+/// they do. The harness owns the names: the stub and a case that plants one
+/// read these, so a marker name is not re-spelt in a test file.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const FX_GRAPHQL_FAILS: &str = "fx/graphql-fails";
+pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
 #[allow(dead_code)] // each test file uses a part of this module
-pub const FX_GRAPHQL_HANGS: &str = "fx/graphql-hangs";
+pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 
 /// The other stubs, by name: what each does after it records its call.
 const STUBS: &[(&str, &str)] = &[
