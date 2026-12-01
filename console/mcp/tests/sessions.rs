@@ -1906,3 +1906,68 @@ fn the_issue_story_answer_is_the_golden() {
     let out = env.call("factory_issue", json!({"issue": 7})).unwrap();
     common::pin("sessions-issue", &out);
 }
+
+// The story's attempt fields over runs of odd shapes: a start that is
+// missing or a number, an outcome that is missing or a number, a link
+// written by hand, a fraction where a count stands, and an issue listed with
+// no run at all. Each answer is pinned as the bytes the wire carries.
+#[test]
+fn the_story_keeps_the_bytes_of_odd_attempts() {
+    let wire = |env: &Env, issue: i64| match mcp::tools::call(
+        &env.dirs,
+        "factory_issue",
+        &json!({"issue": issue}).into(),
+    ) {
+        Ok(Output::Json(v)) => serde_json::to_string(&v).expect("an answer serialises"),
+        other => panic!("{other:?}"),
+    };
+    let rows = [
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0,
+            json!({"outcome": null, "prUrl": "by hand", "change": 21, "seconds": 1.5}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 100,
+            json!({"outcome": 3, "attempt": 2.0}),
+        ),
+        sess_at(
+            "work",
+            7,
+            GOLDEN_T0 - 200,
+            json!({"started": null, "prUrl": "by hand"}),
+        ),
+        sess_at(
+            "work",
+            8,
+            GOLDEN_T0 - 300,
+            json!({"started": null, "outcome": null}),
+        ),
+        sess_at(
+            "plan",
+            8,
+            GOLDEN_T0 - 400,
+            json!({"outcome": "handoff", "prUrl": "by hand"}),
+        ),
+    ];
+    let env = Env::built(
+        "odd-story",
+        Some("a/b"),
+        &[],
+        Some(&[("queued", json!([row(9, false)]))]),
+        None,
+    );
+    golden_snapshot(&env, &rows);
+    let got = [wire(&env, 7), wire(&env, 8), wire(&env, 9)];
+    let want: [&str; 3] = [
+        r#"{"api":1,"attempts":[{"attempt":2.0,"ended":"2026-10-20T08:45:27Z","id":"work-7-1792485867","kind":"work","outcome":3,"seconds":60,"started":"2026-10-20T08:44:27Z"},{"attempt":1,"ended":"2026-10-20T08:47:07Z","id":"work-7-1792485967","kind":"work","prUrl":"https://fake.test/a/b/c/21","seconds":1.5,"started":"2026-10-20T08:46:07Z"}],"firstSeen":"2026-10-20T08:44:27Z","issue":7,"issueUrl":"https://fake.test/a/b/b/7","lastSeen":"2026-10-20T08:46:07Z"}"#,
+        r#"{"api":1,"attempts":[{"attempt":1,"ended":"2026-10-20T08:40:27Z","id":"plan-8-1792485567","kind":"plan","outcome":"handoff","prUrl":"by hand","seconds":60,"started":"2026-10-20T08:39:27Z"}],"firstSeen":"2026-10-20T08:39:27Z","issue":8,"issueUrl":"https://fake.test/a/b/b/8","lastSeen":"2026-10-20T08:39:27Z","outcome":"handoff"}"#,
+        r#"{"api":1,"attempts":[],"issue":9,"issueUrl":"https://fake.test/a/b/b/9","stage":"queued","title":"Issue 9"}"#,
+    ];
+    for (g, w) in got.iter().zip(want) {
+        assert_eq!(g, w);
+    }
+}
