@@ -844,63 +844,18 @@ fn read(p: PathBuf) -> String {
 #[test]
 fn a_call_that_is_not_a_turn_is_refused_before_anything_runs() {
     let p = Plan::new("not-a-turn");
-    let t = p.t().to_path_buf();
-    let out = t.join("out.json").to_string_lossy().into_owned();
-    let keep = t.join("keep").to_string_lossy().into_owned();
-    let brief = t.join("brief.md").to_string_lossy().into_owned();
-    let missing = t.join("missing.md").to_string_lossy().into_owned();
-    let base = |extra: &[&str]| -> Vec<String> {
-        let mut v = vec![
-            "7".to_string(),
-            "--out".into(),
-            out.clone(),
-            "--keep".into(),
-            keep.clone(),
-        ];
-        v.extend(extra.iter().map(|s| s.to_string()));
-        v
-    };
-    let with_brief = |extra: &[&str]| -> Vec<String> {
-        let mut v = base(&["--brief", &brief]);
-        v.extend(extra.iter().map(|s| s.to_string()));
-        v
-    };
-    let bad: Vec<Vec<String>> = vec![
-        vec![],
-        vec!["7".to_string()],
-        {
-            let mut v = vec!["x".to_string()];
-            v.extend(with_brief(&[]));
-            v
+    refused_calls(
+        &RefusedCalls {
+            calls: p.t().join("calls"),
+            work: p.w.home.join("work"),
+            logs: p.w.home.join("logs"),
+            out_json: p.t().join("out.json"),
         },
-        base(&[]),
-        vec![
-            "7".into(),
-            "--out".into(),
-            out.clone(),
-            "--brief".into(),
-            brief.clone(),
-        ],
-        vec![
-            "7".into(),
-            "--keep".into(),
-            keep.clone(),
-            "--brief".into(),
-            brief.clone(),
-        ],
-        with_brief(&["--session", "abc"]),
-        base(&["--session", "abc"]),
-        base(&["--brief", &missing]),
-        base(&["--session", "a b;c", "--answer", &brief]),
-        with_brief(&["--verbose"]),
-        with_brief(&["--kind", "plan"]),
-    ];
-    for words in bad {
-        p.plan_reset();
-        let r = p.plan(&words);
-        assert_eq!(r.rc, 64, "{words:?}: {}", r.out);
-        assert_eq!(p.containers(), 0, "{words:?}");
-    }
+        |words| {
+            p.plan_reset();
+            p.plan(words)
+        },
+    );
 }
 
 // --- Refusals before a turn starts ------------------------------------------

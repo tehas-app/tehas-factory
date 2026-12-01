@@ -1540,3 +1540,106 @@ pub fn count_lines(text: &str, prefix: &str) -> usize {
 pub fn json_of(r: &Run) -> Value {
     serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("no JSON ({e}):\n{}", r.out))
 }
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The twelve calls that are not a turn, from the shell world's loop over
+/// bad words: each is refused with 64 before a container is made. The words
+/// name the files of the world as `@OUT`, `@KEEP`, `@BRIEF` and `@MISSING`.
+pub const NOT_A_TURN_CALLS: &[&[&str]] = &[
+    &[],
+    &["7"],
+    &["x", "--out", "@OUT", "--keep", "@KEEP", "--brief", "@BRIEF"],
+    &["7", "--out", "@OUT", "--keep", "@KEEP"],
+    &["7", "--out", "@OUT", "--brief", "@BRIEF"],
+    &["7", "--keep", "@KEEP", "--brief", "@BRIEF"],
+    &[
+        "7",
+        "--out",
+        "@OUT",
+        "--keep",
+        "@KEEP",
+        "--brief",
+        "@BRIEF",
+        "--session",
+        "abc",
+    ],
+    &["7", "--out", "@OUT", "--keep", "@KEEP", "--session", "abc"],
+    &[
+        "7", "--out", "@OUT", "--keep", "@KEEP", "--brief", "@MISSING",
+    ],
+    &[
+        "7",
+        "--out",
+        "@OUT",
+        "--keep",
+        "@KEEP",
+        "--session",
+        "a b;c",
+        "--answer",
+        "@BRIEF",
+    ],
+    &[
+        "7",
+        "--out",
+        "@OUT",
+        "--keep",
+        "@KEEP",
+        "--brief",
+        "@BRIEF",
+        "--verbose",
+    ],
+    &[
+        "7", "--out", "@OUT", "--keep", "@KEEP", "--brief", "@BRIEF", "--kind", "plan",
+    ],
+];
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The places a refused call must leave empty in the caller's own world:
+/// the stubs' call directory, the plan workspaces, the logs, and the run's
+/// own out file.
+pub struct RefusedCalls {
+    pub calls: PathBuf,
+    pub work: PathBuf,
+    pub logs: PathBuf,
+    pub out_json: PathBuf,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Each of `NOT_A_TURN_CALLS` with its placeholders read from `paths`, run
+/// through `run` (which resets its world and runs the plan command), must
+/// end 64 before any container is made. The words of the work, logs and out
+/// paths stay the caller's: a usage refusal may still leave the logs
+/// directory, which the caller may check in its own cases.
+#[track_caller]
+pub fn refused_calls(paths: &RefusedCalls, run: impl Fn(&[&str]) -> Run) {
+    let t = paths
+        .calls
+        .parent()
+        .unwrap_or_else(|| panic!("{} is not inside a directory", paths.calls.display()));
+    let at = [
+        ("@OUT", paths.out_json.display().to_string()),
+        ("@KEEP", t.join("keep").display().to_string()),
+        ("@BRIEF", t.join("brief.md").display().to_string()),
+        ("@MISSING", t.join("missing.md").display().to_string()),
+    ];
+    for words in NOT_A_TURN_CALLS {
+        let made: Vec<String> = words
+            .iter()
+            .map(|w| {
+                at.iter()
+                    .fold(String::from(*w), |s, (k, v)| s.replace(k, v))
+            })
+            .collect();
+        let words: Vec<&str> = made.iter().map(String::as_str).collect();
+        let r = run(&words);
+        assert_eq!(r.rc, 64, "{words:?}: {}", r.out);
+        let containers = fs::read_dir(&paths.calls)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("docker.args."))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(containers, 0, "{words:?} made a container");
+    }
+}
