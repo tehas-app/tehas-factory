@@ -692,6 +692,21 @@ impl World {
         run(c)
     }
 
+    /// `tehas-cycle after 7` with these words, as the supervisor runs it after
+    /// its cycle.
+    pub fn after(&self, words: &[&str]) -> Run {
+        let out = after(
+            self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle"))),
+            words,
+        );
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Run {
+            rc: out.status.code().unwrap_or(-1),
+            out: text.trim_end_matches('\n').to_string(),
+        }
+    }
+
     /// `tehasbot cycle <words>`, as the console runs it.
     pub fn cycle(&self, words: &[&str]) -> Run {
         let mut all = vec!["cycle"];
@@ -1196,6 +1211,24 @@ pub fn run(mut c: Command) -> Run {
         rc: status.code().unwrap_or(-1),
         out: out.trim_end_matches('\n').to_string(),
     }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `tehas-cycle after 7` as `c` runs it: the words go NUL-ended on its
+/// standard input, never on argv.
+pub fn after(mut c: Command, words: &[&str]) -> std::process::Output {
+    c.args(["after", "7"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for word in words {
+        std::io::Write::write_all(&mut stdin, word.as_bytes()).unwrap();
+        std::io::Write::write_all(&mut stdin, b"\0").unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
