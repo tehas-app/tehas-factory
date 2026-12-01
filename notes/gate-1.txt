@@ -1,0 +1,10 @@
+head b9c1fc3e60a1d990e45c0bab1a01c4da86e3438d
+slot-exit=0
+warning: unused import: `tehas_core::testing::GIT_BIN`
+   --> tests/common/mod.rs:103:9
+    |
+103 | pub use tehas_core::testing::GIT_BIN;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
