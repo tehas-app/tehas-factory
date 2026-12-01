@@ -1884,7 +1884,11 @@ impl<'a> Poll<'a> {
         });
         // Only a refusal of the account is a stranger's choice: any other
         // is a read that fell short, and the choice waits for a whole one.
-        if let Credit::Not(why) = self.standing(n, label) {
+        // A start does not use a driver label up: it grants nothing.
+        let standing = GrantLabel::named(label).map_or(Credit::Not(Refused::NotJudged), |l| {
+            self.credits.driver_standing(n, l)
+        });
+        if let Credit::Not(why) = standing {
             let who = self.refused_by(n, label, &ev);
             if account_refusal(why, &who) {
                 return Ok(stranger(or_unknown(&who).to_string(), false, label));
