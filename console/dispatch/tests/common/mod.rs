@@ -162,7 +162,7 @@ case "$1 $2" in
       # No answer: a whole read of an issue no case wrote is a read that
       # fails. The control issue's whole read was the only one that came
       # here without a fixture, and it has left the poll.
-      echo "gh issue view $3: no fixture" >&2
+      echo "issue view $3: no fixture" >&2
       exit 1
     fi ;;
   "issue list")
