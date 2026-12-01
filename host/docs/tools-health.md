@@ -73,6 +73,11 @@ lists the same issues, and `console tidy run` gives it too, by the same rule; ru
 issue, the one `TEHAS_CONTROL_ISSUE` names, is left out of every list status
 writes: it holds the pause label and is not work, whatever label it carries.
 `console tidy run` tidies it like any other issue.
+On a read-only instance the snapshot lists the starts the dispatcher kept in
+`state/read-only/` as `readOnly.starts`. When `state/read-only` is there but
+cannot be read, `tehasbot status` logs
+`WARN state/read-only cannot be read: <why>. The read-only starts are not listed`
+and writes `readOnly.starts` empty.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
