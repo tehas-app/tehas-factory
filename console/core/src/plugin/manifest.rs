@@ -2680,7 +2680,9 @@ mod tests {
         m["adapter"]["world"] = Value::Null;
         refuses(
             &Value::Object(m),
-            "adapter.world: expected tehas:adapter@<major>.<minor>.<patch>",
+            &format!(
+                "adapter.world: expected {WORLD_SCHEME}{WORLD_LOCAL}@<major>.<minor>.<patch>"
+            ),
         );
         // A realm list given `null` is said as the wrong shape, not as
         // the key missing.
