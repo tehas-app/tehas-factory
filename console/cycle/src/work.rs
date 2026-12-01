@@ -569,22 +569,25 @@ fn reap(mut child: Child) {
     let _ = child.wait();
 }
 
+/// The label a person applies to start an issue again, as the refusals name it.
+const READY: &str = "`tehas:ready`";
+
 /// The comment of a start that could not get the issue's images.
 /// `why` can quote what an issue links, so a marker in it is broken.
 fn images_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply {READY}.", disarm(why))
 }
 
 /// The comment of a start whose plugin's files are not the ones a person
 /// filed: a retry gives the same files, so a person files them again.
 fn files_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply {READY}.", disarm(why))
 }
 
 /// The comment of a start that could not read `state/account-ids`: a retry
 /// stops the same way until a person repairs the file.
 fn ids_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. The issue names a plugin's files, and a cycle takes them only when the host can check who filed them. Repair the file on the host and run `tehas update`, then apply `tehas:ready`. A retry before that stops the same way.", disarm(why))
+    format!("Tehas started no cycle: {}. The issue names a plugin's files, and a cycle takes them only when the host can check who filed them. Repair the file on the host and run `tehas update`, then apply {READY}. A retry before that stops the same way.", disarm(why))
 }
 
 /// The words of the comment on a start the issue's files refused.
@@ -600,7 +603,7 @@ fn refused_comment(why: &str) -> String {
 
 /// The comment of a retry that could not get the issue's comments.
 fn comments_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
 }
 
 /// A comment on the issue, bounded. Its failure is said, never a stop.
@@ -1169,14 +1172,15 @@ mod tests {
 
     #[test]
     fn unreadable_account_ids_ask_for_the_file_repaired_not_the_images() {
+        let ids = State::AccountIds.relative();
         let why = format!(
-            "{}: state/account-ids cannot be read: it is a directory. Run tehas update again",
+            "{}: {ids} cannot be read: it is a directory. Run tehas update again",
             gives::IDS_UNREAD
         );
         let body = refused_comment(&why);
-        assert!(body.contains("state/account-ids cannot be read"), "{body}");
+        assert!(body.contains(&format!("{ids} cannot be read")), "{body}");
         assert!(body.contains("run `tehas update`"), "{body}");
-        assert!(body.contains("then apply `tehas:ready`"), "{body}");
+        assert!(body.contains(&format!("then apply {READY}")), "{body}");
         assert!(!body.contains("This instance gives a cycle"), "{body}");
         assert!(!body.contains("File them again"), "{body}");
     }
