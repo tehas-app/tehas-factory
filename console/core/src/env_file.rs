@@ -90,13 +90,14 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 ///
 /// A line is taken for `name` as [`assignments`] counts it, each line alone.
 /// Taking out a later one can change what the file means, as when it sits in
-/// an `if` or inside the quoted value of another name, so a caller that must
-/// keep the meaning first checks that there is at most one: then the line is
-/// replaced in place and nothing is taken out. `tehas config set` refuses a
-/// name unless it is assigned on exactly one plain line, or on none, and then
-/// sources the new text, in its own environment and not the units', from a
-/// `.instance.env.<pid>.<i>.check` copy beside the file: mode 0600, no token,
-/// safe to delete when a kill leaves it behind.
+/// an `if` or inside the quoted value of another name, and so can replacing
+/// the one line, when it sits in such a quote or a line before runs on into
+/// it. Reading each line alone cannot tell, so `tehas config set` refuses a
+/// name unless it is assigned on exactly one [`plain`] line, or on none, and
+/// then sources the old and the new text, in its own environment and not the
+/// units', the new from a `.instance.env.<pid>.<i>.check` copy beside the
+/// file: mode 0600, no token, safe to delete when a kill leaves it behind. It
+/// refuses unless every other exported name keeps its value.
 pub fn with_line(text: &str, name: &str, line: &str) -> String {
     let prefix = format!("{name}=");
     let mut out = String::with_capacity(text.len() + line.len() + 1);
@@ -135,10 +136,13 @@ fn assigns(line: &str, prefix: &str) -> bool {
 
 /// Whether every line of `text` that [`with_line`] takes for `name` is a
 /// plain top-level `NAME=value`: from the line's first byte, no `export `, and
-/// a value with no `;`, `&`, `|`, `$(`, backtick or unquoted blank. It reads
+/// a value that is a word of letters, digits and `_ . , : / @ % + = -` alone,
+/// or such a word in one pair of single or double quotes, blanks allowed
+/// inside. Anything else is refused rather than read as shell: a redirection,
+/// a here-doc, a trailing backslash, an open quote, a `;` or a `$`. It reads
 /// each line alone: a block around the line, or a line before it that runs on
-/// into it through an open quote or a trailing backslash, is not seen. A
-/// caller that must know what the shell makes of the new text sources it.
+/// into it, is not seen. A caller that must know what the shell makes of the
+/// new text sources it.
 pub fn plain(text: &str, name: &str) -> bool {
     let prefix = format!("{name}=");
     text.lines()
@@ -147,19 +151,19 @@ pub fn plain(text: &str, name: &str) -> bool {
 }
 
 fn plain_value(value: &str) -> bool {
-    if value.contains([';', '&', '|', '`']) || value.contains("$(") {
-        return false;
-    }
-    let mut quote = None;
-    for c in value.chars() {
-        match (quote, c) {
-            (None, '\'' | '"') => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
-            (None, ' ' | '\t') => return false,
-            _ => {}
+    let word = |w: &str, blanks: bool| {
+        w.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || "_.,:/@%+=-".contains(c)
+                || (blanks && (c == ' ' || c == '\t'))
+        })
+    };
+    for q in ['\'', '"'] {
+        if let Some(inner) = value.strip_prefix(q) {
+            return inner.strip_suffix(q).is_some_and(|w| word(w, true));
         }
     }
-    true
+    word(value, false)
 }
 
 /// A line without its blanks and its `export `, or None for a blank line or
@@ -230,6 +234,18 @@ mod tests {
             "A=1 B=2\n",
             "A=1\tB=2\n",
             "A='x' y\n",
+            "A=2<<true\nB=evil\ntrue\n",
+            "A=2>/p\n",
+            "A=2</p\n",
+            "A=1\\\n0\n",
+            "A=(1)\n",
+            "A={1}\n",
+            "A='1\n",
+            "A=x'y'\n",
+            "A='x'y\n",
+            "A=\"$X\"\n",
+            "A=~/x\n",
+            "A=1#x\n",
         ] {
             assert!(!plain(bad, "A"), "{bad:?}");
         }
