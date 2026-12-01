@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{built, has, root, Run, World};
+use common::{built, has, root, Run, World, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ fn rc(r: &Run, want: i32) {
 /// Nothing of GitHub was asked and no work command ran.
 #[track_caller]
 fn nothing_ran(w: &World) {
-    assert_eq!(w.calls("gh") + &w.calls("fake-work"), "");
+    assert_eq!(w.gh() + &w.calls("fake-work"), "");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
         "cycle\n"
     );
     assert_eq!(
-        w.calls("systemctl"),
+        w.calls(SYSTEMCTL_BIN),
         "--user start --no-block tehas-dispatch.service\n"
     );
 }
