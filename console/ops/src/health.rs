@@ -1266,6 +1266,9 @@ fn slice(live: &Path, now: i64) -> J {
         hold::KEY_AWAIT_ROOM,
         hold::KEY_LIMIT_ROOM,
         hold::KEY_REFRESH_ROOM,
+        hold::KEY_MAX_CYCLES,
+        hold::KEY_SLICE_CONTAINERS,
+        hold::KEY_CEILING_MB,
     ] {
         if !d.get(k).is_null() {
             f.push((k.to_string(), d.get(k).clone()));
@@ -2899,6 +2902,9 @@ mod tests {
             refresh_room: Some(1),
             endpoint: Some("backup".into()),
             held: Vec::new(),
+            max_cycles: Some(2),
+            slice_containers: Some(4),
+            ceiling_mb: Some(5120),
         };
         poll_report(&h, "2026-10-17T14:00:00Z", &r);
         let got = h.report(&Given::default());
@@ -2923,6 +2929,9 @@ mod tests {
             (hold::KEY_AWAIT_ROOM, 3.0),
             (hold::KEY_LIMIT_ROOM, 0.0),
             (hold::KEY_REFRESH_ROOM, 1.0),
+            (hold::KEY_MAX_CYCLES, 2.0),
+            (hold::KEY_SLICE_CONTAINERS, 4.0),
+            (hold::KEY_CEILING_MB, 5120.0),
         ] {
             assert_eq!(slice.get(key).as_f64(), Some(want), "{key}");
         }
