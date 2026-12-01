@@ -63,8 +63,14 @@ fn found(dir: &Path, start: &str) -> usize {
 }
 
 fn reply(id: u64, login: &str, body: &str) -> Value {
-    json!([{"databaseId": id, "author": {"login": login}, "body": body,
-        "createdAt": "2026-01-01T02:00:00Z"}])
+    serde_json::from_str(
+        &include_str!("fixtures/reply.json")
+            .trim_end()
+            .replace("@ID@", &id.to_string())
+            .replace("@LOGIN@", &json!(login).to_string())
+            .replace("@BODY@", &json!(body).to_string()),
+    )
+    .unwrap()
 }
 
 const I41: &str = "https://github.com/acme/widget/issues/41";

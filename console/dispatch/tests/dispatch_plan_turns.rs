@@ -367,12 +367,12 @@ fn and_a_reply_runs_the_turn_again_in_that_session() {
     w.fx("plans.json", "[]");
     w.fx_json(
         "comments-7.json",
-        &json!({"data": {"repository": {"issue": {"comments": {"nodes": [
-            {"databaseId": 4002, "author": {"login": "tehas-bot", "databaseId": uid("tehas-bot")},
-             "createdAt": "2026-01-01T00:00:00Z", "lastEditedAt": null, "editor": null,
-             "body": "This planning turn did not finish.\n\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->"},
-            {"databaseId": 4003, "author": {"login": "alice"}, "body": "go on",
-             "createdAt": "2026-01-01T02:00:00Z"}]}}}}}),
+        &serde_json::from_str::<Value>(
+            &include_str!("fixtures/plan-turn-comments.json")
+                .trim_end()
+                .replace("@UID@", &uid("tehas-bot").to_string()),
+        )
+        .unwrap(),
     );
     w.poll();
     has(

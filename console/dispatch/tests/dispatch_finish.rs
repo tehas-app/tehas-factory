@@ -260,9 +260,15 @@ fn with_one_cycle_running_and_five_waiting_one_poll_starts_three() {
 fn bot_pr(w: &World, n: u64, state: &str, at: &str) {
     w.fx_json(
         "prlist.json",
-        &json!([{"url": "https://github.com/acme/widget/pull/90", "state": state,
-            "body": format!("Fixes #{n}"), "headRefName": format!("feature/issue-{n}-x"),
-            "createdAt": at}]),
+        &serde_json::from_str::<Value>(
+            &include_str!("fixtures/bot-pr.json")
+                .trim_end()
+                .replace("@STATE@", &json!(state).to_string())
+                .replace("@BODY@", &json!(format!("Fixes #{n}")).to_string())
+                .replace("@BRANCH@", &json!(format!("feature/issue-{n}-x")).to_string())
+                .replace("@AT@", &json!(at).to_string()),
+        )
+        .unwrap(),
     );
 }
 

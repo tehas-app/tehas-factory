@@ -16,25 +16,17 @@ fn fixture(name: &str) -> TestDir {
     put(
         &d,
         5,
-        json!({"api": 1, "kind": "issue", "number": 5, "title": "Why the gate\u{202e} is slow",
-        "url": "https://github.com/acme/widget/issues/5", "state": "closed", "stateReason": "completed",
-        "updatedAt": "2026-11-02T00:00:00Z", "author": "alice", "labels": ["epic"], "parent": 2,
-        "subIssues": [{"number": 9, "title": "Part", "state": "open"}],
-        "body": "The gate is slow because of ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ.", "commentsTotal": 1,
-        "comments": [{"author": "bob", "createdAt": "2026-11-02T00:00:00Z", "body": "Agreed, CACHE it."}]}),
+        serde_json::from_str::<Value>(include_str!("fixtures/ticket-5.json").trim_end()).unwrap(),
     );
     put(
         &d,
         8,
-        json!({"api": 1, "kind": "pull", "number": 8, "title": "Cache the gate", "state": "merged",
-        "updatedAt": "2026-11-03T00:00:00Z", "author": "bot", "labels": [], "mergeCommit": "abc123",
-        "closes": [5], "body": "Closes #5", "commentsTotal": 0, "comments": []}),
+        serde_json::from_str::<Value>(include_str!("fixtures/ticket-8.json").trim_end()).unwrap(),
     );
     put(
         &d,
         11,
-        json!({"api": 1, "kind": "issue", "number": 11, "title": "Unrelated", "state": "open",
-        "updatedAt": "2026-11-04T00:00:00Z", "body": "", "comments": []}),
+        serde_json::from_str::<Value>(include_str!("fixtures/ticket-11.json").trim_end()).unwrap(),
     );
     std::fs::write(
         d.join("tickets/.cursor.json"),

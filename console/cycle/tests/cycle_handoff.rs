@@ -486,8 +486,12 @@ fn a_refresh_that_pushed_to_an_older_open_pull_request_awaits_its_merge() {
     let (_, r, said) = twin("ho-refresh-older", |w| {
         refresh_started(w);
         w.ended("handoff", "commit-pr", "feature/issue-7-x", "");
-        let prs = json!([{"url": PR9, "state": "OPEN", "body": "Fixes #7",
-            "headRefName": "feature/issue-7-x", "isDraft": false, "createdAt": "2020-01-01T00:00:00Z"}]);
+        let prs = serde_json::from_str::<Value>(
+            &include_str!("fixtures/refresh-older-pr.json")
+                .trim_end()
+                .replace("@URL@", &format!("\"{PR9}\"")),
+        )
+        .unwrap();
         w.fx("pr.json", &prs.to_string());
     });
     assert_eq!(r.rc, 0);

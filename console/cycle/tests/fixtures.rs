@@ -762,10 +762,21 @@ fn stop_with(prs: Value) -> String {
 /// 1793526000 the stop fixtures give their cycle, which is the earliest one
 /// the report takes as this cycle's own.
 fn open_pr(draft: Option<bool>) -> Value {
-    let mut p = serde_json::json!({"url": "https://github.com/acme/widget/pull/67", "state": "OPEN", "body": "Fixes #7", "headRefName": "feature/x", "createdAt": "2026-11-01T09:41:00Z"});
-    if let Some(d) = draft {
-        p["isDraft"] = d.into();
-    }
+    let body = match draft {
+        None => include_str!("fixtures/open-pr.json"),
+        Some(false) => include_str!("fixtures/open-pr-not-draft.json"),
+        Some(true) => include_str!("fixtures/open-pr-draft.json"),
+    };
+    let p = serde_json::from_str::<Value>(body.trim_end()).unwrap();
+    serde_json::json!([p])
+}
+
+/// The same pull request a minute earlier, as the answer of a case whose
+/// own cycle started after it.
+fn earlier_open_pr() -> Value {
+    let p =
+        serde_json::from_str::<Value>(include_str!("fixtures/open-pr-earlier.json").trim_end())
+            .unwrap();
     serde_json::json!([p])
 }
 
@@ -774,17 +785,15 @@ fn open_pr(draft: Option<bool>) -> Value {
 /// branch's live pull request whoever opened it, and is named.
 #[test]
 fn a_stop_of_a_retry_names_no_pull_request_of_an_earlier_attempt() {
-    let mut prs = open_pr(Some(false));
-    prs[0]["createdAt"] = "2026-11-01T09:39:00Z".into();
+    let prs = earlier_open_pr();
     let said = stop_with(prs);
     assert!(
         said.contains("Tehas cycle stopped with pull request #67 open"),
         "OPEN: {said}"
     );
     for state in ["MERGED", "CLOSED"] {
-        let mut prs = open_pr(Some(false));
+        let mut prs = earlier_open_pr();
         prs[0]["state"] = state.into();
-        prs[0]["createdAt"] = "2026-11-01T09:39:00Z".into();
         let said = stop_with(prs);
         assert!(
             said.contains("Tehas cycle stopped without a pull request"),
@@ -859,13 +868,13 @@ fn no_comment_says_without_a_pull_request_and_names_one() {
 
 /// A `prs` entry of the bot on the branch of the cases below, opened at `at`.
 fn earlier_pr(state: &str, at: &str) -> Value {
-    serde_json::json!([{
-        "url": "https://github.com/acme/widget/pull/4",
-        "state": state,
-        "body": "Fixes #7",
-        "headRefName": "feature/issue-7-x",
-        "createdAt": at
-    }])
+    serde_json::from_str(
+        &include_str!("fixtures/earlier-pr.json")
+            .trim_end()
+            .replace("@STATE@", &format!("\"{state}\""))
+            .replace("@AT@", at),
+    )
+    .unwrap()
 }
 
 /// What the report says on the issue: its comments, and the text of its parks.

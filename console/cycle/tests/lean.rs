@@ -16,8 +16,14 @@ const PR: &str = "https://github.com/acme/widget/pull/41";
 /// these cases starts at 1000, so `createdAt` is after it: the report takes
 /// only what its own cycle opened (#1747).
 fn pr(state: &str, draft: bool) -> Value {
-    json!([{"url": PR, "state": state, "isDraft": draft, "headRefName": "lean/issue-7",
-            "body": "Closes #7", "createdAt": "2026-10-01T00:00:00Z"}])
+    serde_json::from_str(
+        &include_str!("fixtures/lean-pr.json")
+            .trim_end()
+            .replace("@URL@", &format!("\"{PR}\""))
+            .replace("@STATE@", &format!("\"{state}\""))
+            .replace("@DRAFT@", &draft.to_string()),
+    )
+    .unwrap()
 }
 
 /// The result of the ending `name`.

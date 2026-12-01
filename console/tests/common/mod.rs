@@ -718,14 +718,14 @@ impl World {
         self.fx("shipped.json", &closed_page(nodes));
     }
 
-    /// The one page of open issues the read of the epics answers.
+    /// The one page of open issues the read of the epics answers, from
+    /// `tests/fixtures/epics-page.json`.
     pub fn epics_page(&self, nodes: &[String]) {
         self.fx(
             "epics-page.json",
-            &format!(
-                r#"{{"data":{{"repository":{{"issues":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
-                nodes.join(",")
-            ),
+            &include_str!("../fixtures/epics-page.json")
+                .trim_end()
+                .replace("@NODES@", &nodes.join(",")),
         );
     }
 
@@ -1358,18 +1358,20 @@ pub fn issue(n: u64, label: &str, state: &str) -> String {
     } else {
         (json!({"name": label}).to_string(), 1)
     };
-    format!(
-        r#"{{"__typename":"Issue","number":{n},"title":"t","body":"","state":"{state}","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2025-12-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{count},"nodes":[{labels}]}},"parent":null}}"#
-    )
+    include_str!("../fixtures/issue-node.json")
+        .trim_end()
+        .replace("@N@", &n.to_string())
+        .replace("@STATE@", state)
+        .replace("@COUNT@", &count.to_string())
+        .replace("@LABELS@", &labels)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// The search's page of these nodes, one page, no next.
 pub fn search_page(nodes: &[String]) -> String {
-    format!(
-        r#"{{"data":{{"search":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}"#,
-        nodes.join(",")
-    )
+    include_str!("../fixtures/search-page.json")
+        .trim_end()
+        .replace("@NODES@", &nodes.join(","))
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

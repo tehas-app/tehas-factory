@@ -310,11 +310,10 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
     let at = String::from_utf8(out.stdout).unwrap().trim().to_string();
     w.fx(
         "pr.json",
-        &json!([
-            {"url": "https://github.com/acme/widget/pull/8", "state": "CLOSED", "body": "Fixes #7",
-             "headRefName": "feature/x", "createdAt": at},
-            {"url": "https://github.com/acme/widget/pull/9", "state": "OPEN", "body": "Fixes #7",
-             "headRefName": "feature/x", "createdAt": at}])
+        &serde_json::from_str::<Value>(
+            &include_str!("fixtures/two-prs.json").trim_end().replace("@AT@", &at),
+        )
+        .unwrap()
         .to_string(),
     );
     let said = common::said(&w.report_writes(&common::site()));
