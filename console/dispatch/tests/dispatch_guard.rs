@@ -49,10 +49,6 @@ fn question() -> &'static str {
     label_of("State::Question")
 }
 
-fn pause() -> &'static str {
-    label_of("Act::Pause")
-}
-
 fn awaiting() -> &'static str {
     label_of("State::AwaitingMerge")
 }
@@ -441,7 +437,7 @@ fn asking_and_blocked(w: &World) {
 fn a_paused_poll_reads_no_comments_or_blockers_of_the_issues_it_would_decide_on() {
     let w = World::new("guard");
     asking_and_blocked(&w);
-    w.fx_json("control.json", &json!({"labels": [{"name": pause()}]}));
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
@@ -471,9 +467,45 @@ fn the_pause_flag_stops_dispatch_and_deciding_it_asks_github_nothing() {
     );
     lacks(&r.out, "would run a cycle");
     assert_eq!(w.started(), "");
-    // The flag decides on its own: the control issue is not asked about.
+    // The flag decides on its own: no read of any control issue stands behind
+    // it, not even as a file the stub could answer.
     lacks(&w.gh(), "issue view");
-    lacks(&w.gh(), "issues/1/events");
+    lacks(&w.gh(), "issues/1");
+}
+
+/// The label route is gone: a `tehas:pause` on the old control issue changes
+/// nothing. The dry run shows the decision, not a silent pause.
+#[test]
+fn the_pause_label_on_the_control_issue_no_longer_holds_the_poll() {
+    let w = World::new("guard");
+    w.fx_json(
+        "work-1.json",
+        &json!({"number": 1, "state": "open", "title": "control",
+            "labels": [{"name": "tehas:pause"}]}),
+    );
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "would run a cycle for #7");
+    lacks(&r.out, "paused:");
+    assert_eq!(w.started(), "");
+    // The poll never fetches the control issue.
+    lacks(&w.gh(), "issues/1");
+}
+
+/// The flag alone holds the host, and an answer a pause check would once have
+/// failed on changes that: it is read by nothing, so it fails nothing.
+#[test]
+fn the_pause_flag_holds_even_when_the_control_answer_would_have_failed() {
+    let w = World::new("guard");
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
+    w.fx_json("control.json", &json!({"labels": null}));
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "holds this host");
+    lacks(&r.out, "would run a cycle");
+    assert_eq!(w.started(), "");
+    lacks(&w.gh(), "issue view");
+    lacks(&w.gh(), "issues/1");
 }
 
 #[test]
@@ -864,8 +896,11 @@ fn a_paused_poll_still_tidies() {
 #[test]
 fn a_poll_that_fails_after_the_bots_login_still_tidies_and_keeps_its_exit_status() {
     let w = World::new("guard");
-    w.rm_fx("control.json");
-    w.poll();
+    // The open sessions read answers, and a later read of them fails: the
+    // poll reaches the rules and ends there, with its exit status 1.
+    w.store_refuses("plan-show --open", 1, "store: busy #0: the database is locked");
+    let r = w.poll();
+    assert_eq!(r.rc, 1, "{}", r.out);
     assert_eq!(tidy_calls(&w), 1);
 }
 

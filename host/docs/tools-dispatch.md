@@ -34,8 +34,8 @@ than one, is refused: exit 64 with `tehas dispatch: unknown argument: <argument>
 and the usage on standard error, before the instance settings are read. A mistyped
 `--dryrun` therefore starts no poll and changes nothing.
 
-Order of rules: the pause switches (this host's flag, then the label on the
-control issue) decide that this poll starts nothing. They do not stop it cleaning
+Order of rules: the pause switch, this host's flag, decides that this poll
+starts nothing. It does not stop the poll cleaning
 up what this host already has: it still stops a cycle whose issue is closed or
 whose pull request, the bot's on the issue's own branch, is merged or closed,
 stops a cycle nobody has heard from, and
