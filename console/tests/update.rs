@@ -339,7 +339,7 @@ fn an_up_to_date_checkout_fetches_installs_and_runs_no_follow_up() {
     assert_eq!(h.state(), format!("main {head} {head}"));
     assert_eq!(h.calls("install"), "install ");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
@@ -424,7 +424,7 @@ fn a_second_update_while_one_runs_exits_1_and_calls_nothing() {
     assert_eq!(h.state(), before);
     assert_eq!(h.calls("install"), "");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
@@ -720,7 +720,7 @@ compose -f {th}/edge/docs.compose.yaml up -d --force-recreate
 ps --quiet --filter label=com.docker.compose.project=tehas-edge
 compose -f {th}/edge/router.compose.yaml up -d --force-recreate"
     );
-    assert_eq!(h.calls("docker"), docker);
+    assert_eq!(h.calls(DOCKER_BIN), docker);
     let active: String = UNITS
         .split(' ')
         .map(|u| format!("--user is-active {u}\n"))
@@ -762,7 +762,7 @@ fi"#,
     has(&r.out, "docs: updating the container");
     has(&r.out, "edge: not running on this host, left alone");
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         format!(
             "ps --quiet --filter label=com.docker.compose.project=tehas-docs
 compose -f {th}/edge/docs.compose.yaml up -d --force-recreate
@@ -834,7 +834,7 @@ fn a_docker_query_that_fails_stops_the_update_instead_of_reading_as_not_running(
     lacks(&r.out, "not running on this host");
     // The units and the sandbox build ran; the edge renewal was never reached.
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         "ps --quiet --filter label=com.docker.compose.project=tehas-docs"
     );
     assert_eq!(h.calls("build"), "build");
@@ -862,7 +862,7 @@ fn a_systemd_query_that_fails_stops_the_update_before_any_other_step() {
     );
     has(&r.out, "Failed to connect to bus");
     lacks(&r.out, "none of them runs on this host");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls("build"), "");
     assert_eq!(
         h.owed_steps(),
@@ -1490,7 +1490,7 @@ fn pending_runs_the_steps_the_record_lists_in_step_order_and_clears_it() {
     assert_eq!(step_order(&r.out), "sandbox: building\ndocs: updating");
     assert_eq!(h.calls("build"), "build");
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         format!(
             "ps --quiet --filter label=com.docker.compose.project=tehas-docs
 compose -f {th}/edge/docs.compose.yaml up -d --force-recreate"
@@ -1573,7 +1573,7 @@ fn pending_with_an_empty_record_says_nothing_is_owed() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "update: nothing is owed");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls(SYSTEMCTL_BIN), "");
     assert_eq!(h.calls("install"), "");
 }

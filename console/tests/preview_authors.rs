@@ -187,7 +187,7 @@ fn a_list_longer_than_the_run_reads_builds_and_removes_nothing() {
     assert_eq!(pages_read(&w), 11);
     assert_eq!(builds(&w), 0);
     assert_eq!(state_of(&w, "12"), "serving");
-    assert_eq!(cat(&fx_file(&w, "docker/container-12")), a);
+    assert_eq!(container_of(&w, "12"), a);
     lacks(&r.out, "no longer open, removed");
     assert_eq!(
         jq_r(
@@ -285,9 +285,9 @@ fn a_pull_request_that_fell_between_two_pages_keeps_its_preview() {
     has(&r.out, "#12: open though the list did not say so, kept");
     lacks(&r.out, "no longer open, removed");
     assert_eq!(state_of(&w, "12"), "serving");
-    assert_eq!(cat(&fx_file(&w, "docker/container-12")), a);
+    assert_eq!(container_of(&w, "12"), a);
     assert_eq!(count(&pdir(&w), "12"), 1);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-12"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-12"), 2);
 }
 
 #[test]
@@ -306,8 +306,8 @@ fn nothing_is_removed_when_github_does_not_answer_about_that_pull_request() {
     has(&r.out, "#12: no answer from GitHub, kept");
     lacks(&r.out, "no longer open, removed");
     assert_eq!(state_of(&w, "12"), "serving");
-    assert_eq!(cat(&fx_file(&w, "docker/container-12")), a);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-12"), 2);
+    assert_eq!(container_of(&w, "12"), a);
+    assert_eq!(count(&docker_fx(&w), "*-12"), 2);
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn a_preview_whose_pull_request_turns_out_to_be_an_outsiders_is_removed_at_the_n
         &r.out,
         "#16: it was not opened by someone of acme/widget, removed",
     );
-    assert_eq!(count(&fx_file(&w, "docker"), "*-16"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-16"), 0);
     assert_eq!(count(&pdir(&w), "16"), 0);
 }
 

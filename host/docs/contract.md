@@ -22,7 +22,9 @@ Public:
 - the settings of `api/settings-rules.json`, by the [knob rule](#settings-and-the-knob-rule);
 - the labels of `host/labels.tsv`, and what the dispatcher does with each;
 - the `--json` objects that have a schema in `api/` (`api/<name>.schema.json`),
-  and `tehas api --json`;
+  and `tehas api --json`. One carries a name past its use: `tehas status
+  --json` writes `paused.label` always false from 2.0 on, kept for the 2.x
+  promise and removed in 3.0; read `paused.local`;
 - the tools of [the MCP server](/mcp-server#the-tools), their arguments and
   their answers;
 - the files `~/.config/tehas/env` and the instance directory's layout;

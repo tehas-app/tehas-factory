@@ -222,7 +222,7 @@ tehas status --json
 | `state` | `pass`, `warn` or `fail`, as the [health file](/tools-health#tehasbot-health) says it |
 | `reasons` | Why the state is not `pass`, for a person; empty on `pass` |
 | `paused.local` | The pause flag `tehas pause` writes on this host is set |
-| `paused.label` | Always `false`. Kept for programs that parse it and removed in a later release: read `paused.local` |
+| `paused.label` | Always `false` from 2.0 on. Kept for the 2.x promise and removed in 3.0: read `paused.local` |
 | `readOnly` | `true` on a read-only instance (`TEHAS_READ_ONLY=on`), which writes nothing to GitHub (see [read-only](/operating#read-only)). Left out on any other instance, and by a release before the setting |
 | `testFeatures` | There while `TEHAS_TEST_FEATURES` is set where health runs or the build is a lab build, as on a lab host (see [proving a building feature on a lab host](/tools-update#proving-a-building-feature-on-a-lab-host)). Left out on any other host, and by a release before it |
 | `testFeatures.read` | `true` when this build reads the variable, which only a lab build does; `false` on a release, where it does nothing |
@@ -447,7 +447,7 @@ logged that no code names, with its line in `text`.
 | `spec` | Is held by its `pi-spec v1` block |
 | `read-only` | A read-only host started it before |
 | `refresh-lane` | Waits for the refresh lane, or its pull request carries `tehas:refreshing` |
-| `control-issue` | Is the control issue |
+| `control-issue` | Not given from 2.0; reserved, removed from the manual in 3.0 |
 | `closed`, `not-issue` | Is closed, or is a pull request |
 | `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |

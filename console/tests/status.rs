@@ -1167,8 +1167,7 @@ fn status_writes_the_pause_switch_the_flag_with_its_time_and_reason_never_who_wr
     assert_eq!(sr(&w, ".paused"), "true");
     assert_eq!(sr(&w, ".pause.flag | keys | join(\",\")"), "at,reason");
     assert_eq!(sr(&w, ".pause.flag.reason"), "waiting for the gate");
-    assert_eq!(sr(&w, ".pause.label"), "false");
-    assert_eq!(sr(&w, ".pause.lifted"), "false");
+    assert_eq!(sr(&w, ".pause | keys | join(\",\")"), "flag");
     lacks(&sc(&w, ".pause"), "boss");
     assert_eq!(hr(&w, ".status"), "warn");
     assert_eq!(hr(&w, ".output"), "The factory is paused.");
@@ -1186,14 +1185,8 @@ fn no_flag_no_pause_line_and_a_pause_object_that_says_so() {
     let w = World::new("pause-none");
     let r = status_and_summary(&w);
     assert_eq!(sr(&w, ".paused"), "false");
-    assert_eq!(
-        sc(&w, ".pause"),
-        r#"{"flag":null,"label":false,"lifted":false}"#
-    );
-    assert_eq!(
-        hc(&w, ".checks.pause"),
-        r#"{"flag":null,"label":false,"lifted":false}"#
-    );
+    assert_eq!(sc(&w, ".pause"), r#"{"flag":null}"#);
+    assert_eq!(hc(&w, ".checks.pause"), r#"{"flag":null}"#);
     lacks(&r.out, "pause     ");
     assert_eq!(hr(&w, ".status"), "pass");
 }

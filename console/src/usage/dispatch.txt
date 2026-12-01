@@ -182,11 +182,8 @@ Rules, in order:
      A tehas:ready from an account outside the list authorises nothing, so
      the poll takes it off and says so once on the issue: left in place it
      reads as a request for a cycle to everyone who reads the issue. A
-     tehas:plan from such an account is taken off the same way. The control
-     issue that carries tehas:pause is never work: whoever applies
-     tehas:ready or tehas:plan to the number TEHAS_CONTROL_ISSUE names, or
-     replies retry on it, starts nothing, and the label stays where it
-     is. The poll says so once, as it says a label of an account that is not
+     tehas:plan from such an account is taken off the same way. The
+     poll says so once, as it says a label of an account that is not
      allowed. The millwright, the app's login or the app
      TEHAS_MILLWRIGHT_APP names, is no allowed account: its tehas:ready is
      taken off the same way, except on a sub-issue of an epic a person made
@@ -237,7 +234,7 @@ Rules, in order:
 
 Instance settings (lib/config.sh; defaults in brackets):
   TEHAS_REPO                owner/name of the product repository, required
-  TEHAS_CONTROL_ISSUE       issue that carries tehas:pause, required
+  TEHAS_CONTROL_ISSUE       number of the control issue, required
   TEHAS_ALLOWED_LABELERS    space-separated logins, required
   TEHAS_MAX_AWAITING        open tehas:awaiting-merge issues plus running
                             cycles allowed [TEHAS_MAX_CYCLES + 2]

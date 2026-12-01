@@ -1275,7 +1275,7 @@ fn finish_step(
 ) {
     use crate::finish::{counted, step, Ask, PER_POLL};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(credits, snap, settings.control);
+    let (numbers, ignored) = counted(credits, snap);
     for line in ignored {
         say(&line);
     }
@@ -1370,7 +1370,7 @@ fn auto_finish_step(
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(credits, snap, settings.control);
+    let (asked, _) = crate::finish::counted(credits, snap);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
