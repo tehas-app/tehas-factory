@@ -1277,7 +1277,7 @@ fn every_logged_hold_of_the_fixtures_has_a_code() {
 /// #7 is owed a retry after a provider outage, and its body edit history
 /// could not be read.
 #[test]
-fn an_owed_outage_retry_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+fn an_owed_outage_retry_with_an_unreadable_edit_history_is_held_and_the_poll_decides_the_rest() {
     held_and_the_rest_decided(
         "an issue owed a retry after a provider outage whose edit history could not be read is held and the poll decides the rest",
     );
@@ -1294,7 +1294,7 @@ fn an_owed_refine_whose_edit_history_could_not_be_read_is_held_and_the_poll_deci
 /// #7 is labelled to plan by alice, and its body edit history could not be
 /// read.
 #[test]
-fn an_issue_labelled_to_plan_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
+fn an_issue_to_plan_with_an_unreadable_edit_history_is_held_and_the_poll_decides_the_rest() {
     held_and_the_rest_decided(
         "an issue labelled to plan whose edit history could not be read is held and the poll decides the rest",
     );
