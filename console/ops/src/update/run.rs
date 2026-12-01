@@ -13,7 +13,7 @@
 
 use super::finish::INSTALL_LIMIT;
 use super::lock::Held;
-use super::{carry, code, gate, output, parse, prepare, release, tell, temp_dir, timed, wait};
+use super::{code, gate, output, parse, prepare, release, tell, temp_dir, timed, wait};
 use super::{host_or_refuse, Mode, Plan, Prepared, Undo, API, NO_LOCK};
 use crate::settings;
 use std::env;
@@ -79,11 +79,7 @@ fn copy(file: &Path, to: &mut dyn Write) {
     }
 }
 
-pub(super) fn main(
-    given: &[String],
-    site: release::Releases,
-    carry_tickets: &dyn Fn() -> Option<Box<dyn tehas_ports::Tickets>>,
-) -> u8 {
+pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
     let Some((console, rest)) = given.split_first() else {
         tell("console update run: usage: run <console> <arguments>");
         return 64;
@@ -138,21 +134,10 @@ pub(super) fn main(
         put_back(undo, 1, true);
         return 1;
     };
-    // The one carry of a pause left on the old control issue, before
-    // install.sh can start the units (src/update/carry.rs). --check starts
-    // nothing and --pending only finishes what an earlier run owed, which
-    // carried at its own start; neither reads the issue.
-    if asked.mode == Mode::Update {
-        if let (Ok(host), Some(mut tickets)) = (host_or_refuse(), carry_tickets()) {
-            if let Err(e) = carry::run(&host.home, &mut *tickets) {
-                tell(&format!(
-                    "tehas update: {e}; the update stops before install.sh, so the pause is not dropped"
-                ));
-                put_back(undo, 69, true);
-                return 69;
-            }
-        }
-    }
+    // The one carry of a pause left on the old control issue is not run
+    // here: it is install.sh's, by the newly installed console, before any
+    // unit starts (src/update/carry.rs). This console may be the old one,
+    // which knows no carry; the script is always the new one.
     let rc = match install(&read, lock.as_ref(), &out, &err) {
         Ok(rc) => rc,
         Err(e) => {

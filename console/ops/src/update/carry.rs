@@ -2,24 +2,28 @@
 //! host whose instance still sets `TEHAS_CONTROL_ISSUE`.
 //!
 //! 2.0 makes pause the host flag alone: `tehas pause` and `tehas resume`.
-//! A pause mark left on the control issue no longer pauses, so a real
-//! update reads that issue once, before it starts the units, and carries a
+//! A pause mark left on the control issue holds no cycle of itself, so
+//! install.sh reads that issue once, before any unit starts, and carries a
 //! live pause into the host flag: the mark on the issue, its last pause
 //! event one that left the host paused, or a read which cannot be answered
 //! (fail closed: a bad minute cannot silently un-pause a factory). The
 //! flag is carried once: a flag already there holds every start, and a
 //! name beside it, the marker of the carry, says the carry has run once on
-//! this host: a person who resumed made their choice, and a later update
+//! this host: a person who resumed made their choice, and a later run
 //! reads nothing. `tehas resume` lifts what the carry wrote. A flag or a
-//! marker which cannot be written ends the update with an error: a pause
-//! must never be dropped silently.
+//! marker which cannot be written ends install.sh with 69, before it
+//! enables a unit and before the update's finish runs a follow-up: a
+//! pause must never be dropped silently, and the next run carries again.
 //!
-//! The setting is read raw, from the environment or the instance file: the
-//! load's rules stop knowing the name when the setting is retired, and the
-//! carry must work before that and after it.
+//! install.sh runs this by `console update carry`, the newly installed
+//! console and not the one the update started from: on a host's first
+//! update onto this code the console in the home is the old one, which
+//! knows no carry, while the script is always the new one. The setting is
+//! read raw, from the environment or the instance file: the load's rules
+//! stop knowing the name when the setting is retired, and the carry must
+//! work before that and after it.
 
 use super::{say, tell};
-use serde_json::Value;
 use std::env;
 use std::fs;
 use std::num::NonZeroU64;
@@ -52,7 +56,9 @@ pub enum Why {
 /// host is held and the flag must be carried, `None` when nothing pauses.
 /// Who lifted the mark decides (AGENTS.md rule 5), through
 /// [`pause_holds_marks`]; an answer which cannot be read, and an issue
-/// which is not there, hold the host.
+/// which is not there, hold the host. A `control` of no number names no
+/// issue to read and returns `None` of itself: the setting is judged
+/// before the ask, by [`run`]'s `judge`.
 pub fn decide(
     tickets: &mut dyn Tickets,
     control: u64,
@@ -78,14 +84,15 @@ pub fn decide(
     })
 }
 
-/// The carry of `tehas update`, run under its lock before install.sh can
-/// start the units. `tickets` reads the control issue; the console's
-/// wiring makes it. Nothing pauses, no control issue is named, a flag is
-/// there already and the marker of an earlier carry all keep the run as
-/// it was; a setting of no number carries like a read which failed. Err
-/// says a flag which cannot be written: the caller ends the update, so a
-/// pause is never dropped silently.
-pub fn run(home: &Path, tickets: &mut dyn Tickets) -> Result<(), String> {
+/// The carry, run by install.sh under the update's lock before any unit
+/// starts. `tickets` reads the control issue, or is `None` when the
+/// instance names no repository to ask: a live pause is then as
+/// unanswerable as a read which failed, and carries. Nothing pauses, no
+/// control issue is named, a flag is there already and the marker of an
+/// earlier carry all keep the run as it was; a setting of no number
+/// carries like a read which failed. Err says a flag which cannot be
+/// written: the caller ends the run, so a pause is never dropped silently.
+pub fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), String> {
     let home = Home::new(home);
     let file = home.state(State::Pause);
     let marker = home.state(State::PauseCarried);
@@ -100,15 +107,40 @@ pub fn run(home: &Path, tickets: &mut dyn Tickets) -> Result<(), String> {
         Some(control) => {
             let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
             let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
-            match decide(tickets, control, &allowed) {
-                Some(why) => why,
-                None => return Ok(()),
+            match tickets {
+                Some(mut tickets) => match decide(&mut *tickets, control, &allowed) {
+                    Some(why) => why,
+                    None => return Ok(()),
+                },
+                // No repository to ask: the issue cannot be read, which is
+                // as good as a read which failed.
+                None => Why::Read,
             }
         }
         // A setting of no number is as good as a read which failed.
         None => Why::Read,
     };
     write_flag(&file, &marker, &name, why)
+}
+
+/// `console update carry`: the one call install.sh makes before it enables
+/// a unit, by the newly installed console. 69 says the flag of a live
+/// pause could not be written, or the host's own settings are refused:
+/// install.sh stops there, before the first install enables anything and
+/// before the update's finish runs a follow-up, and the next run carries
+/// again. 0 says this host needed no carry, or got one.
+pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
+    let host = match super::host_or_refuse() {
+        Ok(host) => host,
+        Err(rc) => return rc,
+    };
+    match run(&host.home, tickets()) {
+        Ok(()) => 0,
+        Err(e) => {
+            tell(&format!("update carry: {e}"));
+            69
+        }
+    }
 }
 
 /// The setting as the carry judges it: the name to speak and the number to
@@ -128,17 +160,8 @@ fn write_flag(file: &Path, marker: &Path, name: &str, why: Why) -> Result<(), St
     let at = iso(now());
     // The word of the label belongs to the adapter's table (R1): the
     // reason of the ruling quotes it, so this builds it from its halves.
-    let reason = format!(
-        "carried from tehas:{} on issue #{name}, which no longer pauses",
-        "pause"
-    );
-    let held = |text: &str| Value::String(text.to_string()).to_string();
-    let doc = format!(
-        "{{\"by\":{},\"at\":{},\"reason\":{}}}\n",
-        held(BY),
-        held(&at),
-        held(&reason),
-    );
+    let reason = format!("carried from tehas:{} on control issue #{name}", "pause");
+    let doc = crate::holds::flag_bytes(BY, &at, &reason);
     let Some(dir) = file.parent() else {
         return Err(format!(
             "could not find the directory of {}",

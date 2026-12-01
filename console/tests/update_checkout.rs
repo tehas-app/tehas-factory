@@ -630,11 +630,10 @@ fn a_record_that_cannot_be_written_stops_the_run_before_any_step() {
     let h = host(1, r#"echo "next: sandbox""#);
     let state = Home::new(&h.home).state_dir();
     fs::create_dir_all(&state).unwrap();
-    // The lock is there from an earlier run, and so is the marker of the
-    // carry, which has run its once: this run writes nothing of the pause
-    // and goes on to the record, which cannot be written.
+    // The lock is there from an earlier run: this run goes on to the
+    // record, which cannot be written. The carry is not run here, as the
+    // stub of install.sh owns it now (src/update/carry.rs).
     fs::write(state.join("update.lock"), "").unwrap();
-    fs::write(state.join("pause-carried"), "").unwrap();
     let r = run_with_mode(&h, &state, 0o500, 0o755);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
@@ -677,20 +676,10 @@ fn a_failed_run_leaves_the_record_and_nothing_else_in_state() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    // The stub answers nothing of the control issue, so the run carries a
-    // pause to the flag before install.sh runs, and names the carry beside
-    // it: see src/update/carry.rs and the carry's own tests in
-    // console/tests/update_carry.rs.
-    assert_eq!(
-        names,
-        [
-            "account-ids",
-            "pause-carried",
-            "pause.json",
-            "update-pending",
-            "update.lock"
-        ]
-    );
+    // The carry is install.sh's, and this run's install.sh is a stub which
+    // runs no console: of the pause this state sees nothing, and the carry
+    // proves its own flag in console/tests/update_carry.rs.
+    assert_eq!(names, ["account-ids", "update-pending", "update.lock"]);
     assert_eq!(
         h.owed_steps(),
         "docs --force-recreate\nedge --force-recreate"

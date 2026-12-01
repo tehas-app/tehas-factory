@@ -154,7 +154,9 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's or --lab-build was given a release tree (nothing was
-# changed), 64 an argument it does not take (nothing was changed).
+# changed), 69 the pause of the old control issue could not be carried to
+# the host flag (no unit was started, and the next run carries again),
+# 64 an argument it does not take (nothing was changed).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -1310,6 +1312,20 @@ for timer in ${idle_on[@]+"${idle_on[@]}"}; do
     echo "later: systemctl --user disable --now $timer   (its feature is off)"
   fi
 done
+
+# The one carry of a live pause left on the old control issue, run by the
+# newly installed console before any unit can start: the console of this
+# run is read from the home and may be the old one, which knows no carry,
+# while this script is always the new one. A flag it cannot write ends the
+# run here, before the first install enables a unit and before update
+# finish restarts one, so a pause is never dropped silently; the next run
+# carries again. No control issue, and a flag or a carry-marker already
+# there, read nothing. See console/ops/src/update/carry.rs.
+export "${!TEHAS_@}"; "$loaded_console" update carry || {
+  carry_rc=$?
+  echo "tehas: the pause of the old control issue is not carried (status $carry_rc); no unit is started; tehas update runs the carry again" >&2
+  exit "$carry_rc"
+}
 
 # Where the manual puts TEHAS_TEST_FEATURES on a lab host. Only a lab build
 # reads it, so after any other run the file does nothing but mislead.

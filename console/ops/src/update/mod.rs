@@ -5,6 +5,7 @@
 //!   console update run <console> <arguments>
 //!   console update api
 //!   console update assets <host dir> <stage dir>
+//!   console update carry
 //!   console update finish --plan <file> --install-out <file> \
 //!     --install-err <file> --install-rc <n>
 //!   console update release source|installed|newest|keep
@@ -58,7 +59,8 @@
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
 //! for, see src/update/wait.rs. `files` makes install.sh's copies, see
-//! src/update/files.rs. Whether the app's cycle token can push, which a real
+//! src/update/files.rs. `carry` is install.sh's one call of the pause carry
+//! before any unit starts, see src/update/carry.rs. Whether the app's cycle token can push, which a real
 //! run and the --check report both prove, is src/update/push.rs.
 //!
 //! Every program is spawned by name from PATH, so a host's own tool, or a
@@ -619,7 +621,7 @@ fn prepare(file: &Path, asked: &Asked, site: release::Releases) -> Result<Prepar
 }
 
 /// `site` makes the code host handle on tehas's release project.
-/// `carry_tickets` makes the one-shot handle `run` reads the old control
+/// `carry_tickets` makes the one-shot handle `carry` reads the old control
 /// issue with; the console's wiring builds it, as ops names no adapter.
 pub fn main(
     given: &[String],
@@ -627,7 +629,8 @@ pub fn main(
     carry_tickets: &dyn Fn() -> Option<Box<dyn tehas_ports::Tickets>>,
 ) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run::main(rest, site, carry_tickets),
+        Some((verb, rest)) if verb == "run" => run::main(rest, site),
+        Some((verb, [])) if verb == "carry" => carry::verb(carry_tickets),
         Some((verb, [])) if verb == "api" => {
             say(&API.to_string());
             0
@@ -654,7 +657,7 @@ pub fn main(
         Some((verb, rest)) if verb == "steps" => steps::verb(rest),
         Some((verb, rest)) if verb == "wait" => wait::verb(rest),
         _ => {
-            tell("console update: usage: run <console> <arguments> | api | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
+            tell("console update: usage: run <console> <arguments> | api | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
             64
         }
     }
