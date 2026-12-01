@@ -520,7 +520,7 @@ pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN na
 
 /// The listed logins and the pairs recorded for them, keyed as `key` and
 /// `folded` give them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Accounts {
     listed: Vec<String>,
     ids: BTreeMap<String, u64>,

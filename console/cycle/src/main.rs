@@ -117,7 +117,8 @@
 //!                                     or one line on standard error and exits 1
 //!                                     for a refusal that changed nothing, or
 //!                                     78 when TEHAS_ALLOWED_LABELERS names no
-//!                                     account (src/finish.rs)
+//!                                     account or the ids under --home cannot
+//!                                     be read (src/finish.rs)
 //!   tehas-cycle caps unsupported <flags> <names> [<features>]
 //!                                     the image's --capabilities answer on
 //!                                     standard input, as every caps verb
@@ -232,7 +233,8 @@
 //! `stalled`, or `finish` refused, or a caps or runner verb said no as above;
 //! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
-//! a TEHAS_ALLOWED_LABELERS that names no account.
+//! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
+//! cannot be read.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -541,7 +543,10 @@ fn finish_ports(
         b.grace = finish::cmd::GRACE;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+    // The list of open pull requests is vouched by the run's own accounts,
+    // the ids under --home, never by TEHAS_HOME's.
+    let site =
+        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone());
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
@@ -826,8 +831,10 @@ fn outcome_verb(result: &str, n: &str) {
 /// setting but that one, and it is refused when the host has none. The poll
 /// step of part 2 has it, as every command that works on a workspace has. The
 /// poll's environment also gives `TEHAS_BOT_LOGIN` and `TEHAS_ALLOWED_LABELERS`,
-/// whose open pull requests count; a run with no allowed account exits 78
-/// before any call, and the ids are read under `--home`.
+/// whose open pull requests count; a run with no allowed account, or with
+/// ids under `--home` that cannot be read, exits 78 before any call. The ids
+/// under `--home` are the one source: the run's own count and the code host's
+/// list of pull requests both read them, never TEHAS_HOME's.
 fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
     let mut home = None;
     let mut repo = None;
@@ -874,8 +881,9 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             .map(str::to_string)
             .collect(),
     };
-    // A list of no allowed account is a missing setting: refused with 78
-    // before any handle is made or any call asked (AGENTS.md hard rule 2).
+    // A list of no allowed account, or ids under --home that cannot be read,
+    // is a missing setting: refused with 78 before any handle is made or any
+    // call asked (AGENTS.md hard rule 2).
     let accounts = match finish::plan::accounts_of(&plan, &setting("TEHAS_MILLWRIGHT_LOGIN")) {
         Ok(a) => a,
         Err(why) => {

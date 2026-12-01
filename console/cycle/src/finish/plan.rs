@@ -113,15 +113,21 @@ impl Plan {
 
 /// The accounts a run counts: the plan's own `allowed` and `millwright`,
 /// with the ids recorded under the plan's `home`, the same source the run's
-/// own check of an open change reads. A plan that allows no account is
-/// refused with [`UNALLOWED`] before any handle is made: the millwright
-/// alone is no allowed account.
+/// own check of an open change and the code host's list of them read. A
+/// plan that allows no account is refused with [`UNALLOWED`] before any
+/// handle is made: the millwright alone is no allowed account. An ids file
+/// there that cannot be read is refused with its line, so no list is read
+/// with no person counted.
 pub fn accounts_of(plan: &Plan, millwright: &str) -> Result<Accounts, String> {
     if plan.allowed.is_empty() {
         return Err(UNALLOWED.to_string());
     }
     let listed = tehas_core::accounts::listed(&plan.allowed.join(" "), millwright);
-    Accounts::of(listed, Some(&plan.home)).map_err(str::to_string)
+    let a = Accounts::of(listed, Some(&plan.home)).map_err(str::to_string)?;
+    match a.unread() {
+        Some(line) => Err(line.to_string()),
+        None => Ok(a),
+    }
 }
 
 /// An issue number: 1..=10 digits, no leading zero.

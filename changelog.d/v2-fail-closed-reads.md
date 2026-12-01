@@ -19,10 +19,15 @@
   names no account. `TEHAS_MILLWRIGHT_LOGIN` alone does not count. The line
   on standard error is the same, and it comes before any call to GitHub.
   The command also reads the recorded user ids from the `--home` it is given,
-  not from `TEHAS_HOME`. Before, with no `TEHAS_HOME`, it could miss an
-  allowed person's open pull request.
+  never from `TEHAS_HOME`. Its own check and its list of open pull requests
+  both use them. Before, the list read `TEHAS_HOME`: with it unset, finish
+  could miss an allowed person's open pull request and open a second draft.
+  When `state/account-ids` under `--home` cannot be read, finish now exits 78
+  before any call to GitHub. A readable file under `TEHAS_HOME` does not
+  hide that.
 
 ### Adopter action
 
 - A script that runs `tehas-cycle finish` and reads its exit code: treat 78
-  as a missing setting. Set `TEHAS_ALLOWED_LABELERS` to at least one account.
+  as a missing setting. Set `TEHAS_ALLOWED_LABELERS` to at least one account,
+  and make `state/account-ids` under `--home` readable.

@@ -132,11 +132,15 @@ When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
 setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
 account` on standard error. It says so before it asks GitHub anything, and
 `TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
-from `state/account-ids` under `--home`, not from `TEHAS_HOME`.
+from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
+check and its list of open pull requests both use these ids. When that file
+cannot be read it also exits 78, with the file's line on standard error,
+before it asks GitHub anything. A readable file under `TEHAS_HOME` does not
+stand in for it.
 
 It refuses with one line on standard error and exit 1, and changes nothing,
 when: `state/account-ids` under `--home` records
-no id for the bot's account or cannot be read (then it cannot tell the
+no id for the bot's account (then it cannot tell the
 factory's own pull requests), the workspace or the branch
 is missing or is no git repository, the
 working tree holds work that was never committed (nobody has checked it), the

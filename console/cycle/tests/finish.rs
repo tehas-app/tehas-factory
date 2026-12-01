@@ -13,6 +13,7 @@ use common::{has, write_methods, World};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_core::home::{Home, State};
 use tehas_core::testing::GIT_BIN;
 
 fn git(args: &[&str]) -> String {
@@ -142,7 +143,7 @@ fn a_finish_with_no_allowed_account_exits_78_before_any_call() {
 
 /// The ids file of `home` made a directory: there, but no file to read.
 fn unreadable_ids(home: &Path) {
-    let ids = home.join("state/account-ids");
+    let ids = Home::new(home).state(State::AccountIds);
     let _ = fs::remove_file(&ids);
     fs::create_dir_all(&ids).unwrap();
 }
@@ -157,7 +158,10 @@ fn a_finish_finds_an_allowed_person_s_pull_by_the_ids_of_its_own_home() {
         let mut w = World::new("finish-own-ids");
         let other = w.t().join("other");
         unreadable_ids(&other);
-        w.env("TEHAS_HOME", if unset { "" } else { other.to_str().unwrap() });
+        w.env(
+            "TEHAS_HOME",
+            if unset { "" } else { other.to_str().unwrap() },
+        );
         staged(&w, |a| a.replace("Fixes #8.", "Fixes #7."));
         let r = finish(&w);
         assert_eq!(r.rc, 1, "{}", r.out);
@@ -176,14 +180,15 @@ fn a_finish_finds_an_allowed_person_s_pull_by_the_ids_of_its_own_home() {
 fn a_finish_whose_home_ids_cannot_be_read_exits_78_before_any_call() {
     let mut w = World::new("finish-home-unread");
     let other = w.t().join("other");
-    fs::create_dir_all(other.join("state")).unwrap();
-    fs::copy(w.home.join("state/account-ids"), other.join("state/account-ids")).unwrap();
+    let ids = |h: &Path| Home::new(h).state(State::AccountIds);
+    fs::create_dir_all(Home::new(&other).state_dir()).unwrap();
+    fs::copy(ids(&w.home), ids(&other)).unwrap();
     unreadable_ids(&w.home);
     w.env("TEHAS_HOME", other.to_str().unwrap());
     staged(&w, |a| a);
     let r = finish(&w);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "tehas-cycle: finish: #7: ");
-    has(&r.out, "state/account-ids");
+    has(&r.out, "it is not a regular file");
     assert_eq!(w.gh(), "", "no call reaches the code host");
 }
