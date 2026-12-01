@@ -15,3 +15,14 @@
   questions are skipped, a parked issue whose Retry would be read is held,
   and the log says the bot's user id cannot be read. A file that is not
   there still leaves the bot known by its login, as before the first record.
+- `tehas-cycle finish` now exits 78, not 1, when `TEHAS_ALLOWED_LABELERS`
+  names no account. `TEHAS_MILLWRIGHT_LOGIN` alone does not count. The line
+  on standard error is the same, and it comes before any call to GitHub.
+  The command also reads the recorded user ids from the `--home` it is given,
+  not from `TEHAS_HOME`. Before, with no `TEHAS_HOME`, it could miss an
+  allowed person's open pull request.
+
+### Adopter action
+
+- A script that runs `tehas-cycle finish` and reads its exit code: treat 78
+  as a missing setting. Set `TEHAS_ALLOWED_LABELERS` to at least one account.

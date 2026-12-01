@@ -520,7 +520,7 @@ pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN na
 
 /// The listed logins and the pairs recorded for them, keyed as `key` and
 /// `folded` give them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Accounts {
     listed: Vec<String>,
     ids: BTreeMap<String, u64>,
@@ -589,13 +589,6 @@ impl Accounts {
         );
         let home = var("TEHAS_HOME");
         Accounts::of(listed, (!home.is_empty()).then(|| Path::new(&home)))
-    }
-
-    /// [`Accounts::from_env_checked`], with a list of no account taken as
-    /// an empty one. It stays for the finish's caller until that caller
-    /// builds its accounts from its own plan, and goes then.
-    pub fn from_env() -> Accounts {
-        Accounts::from_env_checked().unwrap_or_default()
     }
 
     /// The ids recorded for the listed logins, as text: none when the file
@@ -1004,7 +997,7 @@ mod tests {
     #[test]
     fn no_list_vouches_for_nothing() {
         let mut v = json!({"actor": {"login": "alice"}});
-        Accounts::default().vouch(&mut v);
+        Accounts::new(Vec::new(), BTreeMap::new()).vouch(&mut v);
         assert_eq!(v["actor"]["login"], "alice");
     }
 

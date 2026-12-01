@@ -107,3 +107,31 @@ fn a_finish_lists_the_open_changes_opens_the_draft_and_pushes() {
         git(&["--git-dir", &o, "rev-parse", "main"])
     );
 }
+
+/// AGENTS.md hard rule 2: a finish whose list names no allowed account is a
+/// missing setting. It exits 78 with the setting's name before it asks the
+/// code host anything. The millwright alone is no allowed account.
+#[test]
+fn a_finish_with_no_allowed_account_exits_78_before_any_call() {
+    let mut w = World::new("finish-unallowed");
+    w.env("TEHAS_ALLOWED_LABELERS", "");
+    w.env("TEHAS_MILLWRIGHT_LOGIN", "mill");
+    let r = w.exec(&[
+        "finish",
+        "7",
+        "--home",
+        &s(&w.home),
+        "--repo",
+        "acme/widget",
+        "--default",
+        "main",
+        "--reason",
+        "the review lane ran out of disk",
+    ]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "tehas-cycle: finish: #7: TEHAS_ALLOWED_LABELERS names no account",
+    );
+    assert_eq!(w.gh(), "", "no call reaches the code host");
+}
