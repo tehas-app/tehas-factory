@@ -1,0 +1,1 @@
+{"author": {"login": @LOGIN@, "databaseId": @UID@}, "body": @BODY@, "createdAt": @AT@}
