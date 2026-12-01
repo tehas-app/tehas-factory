@@ -9,10 +9,10 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use tehas_core::access::{AccountId, GitHub, Level, Permission};
+use tehas_core::access::{AccountId, GitHub, Permission};
 use tehas_core::testdir::TestDir;
 use tehas_github::{Access, AuthorisedCurl, Trade, CURL_ENV};
-use tehas_ports::{Outcome, Passing, Refusal, Secret, Sent, Unread};
+use tehas_ports::{Outcome, Passing, Refusal, Secret, Sent, Standing, Unread};
 
 const PERSON_TOKEN: &str = "gho_person0123456789";
 const INSTALLATION: &str = "ghs_installation0123456789";
@@ -229,7 +229,7 @@ fn a_permission_is_read_into_a_level_by_the_account_id() {
         s.access().permission("carol"),
         Ok(Permission::Of(
             AccountId::new("583231"),
-            Some(Level::Write),
+            Standing::Write,
             "write".into()
         ))
     );
@@ -247,6 +247,51 @@ fn a_permission_is_read_into_a_level_by_the_account_id() {
         s.access().permission("carol"),
         Err(Outcome::Unread(Unread::Malformed))
     );
+}
+
+/// The level is the identity port's standing, read by the same rule:
+/// `role_name` first, held to the legacy `permission` word, and a custom
+/// role never above read, whatever its booleans say.
+#[test]
+fn a_permission_is_the_standing_so_a_custom_role_reads_no_higher_than_read() {
+    let s = Stub::new("access-standing");
+    let url = format!("{API}repos/acme/widget/collaborators/carol/permission");
+    let body = |role: &str, word: &str, booleans: &str| {
+        format!(
+            r#"{{"permission":{word},"role_name":{role},"user":{{"id":583231,"login":"carol","permissions":{booleans}}}}}"#
+        )
+    };
+    let all = r#"{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}"#;
+    let push = r#"{"admin":false,"maintain":false,"push":true,"triage":true,"pull":true}"#;
+    let pull = r#"{"pull":true}"#;
+    let cases: [(&str, &str, &str, Result<Standing, Outcome>); 8] = [
+        (r#""deployer""#, r#""write""#, push, Ok(Standing::Read)),
+        (r#""release-admin""#, r#""admin""#, all, Ok(Standing::Read)),
+        (r#""auditor""#, r#""none""#, push, Ok(Standing::None)),
+        (r#""maintain""#, r#""write""#, all, Ok(Standing::Maintain)),
+        (r#""triage""#, r#""read""#, pull, Ok(Standing::Triage)),
+        (r#""admin""#, r#""read""#, all, Ok(Standing::Triage)),
+        ("null", r#""read""#, push, Ok(Standing::Read)),
+        (
+            r#""deployer""#,
+            "null",
+            push,
+            Err(Outcome::Unread(Unread::Malformed)),
+        ),
+    ];
+    for (role, word, booleans, want) in cases {
+        s.answer(&url, 200, &body(role, word, booleans));
+        let got = s.access().permission("carol");
+        let want = want.map(|l| Permission::Of(AccountId::new("583231"), l, role_said(role)));
+        assert_eq!(got, want, "{role} {word}");
+    }
+}
+
+/// The role as the answer names it, for the log: empty without one.
+fn role_said(role: &str) -> String {
+    serde_json::from_str::<Option<String>>(role)
+        .unwrap()
+        .unwrap_or_default()
 }
 
 #[test]

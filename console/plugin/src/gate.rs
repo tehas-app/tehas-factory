@@ -116,9 +116,7 @@ pub fn base(r: &mut Response, dashboard: &str) {
     r.set("Cross-Origin-Resource-Policy", "same-origin");
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
-    if r.header("Permissions-Policy").is_none() {
-        r.set("Permissions-Policy", csp::PERMISSIONS);
-    }
+    r.set("Permissions-Policy", csp::PERMISSIONS);
     if r.header("Content-Security-Policy").is_none() {
         r.set("Content-Security-Policy", &csp::file_policy(dashboard));
     }
@@ -161,7 +159,6 @@ fn document(status: u16, bytes: Vec<u8>, dashboard: &str) -> Response {
         Ok(policy) => {
             let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
             r.set("Content-Security-Policy", &policy);
-            r.set("Permissions-Policy", csp::PAGE_PERMISSIONS);
             r.set("Cross-Origin-Opener-Policy", csp::OPENER);
             r
         }
@@ -247,6 +244,22 @@ impl Gate {
         match site {
             Site::SignIn => self.signin_host(),
             Site::Plugin(p) => self.plugin_host(p),
+        }
+    }
+
+    /// Whether the route of `req` takes a body: a press, and a sign-out on
+    /// any name. No other request's body is read.
+    pub fn takes_body(&self, req: &Request) -> bool {
+        let (Some(p), Ok(Some(host))) = (path::normalise(&req.target), req.one("Host")) else {
+            return false;
+        };
+        if req.method != "POST" {
+            return false;
+        }
+        match self.site(&host.to_ascii_lowercase()) {
+            Some(Site::SignIn) => p.0 == ["_signout"],
+            Some(Site::Plugin(_)) => matches!(path::route(&p), Route::Action(_) | Route::Signout),
+            None => false,
         }
     }
 
@@ -414,8 +427,9 @@ impl Gate {
             Ok(Some(s)) => return self.hand(&state, &back, &s, now),
             Ok(None) => {}
         }
-        let Some((flow, nonce)) = lock(&self.memory).flow(&state, &back, now) else {
-            return Response::empty(500);
+        let (flow, nonce) = match lock(&self.memory).flow(&state, &back, now) {
+            Ok(made) => made,
+            Err(why) => return self.busy(why),
         };
         // The adapter owns the sign-in page: the gate sends the browser to
         // the link its Identity answers, carrying the flow's state. The
@@ -444,6 +458,21 @@ impl Gate {
             "https://{}/_auth/take?code={code}",
             self.plugin_host(&plugin)
         ))
+    }
+
+    /// A sign-in table is full, or no random bytes could be read.
+    fn busy(&self, why: auth::Refused) -> Response {
+        if why == auth::Refused::Random {
+            return Response::empty(500);
+        }
+        Response::with(
+            503,
+            "text/html; charset=utf-8",
+            page::refusal(
+                "Too many sign-ins under way",
+                "The gate holds as many sign-ins as it can. Try again in a minute.",
+            ),
+        )
     }
 
     fn stale(&self) -> Response {
@@ -497,7 +526,7 @@ impl Gate {
                 ),
             ),
             Ok(true) => {
-                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now);
+                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now, now);
                 match opened {
                     None => Response::empty(500),
                     Some(id) => {
@@ -630,8 +659,9 @@ impl Gate {
         let back = path::query(&req.target, "back")
             .and_then(|b| path::back(&b))
             .unwrap_or_else(|| "/".to_string());
-        let Some(nonce) = lock(&self.memory).ask(name, now) else {
-            return Response::empty(500);
+        let nonce = match lock(&self.memory).ask(name, now) {
+            Ok(nonce) => nonce,
+            Err(why) => return self.busy(why),
         };
         let mut r = see(&format!(
             "https://{}/_auth/pass?state={}&back={}",
@@ -660,7 +690,7 @@ impl Gate {
             return self.stale();
         };
         let site = Site::Plugin(name.to_string());
-        let Some(id) = memory.open(site, c.person, c.checked, now) else {
+        let Some(id) = memory.open(site, c.person, c.checked, c.started, now) else {
             return Response::empty(500);
         };
         drop(memory);
@@ -806,10 +836,18 @@ impl Gate {
 }
 
 /// Serves the gate on `listener` until the process ends, one thread a
-/// connection, at most `most` at once.
-pub fn serve(listener: std::net::TcpListener, gate: std::sync::Arc<Gate>, most: usize) {
+/// connection, at most `most` at once. At most `bodies` of them read a body;
+/// a body route past that is 503 before its body is read, so slow bodies
+/// leave the other connections to the other routes.
+pub fn serve(
+    listener: std::net::TcpListener,
+    gate: std::sync::Arc<Gate>,
+    most: usize,
+    bodies: usize,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let open = std::sync::Arc::new(AtomicUsize::new(0));
+    let reading = std::sync::Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
         if open.fetch_add(1, Ordering::SeqCst) >= most {
@@ -819,10 +857,26 @@ pub fn serve(listener: std::net::TcpListener, gate: std::sync::Arc<Gate>, most: 
             http::write(&mut stream, r, false);
             continue;
         }
-        let (g, o) = (std::sync::Arc::clone(&gate), std::sync::Arc::clone(&open));
+        let (g, o, b) = (
+            std::sync::Arc::clone(&gate),
+            std::sync::Arc::clone(&open),
+            std::sync::Arc::clone(&reading),
+        );
         std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + http::IO_TIMEOUT;
-            let (r, head) = match http::read(&mut stream, deadline) {
+            let read = http::read_head(&mut stream, deadline).and_then(|h| {
+                if h.length == 0 || !g.takes_body(&h.request) {
+                    return Ok(h.request);
+                }
+                if b.fetch_add(1, Ordering::SeqCst) >= bodies {
+                    b.fetch_sub(1, Ordering::SeqCst);
+                    return Err(503);
+                }
+                let read = http::read_body(&mut stream, h, deadline);
+                b.fetch_sub(1, Ordering::SeqCst);
+                read
+            });
+            let (r, head) = match read {
                 Ok(req) => (g.answer(&req, now()), req.method == "HEAD"),
                 Err(status) => {
                     let mut r = Response::empty(status);
@@ -831,6 +885,7 @@ pub fn serve(listener: std::net::TcpListener, gate: std::sync::Arc<Gate>, most: 
                 }
             };
             http::write(&mut stream, r, head);
+            http::linger(&mut stream);
             o.fetch_sub(1, Ordering::SeqCst);
         });
     }

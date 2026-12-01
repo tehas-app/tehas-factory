@@ -26,6 +26,7 @@ pub enum Note {
     Nostart,
     LeanRefused,
     Refused,
+    PluginFilesChanged,
     RefreshConflict,
     Comments,
     Result,
@@ -64,6 +65,7 @@ impl Note {
             Note::Nostart => "nostart",
             Note::LeanRefused => "lean-refused",
             Note::Refused => "refused",
+            Note::PluginFilesChanged => "plugin-files-changed",
             Note::RefreshConflict => "refresh-conflict",
             Note::Comments => "comments",
             Note::Result => "result.json",
@@ -100,7 +102,7 @@ pub const RUNNING: [&str; 2] = [Note::Lock.name(), Note::Cid.name()];
 pub const RECORD: [&str; 2] = [Note::RunnerExit.name(), Note::Status.name()];
 
 /// What the run said of itself, and what parks or holds the issue.
-pub const SAID: [&str; 17] = [
+pub const SAID: [&str; 18] = [
     Note::Oom.name(),
     Note::Forks.name(),
     Note::Stalled.name(),
@@ -112,6 +114,7 @@ pub const SAID: [&str; 17] = [
     Note::Nostart.name(),
     Note::LeanRefused.name(),
     Note::Refused.name(),
+    Note::PluginFilesChanged.name(),
     Note::RefreshConflict.name(),
     Note::Comments.name(),
     Note::Result.name(),
@@ -133,7 +136,7 @@ pub const NEW: [&str; 4] = [
 /// for what reads them after the end: the result and the progress for the
 /// record, a freeze, a park's reasons and the comments mode for the next
 /// step on the issue.
-pub const ENDED: [&str; 12] = [
+pub const ENDED: [&str; 13] = [
     Note::Oom.name(),
     Note::Forks.name(),
     Note::Stalled.name(),
@@ -143,6 +146,7 @@ pub const ENDED: [&str; 12] = [
     Note::Stopped.name(),
     Note::Nostart.name(),
     Note::Refused.name(),
+    Note::PluginFilesChanged.name(),
     Note::Done.name(),
     Note::RunnerExit.name(),
     Note::Status.name(),

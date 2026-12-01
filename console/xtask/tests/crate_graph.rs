@@ -19,7 +19,7 @@ const LAYERS: &[&[&str]] = &[
         "tehas-ports",
         "tehas-wiki-render",
         "tehas-describe",
-        "tehas-review-render",
+        "tehas-plugin-api",
     ],
     &["tehas-core", "tehas-wiki-collect"],
     &["attach"],
