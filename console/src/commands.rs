@@ -392,13 +392,12 @@ pub fn required(given: &[String]) -> &'static [&'static str] {
         ["tehas", "api" | "check-product" | "export" | "history" | "index" | "init-product" | "labels"
         | "question"]
         | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
-        // What writes or calls GitHub stops on the three before it does.
+        // What writes or calls GitHub stops on the two before it does.
         ["tehas", "resume"]
         | ["tehasbot", "status"]
         | ["tehas", "start" | "answer" | "limit" | "order" | "blockers" | "host-message" | "freeze"
         | "thaw" | "pause" | "drain" | "wake"] => &[
             "TEHAS_REPO",
-            "TEHAS_CONTROL_ISSUE",
             "TEHAS_ALLOWED_LABELERS",
         ],
         ["tehasbot", "clean" | "dispatch" | "refresh" | "plugin-gate"] => &INSTANCE_SETTINGS,
@@ -712,11 +711,7 @@ mod tests {
         assert_eq!(required(&words(&["tehas", "export"])), ["TEHAS_REPO"]);
         assert_eq!(
             required(&words(&["tehas", "resume"])),
-            [
-                "TEHAS_REPO",
-                "TEHAS_CONTROL_ISSUE",
-                "TEHAS_ALLOWED_LABELERS"
-            ]
+            ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"]
         );
         assert_eq!(
             required(&words(&["tehasbot", "status"])),
