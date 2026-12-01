@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 use tehas_core::home::TokenDir;
+use tehas_core::testing::GIT_BIN;
 
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
@@ -49,7 +50,7 @@ const SHOWN: &str = r###"{"subcommand":"plan","mode":"turn","exitCode":12,"statu
 
 /// git in `dir`, its output without the last newline.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -164,11 +165,11 @@ case " $* " in
   ws=$T/home/tehas/work/widget-plan-7
   cat "$ws/.tehas/brief.md" >"$T/calls/brief.seen" 2>/dev/null
   cat "$ws/.tehas/answer.md" >"$T/calls/answer.seen" 2>/dev/null
-  git -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
+  @GIT@ -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
   cp "$ws/.git/info/exclude" "$T/calls/exclude.seen" 2>/dev/null
   mkdir -p "$ws/.tehas/definition" && echo "{}" >"$ws/.tehas/definition/app.json"
-  git -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
-  git -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
+  @GIT@ -C "$ws" status --porcelain -uall >"$T/calls/tree.status.definition" 2>&1
+  @GIT@ -C "$ws" rev-parse HEAD >"$T/calls/head.seen" 2>&1
   cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
   (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
   cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null
@@ -178,7 +179,7 @@ case " $* " in
   exit "$(cat "$T/doc.rc" 2>/dev/null || echo 11)" ;;
   *" image inspect "*) cat "$T/image.label" 2>/dev/null ;;
 esac"###;
-    body.replace("@RUNNER@", RUNNER)
+    body.replace("@RUNNER@", RUNNER).replace("@GIT@", GIT_BIN)
 }
 
 impl Plan {
