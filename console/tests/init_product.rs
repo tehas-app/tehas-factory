@@ -1,0 +1,676 @@
+//! `tehas init-product`: the missing contract files, proposed as a pull
+//! request. The command as a host has it: bin/tehas of a tree beside the
+//! console, which does the work (console/src/product.rs), and the tests of
+//! its parts are beside its source. Moved from test/init_product_test.sh.
+
+mod common;
+
+use common::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use tehas_core::testing::{copy_exe, GIT_BIN};
+
+/// The bare origin: a scratch path that ends in the repository's name, so
+/// the settings' origin check accepts it without a network.
+fn origin(w: &World) -> PathBuf {
+    w.t().join("acme/widget.git")
+}
+
+/// The checkout the settings expect.
+fn widget(w: &World) -> PathBuf {
+    w.home.join("repos/widget")
+}
+
+/// git with the test's identity, in `dir` when it names one.
+fn g(dir: Option<&Path>, args: &[&str]) -> Run {
+    let mut c = Command::new(GIT_BIN);
+    c.args([
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "init.defaultBranch=main",
+    ]);
+    if let Some(d) = dir {
+        c.arg("-C").arg(d);
+    }
+    c.args(args);
+    run(c)
+}
+
+#[track_caller]
+fn g_ok(dir: Option<&Path>, args: &[&str]) {
+    let r = g(dir, args);
+    assert_eq!(r.rc, 0, "git {args:?}: {}", r.out);
+}
+
+/// git with these arguments in `dir`, its standard output without the last
+/// newlines: what `$(git ... 2>/dev/null)` reads.
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let mut c = Command::new(GIT_BIN);
+    c.args([
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "init.defaultBranch=main",
+    ]);
+    c.arg("-C").arg(dir);
+    c.args(args);
+    c.stdin(Stdio::null()).stderr(Stdio::null());
+    let out = c.output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches('\n')
+        .to_string()
+}
+
+/// A file on the branch the run pushed.
+fn pushed(w: &World, path: &str) -> String {
+    git_stdout(&origin(w), &["show", &format!("tehas/init-product:{path}")])
+}
+
+/// `text` without its last line.
+fn last_line(text: &str) -> String {
+    text.lines().last().unwrap_or_default().to_string()
+}
+
+/// A host: bin/tehas of a tree beside the console, and the gh stub of the
+/// file, which answers every call with the pull request's address.
+fn world() -> World {
+    let w = World::new("init-product");
+    let tehas = w.t().join("tree/bin/tehas");
+    if !tehas.exists() {
+        copy_exe(root().join("bin/tehas"), &tehas).unwrap();
+    }
+    w.gh_stub("echo https://github.com/acme/widget/pull/9");
+    w
+}
+
+/// `tehas init-product <words>` as the file ran it: bin/tehas of the tree,
+/// no TEHAS_CONSOLE, so the command finds the console as an installed one does.
+fn init(w: &World, words: &[&str]) -> Run {
+    let mut snippet = format!(
+        "unset TEHAS_CONSOLE; {} init-product",
+        w.t().join("tree/bin/tehas").display()
+    );
+    for word in words {
+        snippet.push(' ');
+        snippet.push_str(word);
+    }
+    w.sh(&snippet)
+}
+
+/// A product on a scratch origin whose path ends in the repository's name,
+/// with these files committed (path=content), and the checkout the settings
+/// expect.
+fn product(w: &World, files: &[&str]) {
+    let t = w.t();
+    for rel in ["src", "acme"] {
+        let _ = fs::remove_dir_all(t.join(rel));
+    }
+    let _ = fs::remove_dir_all(&w.home);
+    w.clear_calls();
+    let src = t.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(t.join("acme")).unwrap();
+    g_ok(Some(&src), &["init", "-q"]);
+    for spec in files {
+        let (path, content) = spec.split_once('=').expect("path=content");
+        let file = src.join(path);
+        if let Some(d) = file.parent() {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(file, format!("{content}\n")).unwrap();
+    }
+    g_ok(Some(&src), &["add", "-A"]);
+    g_ok(Some(&src), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    g_ok(
+        None,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &src.display().to_string(),
+            &origin(w).display().to_string(),
+        ],
+    );
+    fs::create_dir_all(w.home.join("repos")).unwrap();
+    g_ok(
+        None,
+        &[
+            "clone",
+            "-q",
+            &origin(w).display().to_string(),
+            &widget(w).display().to_string(),
+        ],
+    );
+    // The commit of the branch the run pushes is the bot's, as the bot opens
+    // the pull request too.
+    w.set_env(&[
+        "GIT_AUTHOR_NAME=bot",
+        "GIT_AUTHOR_EMAIL=bot@example.invalid",
+        "GIT_COMMITTER_NAME=bot",
+        "GIT_COMMITTER_EMAIL=bot@example.invalid",
+    ]);
+    w.minimal(&[]);
+}
+
+/// The lines of a dry run between `header` and the next section.
+fn section(out: &str, header: &str) -> Vec<String> {
+    let lines: Vec<&str> = out.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == header)
+        .unwrap_or_else(|| panic!("no {header} in:\n{out}"));
+    lines[at + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with("==="))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// The gate guessed for a product with these files, from a dry run: the
+/// first line of the gate file that is not a comment or empty.
+fn gate_for(w: &World, files: &[&str]) -> String {
+    product(w, files);
+    let r = init(w, &["--dry-run"]);
+    section(&r.out, "=== .pi/verify-cmd")
+        .into_iter()
+        .find(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .unwrap_or_default()
+}
+
+/// The install step guessed the same way: the last line of the setup file.
+fn setup_for(w: &World, files: &[&str]) -> String {
+    product(w, files);
+    let r = init(w, &["--dry-run"]);
+    section(&r.out, "=== .pi/worktree-setup")
+        .into_iter()
+        .rfind(|l| !l.starts_with("tehas init-product:"))
+        .unwrap_or_default()
+}
+
+/// What lives under the product's directory of the home's tmp, which is the
+/// namespace of the check's runs and stays: `find ... -mindepth 2 | wc -l`.
+fn tmp_count(w: &World) -> usize {
+    let d = w.home.join("tmp/widget");
+    if !d.exists() {
+        return 0;
+    }
+    tree(&d).len()
+}
+
+/// A file under `$T`, as `$(cat ...)` reads one: its text without the last
+/// newlines.
+fn cat(w: &World, rel: &str) -> String {
+    read(&w.t().join(rel)).trim_end_matches('\n').to_string()
+}
+
+/// The real git of this host, by its path: what the stub of case "the push
+/// asks gh for the credential" execs.
+fn real_git() -> String {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join(GIT_BIN))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no git on PATH"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// chmod -R a-w, and u+w back again, over `dir` and all under it.
+fn chmod_tree(dir: &Path, writable: bool) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() && !p.is_symlink() {
+                    stack.push(p);
+                }
+            }
+        }
+        let mode = fs::metadata(&d).unwrap().permissions().mode();
+        let mode = if writable {
+            mode | 0o200
+        } else {
+            mode & !0o222
+        };
+        fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+// --- the cases of the file ----------------------------------------------------
+
+#[test]
+fn the_missing_files_go_on_a_branch_and_the_bot_opens_a_pull_request() {
+    let w = world();
+    product(
+        &w,
+        &[
+            "package.json={\"scripts\": {\"test\": \"jest\"}}",
+            "package-lock.json={}",
+        ],
+    );
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 0);
+    has(
+        &r.out,
+        "stack package.json; proposing AGENTS.md .pi/verify-cmd .pi/worktree-setup",
+    );
+    has(&r.out, "https://github.com/acme/widget/pull/9");
+    has(&pushed(&w, ".pi/verify-cmd"), "A person should");
+    assert_eq!(last_line(&pushed(&w, ".pi/verify-cmd")), "npm test");
+    assert_eq!(last_line(&pushed(&w, ".pi/worktree-setup")), "npm ci");
+    let mode = git_stdout(
+        &origin(&w),
+        &["ls-tree", "tehas/init-product", ".pi/worktree-setup"],
+    );
+    assert_eq!(mode.split_whitespace().next().unwrap_or(""), "100755");
+    has(&pushed(&w, "AGENTS.md"), "## Verify");
+    assert_eq!(
+        git_stdout(&origin(&w), &["log", "--format=%s", "-1", "main"]),
+        "one"
+    );
+    let calls = w.gh();
+    has(
+        &calls,
+        "pr create --repo acme/widget --base main --head tehas/init-product",
+    );
+    // The product's directory under tmp is the namespace of the check's
+    // runs and stays; nothing may live under it.
+    assert_eq!(tmp_count(&w), 0);
+}
+
+#[test]
+fn a_file_the_product_has_is_kept_with_every_file_there_nothing_is_pushed() {
+    let w = world();
+    product(&w, &["AGENTS.md=ours", "Cargo.toml=[package]"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 0);
+    assert_eq!(pushed(&w, "AGENTS.md"), "ours");
+    let listed = git_stdout(
+        &origin(&w),
+        &["ls-tree", "--name-only", "-r", "tehas/init-product"],
+    );
+    let mut names: Vec<&str> = listed.lines().collect();
+    names.sort();
+    let joined = if names.is_empty() {
+        String::new()
+    } else {
+        names.join(" ") + " "
+    };
+    assert_eq!(
+        joined,
+        ".pi/verify-cmd .pi/worktree-setup AGENTS.md Cargo.toml "
+    );
+    product(
+        &w,
+        &[
+            "AGENTS.md=ours",
+            ".pi/verify-cmd=make",
+            ".pi/worktree-setup=true",
+            "Makefile=test:",
+        ],
+    );
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 0);
+    has(&r.out, "has every file this proposes");
+    assert_eq!(
+        git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
+        ""
+    );
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn dry_run_prints_the_files_and_changes_nothing() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    let r = init(&w, &["--dry-run"]);
+    assert_eq!(r.rc, 0);
+    has(&r.out, "=== .pi/verify-cmd");
+    assert_eq!(
+        git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
+        ""
+    );
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn read_only_the_files_are_named_nothing_is_pushed_and_no_pull_request_is_opened() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    w.minimal(&["TEHAS_READ_ONLY=1"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 0);
+    has(&r.out, "proposing AGENTS.md .pi/verify-cmd");
+    has(
+        &r.out,
+        "read-only: would push tehas/init-product to acme/widget and open its pull request",
+    );
+    assert_eq!(
+        git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
+        ""
+    );
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn the_gate_is_guessed_for_each_stack() {
+    let w = world();
+    assert_eq!(
+        gate_for(&w, &["Makefile=check:", "package.json={}"]),
+        "make check"
+    );
+    assert_eq!(
+        gate_for(
+            &w,
+            &[
+                "package.json={\"scripts\": {\"build\": \"tsc\"}}",
+                "pnpm-lock.yaml=x",
+            ]
+        ),
+        "pnpm run build"
+    );
+    assert_eq!(
+        setup_for(&w, &["package.json={}", "pnpm-lock.yaml=x"]),
+        "pnpm install --frozen-lockfile"
+    );
+    assert_eq!(
+        gate_for(
+            &w,
+            &[
+                "package.json={\"scripts\": {\"test\": \"x\"}}",
+                "yarn.lock=x",
+            ]
+        ),
+        "yarn test"
+    );
+    assert_eq!(gate_for(&w, &["Cargo.toml=[package]"]), "cargo test");
+    assert_eq!(gate_for(&w, &["go.mod=module x"]), "go test ./...");
+    assert_eq!(setup_for(&w, &["go.mod=module x"]), "go mod download");
+    assert_eq!(
+        gate_for(&w, &["pyproject.toml=[project]"]),
+        "python -m pytest"
+    );
+    assert_eq!(
+        gate_for(&w, &["pyproject.toml=[project]", "uv.lock=x"]),
+        "uv run pytest"
+    );
+    assert_eq!(
+        gate_for(
+            &w,
+            &[(
+                ".github/workflows/ci.yml=jobs:\n  t:\n    steps:\n      - run: ./configure\n      - run: ./run-tests.sh --all"
+            )]
+        ),
+        "./run-tests.sh --all"
+    );
+}
+
+#[test]
+fn no_guess_the_gate_file_holds_only_a_comment_and_no_setup_is_written() {
+    let w = world();
+    product(&w, &["README=x"]);
+    let r = init(&w, &["--dry-run"]);
+    has(&r.out, "could not guess a gate");
+    lacks(&r.out, "worktree-setup");
+}
+
+#[test]
+fn the_branch_already_on_origin_is_not_pushed_over() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    g_ok(Some(&origin(&w)), &["branch", "tehas/init-product", "main"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 1);
+    has(&r.out, "already on origin");
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn settings_missing_or_a_checkout_of_another_repository_78_nothing_pushed() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    w.instance(&["PI_ENSEMBLE_SUBAGENT_MODEL=x"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 78);
+    g_ok(
+        Some(&widget(&w)),
+        &[
+            "config",
+            "remote.origin.url",
+            "https://github.com/acme/other.git",
+        ],
+    );
+    w.minimal(&[]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 78);
+    has(&r.out, "not of acme/widget");
+    assert_eq!(
+        git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
+        ""
+    );
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn golden_every_byte_of_a_dry_run_with_a_guess() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    let r = init(&w, &["--dry-run"]);
+    assert_eq!(r.rc, 0);
+    assert_eq!(
+        r.out,
+        r#"=== AGENTS.md
+# AGENTS.md
+
+Rules for agents working in this repository.
+
+## What this is
+
+<What the product is and how the repository is laid out.>
+
+## Rules
+
+- <What never to touch, architecture rules, anything agents get wrong.>
+- Open a pull request and stop. Never push to the default branch.
+
+## Verify
+
+`.pi/verify-cmd` is the fast gate. Run it before you say a change is done.
+
+## Commits
+
+<Commit style.>
+=== .pi/verify-cmd
+# Guessed by tehas init-product from the repository's files. A person should
+# check it: the first line that is not empty or a comment is run.
+# Stack: go.mod.
+go test ./...
+=== .pi/worktree-setup
+#!/bin/sh
+# Guessed by tehas init-product from the repository's files. A person should
+# check it: the first line that is not empty or a comment is run.
+# Stack: go.mod.
+set -e
+go mod download
+tehas init-product: stack go.mod; proposing AGENTS.md .pi/verify-cmd .pi/worktree-setup"#
+    );
+}
+
+#[test]
+fn golden_every_byte_of_a_dry_run_with_no_guess_and_of_a_package_json_with_no_script() {
+    let w = world();
+    product(&w, &["README=x", "AGENTS.md=ours"]);
+    let r = init(&w, &["--dry-run"]);
+    assert_eq!(r.rc, 0);
+    assert_eq!(
+        r.out,
+        r"=== .pi/verify-cmd
+# tehas init-product could not guess a gate from the repository's files.
+# Write the command that tests the product on the first line that is not a comment.
+tehas init-product: stack nothing; proposing .pi/verify-cmd"
+    );
+    product(
+        &w,
+        &[
+            "AGENTS.md=ours",
+            "package.json={\"scripts\": {\"test\": false, \"check\": null}}",
+            "bun.lock=x",
+            ".pi/verify-cmd=x",
+        ],
+    );
+    let r = init(&w, &["--dry-run"]);
+    assert_eq!(r.rc, 0);
+    has(&r.out, "=== .pi/worktree-setup");
+    has(&r.out, "# Stack: package.json.");
+    has(&r.out, "bun install --frozen-lockfile");
+    assert_eq!(
+        last_line(&r.out),
+        "tehas init-product: stack package.json; proposing .pi/worktree-setup"
+    );
+}
+
+#[test]
+fn golden_the_pull_requests_words_and_the_commit() {
+    let w = world();
+    w.gh_stub("printf \"%s\\n\" \"$@\" >\"$T/calls/pr\"");
+    product(&w, &["AGENTS.md=ours", "go.mod=module x"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 0);
+    assert_eq!(
+        r.out,
+        "tehas init-product: stack go.mod; proposing .pi/verify-cmd .pi/worktree-setup"
+    );
+    assert_eq!(
+        cat(&w, "calls/pr"),
+        r"pr
+create
+--repo
+acme/widget
+--base
+main
+--head
+tehas/init-product
+--title
+The tehas contract files
+--body
+The files of the tehas contract that the default branch does not have yet: .pi/verify-cmd .pi/worktree-setup.
+
+The gate and the install step are guessed from the repository's files (stack: go.mod). Check them, and fill in AGENTS.md, before you merge. `tehas check-product` says what is still missing."
+    );
+    assert_eq!(
+        git_stdout(
+            &origin(&w),
+            &["log", "--format=%s|%an", "-1", "tehas/init-product"]
+        ),
+        "The tehas contract files|bot"
+    );
+    // The product's directory under tmp is the namespace of the check's
+    // runs and stays; nothing may live under it.
+    assert_eq!(tmp_count(&w), 0);
+}
+
+#[test]
+fn the_push_asks_gh_for_the_credential_and_no_token_is_on_a_command_line() {
+    let w = world();
+    w.gh_stub(
+        "case $1 in auth) printf \"%s\\n\" \"$*\" >>\"$T/calls/cred\" ;; esac; echo https://github.com/acme/widget/pull/9",
+    );
+    product(&w, &["go.mod=module x"]);
+    let url = origin(&w).display().to_string();
+    g_ok(Some(&widget(&w)), &["config", "remote.origin.url", &url]);
+    w.stub(
+        GIT_BIN,
+        "if [ \"${1-}\" = -C ] && [ \"${3-}\" = -c ]; then printf \"%s\\n\" \"$*\" >>\"$T/calls/push\"; fi; exec \"$REAL_GIT\" \"$@\"",
+    );
+    w.env("REAL_GIT", &real_git());
+    let r = init(&w, &[]);
+    let _ = fs::remove_file(w.t().join("bin/git"));
+    assert_eq!(r.rc, 0);
+    has(
+        &cat(&w, "calls/push"),
+        "-c credential.helper= -c credential.helper=!gh auth git-credential push -q origin tehas/init-product",
+    );
+}
+
+#[test]
+fn a_push_that_fails_is_exit_1_named_and_no_pull_request_is_opened() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    let origin = origin(&w);
+    chmod_tree(&origin, false);
+    let r = init(&w, &[]);
+    chmod_tree(&origin, true);
+    assert_eq!(r.rc, 1);
+    has(
+        &r.out,
+        "tehas init-product: could not commit and push tehas/init-product",
+    );
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn a_pull_request_gh_refuses_is_exit_1() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    w.gh_stub("exit 3");
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 1);
+}
+
+#[test]
+fn the_default_branch_cannot_be_the_branch_it_pushes_78() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    w.minimal(&["TEHAS_BRANCH=tehas/init-product"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 78);
+    has(
+        &r.out,
+        "tehas init-product: the default branch is tehas/init-product",
+    );
+}
+
+#[test]
+fn a_default_branch_origin_does_not_have_is_exit_1_named() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    w.minimal(&["TEHAS_BRANCH=trunk"]);
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 1);
+    has(&r.out, "/repos/widget has no origin/trunk to start from");
+    // The product's directory under tmp is the namespace of the check's
+    // runs and stays; nothing may live under it.
+    assert_eq!(tmp_count(&w), 0);
+}
+
+#[test]
+fn a_host_with_no_console_beside_the_command_starts_nothing_78_and_says_to_install() {
+    let w = world();
+    let console = w.t().join("tree/libexec/console");
+    fs::remove_file(&console).unwrap();
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 78);
+    has(
+        &r.out,
+        &format!("tehas: no console at {}: run install.sh", console.display()),
+    );
+    copy_exe(w.console(), &console).unwrap();
+}
+
+#[test]
+fn a_wrong_argument_is_64() {
+    let w = world();
+    let r = init(&w, &["--force"]);
+    assert_eq!(r.rc, 64);
+    assert_eq!(r.out, "usage: tehas init-product [--dry-run]");
+}
