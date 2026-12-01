@@ -1289,3 +1289,104 @@ fn an_image_of_an_archive_is_held_to_what_is_left_of_the_10_mb() {
     assert_eq!(reasons(&t), ["Over the 10 MB limit of an issue."]);
     assert_eq!(listing(&dir), Vec::<String>::new());
 }
+
+/// Each field of an answer reads as the shell read it, whatever its shape:
+/// a field that is not there, null or of another type, a key written twice
+/// and a key it does not read.
+#[test]
+fn an_answer_reads_each_field_as_the_shell_did() {
+    let sha = "a".repeat(64);
+    let shown = |line: &str| format!("{:?}", sniffed(line).unwrap());
+    assert_eq!(
+        shown(&json!({"bytes": 3, "sha256": sha, "zeta": 1}).to_string()),
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+    );
+    assert_eq!(
+        shown(
+            &json!({"bytes": 0, "sha256": sha, "image": 7, "zip": "true", "text": 1}).to_string()
+        ),
+        format!("Sniffed {{ bytes: 0, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+    );
+    assert_eq!(
+        shown(
+            &json!({"bytes": 3, "sha256": sha, "image": null, "zip": true, "text": true})
+                .to_string()
+        ),
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: true, text: true }}")
+    );
+    // A key written twice is read at its last value.
+    let twice =
+        format!(r#"{{"bytes":"x","bytes":4,"sha256":"{sha}","image":"png","image":"gif"}}"#);
+    assert_eq!(
+        shown(&twice),
+        format!("Sniffed {{ bytes: 4, sha256: \"{sha}\", image: Some(\"gif\"), zip: false, text: false }}")
+    );
+    // A size that is no whole number of i64, or a line that is no object, is
+    // an answer without its fields.
+    for bad in [
+        json!({"bytes": 3.0, "sha256": sha}).to_string(),
+        json!({"bytes": 9223372036854775808u64, "sha256": sha}).to_string(),
+        json!({"bytes": 3, "sha256": null}).to_string(),
+        json!([sha, 3]).to_string(),
+        json!([3, sha]).to_string(),
+        "null".to_string(),
+        format!(r#"{{"bytes":3,"sha256":"{sha}"}} 1"#),
+    ] {
+        assert_eq!(
+            sniffed(&bad).err().map(|f| f.why),
+            Some("attach: sniff answered without its fields".to_string()),
+            "{bad}"
+        );
+    }
+    let written =
+        |name: &str, bytes: i64, sha256: &str, image: bool, text: bool| Unzipped::Written {
+            name: name.to_string(),
+            bytes,
+            sha256: sha256.to_string(),
+            image,
+            text,
+        };
+    let left = |name: &str, reason: &str| Unzipped::Left {
+        name: name.to_string(),
+        reason: reason.to_string(),
+    };
+    let line = json!({"zeta": 1, "entries": [
+        {"skip": null, "reason": 7},
+        {"skip": "a", "reason": null, "name": "n", "bytes": 1},
+        {"name": 7, "bytes": 1.5, "sha256": ["s"], "image": 1, "text": "true", "zeta": 2},
+        {"name": "b", "bytes": -2, "sha256": "s", "image": "", "text": true},
+        null,
+        ["c", 1],
+        "d"
+    ]})
+    .to_string();
+    assert_eq!(
+        unpacked(&line).unwrap(),
+        [
+            left("", ""),
+            left("a", ""),
+            written("", 0, "", false, false),
+            written("b", -2, "s", true, true),
+            written("", 0, "", false, false),
+            written("", 0, "", false, false),
+            written("", 0, "", false, false),
+        ]
+    );
+    // A key written twice is read at its last value, in the answer and in an
+    // entry.
+    let twice = r#"{"entries":7,"entries":[{"name":"x","name":"y","skip":"s","skip":"t"}]}"#;
+    assert_eq!(unpacked(twice).unwrap(), [left("t", "")]);
+    for bad in [
+        r#"{"entries":null}"#,
+        r#"[[]]"#,
+        r#"{"entries":[]} 1"#,
+        "null",
+    ] {
+        assert_eq!(
+            unpacked(bad).err().map(|f| f.why),
+            Some("attach answered what cannot be read".to_string()),
+            "{bad}"
+        );
+    }
+    assert_eq!(unpacked(r#"{"entries":[]}"#).unwrap(), []);
+}

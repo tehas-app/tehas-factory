@@ -302,6 +302,7 @@ pub fn run_attach_for_test(program: &str) -> Result<String, Failure> {
 
 /// What `attach sniff` answered of a file: its size, its sum, the image its
 /// first bytes say, and whether it starts an archive or is text.
+#[cfg_attr(test, derive(Debug))]
 pub struct Sniffed {
     bytes: i64,
     sha256: String,
