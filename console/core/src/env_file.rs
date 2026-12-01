@@ -83,6 +83,34 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
     Ok(found)
 }
 
+/// `text` with `line` in place of the first assignment of `name`, and every
+/// later one taken out; at the end when the text has none. Every other line
+/// keeps its bytes, its line end included. The one rewrite of a line of
+/// `instance.env`, for `tehas setup` and `tehas config set`.
+pub fn with_line(text: &str, name: &str, line: &str) -> String {
+    let prefix = format!("{name}=");
+    let assigns = |l: &str| statement(l).is_some_and(|s| s.starts_with(&prefix));
+    let mut out = String::with_capacity(text.len() + line.len() + 1);
+    let mut done = false;
+    for l in text.split_inclusive('\n') {
+        if !assigns(l) {
+            out.push_str(l);
+        } else if !done {
+            out.push_str(line);
+            out.push('\n');
+            done = true;
+        }
+    }
+    if !done {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// A line without its blanks and its `export `, or None for a blank line or
 /// a comment.
 fn statement(line: &str) -> Option<&str> {
@@ -122,6 +150,23 @@ fn unquote(v: &str, q: char) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_line_replaces_the_first_drops_the_rest_and_keeps_every_other_byte() {
+        let text = "# keep me\r\nGH_TOKEN='s3cr3t'\nA=1\n  export A=2\nAB=3\n\nA_B=4\nlast";
+        assert_eq!(
+            with_line(text, "A", "A=9"),
+            "# keep me\r\nGH_TOKEN='s3cr3t'\nA=9\nAB=3\n\nA_B=4\nlast"
+        );
+    }
+
+    #[test]
+    fn with_line_adds_a_new_name_at_the_end() {
+        assert_eq!(with_line("", "A", "A=1"), "A=1\n");
+        assert_eq!(with_line("B=2\n", "A", "A=1"), "B=2\nA=1\n");
+        assert_eq!(with_line("B=2", "A", "A=1"), "B=2\nA=1\n");
+        assert_eq!(with_line("# A=0\n", "A", "A=1"), "# A=0\nA=1\n");
+    }
 
     #[test]
     fn a_comment_or_blank_line_does_not_end_the_file() {

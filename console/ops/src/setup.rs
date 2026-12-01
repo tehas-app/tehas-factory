@@ -1573,35 +1573,12 @@ fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     if value_in(file, k) == v {
         return Ok(false);
     }
-    let new = line(k, v, quoted);
     let text = fs::read_to_string(file).unwrap_or_default();
-    let prefix = format!("{k}=");
-    let is_key = |l: &str| l.strip_prefix("export ").unwrap_or(l).starts_with(&prefix);
-    if text.lines().any(is_key) {
-        let mut out = String::new();
-        let mut done = false;
-        for l in text.lines() {
-            if !is_key(l) {
-                out.push_str(l);
-                out.push('\n');
-            } else if !done {
-                out.push_str(&new);
-                out.push('\n');
-                done = true;
-            }
-        }
-        let tmp = file.with_extension("new");
-        write_file(&tmp, &out)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        fs::rename(&tmp, file)?;
-    } else {
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(file)?;
-        writeln!(f, "{new}")?;
-    }
+    let out = tehas_core::env_file::with_line(&text, k, &line(k, v, quoted));
+    let tmp = file.with_extension("new");
+    write_file(&tmp, &out)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, file)?;
     Ok(true)
 }
 
