@@ -296,10 +296,6 @@ pub fn issue_images(
 /// its record pins: the issue is parked, and a person files again.
 pub const FILES_CHANGED: &str = "plugin-files-changed";
 
-/// The word a cycle's start is refused with when `state/account-ids` is there
-/// and cannot be read: a retry stops the same way until the file is repaired.
-pub const IDS_UNREAD: &str = "account-ids-unread";
-
 /// What a plugin's record must be for a cycle to take its files: filed in
 /// this issue, by an account that may label, the login holding the id
 /// `state/account-ids` records for it, not closed, and pinning the hash the
@@ -333,14 +329,16 @@ fn takes(
 /// The lines are read from `data`, the issue as the start held it to the
 /// approval's body hash, never from a fresh read. A line no such record
 /// matches gives nothing. Err, [`FILES_CHANGED`], when a record's files are
-/// not what its hash pins: no cycle starts on files no one filed. Err,
-/// [`IDS_UNREAD`], when `state/account-ids` is there and cannot be read.
+/// not what its hash pins: no cycle starts on files no one filed. `ids` are
+/// the pairs of `state/account-ids`, which the start read before GitHub was
+/// asked.
 pub fn plugin_files(
     home: &Path,
     issue: u64,
     dir: &Path,
     record: &str,
     data: &str,
+    ids: &std::collections::BTreeMap<String, u64>,
 ) -> Result<(), String> {
     plugin_files_of(
         home,
@@ -349,6 +347,7 @@ pub fn plugin_files(
         record,
         data,
         &env("TEHAS_ALLOWED_LABELERS"),
+        ids,
     )
 }
 
@@ -359,6 +358,7 @@ fn plugin_files_of(
     record: &str,
     data: &str,
     allowed: &str,
+    ids: &std::collections::BTreeMap<String, u64>,
 ) -> Result<(), String> {
     if !is_record(record) {
         return Ok(());
@@ -386,18 +386,9 @@ fn plugin_files_of(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    // An ids file that cannot be read is not one with no ids: the start stops
-    // rather than go on without the files a person filed.
-    let ids = tehas_core::accounts::read_checked(home).map_err(|u| {
-        format!(
-            "{IDS_UNREAD}: {}",
-            u.says(tehas_core::accounts::FILE)
-                .trim_start_matches("tehas: ")
-        )
-    })?;
     let mut given = Vec::new();
     for line in &lines {
-        let Some(r) = rows.iter().find(|r| takes(r, issue, line, allowed, &ids)) else {
+        let Some(r) = rows.iter().find(|r| takes(r, issue, line, allowed, ids)) else {
             continue;
         };
         let src = Home::new(home)
@@ -843,6 +834,7 @@ mod tests {
     }
 
     fn take(f: &Filed) -> Result<(), String> {
+        let ids = tehas_core::accounts::read_checked(f.d.path()).unwrap();
         plugin_files_of(
             f.d.path(),
             7,
@@ -850,6 +842,7 @@ mod tests {
             &f.record,
             &f.answer,
             "alice bob",
+            &ids,
         )
     }
 
@@ -948,23 +941,13 @@ mod tests {
         assert!(take(&f).unwrap_err().starts_with(FILES_CHANGED));
     }
 
+    /// A file that is not there records no id: nothing is given, and the
+    /// start goes on. One there that cannot be read stops the start before
+    /// this is asked (tests/work_approval.rs).
     #[test]
-    fn an_account_ids_file_that_cannot_be_read_stops_the_start() {
-        let f = filed("ids-unread", |_| {});
-        let ids = Home::new(f.d.path()).state(State::AccountIds);
-        fs::remove_file(&ids).unwrap();
-        fs::create_dir_all(&ids).unwrap();
-        let why = take(&f).unwrap_err();
-        assert!(why.starts_with(IDS_UNREAD), "{why}");
-        assert!(why.contains(State::AccountIds.relative()), "{why}");
-        assert!(
-            !why.contains(&f.d.path().to_string_lossy().into_owned()),
-            "names no host path: {why}"
-        );
-        assert!(!f.d.path().join("given/plugin-files").exists());
-        // A file that is not there records no id: nothing is given, and the
-        // start goes on.
-        fs::remove_dir_all(&ids).unwrap();
+    fn an_account_ids_file_that_is_not_there_gives_nothing() {
+        let f = filed("ids-none", |_| {});
+        fs::remove_file(Home::new(f.d.path()).state(State::AccountIds)).unwrap();
         assert_eq!(take(&f), Ok(()));
         assert!(!f.d.path().join("given/plugin-files").exists());
     }

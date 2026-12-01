@@ -137,7 +137,13 @@ told which and that `tehas:ready` records a fresh approval. What the issue is
 told names nothing of this host: the path of a record that could not be read is
 said on the command's error stream only. A state store that is not installed
 stops every start with exit 78 before GitHub is asked: `tehas work: ERROR: the
-state store is not installed (run install.sh)`.
+state store is not installed (run install.sh)`. So does a `state/account-ids`
+that is there but cannot be read, for a start with an approval: one line,
+`tehas work: state/account-ids cannot be read: <what>. <repair>, not starting
+a cycle`, says what is wrong and how to repair it. `tehas work` posts no
+comment of its own for it, since the fix is on the host. Its refusal note
+carries it to the factory's line and the cycle's park as `state/account-ids
+cannot be read`, as for the other stops of the check.
 
 Under `tehasbot cycle`, as the container starts, the image's id, the pi-rukas
 commit of its label `tehas.rukas` and the settings the cycle is given go on the
@@ -426,12 +432,9 @@ no link, at most 16 files and 4 MB together, and listed in
 record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
 `plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. A
-`state/account-ids` that is there but cannot be read stops the start too,
-with `account-ids-unread`, so no cycle starts without the files a person
-filed. The comment on the issue names the file and asks a person to repair it
-and run `tehas update` before applying `tehas:ready`, since a retry before that
-stops the same way. A file that is not there records no id, and its lines give
-nothing.
+`state/account-ids` that is there but cannot be read stops the start before
+GitHub is asked, as above, so no cycle starts without the files a person
+filed. A file that is not there records no id, and its lines give nothing.
 No plugin files records yet:
 plugins are still being built.
 

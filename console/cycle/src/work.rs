@@ -584,18 +584,10 @@ fn files_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply {READY}.", disarm(why))
 }
 
-/// The comment of a start that could not read `state/account-ids`: a retry
-/// stops the same way until a person repairs the file.
-fn ids_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. The issue names a plugin's files, and a cycle takes them only when the host can check who filed them. Repair the file on the host and run `tehas update`, then apply {READY}. A retry before that stops the same way.", disarm(why))
-}
-
 /// The words of the comment on a start the issue's files refused.
 fn refused_comment(why: &str) -> String {
     if why.starts_with(gives::FILES_CHANGED) {
         files_refused(why)
-    } else if why.starts_with(gives::IDS_UNREAD) {
-        ids_refused(why)
     } else {
         images_refused(why)
     }
@@ -670,6 +662,8 @@ struct Files<'a> {
     inside: &'a str,
     kept: &'a Path,
     text_wait: u64,
+    /// The ids `state/account-ids` records, read once as the start began.
+    ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
 }
@@ -702,7 +696,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
-                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer))
+                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer, f.ids))
         }
     };
     if let Err(why) = ok {
@@ -919,6 +913,25 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     if stop.came() {
         return STOPPED;
     }
+    // The ids a plugin's filed files are checked against. A file that is there
+    // and cannot be read stops a start with an approval before GitHub is asked.
+    let ids = if start::is_record(&record) {
+        match tehas_core::accounts::read_checked(home) {
+            Ok(ids) => ids,
+            Err(u) => {
+                let line = u.says(tehas_core::accounts::FILE);
+                eprintln!(
+                    "tehas work: {}, not starting a cycle",
+                    line.trim_start_matches("tehas: ")
+                );
+                let note = Home::new(home).cycle_note(n, Note::Refused);
+                let _ = fs::write(note, format!("{}\n", prepare::IDS_UNREADABLE));
+                return 78;
+            }
+        }
+    } else {
+        Default::default()
+    };
 
     // The images' directory, given to the container when the instance gives
     // images.
@@ -992,6 +1005,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            ids: &ids,
             handles: g.handles,
         };
         image_opts = match comments_alone(&f) {
@@ -1008,6 +1022,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            ids: &ids,
             handles: g.handles,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
@@ -1146,7 +1161,6 @@ mod tests {
             images_refused(&why),
             comments_refused(&why),
             files_refused(&why),
-            ids_refused(&why),
         ] {
             assert!(!has_marker(&body), "{body}");
             assert!(body.contains("could not be read"), "{body}");
@@ -1168,21 +1182,6 @@ mod tests {
             other.contains("This instance gives a cycle the images"),
             "{other}"
         );
-    }
-
-    #[test]
-    fn unreadable_account_ids_ask_for_the_file_repaired_not_the_images() {
-        let ids = State::AccountIds.relative();
-        let why = format!(
-            "{}: {ids} cannot be read: it is a directory. Run tehas update again",
-            gives::IDS_UNREAD
-        );
-        let body = refused_comment(&why);
-        assert!(body.contains(&format!("{ids} cannot be read")), "{body}");
-        assert!(body.contains("run `tehas update`"), "{body}");
-        assert!(body.contains(&format!("then apply {READY}")), "{body}");
-        assert!(!body.contains("This instance gives a cycle"), "{body}");
-        assert!(!body.contains("File them again"), "{body}");
     }
 
     fn words(line: &str) -> Vec<String> {
