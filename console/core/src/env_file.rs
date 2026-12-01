@@ -91,13 +91,14 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 /// A line is taken for `name` as [`assignments`] counts it, each line alone.
 /// It does not keep what the file means when a counted line is part of a
 /// larger shell construct: inside an `if`, a quote, a here-doc or a line
-/// that runs on. `tehas config set` checks for some of that before it
-/// writes: a name assigned on exactly one [`plain`] line or none, no
-/// here-doc and no line that runs on (one that ends in a backslash, `&&`,
-/// `||` or `|`: [`runs_on`]), and a source of the new text, run once in its
-/// own environment, that gives the values asked for and every other
-/// exported name the value the old file gave it. Those
-/// checks do not prove the meaning kept; such a file is not supported.
+/// that runs on. `tehas config set` checks for that before it writes: a
+/// name assigned on exactly one [`plain`] line or none, no here-doc and no
+/// line outside a comment that ends in a backslash ([`runs_on`]), the lines
+/// [`before`] each counted line asked of bash whether they form complete
+/// commands, and a source of the new text, run once in its own environment,
+/// that gives the values asked for and every other exported name the value
+/// the old file gave it. Those checks guard an ordinary file against a
+/// mistake; they do not prove the meaning of a crafted one kept.
 pub fn with_line(text: &str, name: &str, line: &str) -> String {
     let prefix = format!("{name}=");
     let mut out = String::with_capacity(text.len() + line.len() + 1);
@@ -149,20 +150,32 @@ pub fn plain(text: &str, name: &str) -> bool {
         .all(|l| l.strip_prefix(&prefix).is_some_and(plain_value))
 }
 
+/// The text of the lines before the first line [`with_line`] takes for
+/// `name`, line ends kept, or None when no line is taken. A counted line
+/// stands alone only when this text is complete shell, which bash is asked.
+pub fn before<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        if assigns(l, &prefix) {
+            return Some(&text[..at]);
+        }
+        at += l.len();
+    }
+    None
+}
+
 /// Whether `text` holds a here-doc, a `<<` that is not `<<<` on any line
-/// that is not a comment, a line that ends in a backslash, or a line that is
-/// not a comment and ends in `&&`, `||` or `|`, blanks taken off. Each can
-/// make a line [`with_line`] rewrites part of a larger construct: the body or
-/// the end of a here-doc, or the tail of the line before. Read as bytes, not
-/// as shell: a `<<` in a quote counts too, and so does a trailing `|` after a
-/// `#` in the line.
+/// that is not a comment, or a line that is not a comment and ends in a
+/// backslash. Each can make a line [`with_line`] rewrites part of a larger
+/// construct that `bash -n` on the lines before it does not refuse: the body
+/// or the end of a here-doc, or the tail of the line before. Read as bytes,
+/// not as shell: a `<<` in a quote counts too.
 pub fn runs_on(text: &str) -> bool {
     text.lines().any(|l| {
-        let comment = l.trim_start().starts_with('#');
-        l.ends_with('\\')
-            || (!comment && ["&&", "|"].iter().any(|op| l.trim_end().ends_with(op)))
-            || (!comment
-                && l.match_indices("<<")
+        !l.trim_start().starts_with('#')
+            && (l.ends_with('\\')
+                || l.match_indices("<<")
                     .any(|(i, _)| !l[i + 2..].starts_with('<') && !l[..i].ends_with('<')))
     })
 }
@@ -269,17 +282,13 @@ mod tests {
     }
 
     #[test]
-    fn runs_on_finds_a_here_doc_a_trailing_backslash_or_a_trailing_operator() {
+    fn runs_on_finds_a_here_doc_or_a_trailing_backslash_outside_a_comment() {
         for bad in [
             "cat <<EOF\nA=1\nEOF\n",
             "A=1\n: <<-'X'\nX\n",
             "B=x<<y\n",
             "B=1 \\\nA=2\n",
-            "# a comment ends \\\n",
             "B=1\\",
-            "[[ -e / ]] &&\nA=2\n",
-            "true ||  \nA=2\n",
-            "echo x |\t\nA=2\n",
         ] {
             assert!(runs_on(bad), "{bad:?}");
         }
@@ -288,12 +297,25 @@ mod tests {
             "A=1\n# cat <<EOF\n  # <<x\n",
             "read -r B <<< \"x\"\nA=1\n",
             "B='a \\ b'\n",
+            "# a comment ends \\\nA=1\n",
             "# a || b &&\n  # x |\nA=1\n",
             "B='a | b'\n",
+            "[[ -e / ]] &&\nA=2\n",
             "if [ -r \"$HOME/p.env\" ]; then\n  . \"$HOME/p.env\"\nfi\nA=1\n",
         ] {
             assert!(!runs_on(good), "{good:?}");
         }
+    }
+
+    #[test]
+    fn before_is_the_text_above_the_first_counted_line() {
+        assert_eq!(before("", "A"), None);
+        assert_eq!(before("B=1\n# A=0\n", "A"), None);
+        assert_eq!(before("A=1\nB=2\n", "A"), Some(""));
+        assert_eq!(
+            before("# x\r\nif y; then\n  export A=1\nfi\nA=2\n", "A"),
+            Some("# x\r\nif y; then\n")
+        );
     }
 
     #[test]

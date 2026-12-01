@@ -18,13 +18,15 @@
 //!    backslash, an open quote or a second command on the line is refused,
 //!    not read. A name set on more than one such line is 78, because the
 //!    rewrite would take the later lines out. A file that holds a here-doc
-//!    (a `<<` that is not `<<<` outside a comment line), any line that
-//!    ends in a backslash, or a line outside a comment that ends in `&&`,
-//!    `||` or `|` is 78 ([`env_file::runs_on`]). These checks read
-//!    lines, not shell: they do not see a block around the counted line or a
-//!    quote of another name it sits in. A file whose shell uses a counted
-//!    line inside a larger construct is not supported, and these checks and
-//!    the next do not prove that the rewrite keeps such a file's meaning.
+//!    (a `<<` that is not `<<<` outside a comment line) or a line outside a
+//!    comment that ends in a backslash is 78 ([`env_file::runs_on`]). Then
+//!    bash is asked whether the lines before each counted line form complete
+//!    commands: they are written to a copy in the instance directory, as in
+//!    the next paragraph, and parsed with `bash -n` by the bash that sources
+//!    the file. A non-zero exit or any line on standard error means the
+//!    counted line is part of a larger command, such as the tail of a `&&`,
+//!    a pipe, an open quote or an `if` with no `fi` yet, and is 78. These
+//!    checks do not prove that the rewrite keeps the meaning of every file.
 //!    instance.env is the operator's own code, run by every command as the
 //!    tehas user; the checks guard ordinary files against a mistake, not
 //!    against a file crafted to pass them.
@@ -135,7 +137,7 @@ pub fn main(given: &[String], uid: &str, bash: &str) -> u8 {
     };
     let mut host = settings::quiet_host(bash);
     let start = settings::this_environment();
-    match set(&pairs, &start, uid, &mut host, &slice::Host::here()) {
+    match set(&pairs, &start, uid, bash, &mut host, &slice::Host::here()) {
         Ok(done) => {
             for line in &done.lines {
                 tehas_core::outln!("{line}");
@@ -283,6 +285,7 @@ fn set(
     pairs: &[(String, String)],
     start: &Vars,
     uid: &str,
+    bash: &str,
     host: &mut dyn Host,
     probe: &impl Probe,
 ) -> Result<Done, Refused> {
@@ -324,6 +327,22 @@ fn set(
         return Err(refused(format!(
             "{file} uses a here-doc or a line that runs on; tehas config set rewrites plain files only; edit instance.env by hand"
         )));
+    }
+    for (name, _) in pairs {
+        let Some(above) = env_file::before(&text, name).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let scratch = Scratch::new(&file, above.as_bytes()).map_err(|e| {
+            Refused(
+                exit::FAILED,
+                format!("could not write a copy of {file} to check: {e}"),
+            )
+        })?;
+        if !settings::parses(bash, &scratch.0.to_string_lossy()) {
+            return Err(refused(format!(
+                "{file} sets {name} in a line that is part of a larger command; edit instance.env by hand"
+            )));
+        }
     }
     let after = pairs.iter().fold(text, |text, (name, value)| {
         env_file::with_line(&text, name, &format!("{name}={value}"))
@@ -534,7 +553,7 @@ mod tests {
 
     fn run(f: &Factory, set_: &[(&str, &str)], probe: &Reading) -> Result<Done, Refused> {
         let mut host = settings::quiet_host("bash");
-        set(&pairs(set_), &f.start, "1000", &mut host, probe)
+        set(&pairs(set_), &f.start, "1000", "bash", &mut host, probe)
     }
 
     fn again(f: &Factory) -> std::path::PathBuf {
@@ -765,7 +784,8 @@ mod tests {
     #[test]
     fn a_new_file_that_changes_another_name_is_78_and_writes_nothing() {
         // The one counted line sits in NOTE's quotes and a later line, which
-        // the count does not see, sets the name: the rewrite changes NOTE.
+        // the count does not see, sets the name: the rewrite would change
+        // NOTE. The open quote above the counted line refuses it first.
         for later in ["B=1; TEHAS_MAX_CYCLES=4\n", ": ${TEHAS_MAX_CYCLES:=4}\n"] {
             let text = ENV.replace(
                 "TEHAS_MAX_CYCLES=2\n",
@@ -778,7 +798,7 @@ mod tests {
                 Refused(
                     78,
                     format!(
-                        "{} gives other values for NOTE when sourced again with the new values; edit instance.env and run tehas setup",
+                        "{} sets TEHAS_MAX_CYCLES in a line that is part of a larger command; edit instance.env by hand",
                         f.file.display()
                     )
                 ),
@@ -789,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn a_here_doc_or_a_line_that_runs_on_is_78_and_writes_nothing() {
+    fn a_here_doc_or_a_trailing_backslash_is_78_and_writes_nothing() {
         for text in [
             // The counted line ends a here-doc: the rewrite would leave it
             // open and take the rest of the file into its body.
@@ -804,14 +824,6 @@ mod tests {
                 "TEHAS_MAX_CYCLES=2\n",
                 "[[ -e /nonexistent ]] && \\\nTEHAS_MAX_CYCLES=2\n",
             ),
-            // A guard ending in && runs on into the counted line.
-            ENV.replace(
-                "TEHAS_MAX_CYCLES=2\n",
-                "[[ -e / ]] &&\nTEHAS_MAX_CYCLES=2\n",
-            ),
-            // So do || and a pipe.
-            ENV.replace("TEHAS_MAX_CYCLES=2\n", "false ||\nTEHAS_MAX_CYCLES=2\n"),
-            ENV.replace("TEHAS_MAX_CYCLES=2\n", "true |\nTEHAS_MAX_CYCLES=2\n"),
             // A backslash on a line the command does not count.
             format!("{ENV}TEHAS_DISK_WAIT=2\\\n0\n"),
         ] {
@@ -829,6 +841,95 @@ mod tests {
                 "{text}"
             );
             untouched(&f, &text);
+        }
+    }
+
+    #[test]
+    fn a_counted_line_after_lines_bash_takes_as_incomplete_is_78_and_writes_nothing() {
+        for (name, above, below) in [
+            ("TEHAS_MAX_CYCLES", "[[ -e / ]] &&\n", ""),
+            ("TEHAS_MAX_CYCLES", "[[ -e / ]] && # guard\n", ""),
+            ("TEHAS_MAX_CYCLES", "false ||\n", ""),
+            ("TEHAS_MAX_CYCLES", "true |\n", ""),
+            ("TEHAS_MAX_CYCLES", "true |&\n", ""),
+            ("TEHAS_MAX_CYCLES", "NOTE='open\n", "'\n"),
+            ("TEHAS_MAX_CYCLES", "if [ -e / ]; then\n", "fi\n"),
+            ("TEHAS_SLICE_CONTAINERS", "{\n", "}\n"),
+        ] {
+            let text = ENV.replace(&format!("{name}=2\n"), &format!("{above}{name}=2\n{below}"));
+            let f = factory("larger", &text);
+            let got = run(&f, &[(name, "3")], &slice_of(48 * GIB)).unwrap_err();
+            assert_eq!(
+                got,
+                Refused(
+                    78,
+                    format!(
+                        "{} sets {name} in a line that is part of a larger command; edit instance.env by hand",
+                        f.file.display()
+                    )
+                ),
+                "{text}"
+            );
+            untouched(&f, &text);
+            let left: Vec<_> = fs::read_dir(f.file.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left, ["instance.env"], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_multi_line_test_open_above_a_counted_line_is_78_and_writes_nothing() {
+        // Bash cannot source a plain word inside `[[ ]]`: the load refuses
+        // the file before the rewrite is considered.
+        let text = ENV.replace(
+            "TEHAS_MAX_CYCLES=2\n",
+            "[[ -e / ||\nTEHAS_MAX_CYCLES=2\n]]\n",
+        );
+        let f = factory("test-open", &text);
+        let got = run(&f, &[("TEHAS_MAX_CYCLES", "3")], &slice_of(48 * GIB)).unwrap_err();
+        assert_eq!(got.0, 78, "{}", got.1);
+        untouched(&f, &text);
+    }
+
+    #[test]
+    fn bash_n_refuses_lines_that_leave_a_command_open() {
+        let dir = TestDir::new("config-parses");
+        let file = dir.join("above");
+        for (above, whole) in [
+            ("", true),
+            ("A=1\n# ends \\\nNOTE='a|b'\n", true),
+            ("if [ -r x ]; then\n  . x\nfi\n", true),
+            ("[[ -e /\n", false),
+            ("[[ -e / ||\n", false),
+            ("[[ -e / ]] && # guard\n", false),
+            ("true |&\n", false),
+            ("cat <<EOF\nx\n", false),
+        ] {
+            fs::write(&file, above).unwrap();
+            assert_eq!(
+                settings::parses("bash", &file.to_string_lossy()),
+                whole,
+                "{above:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_comment_ending_in_a_backslash_or_a_pipe_in_a_value_writes() {
+        for above in ["# a comment ends \\\n", "NOTE='a|b'\n"] {
+            let text = ENV.replace(
+                "TEHAS_MAX_CYCLES=2\n",
+                &format!("{above}TEHAS_MAX_CYCLES=2\n"),
+            );
+            let f = factory("alone", &text);
+            run(&f, &[("TEHAS_MAX_CYCLES", "3")], &slice_of(48 * GIB)).unwrap();
+            assert_eq!(
+                fs::read_to_string(&f.file).unwrap(),
+                text.replace("TEHAS_MAX_CYCLES=2", "TEHAS_MAX_CYCLES=3"),
+                "{text}"
+            );
         }
     }
 
@@ -993,6 +1094,7 @@ mod tests {
             &pairs(&[("TEHAS_MAX_CYCLES", "4")]),
             &f.start,
             "1000",
+            "bash",
             &mut host,
             &Racing(&f, slice_of(48 * GIB)),
         );

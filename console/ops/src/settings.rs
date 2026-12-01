@@ -138,6 +138,19 @@ impl Host for Real {
     }
 }
 
+/// Whether `bash -n` takes `file` as complete commands: status 0 and
+/// nothing on standard error, where bash warns of a here-doc the file ends
+/// in. The file is parsed, not run, with no environment.
+pub(crate) fn parses(bash: &str, file: &str) -> bool {
+    Command::new(bash)
+        .args(["-n", file])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .is_ok_and(|done| done.status.success() && done.stderr.is_empty())
+}
+
 /// NUL-ended NAME=value entries.
 pub(crate) fn pairs(list: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     list.split(|b| *b == 0)

@@ -61,11 +61,17 @@ shares its line with another command, or holds a redirection such as `<` or
 set on more than one line, even inside an `if` or inside the quoted value
 of another setting; you edit the file and run `tehas setup`. A file that
 holds a here-doc (a `<<` that is not `<<<`, on any line that is not a
-comment), any line that ends in a backslash, or a line that is not a
-comment and ends in `&&`, `||` or `|` is 78 too: edit it by hand.
+comment), or a line that is not a comment and ends in a backslash, is 78
+too: edit it by hand. Then the command asks bash whether the lines before
+each counted line form complete commands: it parses them with `bash -n`
+from a copy beside the file, mode 600, removed afterwards. When they do
+not, the counted line is part of a larger command, such as the tail of a
+`&&`, a pipe, an open quote or an `if` whose `fi` comes later, and the
+command is 78: edit the file by hand. A simple `if ... fi` block above or
+below the counted lines is fine.
 
-These checks read lines, not shell. The command then runs the file's shell:
-it sources the file as it is, and the file as it will be once, from a copy
+These checks read lines, not shell, except the `bash -n` parse. The
+command then runs the file's shell: it sources the file as it is, and the file as it will be once, from a copy
 beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
 both in the environment of the command and not of the units. While the copy
 is sourced, `$0` and `BASH_SOURCE` name the copy, not `instance.env`. A kill
