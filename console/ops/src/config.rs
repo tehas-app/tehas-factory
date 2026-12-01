@@ -51,7 +51,6 @@ use tehas_core::slice::{self, Probe};
 pub const NAMES: [&str; 2] = ["TEHAS_MAX_CYCLES", "TEHAS_SLICE_CONTAINERS"];
 
 const USAGE: &str = "usage: tehas config set NAME=VALUE [NAME=VALUE...]";
-const MIB: u64 = 1_048_576;
 
 /// The pairs of `set`, or 64 with the usage or the line that says why.
 pub fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
@@ -205,7 +204,7 @@ fn set(
     let ceiling = usable.ceiling_mb;
     let was = slice::num(&now.text("TEHAS_SLICE_CONTAINERS"))
         .filter(|n| *n > 0)
-        .map(|n| usable.max / n / MIB);
+        .map(|n| slice::ceiling_mb(usable.max, n));
     let home = Home::new(now.text("TEHAS_HOME"));
     if was.is_none_or(|was| ceiling < was) {
         let running = holds::cycles_running(&home.cycles_dir());

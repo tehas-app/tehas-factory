@@ -12,6 +12,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const MIB: u64 = 1_048_576;
+
+/// A container's memory ceiling in MiB: a slice of `max` bytes over `n`
+/// containers, `n` above 0.
+pub fn ceiling_mb(max: u64, n: u64) -> u64 {
+    max / n / MIB
+}
+
 const GIB: u64 = 1_073_741_824;
 
 /// What the host said about the slice. Each field is None when it gave no
@@ -529,7 +536,7 @@ fn checked(
             ))
         }
     };
-    let ceiling = max / n / MIB;
+    let ceiling = ceiling_mb(max, n);
     if reserve_b > ceiling * MIB {
         let need = match need(reserve_b, n) {
             Some(b) if b >= GIB => format!("about {} GiB of memory", (b + 536_870_912) / GIB),
@@ -981,6 +988,17 @@ mod tests {
             scopes: Some(vec![]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_ceiling_is_the_max_over_the_count_in_whole_mib() {
+        assert_eq!(ceiling_mb(24 * GIB, 2), 12288);
+        assert_eq!(ceiling_mb(24 * GIB, 4), 6144);
+        assert_eq!(ceiling_mb(3 * MIB - 1, 2), 1);
+        assert_eq!(
+            usable(&host(), "2g", "4").unwrap().ceiling_mb,
+            ceiling_mb(usable(&host(), "2g", "4").unwrap().max, 4)
+        );
     }
 
     #[test]
@@ -1569,7 +1587,7 @@ mod proofs {
     fn the_ceiling_never_overflows() {
         let max: u64 = kani::any();
         let n = kani::any_where(|n: &u64| *n > 0);
-        let ceiling = max / n / MIB;
+        let ceiling = ceiling_mb(max, n);
         assert!(ceiling * MIB <= max);
         kani::cover!(ceiling > 0 && n > 1);
     }
