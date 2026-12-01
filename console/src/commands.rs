@@ -396,10 +396,7 @@ pub fn required(given: &[String]) -> &'static [&'static str] {
         ["tehas", "resume"]
         | ["tehasbot", "status"]
         | ["tehas", "start" | "answer" | "limit" | "order" | "blockers" | "host-message" | "freeze"
-        | "thaw" | "pause" | "drain" | "wake"] => &[
-            "TEHAS_REPO",
-            "TEHAS_ALLOWED_LABELERS",
-        ],
+        | "thaw" | "pause" | "drain" | "wake"] => &["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"],
         ["tehasbot", "clean" | "dispatch" | "refresh" | "plugin-gate"] => &INSTANCE_SETTINGS,
         ["tehas", "plan" | "work"] => &[
             "TEHAS_REPO",
