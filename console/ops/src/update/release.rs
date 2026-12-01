@@ -364,7 +364,7 @@ const READS: Actor = Actor::Ours(Scope::Read);
 /// the project (`Forbidden`), or no gh to run, nothing sent
 /// (`Unavailable { Unreachable, No }`). Never a failure of the site's or
 /// one that may have been sent: those fail the update as they are
-/// (tehas-68, 2026-11-25).
+/// (the merge train, 2026-11-25).
 fn anonymous_instead(o: &Outcome) -> bool {
     matches!(
         o,
@@ -2049,7 +2049,7 @@ mod tests {
         //! The anonymous handle in the factory's place, on the ports' fake:
         //! when the factory's read handle, made or asked first, is signed out,
         //! forbidden or has no gh to run, and never on a failure of the
-        //! site's (tehas-68, 2026-11-25).
+        //! site's (the merge train, 2026-11-25).
 
         use super::*;
         use std::cell::RefCell;
