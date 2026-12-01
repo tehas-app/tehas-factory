@@ -1129,7 +1129,9 @@ mod tests {
 
     /// The snapshot's reads reach the host's gh with the question the
     /// port gave, and the run keeps the name-based environment a call of gh is
-    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it.
+    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it. The
+    /// name is what `tehas_core::forge::is_gh` decides the retry by, so the
+    /// word of `tehas_github::host_gh` and that check are coupled by it.
     #[test]
     fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
         let d = tehas_core::testdir::TestDir::new("queue-read-gh");
