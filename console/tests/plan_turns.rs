@@ -691,7 +691,10 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.args\"; cat \"$T/view.json\"");
-    p.w.fx("view.json", "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n");
+    p.w.fx(
+        "view.json",
+        "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n",
+    );
     p.clear_docker_calls();
     let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
     let words = p.later_words(&answer);
@@ -700,16 +703,15 @@ fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
     assert_eq!(p.containers(), 0, "{}", r.out);
     eq(
         "the gh call",
-        &read(p.t().join("calls/gh.args")).trim_end_matches('\n').to_string(),
+        &read(p.t().join("calls/gh.args"))
+            .trim_end_matches('\n')
+            .to_string(),
         ISSUE_VIEW_LINE,
     );
     let o = out(&p);
     eq(
         "the out",
-        &serde_json::to_string(
-            &vec![&o["session"], &o["question"], &o["update"]],
-        )
-        .unwrap(),
+        &serde_json::to_string(&vec![&o["session"], &o["question"], &o["update"]]).unwrap(),
         r###"["abc-123",null,{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}]"###,
     );
     eq(
