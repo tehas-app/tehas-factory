@@ -1359,6 +1359,8 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
                 ("@HEAD@", &format!("{:040x}", n + 1000)),
                 ("@COMMIT@", &format!("{:040x}", n + 1001)),
                 ("@PR@", &pr),
+                ("@N@", &n.to_string()),
+                ("@AT@", closed_at),
             ],
         ),
         _ => String::new(),
