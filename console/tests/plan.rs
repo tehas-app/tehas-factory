@@ -330,9 +330,7 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
 /// says (console/src/plan.rs), its rules pinned there.
 struct Plan {
     w: World,
-    /// The product repository.
-    upstream: PathBuf,
-    /// The host's checkout of it.
+    /// The host's checkout of the product repository.
     checkout: PathBuf,
     /// Where the workspaces of the turns are.
     work: PathBuf,
@@ -409,7 +407,6 @@ exit $?"#,
             checkout,
             state: work.join("widget-plan-7.state"),
             tree: work.join("widget-plan-7"),
-            upstream,
             work,
             w,
         };
@@ -515,7 +512,14 @@ exit $?"#,
             cmd.display(),
             words.join(" ")
         ));
-        assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
+        // The denied file comes to exist only when a denied program runs,
+        // so an absent one is the good case, as the other suites read it.
+        assert_eq!(
+            fs::read_to_string(self.t().join("denied")).unwrap_or_default(),
+            "",
+            "{}",
+            r.out
+        );
         r
     }
 
