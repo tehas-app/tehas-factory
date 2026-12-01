@@ -2184,8 +2184,8 @@ fn a_sample_reads_the_report_the_dispatcher_writes() {
         endpoint: Some("backup".into()),
         held: Vec::new(),
     };
-    let mut v = r.to_value();
-    v[tehas_core::hold::KEY_TIME] = json!(iso(now - 20));
+    let at = iso(now - 20);
+    let v = json!(r.written(Some(&at)));
     put_at(h(&home).live(Live::Dispatch), &v.to_string());
     execute(&home, &Cmd::Sample, now).unwrap();
     // The limit of tehas limit is the lower ceiling: count plus limitRoom,

@@ -10,7 +10,7 @@
 
 use crate::file::{ReadError, READ_BOUND};
 use crate::limit::{object, oneline, quoted};
-use serde_json::{json, Value};
+use serde::{Serialize, Serializer};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -35,14 +35,29 @@ impl Pause {
             reason: String::new(),
         }
     }
+}
 
-    /// The reading as the dispatcher's snapshot holds it: null for none,
-    /// `"unreadable"`, or the flag as {by, at, reason}.
-    pub fn value(&self) -> Value {
+/// The flag as the snapshot holds it, its keys in the order they print.
+#[derive(Serialize)]
+struct Flag<'a> {
+    at: &'a str,
+    by: &'a str,
+    reason: &'a str,
+}
+
+/// The reading as the dispatcher's snapshot holds it: null for none,
+/// `"unreadable"`, or the flag as {by, at, reason}.
+impl Serialize for Pause {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self.state {
-            "none" => Value::Null,
-            "ok" => json!({"by": self.by, "at": self.at, "reason": self.reason}),
-            _ => json!("unreadable"),
+            "none" => s.serialize_unit(),
+            "ok" => Flag {
+                at: &self.at,
+                by: &self.by,
+                reason: &self.reason,
+            }
+            .serialize(s),
+            _ => s.serialize_str("unreadable"),
         }
     }
 }
@@ -124,11 +139,12 @@ pub fn parse(bytes: &[u8]) -> Pause {
 mod tests {
     use super::*;
     use crate::testdir::TestDir;
+    use serde_json::{json, Value};
     use std::os::unix::fs::symlink;
 
     #[test]
     fn the_snapshot_keeps_its_bytes() {
-        let shown = |p: &Pause| p.value().to_string();
+        let shown = |p: &Pause| serde_json::to_string(p).unwrap();
         let p = parse(br#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"a \"b\" \u00e9"}"#);
         assert_eq!(
             shown(&p),
@@ -144,7 +160,7 @@ mod tests {
         let p = parse(br#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"a\tb"}"#);
         assert_eq!(p.state, "ok");
         assert_eq!(
-            p.value(),
+            json!(p),
             json!({"by":"boss","at":"2026-10-15T10:00:00Z","reason":"a b"})
         );
         // by may be anything and reads as nobody.
@@ -163,7 +179,7 @@ mod tests {
             r#"{"at":"t","reason":7}"#,
             r#"{"at":"t","reason":"r","at":"u"}"#,
         ] {
-            assert_eq!(parse(bad.as_bytes()).value(), json!("unreadable"), "{bad}");
+            assert_eq!(json!(parse(bad.as_bytes())), json!("unreadable"), "{bad}");
         }
     }
 
@@ -171,13 +187,13 @@ mod tests {
     fn only_a_name_nothing_holds_is_no_flag() {
         let d = TestDir::new("pause-read");
         let file = d.join("pause.json");
-        assert_eq!(read(&file).value(), Value::Null);
+        assert_eq!(json!(read(&file)), Value::Null);
         // A link whose target is gone is still something at the name.
         symlink(d.join("gone.json"), &file).unwrap();
-        assert_eq!(read(&file).value(), json!("unreadable"));
+        assert_eq!(json!(read(&file)), json!("unreadable"));
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
-        assert_eq!(read(&file).value(), json!("unreadable"));
+        assert_eq!(json!(read(&file)), json!("unreadable"));
     }
 
     #[test]
@@ -186,7 +202,7 @@ mod tests {
         let file = d.join("pause.json");
         let pad = " ".repeat(READ_BOUND as usize);
         fs::write(&file, format!(r#"{{"at":"t","reason":"r"}}{pad}"#)).unwrap();
-        assert_eq!(read(&file).value(), json!("unreadable"));
+        assert_eq!(json!(read(&file)), json!("unreadable"));
         let real = d.join("real.json");
         fs::write(&real, r#"{"at":"t","reason":"r"}"#).unwrap();
         assert_eq!(read(&real).state, "ok");
@@ -194,7 +210,7 @@ mod tests {
         symlink(&real, &file).unwrap();
         assert_eq!(read(&file).state, "ok");
         fs::remove_file(&real).unwrap();
-        assert_eq!(read(&file).value(), json!("unreadable"));
+        assert_eq!(json!(read(&file)), json!("unreadable"));
     }
 
     #[test]

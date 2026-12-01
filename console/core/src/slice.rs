@@ -5,7 +5,8 @@
 //! bash through `console slice` (console/ops/src/slice.rs). A fault is never read
 //! as "no limit" or "an empty slice": the answer is then "not ok" or "no room".
 
-use serde_json::{Map, Value};
+use crate::loose;
+use serde::Deserializer;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -18,8 +19,9 @@ const GIB: u64 = 1_073_741_824;
 /// answer.
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
-    /// `systemctl show tehas.slice`: FragmentPath, ActiveState, MemoryMax.
-    pub show: Option<Map<String, Value>>,
+    /// `systemctl show tehas.slice`: FragmentPath, ActiveState, MemoryMax;
+    /// None when it gave no answer or an empty one.
+    pub show: Option<Show>,
     /// `docker info`: "<driver> <version>", then on a line of its own the
     /// CPUs the Docker daemon counts, which a command that starts a container
     /// asks for and the dispatcher does not.
@@ -49,6 +51,20 @@ pub struct Show {
     pub memory_max: String,
 }
 
+impl Show {
+    /// systemctl's answer as the dispatcher's snapshot holds it, an object of
+    /// its three fields: None when it is empty or no object.
+    pub fn of_answer<'de, D: Deserializer<'de>>(answer: D) -> Option<Show> {
+        let keys = loose::keys(answer).filter(|k| !k.is_empty())?;
+        let field = |k: &str| loose::text(&keys, k).unwrap_or_default();
+        Some(Show {
+            fragment_path: field("FragmentPath"),
+            active_state: field("ActiveState"),
+            memory_max: field("MemoryMax"),
+        })
+    }
+}
+
 /// A reading with systemctl's answer typed, as the dispatcher's snapshot
 /// holds it. The fields are a [`Reading`]'s; `show` is None when systemctl
 /// gave no answer or an empty one.
@@ -68,7 +84,7 @@ impl Probed {
     /// The reading with its answer typed.
     pub fn of(r: Reading) -> Probed {
         Probed {
-            show: typed(&r),
+            show: r.show,
             docker: r.docker,
             controllers: r.controllers,
             cpus: r.cpus,
@@ -97,18 +113,6 @@ impl Probed {
             cids: &self.cids,
         }
     }
-}
-
-/// systemctl's answer typed: an empty one is none.
-fn typed(r: &Reading) -> Option<Show> {
-    r.show.as_ref().filter(|m| !m.is_empty()).map(|m| {
-        let field = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        Show {
-            fragment_path: field("FragmentPath"),
-            active_state: field("ActiveState"),
-            memory_max: field("MemoryMax"),
-        }
-    })
 }
 
 /// What `room` reads of a reading.
@@ -162,7 +166,7 @@ impl Asked for Probed {
 /// The host calls `usable` makes. It stops at the first check that fails, so
 /// `docker` and `cpus` are asked only of a slice that got that far.
 pub trait Probe {
-    fn show(&self) -> Option<Map<String, Value>>;
+    fn show(&self) -> Option<Show>;
     fn docker(&self) -> Option<String>;
     fn controllers(&self) -> Option<String>;
     fn cpus(&self) -> Option<String>;
@@ -170,7 +174,7 @@ pub trait Probe {
 }
 
 impl Probe for Reading {
-    fn show(&self) -> Option<Map<String, Value>> {
+    fn show(&self) -> Option<Show> {
         self.show.clone()
     }
     fn docker(&self) -> Option<String> {
@@ -234,7 +238,7 @@ fn answer(program: &str, args: &[&str]) -> Option<String> {
 }
 
 impl Probe for Host {
-    fn show(&self) -> Option<Map<String, Value>> {
+    fn show(&self) -> Option<Show> {
         let out = answer(
             "systemctl",
             &[
@@ -290,14 +294,17 @@ impl Probe for Host {
 
 /// The three fields of `systemctl show`, each empty when it was not said: an
 /// answer without them is a slice with no file, not an answer that was not given.
-fn shown(out: &str) -> Map<String, Value> {
-    let mut map = Map::new();
-    for key in ["FragmentPath", "ActiveState", "MemoryMax"] {
+fn shown(out: &str) -> Show {
+    let field = |key: &str| {
         let prefix = format!("{key}=");
         let value = out.lines().rev().find_map(|l| l.strip_prefix(&prefix));
-        map.insert(key.into(), Value::from(value.unwrap_or("")));
+        value.unwrap_or("").to_string()
+    };
+    Show {
+        fragment_path: field("FragmentPath"),
+        active_state: field("ActiveState"),
+        memory_max: field("MemoryMax"),
     }
-    map
 }
 
 impl Reading {
@@ -465,11 +472,7 @@ pub fn bytes(s: &str) -> Option<u64> {
 
 /// The slice, or the line a person can act on.
 pub fn usable(r: &impl Probe, reserve: &str, containers: &str) -> Result<Usable, String> {
-    let show = typed(&Reading {
-        show: r.show(),
-        ..Reading::default()
-    });
-    checked(show.as_ref(), &Asking(r), reserve, containers)
+    checked(r.show().as_ref(), &Asking(r), reserve, containers)
 }
 
 /// `usable` past the call to systemctl, whose answer is `show`.
@@ -961,15 +964,12 @@ mod tests {
 
     /// A reading that passes every check but the ones a case names.
     fn host() -> Reading {
-        let mut show = Map::new();
-        show.insert(
-            "FragmentPath".into(),
-            Value::from("/etc/systemd/system/tehas.slice"),
-        );
-        show.insert("ActiveState".into(), Value::from("active"));
-        show.insert("MemoryMax".into(), Value::from("34359738368"));
         Reading {
-            show: Some(show),
+            show: Some(Show {
+                fragment_path: "/etc/systemd/system/tehas.slice".into(),
+                active_state: "active".into(),
+                memory_max: "34359738368".into(),
+            }),
             docker: Some("systemd 2".into()),
             controllers: Some("cpu memory pids".into()),
             cpus: Some("8".into()),
@@ -997,8 +997,7 @@ mod tests {
     fn the_memory_a_reserve_needs_does_not_overflow() {
         let answer = |reserve: &str, n: &str| {
             let mut r = host();
-            let show = r.show.as_mut().unwrap();
-            show.insert("MemoryMax".into(), Value::from("4194304"));
+            r.show.as_mut().unwrap().memory_max = "4194304".into();
             let why = usable(&r, reserve, n).unwrap_err();
             let (_, need) = why.split_once("the host needs ").unwrap();
             need.strip_suffix(" for this reserve").unwrap().to_string()
@@ -1439,9 +1438,9 @@ mod tests {
     #[test]
     fn an_answer_of_systemctl_without_a_field_leaves_that_field_empty() {
         let m = shown("Id=tehas.slice\nActiveState=active\nActiveState=inactive\n");
-        assert_eq!(m["FragmentPath"], "");
-        assert_eq!(m["MemoryMax"], "");
-        assert_eq!(m["ActiveState"], "inactive");
+        assert_eq!(m.fragment_path, "");
+        assert_eq!(m.memory_max, "");
+        assert_eq!(m.active_state, "inactive");
     }
 
     #[test]
@@ -1536,7 +1535,7 @@ mod proofs {
     struct Stub;
 
     impl Probe for Stub {
-        fn show(&self) -> Option<Map<String, Value>> {
+        fn show(&self) -> Option<Show> {
             None
         }
         fn docker(&self) -> Option<String> {

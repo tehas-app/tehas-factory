@@ -4,7 +4,7 @@
 
 use crate::decide::HOST;
 use crate::settings::Settings;
-use crate::slice::{Probed, Reading, Scope};
+use crate::slice::{Probed, Reading, Scope, Show};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
@@ -1457,7 +1457,7 @@ fn issues(v: Option<&Value>) -> Issues {
 pub(crate) fn reading(v: &Value) -> Probed {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let reading = Reading {
-        show: v.get("show").and_then(Value::as_object).cloned(),
+        show: v.get("show").and_then(Show::of_answer),
         docker: s("docker"),
         controllers: s("controllers"),
         cpus: v.get("cpus").map(|c| match c {
@@ -2145,7 +2145,6 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slice::Show;
 
     #[test]
     fn the_answer_of_systemctl_is_read_as_before() {

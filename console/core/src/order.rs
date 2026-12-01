@@ -1,6 +1,6 @@
 //! The start order `tehas order` sets: the issues to start first, kept in the
 //! state store (table `start_order`, store verbs `order-show`, `order-set` and
-//! `order-clear`). The store answers a reading as the object `value` gives;
+//! `order-clear`). The store answers a reading as the object `json` gives;
 //! the console, the dispatcher and the health page read it back with
 //! `Reading::of`, so all of them give the same answer for the same row.
 //!
@@ -15,8 +15,9 @@
 //! ready issues as it would alone.
 
 use crate::limit::oneline;
+use crate::loose::{self, Loose};
 use crate::time::{from_iso_jq, iso};
-use serde_json::{json, Value};
+use serde::{Deserializer, Serialize, Serializer};
 
 /// The most issues an order holds.
 pub const MAX_ISSUES: usize = 200;
@@ -71,54 +72,46 @@ impl Reading {
     /// the order with no field that has no value: what the store answers and
     /// `tehas status --json` publishes.
     pub fn json(&self) -> String {
-        let mut parts = vec![format!("\"state\":\"{}\"", self.state())];
-        if let Reading::Ok(o) | Reading::Expired(o) = self {
-            parts.push(format!("\"issues\":{}", json!(o.issues)));
-            parts.push(format!("\"only\":{}", o.only));
-            if let Some(u) = o.until {
-                parts.push(format!("\"until\":{}", json!(iso(u))));
-            }
-            if let Some(r) = &o.reason {
-                parts.push(format!("\"reason\":{}", json!(r)));
-            }
-        }
-        format!("{{{}}}", parts.join(","))
-    }
-
-    pub fn value(&self) -> Value {
-        serde_json::from_str(&self.json()).unwrap_or_else(|_| json!({"state": "unreadable"}))
+        serde_json::to_string(self).unwrap_or_else(|_| "{\"state\":\"unreadable\"}".into())
     }
 
     /// The reading of an object `json` made. Anything else is unreadable.
-    pub fn of(v: &Value) -> Reading {
-        let state = v.get("state").and_then(Value::as_str);
-        if state == Some("none") {
+    pub fn of<'de, D: Deserializer<'de>>(doc: D) -> Reading {
+        let Some(keys) = loose::keys(doc) else {
+            return Reading::Unreadable;
+        };
+        let state = loose::text(&keys, "state");
+        if state.as_deref() == Some("none") {
             return Reading::None;
         }
         let order = || -> Option<Order> {
-            let issues: Option<Vec<u64>> = v
-                .get("issues")?
-                .as_array()?
-                .iter()
-                .map(Value::as_u64)
-                .collect();
-            let until = match v.get("until") {
-                None => None,
-                Some(u) => Some(from_iso_jq(u.as_str()?)?),
+            let issues = match keys.get("issues")? {
+                Some(Loose::Wholes(n)) => n.clone(),
+                _ => return None,
             };
-            let reason = match v.get("reason") {
+            let until = match keys.get("until") {
                 None => None,
-                Some(r) => Some(r.as_str()?.to_string()),
+                Some(Some(Loose::Text(u))) => Some(from_iso_jq(u)?),
+                Some(_) => return None,
+            };
+            let reason = match keys.get("reason") {
+                None => None,
+                Some(Some(Loose::Text(r))) => Some(r.clone()),
+                Some(_) => return None,
+            };
+            let only = match keys.get("only")? {
+                Some(Loose::Flag(b)) => *b,
+                _ => return None,
             };
             let o = Order {
-                issues: issues?,
-                only: v.get("only")?.as_bool()?,
+                issues,
+                only,
                 until,
                 reason,
             };
             o.check().ok().map(|()| o)
         };
-        match (state, order()) {
+        match (state.as_deref(), order()) {
             (Some("ok"), Some(o)) => Reading::Ok(o),
             (Some("expired"), Some(o)) => Reading::Expired(o),
             _ => Reading::Unreadable,
@@ -159,6 +152,38 @@ impl Reading {
             }
         };
         format!("order     {words}")
+    }
+}
+
+/// A reading as [`Reading::json`] prints it: `state`, then the order's
+/// fields in this order, none that has no value.
+#[derive(Serialize)]
+struct Shown<'a> {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<&'a [u64]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+impl Serialize for Reading {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let order = match self {
+            Reading::Ok(o) | Reading::Expired(o) => Some(o),
+            Reading::None | Reading::Unreadable => None,
+        };
+        Shown {
+            state: self.state(),
+            issues: order.map(|o| o.issues.as_slice()),
+            only: order.map(|o| o.only),
+            until: order.and_then(|o| o.until).map(iso),
+            reason: order.and_then(|o| o.reason.as_deref()),
+        }
+        .serialize(s)
     }
 }
 
@@ -210,6 +235,7 @@ pub fn list(v: &str) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const NOW: i64 = 1_793_404_800; // 2026-10-31T00:00:00Z
 
@@ -233,7 +259,7 @@ mod tests {
             r.json(),
             "{\"state\":\"ok\",\"issues\":[12,8],\"only\":true,\"until\":\"2026-11-01T00:00:00Z\",\"reason\":\"held for review\"}"
         );
-        assert_eq!(Reading::of(&r.value()), Reading::Ok(o));
+        assert_eq!(Reading::of(json!(r)), Reading::Ok(o));
     }
 
     #[test]
@@ -249,7 +275,7 @@ mod tests {
             r.said(),
             "order     expired at 2026-10-30T23:59:59Z: ready issues start lowest number first"
         );
-        assert_eq!(Reading::of(&r.value()), r);
+        assert_eq!(Reading::of(json!(r)), r);
     }
 
     #[test]
@@ -275,7 +301,7 @@ mod tests {
         ] {
             assert_eq!(Reading::of(&bad), Reading::Unreadable, "{bad}");
         }
-        assert_eq!(Reading::of(&json!({"state": "none"})), Reading::None);
+        assert_eq!(Reading::of(json!({"state": "none"})), Reading::None);
     }
 
     #[test]
@@ -287,7 +313,7 @@ mod tests {
 
     /// The reading as the dispatcher's snapshot holds it, as text.
     fn snapshot(r: &Reading) -> String {
-        r.value().to_string()
+        json!(r).to_string()
     }
 
     #[test]
