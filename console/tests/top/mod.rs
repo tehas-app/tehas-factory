@@ -56,7 +56,7 @@ pub fn reset(w: &World) {
         let _ = fs::remove_dir_all(d);
     }
     fs::create_dir_all(&w.live).unwrap();
-    w.stub("systemctl", UNITS);
+    w.stub(SYSTEMCTL_BIN, UNITS);
     proc_files(&proc1(w), 1000, CPU, &PROCS);
     // A command line is never opened. It is here to be missed.
     fs::write(

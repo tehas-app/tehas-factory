@@ -140,6 +140,9 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
 fn without_the_test_seams_it_runs_the_scripts_beside_it_not_names_on_path() {
     let w = host("beside");
     w.set_env(&[]);
+    // The shell run this case ports carried no TEHAS_CONSOLE; the harness
+    // passes it to every run and nothing on this path reads it. If the case
+    // grows, the difference matters.
     let tree = w.t().join("beside");
     for d in ["libexec", "lib", "bin"] {
         fs::create_dir_all(tree.join(d)).unwrap();
