@@ -1266,7 +1266,6 @@ mod tests {
         let given = [
             ("TEHAS_HOME", "/h"),
             ("TEHAS_REPO", "a/b"),
-            ("TEHAS_CONTROL_ISSUE", "1"),
             ("TEHAS_ALLOWED_LABELERS", "boss"),
         ];
         let read = |left_out: &'static str, value: Option<&'static str>| {

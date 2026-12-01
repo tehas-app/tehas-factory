@@ -192,6 +192,10 @@ pub(super) const IGNORED: &[(&str, &str)] = &[
         "TEHAS_MILLWRIGHT_MAX_FEEDS",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
     ),
+    (
+        "TEHAS_CONTROL_ISSUE",
+        "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and tehas:pause on that issue no longer pauses",
+    ),
 ];
 
 const GIVEN: &str = "this kind of attachment left core in 2.0 and returns as the given plugin";
@@ -1159,10 +1163,9 @@ mod tests {
     use crate::settings::login_of;
 
     const FILE: &str = "/i/instance.env";
-    const MINIMAL: [&str; 6] = [
+    const MINIMAL: [&str; 5] = [
         "TEHAS_GITHUB_APP_ID=1",
         "TEHAS_REPO=acme/widget",
-        "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -2507,7 +2510,7 @@ mod tests {
         let text = script(&before, &vars);
         assert_eq!(
             String::from_utf8_lossy(&text),
-            "declare -gA _tehas_bad\n_tehas_bad=()\n_tehas_required=(TEHAS_REPO TEHAS_CONTROL_ISSUE TEHAS_ALLOWED_LABELERS PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_SUBAGENT_PROVIDER )\n_tehas_loaded=1\n"
+            "declare -gA _tehas_bad\n_tehas_bad=()\n_tehas_required=(TEHAS_REPO TEHAS_ALLOWED_LABELERS PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_SUBAGENT_PROVIDER )\n_tehas_loaded=1\n"
         );
     }
 
@@ -2667,6 +2670,21 @@ mod tests {
             ["TEHAS_SPEC_PIPE is no longer read: the spec mark, an issue's `Spec:` line, was dropped in 2.0; remove it from the instance"]
         );
         assert!(!vars.is_set("TEHAS_SPEC_PIPE"));
+    }
+
+    #[test]
+    fn a_line_of_the_control_issue_loads_warns_and_is_not_read() {
+        for value in ["1", "7", "0", "abc"] {
+            let mut vars = start(&[]);
+            let mut host = Fake::with(&[&format!("TEHAS_CONTROL_ISSUE={value}")]);
+            assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
+            assert_eq!(
+                host.warned,
+                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and tehas:pause on that issue no longer pauses; remove it from the instance"],
+                "{value}"
+            );
+            assert!(!vars.is_set("TEHAS_CONTROL_ISSUE"), "{value}");
+        }
     }
 
     #[test]
