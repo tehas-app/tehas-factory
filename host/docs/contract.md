@@ -1499,16 +1499,18 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 8 GitHub calls.** #3449.
-  The poll reads the issue queue through the ports, as four smaller reads
-  in place of one large page. With the default settings a poll with no
-  work makes 8 GitHub calls, where 1.x made 1. `TEHAS_POLL_BUDGET` counts
-  time and writes, not reads.
+- **An idle poll makes 6 GitHub calls by default.** #3449.
+  The poll reads the issue queue through the ports, as smaller reads in
+  place of one large page. An idle poll makes 6 GitHub calls by default,
+  7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both,
+  where 1.x made 1. `TEHAS_POLL_BUDGET` counts time and writes, not
+  reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 8 calls for each idle poll. `TEHAS_POLL_BUDGET` needs no
-  change.
+  tools plans for 6 calls for each idle poll by default, 7 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both.
+  `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
   A GitHub write that failed with a 5xx, a time-out or a reset, and whose
@@ -1519,7 +1521,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: none.
 - **A command stops with 78 when `shim/gh` cannot be run.** #3694.
   A command that asks GitHub stops with exit 78 and names the shim when
-  `TEHAS_HOME` is set but the instance's `shim/gh` cannot be run. It no
+  `TEHAS_HOME` is set but the home's `shim/gh` cannot be run. It no
   longer falls back to the `gh` on `PATH`, which reached GitHub past the
   bot's token and the write log.
   Readers: adopters, the end-to-end suite.
