@@ -288,14 +288,19 @@ fn cycles_idle(home: &Path, wait: &str) -> Result<(), u8> {
     let poll = OpenOptions::new().append(true).create(true).open(path);
     let seconds: f64 = wait.parse().unwrap_or(0.0);
     let until = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
-    let held = poll.ok().filter(|f| loop {
-        if f.try_lock().is_ok() {
-            break true;
+    // The lock of #3798 again: a `Held`, given back by unlocking, so a
+    // child another thread forked while it was taken cannot keep it held.
+    let held = poll.ok().and_then(|mut f| loop {
+        match lock::Held::try_take(f) {
+            Ok(held) => break Some(held),
+            Err((_, back)) => {
+                f = back;
+                if Instant::now() >= until {
+                    break None;
+                }
+                sleep(Duration::from_millis(100));
+            }
         }
-        if Instant::now() >= until {
-            break false;
-        }
-        sleep(Duration::from_millis(100));
     });
     if held.is_none() {
         warn(&format!(
@@ -1052,5 +1057,72 @@ mod tests {
             record("c", "main", "sha256:1", "5", "7", 9),
             "{\n  \"commit\": \"c\",\n  \"branch\": \"main\",\n  \"nodes\": 5,\n  \"edges\": 7,\n  \"at\": 9,\n  \"indexer_image\": \"sha256:1\"\n}\n"
         );
+    }
+
+    /// The wait for the dispatcher's lock gives it back by unlocking, not by
+    /// the close alone (#3798): while children are started, the next taker
+    /// still takes it at once.
+    #[test]
+    fn the_wait_for_the_poll_lock_gives_it_back_by_unlocking() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = Dir::new("idle");
+        let home = d.0.path();
+        fs::create_dir_all(Home::new(home).state_dir()).unwrap();
+        let lock = Home::new(home).state(HomeState::DispatchLock);
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut refused = 0;
+        for _ in 0..200 {
+            assert_eq!(cycles_idle(home, "5"), Ok(()));
+            // A `Held`, dropped whole: closing the probe's own file could
+            // leave the same moment a dropped lock leaves.
+            match lock::Held::try_take(fs::File::create(&lock).unwrap()) {
+                Ok(held) => drop(held),
+                Err(_) => refused += 1,
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a dropped poll lock was still held");
+    }
+
+    /// The wait still waits: a process of its own holds the lock and the
+    /// run says so by the deadline, taking nothing in the meantime.
+    #[test]
+    fn the_wait_for_the_poll_lock_ends_when_a_process_keeps_it() {
+        use std::io::BufRead;
+        let d = Dir::new("idle-held");
+        let home = d.0.path();
+        fs::create_dir_all(Home::new(home).state_dir()).unwrap();
+        let lock = Home::new(home).state(HomeState::DispatchLock);
+        fs::File::create(&lock).unwrap();
+        let mut child = Command::new("flock")
+            .arg("-x")
+            .arg(&lock)
+            .arg("-c")
+            .arg("echo held; read _")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said.trim(), "held", "the holder never took the lock");
+        assert_eq!(cycles_idle(home, "0.2"), Err(tehas_core::exit::NO));
+        drop(child.stdin.take().unwrap());
+        child.wait().unwrap();
     }
 }
