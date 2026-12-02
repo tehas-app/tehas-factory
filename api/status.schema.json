@@ -71,7 +71,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["issue", "since"],
+        "required": ["issue"],
         "additionalProperties": false,
         "properties": {
           "issue": {"type": "integer", "minimum": 1},
