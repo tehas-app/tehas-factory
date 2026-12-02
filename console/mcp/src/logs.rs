@@ -268,17 +268,21 @@ pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), 
     Ok((f, meta.len()))
 }
 
-/// The file masked line by line, its newlines kept as they were. Only a plain
-/// file of at most `LOG_MAX` bytes is read, never one through a link.
+/// The file masked, its lines masked as one whole by the core's line rule.
+/// Only a plain file of at most `LOG_MAX` bytes is read, never one through
+/// a link.
 pub fn masked(path: &Path) -> Result<String, ToolError> {
     masked_upto(path, u64::MAX).map(|(text, _)| text)
 }
 
-/// The masked text of the file from its start, read only as far as it takes:
-/// the reading stops at the end of the first line that takes the masked text
-/// past `upto` bytes, and says with the second value whether it got to the end
-/// of the file. A line is masked whole, as `masked` masks it, so a head of the
-/// file is the same bytes as the head of the whole masked text.
+/// The masked text of the file from its start. The bounded file is read
+/// whole and its lines are masked together, so a private key that takes
+/// several lines is muted even when the answer stops in the middle of it:
+/// a head of the file is the same bytes as the head of the whole masked
+/// text, and a footer below the cut retro-mutes its own segment into the
+/// head. The head keeps whole masked lines until it passes `upto` bytes,
+/// the line that passes it kept in full, and the second value says whether
+/// the head reaches the end of the file.
 pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> {
     let err = |why: &str| file_error("log", why);
     let (f, len) = open_plain(path, LOG_MAX).map_err(|u| match u {
@@ -287,31 +291,43 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> 
         Unopened::NotPlain => err("is not a plain file"),
         Unopened::TooLarge => err("is over 16 MiB and is not served"),
     })?;
-    let mut r = BufReader::new(f.take(LOG_MAX + 1));
+    let mut whole = BufReader::new(f.take(LOG_MAX + 1));
+    let mut bytes = Vec::new();
+    whole
+        .read_to_end(&mut bytes)
+        .map_err(|_| err("could not be read"))?;
+    if bytes.len() as u64 > LOG_MAX {
+        return Err(err("is over 16 MiB and is not served"));
+    }
+    // The lines as the file holds them, the newline kept apart: the one
+    // line rule of the core masks them together, and the head is put
+    // back line by line.
+    let (mut lines, mut ends) = (Vec::new(), Vec::new());
+    let mut rest = bytes.as_slice();
+    while !rest.is_empty() {
+        match rest.iter().position(|&c| c == b'\n') {
+            Some(i) => {
+                lines.push(String::from_utf8_lossy(&rest[..i]).into_owned());
+                ends.push(true);
+                rest = &rest[i + 1..];
+            }
+            None => {
+                lines.push(String::from_utf8_lossy(rest).into_owned());
+                ends.push(false);
+                break;
+            }
+        }
+    }
+    let masked = tehas_core::mask::mask_lines(&lines);
     let mut out = String::with_capacity(len.min(upto.saturating_add(1)) as usize);
-    let (mut line, mut read) = (Vec::new(), 0u64);
-    loop {
-        if out.len() as u64 > upto {
-            // Whether anything is left: a head that ends where the file ends is
-            // the whole of it.
-            let left = r.fill_buf().map_err(|_| err("could not be read"))?;
-            return Ok((out, left.is_empty()));
-        }
-        line.clear();
-        let n = r
-            .read_until(b'\n', &mut line)
-            .map_err(|_| err("could not be read"))?;
-        if n == 0 {
-            break;
-        }
-        read += n as u64;
-        if read > LOG_MAX {
-            return Err(err("is over 16 MiB and is not served"));
-        }
-        let end = line.strip_suffix(b"\n");
-        out.push_str(&mask(&String::from_utf8_lossy(end.unwrap_or(&line))));
-        if end.is_some() {
+    for (i, line) in masked.iter().enumerate() {
+        out.push_str(line);
+        if ends[i] {
             out.push('\n');
+        }
+        if out.len() as u64 > upto {
+            // A head that ends where the file ends is the whole of it.
+            return Ok((out, i == masked.len() - 1));
         }
     }
     Ok((out, true))
@@ -1291,7 +1307,7 @@ mod tests {
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
         assert_eq!(
             out,
-            "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n***\nafter\n"
+            "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n***\n***\nafter\n"
         );
     }
 
@@ -1327,8 +1343,11 @@ mod tests {
         // header whose footer shares the line.
         let (_dir, path) = a_log(500);
         let each: Vec<String> = (0..500).map(|i| mask(&format!("line {i}"))).collect();
-        let expected_whole: String =
-            each.iter().map(|l| format!("{l}\n")).collect::<Vec<_>>().join("");
+        let expected_whole: String = each
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect::<Vec<_>>()
+            .join("");
         assert_eq!(masked(&path).unwrap(), expected_whole);
         let (head, to_end) = masked_upto(&path, 42).unwrap();
         let mut expected = String::new();
@@ -1349,7 +1368,10 @@ mod tests {
         );
         assert_eq!(
             masked(&one).unwrap(),
-            format!("{}\n", mask(&format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after")))
+            format!(
+                "{}\n",
+                mask(&format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after"))
+            )
         );
     }
 
