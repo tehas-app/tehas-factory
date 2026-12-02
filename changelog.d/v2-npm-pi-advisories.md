@@ -1,14 +1,13 @@
 ### Changes
 
-- The pinned Pi npm tree no longer ships minimatch 11.0.3, which
-  carries three published advisories (worst 8.7: GHSA-cf2h-pxjq-68xw,
-  GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75, fixed upstream in 11.0.8),
-  or ws 8.22.2, which carries one (GHSA-37g9-w4hg-h9qr, fixed upstream
-  in 8.23.0). Its lockfile now fixes minimatch 11.0.8 and ws 8.23.1.
-  Pi's packages declare minimatch with an exact pin at 11.0.3, so a
-  plain npm update cannot move it: the tree pins it with an npm
-  override, as it already does for cross-spawn. No ignore entry in
-  osv-scanner.toml, and no other package of the tree changed.
+- The pinned Pi npm tree no longer ships minimatch 11.0.3 or ws
+  8.22.2 with their advisories: it now fixes minimatch 11.0.8 (three,
+  worst 8.7: GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4,
+  GHSA-hqmv-qgp3-jx75), ws 8.23.1 (one: GHSA-37g9-w4hg-h9qr), and
+  minimatch 11.0.8 pulls @isaacs/nonrecursive-glob-match 1.0.3 ->
+  1.1.0 with it. Pi declares minimatch at an exact pin, so the tree
+  pins it with an npm override, as it does cross-spawn. No ignore
+  entry in osv-scanner.toml.
 
 ### Adopter action
 
