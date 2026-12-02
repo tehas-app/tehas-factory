@@ -27,13 +27,13 @@ pub const LISTS: [&str; 6] = [RUNNING, QUEUED, AWAITING, STOPPED, PLANNED, COMPL
 pub const NUMBER: &str = "number";
 pub const TITLE: &str = "title";
 pub const URL: &str = "url";
-pub(crate) const CREATED_AT: &str = "createdAt";
+const CREATED_AT: &str = "createdAt";
 pub const UPDATED_AT: &str = "updatedAt";
 pub const CLOSED_AT: &str = "closedAt";
 
 /// The fields of an issue in the snapshot's lists, in their order. The
-/// row builders are the outside readers of these names.
-pub(crate) const LISTED: [&str; 6] = [NUMBER, TITLE, URL, CREATED_AT, UPDATED_AT, CLOSED_AT];
+/// row builders are the readers of these names.
+const LISTED: [&str; 6] = [NUMBER, TITLE, URL, CREATED_AT, UPDATED_AT, CLOSED_AT];
 
 /// An issue of the snapshot's lists, its fields of `LISTED` in order,
 /// given by position.
