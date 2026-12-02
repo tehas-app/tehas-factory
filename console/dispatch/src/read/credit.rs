@@ -34,7 +34,7 @@ pub trait Reads {
 /// bound the credit reads histories with, spelled once here. The page's read
 /// of an issue it does not trust whole asks this, so the judge's read and
 /// the page's answer are the one read of the port.
-pub fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
     // Retitled beside the marks: the read takes the timeline, whose
     // events carry their ids.
     let kinds = [
