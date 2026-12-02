@@ -640,6 +640,15 @@ impl Host {
         self.push_up(&up, "pushed", "main");
     }
 
+    /// `line` appended to `rel` of the remote, and pushed: a file the
+    /// copy of a program must bring in, so a copy that ran out of order
+    /// shows in the installed tree.
+    pub fn push_file(&self, rel: &str, line: &str) {
+        let up = self.upstream();
+        append(&up.join(rel), &format!("{line}\n"));
+        self.push_up(&up, &format!("changed {rel}"), "main");
+    }
+
     /// New install.sh on the remote, running `body`.
     pub fn push_install(&self, body: &str) {
         let up = self.upstream();
