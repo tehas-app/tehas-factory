@@ -1362,7 +1362,7 @@ fn slow_disk_wait(conn: &Connection) {
 /// The busy timeout `db::open` itself uses, for the open_inner tests where
 /// the busy wait is not the thing under test: there the open must wait out
 /// its holder, not SQLite's own retry.
-const OPEN_BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+const OPEN_BUSY: std::time::Duration = db::BUSY_TIMEOUT;
 
 #[test]
 fn programs_that_open_a_new_database_at_once_all_get_it() {
