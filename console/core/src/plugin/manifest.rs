@@ -2684,7 +2684,6 @@ mod tests {
             out,
             [
                 "timeout null: out of the table's bounds, 1 to 600 whole seconds",
-                "timeout is missing: a driver runs, and a run has seconds",
                 "skills: expected a list of paths under skills/",
                 "hooks: expected a list",
                 "solid: expected a string",

@@ -102,8 +102,7 @@
     "driver is missing: only a run has seconds to give"
   ],
   "timeout-over.json": [
-    "timeout 601: out of the table's bounds, 1 to 600 whole seconds",
-    "timeout is missing: a driver runs, and a run has seconds"
+    "timeout 601: out of the table's bounds, 1 to 600 whole seconds"
   ],
   "view-twice.json": [
     "views[1]: the view map is there twice"
