@@ -24,7 +24,8 @@ fn here() -> PathBuf {
 /// repository's own read, the probe of #4083, answers as a visible
 /// repository from `tests/synthetic/repository/here/rest.json`: the
 /// recordings predate the probe and were made against repositories that
-/// existed.
+/// existed. That file is made by hand, not a recording; the live re-record
+/// is owed, said in full in the synthetic answers README.
 struct Replay;
 
 impl GhRunner for Replay {

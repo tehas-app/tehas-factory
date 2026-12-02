@@ -7,8 +7,10 @@
 //! `tests/synthetic/repository/here/name.json`. The repository's own read,
 //! the probe of #4083, answers as a visible repository from
 //! `tests/synthetic/repository/here/rest.json`: the recordings predate the
-//! probe and every one was made against a repository that existed. It
-//! counts the calls it was asked.
+//! probe and every one was made against a repository that existed. That
+//! file is made by hand, not a recording; the live re-record is owed, said
+//! in full in the synthetic answers README. It counts the calls it was
+//! asked.
 //!
 //! The parents' question is answered alias by alias from each asked
 //! issue's `parent.json`, the answer of the one question that asked them
