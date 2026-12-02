@@ -1,0 +1,21 @@
+The tail of the console file of one issue, the same file `tehas top` shows
+one tail of on the screen.
+
+It reads what the factory already writes under $TEHAS_HOME/live/: the cycle
+rows of running.json name the file of the issue, and with no row of its own
+the issue falls back to `console-<issue>.txt`. The bytes are sanitized as
+the screen's tail sanitizes them, and the last 200 non-empty lines are
+kept. It writes nothing, calls no GitHub, no model and no Docker, and loads
+no instance settings.
+
+Usage: tehas console <issue> [--json]
+
+  --json    the object as JSON, then exit
+
+Without `--json` the lines print one per line. With it, one object:
+{"api": 1, "ended": false, "issue": "7", "lines": ["one", "two"],
+"name": "console-7.txt"}: the file's name, whether its cycle has ended, and
+its kept lines. host/docs/api.md says what each field means.
+
+Exit: 0 the lines printed; 1 there is no console file of that issue; 64 an
+argument it does not know, or neither TEHAS_HOME nor HOME is set.

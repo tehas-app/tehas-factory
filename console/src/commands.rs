@@ -43,8 +43,9 @@
 //! Exit: the status of the command; 64 usage.
 
 use crate::{
-    answer, api, blockers, clean, dev, disk, export, freeze, github, health, history, holds,
-    host_message, labels, mcp, order, question, queue, start, state, status, stop, top, wake,
+    answer, api, blockers, clean, console, dev, disk, export, freeze, github, health, history,
+    holds, host_message, labels, mcp, order, question, queue, start, state, status, stop, top,
+    wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -52,6 +53,22 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use tehas_core::exit;
 use tehas_core::settings::INSTANCE_SETTINGS;
+
+/// The CLI's `--json` flag word, one owner. `console`, `api` and
+/// `blockers` ask for it with [`json_only`], and their tests build their
+/// words from it. The verbs and test files that still spell the flag
+/// follow in #4005.
+pub const JSON_FLAG: &str = "--json";
+
+/// Whether the arguments ask for `--json` and nothing else, or 64. The
+/// caller prints its own usage on the error.
+pub fn json_only(given: &[String]) -> Result<bool, u8> {
+    match given {
+        [] => Ok(false),
+        [flag] if flag == JSON_FLAG => Ok(true),
+        _ => Err(64),
+    }
+}
 
 fn strings(words: &[&str], rest: &[String]) -> Vec<String> {
     words
@@ -187,6 +204,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "pause" => flag(pause_words(rest)),
         "analytics" => analytics(rest),
         "top" => top::view(rest),
+        "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
         "plugin" => tehas_ops::plugin::main(
@@ -422,6 +440,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "api" => include_str!("usage/api.txt"),
         "blockers" => include_str!("usage/blockers.txt"),
         "check-product" => include_str!("usage/check-product.txt"),
+        "console" => include_str!("usage/console.txt"),
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
         "drain" => include_str!("usage/drain.txt"),
