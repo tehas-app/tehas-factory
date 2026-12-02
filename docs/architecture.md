@@ -173,21 +173,21 @@ of a manifest changes the table in the same commit.
 | tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
-| attach | tehas-core | |
-| analytics | tehas-core | tehas-mcp |
+| attach | tehas-core | tehas-core |
+| analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-github | attach, tehas-core, tehas-ports | |
-| tehas-host-feed | tehas-core | |
+| tehas-github | attach, tehas-core, tehas-ports | tehas-core |
+| tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
-| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | |
-| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | |
-| tehas-mcp | tehas-core, tehas-github, tehas-ports | |
-| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-dispatch |
+| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-github, tehas-ops, tehas-ports | tehas-ops |
 | tehas-xtask | tehas-core, tehas-github, tehas-ops, tehas-ports | |
-| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-plugin-gate | tehas-core, tehas-github, tehas-plugin, tehas-ports | |
 
 The same test checks the direction (R8). Each crate has a layer, inner

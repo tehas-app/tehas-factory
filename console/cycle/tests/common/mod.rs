@@ -182,6 +182,13 @@ case "$1 $2" in
         # what-is-fails fails the ask of what a number is.
         fails what-is-fails
         n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
+        # what-is-null answers it for a number that names nothing: the
+        # alias null with its NOT_FOUND error and gh exiting 1, as GitHub
+        # does (console/github/tests/recorded/what/live).
+        if [ -e "$T/fx/what-is-null" ]; then
+          echo "{\"data\":{\"repository\":{\"n$n\":null}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"n$n\"],\"message\":\"Could not resolve to an issue or pull request with the number of $n.\"}]}"
+          exit 1
+        fi
         echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
         exit 0 ;;
       # Who last edited the body of an issue touched since it was opened:
