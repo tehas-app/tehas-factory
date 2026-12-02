@@ -269,6 +269,105 @@ mod tests {
         assert_eq!(format(&e, 0), "00:00:00 coder      GH_TOKEN=*** set\n");
     }
 
+    // The tail rule reads back what this writer writes, so the key tests
+    // build their file here, as it is really written: each entry masked
+    // whole and its further lines indented. #4019 review round.
+
+    #[test]
+    fn a_key_split_across_two_entries_prints_no_body() {
+        // The entry that ends at a header is stored as header and stars:
+        // the write-time mask saw no footer in the entry. The body lines of
+        // a later entry are stored in the clear, and so is a third entry
+        // holding only the footer. The line rule must read the three as the
+        // one key it was.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let file = format!(
+            "{}{}{}",
+            format(
+                &Entry::new("agent", "says -----BEGIN EC PRIVATE KEY-----", Some(0)),
+                0
+            ),
+            format(
+                &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+                1
+            ),
+            format(
+                &Entry::new("agent", "-----END EC PRIVATE KEY-----", Some(2)),
+                2
+            ),
+        );
+        // The writer drops a CR, so the file holds none; the CR pin lives
+        // with the line rule itself.
+        assert!(!file.contains('\r'));
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert!(
+            out.contains("says -----BEGIN EC PRIVATE KEY-----***"),
+            "{out}"
+        );
+        // The footer's line is muted with the block, and the block closed:
+        // a line written after it stays.
+        let after = format(&Entry::new("agent", "the cycle is running", Some(3)), 3);
+        let lines: Vec<String> = file
+            .lines()
+            .chain(after.lines())
+            .map(str::to_string)
+            .collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert_eq!(
+            out.last().expect("lines"),
+            "00:00:03 agent      the cycle is running"
+        );
+    }
+
+    #[test]
+    fn a_key_whose_footer_stays_outside_the_window_prints_no_body() {
+        // The window can start below the masked header, inside a key whose
+        // footer never arrives: the first line of the later entry carries
+        // the time and the speaker, which is no shape a body-line rule of
+        // its own would read, so only the block the masked header opened
+        // hides it. The cut below is the tail rule's own: mask what was
+        // read, then keep the last two hundred non-empty lines.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let mut file = format(
+            &Entry::new("agent", "-----BEGIN EC PRIVATE KEY-----", Some(0)),
+            0,
+        );
+        file += &format(
+            &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+            1,
+        );
+        for i in 0..198 {
+            file += &format(
+                &Entry::new("agent", format!("tail {i}"), Some(2 + i)),
+                2 + i,
+            );
+        }
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert_eq!(lines.len(), 201);
+        let masked = tehas_core::mask::mask_lines(&lines);
+        let kept: Vec<String> = masked
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let joined = kept.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+        // The window's first line is that entry's first line, time and
+        // speaker and all: it is muted because the masked header above the
+        // cut opened the block, and the block runs to the window's end.
+        assert_eq!(kept[0], "***");
+    }
+
     #[test]
     fn the_speaker_is_masked() {
         let token = format!("ghp_{}", "A".repeat(36));

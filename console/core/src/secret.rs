@@ -53,14 +53,21 @@ fn first_footer(b: &[u8], from: usize) -> Option<usize> {
 }
 
 /// Whether `s` holds a private key header whose footer is not in it: a line
-/// that opens a block continuing past itself. The shape stays here, beside
-/// the whole-string rule of `at`. #4019.
+/// that opens a block continuing past itself. A header the whole-string rule
+/// has already hidden behind stars opens a block too when the stars end the
+/// line: the mask at write time saw only its entry, and the key may go on in
+/// a later one. Stars with text after them are a key the rule closed within
+/// its entry, and open nothing. The shape stays here, beside the whole-string
+/// rule of `at`. #4019.
 #[cfg(feature = "mask")]
 pub(crate) fn open_block(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----BEGIN ")
-            && key_header(b, i).is_some_and(|keep| first_footer(b, keep).is_none())
+            && key_line_end(b, i + 11).is_some_and(|keep| match b[keep..].strip_prefix(b"***") {
+                Some(rest) => rest.iter().all(u8::is_ascii_whitespace),
+                None => first_footer(b, keep).is_none(),
+            })
     })
 }
 
@@ -257,6 +264,30 @@ mod tests {
 
     #[cfg(feature = "mask")]
     #[test]
+    fn a_masked_header_opens_a_block_a_closed_key_does_not() {
+        // Stars at the line's end: the mask at write time saw only this
+        // entry, and the key may go on in a later one. The time-and-speaker
+        // prefix and an indent stand before the header, not after the stars.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----***"));
+        assert!(open_block(
+            "00:00:01 agent      -----BEGIN EC PRIVATE KEY-----***"
+        ));
+        assert!(open_block(
+            "                    -----BEGIN EC PRIVATE KEY-----***\r"
+        ));
+        // Stars with text after them are the whole-string rule closing a
+        // key it saw whole, footer and all, inside its entry.
+        assert!(!open_block("-----BEGIN EC PRIVATE KEY-----*** after it"));
+        // A live header and footer on one line is the whole-string rule's.
+        assert!(!open_block(
+            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"
+        ));
+        // A live header with no footer opens, as it did before.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
+    }
+
+    #[cfg(feature = "mask")]
+    #[test]
     fn a_key_body_line_is_base64_alone() {
         assert!(key_body_line(
             "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
@@ -277,7 +308,9 @@ mod tests {
         assert!(key_body_line(
             "                    MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
         ));
-        assert!(key_body_line("MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\r"));
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\r"
+        ));
         assert!(!key_body_line("  the cycle is running"));
         assert!(!key_body_line(&(" ".repeat(20) + &"a".repeat(15))));
     }

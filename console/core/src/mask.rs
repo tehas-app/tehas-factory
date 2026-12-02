@@ -111,9 +111,13 @@ pub fn mask(s: &str) -> String {
 /// the window can start inside a key, and its body lines have no shape of
 /// their own to be caught by. A leading run of the key's body lines at the
 /// window's start mutes the same way before any marker, and a plain line
-/// ends the run; leading blanks and a trailing CR do not hide a body line. A footer sharing its line with a new header closes the
-/// block and opens the new one. A block the window never ends mutes to the
-/// window's end. The state is one flag and a start index, so the buffer is
+/// ends the run; leading blanks and a trailing CR do not hide a body line.
+/// A header the write-time mask hid behind stars opens a block when the
+/// stars end the line: the mask saw only its entry, and the key may go on
+/// in a later one; stars with text after them are a key the rule closed
+/// within its entry, and open nothing. A footer sharing its line with a new
+/// header closes the block and opens the new one. A block the window never
+/// ends mutes to the window's end. The state is one flag and a start index, so the buffer is
 /// the caller's window, which both tail readers bound. #4019.
 pub fn mask_lines(lines: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
@@ -689,8 +693,14 @@ mod tests {
         );
     }
 
+    // A header written as stars is a block the whole-string rule masked at
+    // write time, and the key may go on in a LATER entry whose lines the
+    // write-time mask never saw: such a header opens a block, and only stars
+    // with text after them — a key the rule closed within its entry — do not.
+    // #4019 review round.
+
     #[test]
-    fn a_masked_header_opens_nothing_and_plain_lines_stay_plain() {
+    fn a_masked_header_with_no_footer_in_the_window_mutes_to_the_end() {
         let key = format!("sk-{}", "a1B2".repeat(8));
         let lines = [
             "-----BEGIN EC PRIVATE KEY-----***".to_string(),
@@ -701,10 +711,55 @@ mod tests {
             mask_lines(&lines),
             vec![
                 "-----BEGIN EC PRIVATE KEY-----***".to_string(),
-                "nothing secret here".to_string(),
-                mask(&format!("key is {key} ok")),
+                "***".to_string(),
+                "***".to_string(),
             ],
         );
+    }
+
+    #[test]
+    fn a_masked_header_mutes_through_a_footer_that_comes_later() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----END EC PRIVATE KEY-----".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_indented_masked_header_opens_a_block_too() {
+        // The further lines of an entry are indented in the file, so a
+        // masked header can meet the rule behind the indent.
+        let lines = [
+            "                    -----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(out[1], "***");
+    }
+
+    #[test]
+    fn a_key_closed_within_its_entry_masks_nothing_after_it() {
+        // Stars with text after them are the whole-string rule's own work on
+        // a key it saw whole: the footer was eaten into the stars, the key
+        // ended inside its entry, and the log lines that follow are logs.
+        let lines = [
+            "-----BEGIN RSA PRIVATE KEY-----*** the key was shown here".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(out[0], lines[0]);
+        assert_eq!(out[1], "the cycle is running");
     }
 
     // A footer sharing its line with a new header, as when PEM files are

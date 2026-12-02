@@ -139,16 +139,21 @@ fn a_key_that_spans_lines_prints_no_body() {
     assert!(out.ends_with("done\n"), "{out}");
     assert!(out.starts_with("***\n"), "{out}");
 
-    // The read holds the whole small file and masks it whole before the
-    // cut: the header sits above the kept 200 lines, the window starts with
-    // a plain log line that ends any leading run, and the body is muted by
-    // the block the header opened, not by the run rule. #4019.
-    let mut lines: Vec<String> = (1..203).map(|i| format!("filler {i}")).collect();
+    // The read holds the whole small file and masks it before the cut, so
+    // a block opened above the kept 200 lines keeps its state into them.
+    // The file has 251 lines and the window keeps lines 52..251: the header
+    // sits on line 6, two hundred and forty-six lines above the file's end,
+    // and the key is long — two hundred and forty-four body lines, the file
+    // stopping before its footer. A cut that masked after keeping would mute
+    // the body lines by the leading-run rule and print the last line, which
+    // is too short to be read as body: the block the header opened above the
+    // cut mutes it too. #4019.
+    let short_last = "qZx7wRt2vBn4";
+    let mut lines: Vec<String> = (1..6).map(|i| format!("filler {i}")).collect();
     lines.push("-----BEGIN EC PRIVATE KEY-----".to_string());
-    lines.push(body1.to_string());
-    lines.push(body2.to_string());
-    lines.push("-----END EC PRIVATE KEY-----".to_string());
-    lines.push("done".to_string());
+    lines.extend((0..122).flat_map(|_| [body1.to_string(), body2.to_string()]));
+    lines.push(short_last.to_string());
+    assert_eq!(lines.len(), 251);
     fs::write(live.join("console-9.txt"), lines.join("\n") + "\n").unwrap();
     let (rc, out, err) = front(&d, Some(&home), &["9"]);
     assert_eq!(rc, 0, "stderr: {err}");
@@ -156,5 +161,9 @@ fn a_key_that_spans_lines_prints_no_body() {
         !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
         "{out}"
     );
-    assert!(out.ends_with("done\n"), "{out}");
+    // The line that a cut-first mask would print: no marker is left in the
+    // window, and it is no shape the run rule reads.
+    assert!(!out.contains(short_last), "{out}");
+    assert!(out.starts_with("***\n"), "{out}");
+    assert_eq!(out.lines().count(), 200, "{out}");
 }
