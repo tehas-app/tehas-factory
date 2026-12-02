@@ -460,12 +460,16 @@ fn unused(c: &rusqlite::Connection, file: &Path, issue: i64, before: i64) -> Res
 /// probed. False when someone holds it or it changed. A waiter that gets the
 /// lock after the removal opens the path again (`lock::take` in tehasbot
 /// cycle). A file made in the last minute is left, as one a cycle is starting on.
-fn remove_held(file: &Path) -> Result<bool, String> {
+pub(crate) fn remove_held(file: &Path) -> Result<bool, String> {
     let before = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
     if !before.file_type().is_file() {
         return Ok(false);
     }
     let f = File::open(file).map_err(|e| e.to_string())?;
+    // The metadata is read before the lock is taken because a `Held` keeps
+    // its file private: the check below is that the name still says the file
+    // this fd opened, which the open fd answers as well before the lock as
+    // after it.
     let m = f.metadata().map_err(|e| e.to_string())?;
     // A `Held` to the end of the removal: the drop unlocks before the close,
     // so a child this process forked while the lock was taken cannot keep a

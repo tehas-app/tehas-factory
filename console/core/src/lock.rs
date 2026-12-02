@@ -36,9 +36,9 @@ use std::time::Duration;
 /// a cycle's own lock and the code index's (`tehas-cycle`'s `lock::take`
 /// and `lock::hand_down`), and the update's lock (`tehas-ops`'s
 /// `update::lock`, `Held::inherit`). A holder that opens a lock file only
-/// to take and give it back - the poll's reap and sweep of a cycle's lock
-/// file, the dispatcher's poll lock, publish's - is no hand-down and holds
-/// it as a `Held`.
+/// to take it and give it back is no hand-down and holds it as a `Held`:
+/// the poll's reap and sweep of a cycle's lock file, the dispatcher's poll
+/// lock, publish's lock, and the store's sweep-locks removal.
 #[derive(Debug)]
 pub struct Held(File);
 

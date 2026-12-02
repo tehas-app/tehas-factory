@@ -620,6 +620,25 @@ fn adopt_login(home: &Path, settings: &Settings) -> Option<Settings> {
     Some(now)
 }
 
+/// The poll's lock: `state/dispatch.lock` opened and its flock taken as a
+/// `Held`, so the drop unlocks before the close: a child another thread
+/// forked while the lock was taken would keep it held until its exec, and
+/// the next poll would skip on a lock that is gone. Err is that the file
+/// could not be opened, None that another poll holds it.
+fn take_poll_lock(layout: &Home) -> Result<Option<tehas_core::lock::Held>, ()> {
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(layout.state(State::DispatchLock))
+    else {
+        return Err(());
+    };
+    match tehas_core::lock::Held::try_take(file) {
+        Ok(held) => Ok(Some(held)),
+        Err((_, _)) => Ok(None),
+    }
+}
+
 /// One poll. The exit status the bash poll would end with.
 pub fn run_poll(
     home: &Path,
@@ -638,50 +657,46 @@ pub fn run_poll(
     for d in [layout.cycles_dir(), home.join("logs"), layout.live_dir()] {
         let _ = std::fs::create_dir_all(d);
     }
-    let Ok(file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(layout.state(State::DispatchLock))
-    else {
-        say("ERROR: could not open the dispatcher's lock");
-        return 1;
-    };
     let (taken, stuck) = (
         layout.state(State::DispatchTaken),
         layout.state(State::DispatchStuck),
     );
-    // A `Held`, so the drop unlocks before the close: a child another thread
-    // forked while the lock was taken would keep it held until its exec, and
-    // the next poll would wait on a lock that is gone.
-    let Ok(lock) = tehas_core::lock::Held::try_take(file) else {
-        if dry {
-            say("another poll holds the dispatcher's lock");
+    let lock = match take_poll_lock(&layout) {
+        Err(()) => {
+            say("ERROR: could not open the dispatcher's lock");
+            return 1;
         }
-        let first = |p: &PathBuf| {
-            std::fs::read(p)
-                .map(|b| {
-                    String::from_utf8_lossy(&b[..b.len().min(16)])
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .unwrap_or_default()
-        };
-        let at = first(&taken);
-        let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
-        if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
-            if at.len() <= 12
-                && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
-                && (dry || first(&stuck) != at)
-            {
-                say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
-                if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
-                    say(&format!("WARN: could not write {}", stuck.display()));
+        Ok(None) => {
+            if dry {
+                say("another poll holds the dispatcher's lock");
+            }
+            let first = |p: &PathBuf| {
+                std::fs::read(p)
+                    .map(|b| {
+                        String::from_utf8_lossy(&b[..b.len().min(16)])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .unwrap_or_default()
+            };
+            let at = first(&taken);
+            let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
+            if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
+                if at.len() <= 12
+                    && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
+                    && (dry || first(&stuck) != at)
+                {
+                    say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
+                    if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
+                        say(&format!("WARN: could not write {}", stuck.display()));
+                    }
                 }
             }
+            return 0;
         }
-        return 0;
+        Ok(Some(lock)) => lock,
     };
     // A cycle that ended asked for a poll, and this is it: taken only now,
     // once the lock is ours. A poll that found it held would drop the ask of
@@ -1894,5 +1909,48 @@ mod tests {
         );
         // This poll is the one that was asked for, so the ask is gone.
         assert!(!again.exists(), "the poll that ran left the ask");
+    }
+
+    /// The poll's lock gives the flock back by unlocking, not by the close
+    /// alone: a child another thread forked while it was taken would keep the
+    /// gone lock held until its exec, and the next poll would skip with
+    /// "another poll holds the dispatcher's lock" with no poll running.
+    #[test]
+    fn the_poll_lock_gives_itself_back_by_unlocking() {
+        let d = tehas_core::testdir::TestDir::new("poll-lock-unlock");
+        let home = Home::new(d.join("home"));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        // Children started all the while: each holds a copy of every open
+        // descriptor of this process until its exec.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut refused = 0;
+        for _ in 0..200 {
+            // No other poll runs here, so a take refused is the child's
+            // doing: it inherited the fd and still holds the gone lock.
+            match take_poll_lock(&home).unwrap() {
+                Some(held) => drop(held),
+                None => refused += 1,
+            }
+            let path = home.state(State::DispatchLock);
+            match tehas_core::lock::Held::try_take(File::create(&path).unwrap()) {
+                Ok(held) => drop(held),
+                Err(_) => refused += 1,
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a dropped poll lock was still held");
     }
 }
