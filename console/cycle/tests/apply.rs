@@ -315,6 +315,37 @@ fn a_clean_end_with_no_record_to_remove_is_exit_0() {
 }
 
 #[test]
+fn the_park_of_a_parked_run_precedes_its_end_and_the_end_the_publish() {
+    let h = Host::new("park-order");
+    // As the runner leaves it on a cap hit: parked, the park naming its reason.
+    let r = json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "parked",
+        "failedStep": "", "branch": "", "cap": "turns", "parkReason": "quiet"}]});
+    fs::write(
+        Home::new(h.dir.path()).cycle_note(7, "result.json"),
+        r.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        Home::new(h.dir.path()).cycle_note(7, "progress.json"),
+        r#"{"roles":[],"reason":"","reviewHeld":false}"#,
+    )
+    .unwrap();
+    let o = h.report(0, false);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    // The order of the production run(): the park's record, then the end on
+    // record, then the publish the after step makes (#3641 item 6).
+    let park = h.at("store park");
+    let end = h.at("store cycle-end");
+    let publish = h.at("store publish");
+    assert!(park < end, "park {park} not before end {end}: {:#?}", h.calls());
+    assert!(
+        end < publish,
+        "end {end} not before publish {publish}: {:#?}",
+        h.calls()
+    );
+}
+
+#[test]
 fn a_merged_cycle_removes_its_workspace_and_its_notes() {
     let h = Host::new("merged");
     h.result("merged", "done", "feature/issue-7-x", "");
