@@ -673,6 +673,10 @@ mod tests {
         vec!["-c".to_string(), script.to_string()]
     }
 
+    /// The words real gh writes when a label is not there; the tests below
+    /// answer with them, kept in one place.
+    const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
+
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {
         let began = std::time::Instant::now();
@@ -722,8 +726,9 @@ mod tests {
             let script = stand_in(
                 &d,
                 &format!(
-                    "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nkill -{signal} $$\n",
-                    calls.display()
+                    "echo x >>'{}'\necho '{words}' >&2\nkill -{signal} $$\n",
+                    calls.display(),
+                    words = GH_NOT_FOUND_WORDS
                 ),
             );
             let args = strings(&["sh", &script], &["api"]);
@@ -746,8 +751,9 @@ mod tests {
         let script = stand_in(
             &d,
             &format!(
-                "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
-                calls.display()
+                "echo x >>'{}'\necho '{words}' >&2\nexit 1\n",
+                calls.display(),
+                words = GH_NOT_FOUND_WORDS
             ),
         );
         let args = strings(&["sh", &script], &["api"]);
