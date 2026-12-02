@@ -10,8 +10,7 @@
 //! The file of the host is read once for the run, bounded, and by the same
 //! rule the store reads a host file by (file::read_regular): a missing,
 //! unreadable, oversized, linked or malformed file adds nothing, and nothing
-//! says so on any output. A caller that has already read the file says so with
-//! set_models, as it gives the names of the host with set_private.
+//! says so on any output.
 //!
 //! models::keys_ok refuses a literal apiKey that holds `$` or `!` at the load of
 //! the commands that check it; the mask serves the programs that do not, so it
@@ -116,21 +115,8 @@ static ENV_SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     secret_values(std::env::vars(), &models)
 });
 
-/// The text of the host's models.json, for the rest of the run: what a caller
-/// that has already read the file gives wins, as with set_private. A process
-/// that gives none has the file read from `$HOME` once, at the first mask().
-/// The text is the argument rather than a path, so the mask reads no file it
-/// was not given and no test has to repoint HOME to say what a host holds.
-pub fn set_models(text: &str) {
-    let _ = MODELS.set(text.to_string());
-}
-
-// The text of the host's file, given by a caller; None is "read it yourself".
-static MODELS: OnceLock<String> = OnceLock::new();
-
 // The name of the host's file under a home, as models::host_path writes it:
-// .pi/agent/models.json. The mask keeps that one name, as the loader does, and
-// a program that reads the file another way passes its text with set_models.
+// .pi/agent/models.json. The mask keeps that one name, as the loader does.
 fn models_of_home(home: &Path) -> PathBuf {
     home.join(".pi/agent/models.json")
 }
@@ -157,17 +143,13 @@ fn read_models_of_home(home: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-// The text to take keys from: what a caller gave, else the host's file.
+// The text to take keys from: the host's file.
 fn model_values() -> Vec<String> {
-    let text = match MODELS.get() {
-        Some(text) => text.clone(),
-        None => host_text().clone(),
-    };
-    model_key_values(&text)
+    model_key_values(host_text())
 }
 
-// What the file of the host holds, read once for the run of a process that was
-// given none. Nothing here may panic: it runs inside the LazyLock above.
+// What the file of the host holds, read once for the run. Nothing here may
+// panic: it runs inside the LazyLock above.
 fn host_text() -> &'static String {
     HOST_TEXT.get_or_init(|| {
         home()
