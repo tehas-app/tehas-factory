@@ -11,13 +11,14 @@
 //! ids (`Tickets::list`, `Tickets::marks`).
 
 use super::github::{Open, Queue, CREATED, TIMELINE};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got, Happened,
-    Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread, Whole,
-    WorkItem,
+    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got,
+    Happened, Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread,
+    Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -205,12 +206,53 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
     })
 }
 
+/// One timeline event as the page writes it: the one shape the board's
+/// page and the snapshot's answer of a cut issue are built with.
+pub(crate) struct TimelineNode {
+    kind: &'static str,
+    created: Option<String>,
+    by: Option<Account>,
+    label: Option<TimelineLabel>,
+}
+
+/// The label a timeline event carries: the site's id when the read gave
+/// one, and the name.
+pub(crate) struct TimelineLabel {
+    id: Option<String>,
+    name: String,
+}
+
+impl Serialize for TimelineNode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("__typename", &self.kind)?;
+        m.serialize_entry(CREATED, &self.created)?;
+        m.serialize_entry("actor", &account!(&self.by))?;
+        if let Some(l) = &self.label {
+            m.serialize_entry("label", l)?;
+        }
+        m.end()
+    }
+}
+
+impl Serialize for TimelineLabel {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(Some(2))?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("name", &self.name)?;
+        m.end()
+    }
+}
+
 /// The typed events as the page's timeline nodes: labeled, unlabeled and
 /// renamed, each with its label, actor and stamp. An event of a mark with
 /// no label authorises nothing and is left out. The board's page and the
 /// snapshot's answer of a cut issue are written with it, the one owner of
 /// the mapping.
-pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String) -> Vec<Value> {
+pub(crate) fn event_nodes(
+    events: &[TicketEvent],
+    mark: &dyn Fn(&Mark) -> String,
+) -> Vec<TimelineNode> {
     events
         .iter()
         .filter_map(|e| {
@@ -220,17 +262,25 @@ pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String
                 Happened::Retitled { .. } => ("RenamedTitleEvent", None),
                 _ => return None,
             };
-            let mut node = json!({"__typename": kind, CREATED: e.at.map(stamp),
-                "actor": account!(&e.by)});
-            if let Some(m) = m {
-                let name = mark(m);
-                if name.is_empty() {
-                    return None;
+            let label = match m {
+                None => None,
+                Some(m) => {
+                    let name = mark(m);
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(TimelineLabel {
+                        id: e.mark_id.as_ref().map(|i| i.as_str().to_string()),
+                        name,
+                    })
                 }
-                let id = e.mark_id.as_ref().map(|i| i.as_str());
-                node["label"] = json!({"id": id, "name": name});
-            }
-            Some(node)
+            };
+            Some(TimelineNode {
+                kind,
+                created: e.at.map(stamp),
+                by: e.by.clone(),
+                label,
+            })
         })
         .collect()
 }
