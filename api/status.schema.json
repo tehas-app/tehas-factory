@@ -173,7 +173,7 @@
       }
     },
     "awaiting": {
-      "description": "The pull requests waiting for a review, as the queue's own file last wrote them: the dashboard's Waiting for your review.",
+      "description": "The issues waiting for their merge, as the queue's own file last wrote them: the dashboard's Waiting for your review.",
       "type": "array",
       "items": {
         "type": "object",
@@ -188,7 +188,7 @@
       }
     },
     "stopped": {
-      "description": "The cycles a person stopped, as the queue's own file last wrote them: the dashboard's Stopped.",
+      "description": "The open issues waiting for a person, as the queue's own file last wrote them: the dashboard's Stopped.",
       "type": "array",
       "items": {
         "type": "object",

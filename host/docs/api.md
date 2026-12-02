@@ -208,15 +208,15 @@ tehas status --json
   "held": [],
   "queued": [{"number": 7, "title": "The queue says what it is waiting for",
               "url": "https://github.com/tehas-app/tehas-factory/issues/7", "updatedAt": "2026-10-17T12:00:00Z"}],
-  "awaiting": [{"number": 8, "title": "A pull request waits for a review",
-                "url": "https://github.com/tehas-app/tehas-factory/pull/8", "updatedAt": "2026-10-17T11:00:00Z"}],
+  "awaiting": [{"number": 8, "title": "An issue waits for its merge",
+                "url": "https://github.com/tehas-app/tehas-factory/issues/8", "updatedAt": "2026-10-17T11:00:00Z"}],
   "stopped": [],
   "completed": [{"number": 4, "title": "A closed issue",
                  "url": "https://github.com/tehas-app/tehas-factory/issues/4", "updatedAt": "2026-10-15T10:00:00Z", "closedAt": "2026-10-15T10:00:00Z"}],
-  "links": {"queued": "https://github.com/tehas-app/tehas-factory/labels/tehas%3Aqueued",
-            "awaiting": "https://github.com/tehas-app/tehas-factory/pulls?q=is%3Apr+label%3Atehas%3Aawaiting",
-            "stopped": "https://github.com/tehas-app/tehas-factory/issues?q=label%3Atehas%3Astopped",
-            "completed": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue+is%3Aclosed",
+  "links": {"queued": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aready",
+            "awaiting": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aawaiting-merge",
+            "stopped": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Aneeds-human-attention",
+            "completed": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped",
             "all": "https://github.com/tehas-app/tehas-factory/issues"},
   "noResources": false,
   "room": {"cycles": 0, "slice": 2},
@@ -268,12 +268,12 @@ tehas status --json
 | `queued.title` | The issue's title, as GitHub holds it |
 | `queued.url` | Where the issue is on GitHub |
 | `queued.updatedAt` | When it last moved there |
-| `awaiting` | The pull requests waiting for a review, the same fields: the dashboard's Waiting for your review |
-| `awaiting.number` | The pull request's number |
-| `awaiting.title` | Its title, as GitHub holds it |
-| `awaiting.url` | Where it is on GitHub |
+| `awaiting` | The issues waiting for their merge, the same fields: the dashboard's Waiting for your review |
+| `awaiting.number` | The issue number |
+| `awaiting.title` | The issue's title, as GitHub holds it |
+| `awaiting.url` | Where the issue is on GitHub |
 | `awaiting.updatedAt` | When it last moved there |
-| `stopped` | The issues whose cycle a person stopped, the same fields: the dashboard's Stopped |
+| `stopped` | The open issues waiting for a person, the same fields: the dashboard's Stopped |
 | `stopped.number` | The issue number |
 | `stopped.title` | The issue's title, as GitHub holds it |
 | `stopped.url` | Where the issue is on GitHub |
@@ -286,7 +286,7 @@ tehas status --json
 | `completed.closedAt` | When GitHub closed it |
 | `links` | Where the queries behind the four lists and all open issues live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
 | `links.queued` | The queued issues on GitHub |
-| `links.awaiting` | The pull requests waiting for a review on GitHub |
+| `links.awaiting` | The issues waiting for their merge on GitHub |
 | `links.stopped` | The stopped issues on GitHub |
 | `links.completed` | The closed issues on GitHub |
 | `links.all` | All issues of the repository on GitHub |
