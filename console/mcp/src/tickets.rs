@@ -273,7 +273,7 @@ pub fn call(sessions: &Path, name: &str, args: &Args) -> Result<Answer, String> 
 /// One call of a tool `serves` admits, over the sessions directory.
 pub fn run(sessions: &Path, call: &Call) -> Result<Answer, String> {
     let dir = sessions.join(DIR);
-    let mut part = match call {
+    let part = match call {
         Call::One { number } => Part::One(Box::new(one(&dir, *number)?)),
         Call::Search {
             grep,
