@@ -224,7 +224,7 @@ pub fn judge<R: Reads + ?Sized>(
 ) -> Judged {
     let mut lines = Vec::new();
     let mut own = 0;
-    let mut items: Vec<(u64, &[Mark], History)> = Vec::new();
+    let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
     for (key, item) in work.items.items() {
         let (TicketKey::Number(n), Ok(item)) = (key, item) else {
             continue;
@@ -248,7 +248,12 @@ pub fn judge<R: Reads + ?Sized>(
             }
             got
         };
-        items.push((n.get(), t.digest.marks.as_slice(), history));
+        items.push((
+            n.get(),
+            t.digest.marks.as_slice(),
+            t.digest.marks_held.as_slice(),
+            history,
+        ));
     }
     let marks_after = if own > 0 {
         reads.marks()
@@ -257,7 +262,7 @@ pub fn judge<R: Reads + ?Sized>(
     };
     let issues: Vec<IssueRead> = items
         .iter()
-        .map(|(n, carried, history)| IssueRead {
+        .map(|(n, carried, held, history)| IssueRead {
             number: *n,
             carried: Some(carried),
             history,
@@ -266,6 +271,7 @@ pub fn judge<R: Reads + ?Sized>(
                 Some(m) => m.get(n).map_or(Consumed::Never, |t| Consumed::Through(*t)),
             },
             approve: approves.and_then(|m| m.get(n)),
+            board: (!held.is_empty()).then_some(held),
         })
         .collect();
     let credits = credit::judge(CreditRead {
@@ -427,6 +433,59 @@ mod tests {
         assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), None);
         assert!(calls.is_empty());
         assert!(j.lines.is_empty());
+    }
+
+    /// Judge `w`'s issue 1 idle, the marks and the pins standing on
+    /// `READY_ID`: what the board's own ids make of the ready label.
+    fn idle_standing(w: World) -> (Option<Why>, Vec<String>) {
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&Default::default()),
+            None,
+        );
+        (why(j.credits.standing(1, GrantLabel::Ready)), stub.calls)
+    }
+
+    /// The board's own ids refuse too: a ready label the board saw under
+    /// another id than the pin was recreated between the board read and
+    /// the pins, and the idle judge credits nothing (#4020). The poll
+    /// stays idle: the ids come with the queue's board answer, no further
+    /// call.
+    #[test]
+    fn the_idle_judge_refuses_where_the_board_saw_another_id() {
+        let w = world(1);
+        w.board_id(&Mark::Act(Act::Approve), "LA_board");
+        let (why, calls) = idle_standing(w);
+        assert_eq!(why, Some(Why::PinChangedAtBoard));
+        assert!(calls.is_empty(), "the board's ids ask for no read");
+    }
+
+    #[test]
+    fn the_idle_judge_credits_where_the_board_saw_the_pinned_id() {
+        let w = world(1);
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
+        let (why, calls) = idle_standing(w);
+        assert_eq!(why, None);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn the_idle_judge_credits_where_the_board_named_no_ids() {
+        let (why, calls) = idle_standing(world(1));
+        assert_eq!(why, None, "no ids enforce nothing");
+        assert!(calls.is_empty());
     }
 
     /// An idle judge makes no read of its own: with no history read between

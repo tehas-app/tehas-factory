@@ -554,6 +554,62 @@ is also in another flow, such as planning, is not among them. Exit 0; 1 the
 record cannot be read; 3 no poll has recorded one; 64 an argument other than
 `--json`; 78 without an instance.
 
+## tehas preview
+
+```
+tehas preview [--json]
+```
+
+```json
+{"api": 1, "state": "ok", "generatedAt": "2026-11-20T10:00:00Z",
+ "disk": {"freeBytes": 12345678, "low": false, "minFreeBytes": 1048576},
+ "lastSweep": {"time": "2026-11-20T09:00:00Z", "removed": 3},
+ "previews": [
+   {"number": null, "name": "main", "sha": "abc123", "state": "serving", "reason": "", "time": "2026-11-20T09:55:00Z", "title": "Widget home", "url": "https://github.com/acme/widget", "address": "https://uat-main.example.org/"},
+   {"number": 12, "name": null, "sha": "def456", "state": "serving", "reason": "", "time": "2026-11-20T09:58:00Z", "title": "Add the thing", "url": "https://github.com/acme/widget/pull/12", "address": "https://uat-12.example.org/"},
+   {"number": 9, "name": null, "sha": "789abc", "state": "build-failed", "reason": "the recipe failed", "time": "2026-11-20T09:50:00Z", "title": null, "url": null, "address": null}
+ ]}
+```
+
+The previews of the open pull requests and of the default branch, as the
+preview supervisor last wrote them to `live/previews.json`: what state each
+is in, which commit it was built from and why, and the figures of the disk
+at that moment. It reads the one file and asks nothing of GitHub or Docker,
+and it writes nothing. See [`tehasbot preview`](/tools-clean#tehasbot-preview)
+for the supervisor that writes the list.
+
+`api/preview.schema.json` in the source says what the object holds, and
+`api/preview.sample.json` is a sample of it.
+
+| Field | Meaning |
+| --- | --- |
+| `api` | `1`, the version of the object |
+| `state` | `ok`; `none` before the previews have written a list, which exits 3; `unreadable` when the list cannot be read or parsed, which exits 1. With `none` and `unreadable` only `api` and `state` are there |
+| `generatedAt` | When the preview supervisor last wrote the list |
+| `disk` | The figures of the disk at that moment |
+| `disk.freeBytes` | Bytes free where the previews live, or null when they could not be read |
+| `disk.low` | `true` when the free space is under the minimum: the runs build nothing new |
+| `disk.minFreeBytes` | The minimum, `TEHAS_PREVIEW_MIN_FREE` |
+| `lastSweep` | The last sweep, or null when none has run |
+| `lastSweep.time` | When it ran |
+| `lastSweep.removed` | What it removed, or null when the row did not say |
+| `previews` | One row a preview: the default branch first, then the pull requests newest first |
+| `previews.number` | The pull request's number; null for the default branch, which has a `name` instead |
+| `previews.name` | `main` for the default branch; null for a pull request, which has a `number` instead |
+| `previews.sha` | The commit its preview was built from |
+| `previews.state` | An open list: `building`, `serving`, `build-failed`, `no-recipe`, `no-space`, `over-limit`. Accept a state you do not know |
+| `previews.reason` | Why it is where it is, for a person. Do not parse it |
+| `previews.time` | When this state began |
+| `previews.title` | The pull request's title as GitHub gave it, printed as read; null when the state has none |
+| `previews.url` | The pull request's address as GitHub gave it, printed as read; null when the state has none |
+| `previews.address` | Where it serves, while it serves; null otherwise |
+
+The command reads a file of the home and loads no settings, so it has no
+78. Exit 0 shown; 1 neither `TEHAS_HOME` nor `HOME` is set, or the list
+cannot be read or parsed, both of which print the `unreadable` object with
+`--json`; 3 the previews have not written a list yet; 64 an argument other
+than `--json`.
+
 ## tehas start
 
 ```
