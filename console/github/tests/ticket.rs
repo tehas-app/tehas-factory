@@ -609,8 +609,13 @@ fn the_newest_n_are_read_back_until_no_event_of_their_second_can_be_older() {
 #[test]
 fn a_question_gh_gives_no_reason_for_is_settled_by_the_issues_read() {
     let whole = Window::Whole(ALL_MAX);
-    // Not there.
-    let (mut gh, asked) = stub(vec![Err(": gh exited 1"), Err(": HTTP 404")]);
+    // Not there: the repository's own read answers beside the settling
+    // 404, so a visible repository makes it the issue's own (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
     assert_eq!(gh.history(&key(7), whole, None), Err(Outcome::NotFound));
     assert_eq!(asked.lock().unwrap()[1], "api repos/acme/widget/issues/7");
     // A change's number.
@@ -744,7 +749,6 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
     // Not there, a change's number, a failure, an answer that is no issue.
     let pull = r#"{"number":7,"pull_request":{"url":"x"}}"#.to_string();
     for (answer, want) in [
-        (Err(": HTTP 404"), Outcome::NotFound),
         (Ok(pull), Outcome::NotFound),
         (Err(": HTTP 403"), Outcome::Forbidden),
         (Err("HTTP 502"), SERVER),
@@ -755,6 +759,24 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
         assert_eq!(gh.history(&key(7), whole, priority), Err(want), "{shown}");
         assert_eq!(asked.lock().unwrap().len(), 1, "{shown}");
     }
+    // A 404 is a refused read until the repository itself is read: with
+    // a visible repository it stays the issue's own; a token that cannot
+    // see the repository is refused, not absent (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
+    assert_eq!(
+        gh.history(&key(7), whole, priority),
+        Err(Outcome::NotFound)
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.history(&key(7), whole, priority),
+        Err(Outcome::Forbidden)
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 fn sub(n: u64) -> String {
