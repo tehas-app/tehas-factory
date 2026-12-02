@@ -337,7 +337,11 @@ fn the_park_of_a_parked_run_precedes_its_end_and_the_end_the_publish() {
     let park = h.at("store park");
     let end = h.at("store cycle-end");
     let publish = h.at("store publish");
-    assert!(park < end, "park {park} not before end {end}: {:#?}", h.calls());
+    assert!(
+        park < end,
+        "park {park} not before end {end}: {:#?}",
+        h.calls()
+    );
     assert!(
         end < publish,
         "end {end} not before publish {publish}: {:#?}",
