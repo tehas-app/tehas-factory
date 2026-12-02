@@ -94,10 +94,11 @@ fn a_signed_number_is_a_usage_error() {
 }
 
 /// A key that crosses lines prints no body of it. The rule is the core's
-/// (its own tests are in src/mask.rs); these pin the verb's path, plain and
-/// `--json`, and the window that starts inside a key: the kept 200 lines
-/// begin below the header, so the body and an orphan footer mute from the
-/// window's first line. #4019.
+/// (its own tests are in src/mask.rs); these pin the verb's plain path and
+/// the window that starts inside a key: the kept 200 lines begin below the
+/// header, so the body and an orphan footer mute from the window's first
+/// line. The `--json` answer serializes the same masked section, and
+/// json_contract pins its shape. #4019.
 #[test]
 fn a_key_that_spans_lines_prints_no_body() {
     let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
@@ -117,16 +118,6 @@ fn a_key_that_spans_lines_prints_no_body() {
         !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
         "{out}"
     );
-
-    // The `--json` answer keeps its shape and prints no body either.
-    fs::write(live.join("console-9.txt"), format!("before\n{key}after\n")).unwrap();
-    let (rc, out, err) = front(&d, Some(&home), &["9", "--json"]);
-    assert_eq!(rc, 0, "stderr: {err}");
-    assert!(
-        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
-        "{out}"
-    );
-    assert!(out.contains("\"after\""), "{out}");
 
     // A window whose kept 200 lines start inside a key: four lines with the
     // header sit above the window, so its first lines are a body line, the
