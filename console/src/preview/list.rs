@@ -173,9 +173,10 @@ impl Serialize for PreviewRow {
     }
 }
 
-/// The figures of the disk, as the list writes them.
+/// The figures of the disk, as the list writes them. The list always
+/// writes all three, so a file without them is not the list's own.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 struct Disk {
     // The order the map of the old code wrote its keys in, for the bytes.
     free_bytes: Option<u64>,
@@ -216,9 +217,11 @@ enum Sweep {
 }
 
 /// The document of live/previews.json. serde_json writes an object of a
-/// map sorted, and the entries go here in that order.
+/// map sorted, and the entries go here in that order. The list's own
+/// writer always gives all four keys, so a file of fewer is malformed
+/// and reads as unreadable, not as a list of defaults.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 struct PreviewList {
     generated_at: String,
     disk: Disk,
@@ -1261,6 +1264,14 @@ mod tests {
         assert_eq!(list_at(&file, false), exit::FAILED);
         fs::write(&file, "{\"previews\": 5}").unwrap();
         assert_eq!(list_at(&file, true), exit::FAILED, "no previews array");
+        fs::write(&file, "{}").unwrap();
+        assert_eq!(list_at(&file, true), exit::FAILED, "no keys at all");
+        fs::write(
+            &file,
+            "{\"generatedAt\":\"x\",\"disk\":{},\"lastSweep\":null,\"previews\":[]}",
+        )
+        .unwrap();
+        assert_eq!(list_at(&file, true), exit::FAILED, "a disk of no figures");
         assert!(preview.mark("12", "abc", "serving", ""));
         assert!(preview.write_list());
         assert_eq!(list_at(&file, true), exit::OK);
