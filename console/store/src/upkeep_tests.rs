@@ -836,21 +836,27 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
         // An aged lock of no cycle on record is one sweep-locks removes.
         File::create(&lock).unwrap();
         aged(&lock, NOW - 40 * DAY);
+        // One fd to this inode, opened before the removal: after the unlink
+        // it is the only view left of the lock, and of a child's inherited
+        // copy of it. A take of the name alone could not see it: the fresh
+        // file under the name is another inode, never locked.
+        let before = File::options().write(true).open(&lock).unwrap();
         assert!(
             crate::upkeep::remove_held(&lock).unwrap(),
             "the aged free lock was kept"
         );
-        // The taker is a `Held`, dropped whole: closing the probe's own file
-        // could leave the same moment a dropped lock leaves.
-        let taken = match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
-            Ok(held) => {
-                drop(held);
-                true
+        // The name is free again for its next taker...
+        match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
+            Ok(held) => drop(held),
+            Err(_) => refused += 1,
+        }
+        // ...and the gone lock holds nothing: the fd of its inode, opened
+        // before the removal, finds it unlocked.
+        match before.try_lock() {
+            Ok(()) => {
+                let _ = before.unlock();
             }
-            Err(_) => false,
-        };
-        if !taken {
-            refused += 1;
+            Err(_) => refused += 1,
         }
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);

@@ -1935,20 +1935,16 @@ mod tests {
             .collect();
         let mut refused = 0;
         for _ in 0..200 {
-            let held = take_poll_lock(&home)
-                .unwrap()
-                .expect("a free lock is taken");
-            drop(held);
+            // No other poll runs here, so a take refused is the child's
+            // doing: it inherited the fd and still holds the gone lock.
+            match take_poll_lock(&home).unwrap() {
+                Some(held) => drop(held),
+                None => refused += 1,
+            }
             let path = home.state(State::DispatchLock);
-            let taken = match tehas_core::lock::Held::try_take(File::create(&path).unwrap()) {
-                Ok(held) => {
-                    drop(held);
-                    true
-                }
-                Err(_) => false,
-            };
-            if !taken {
-                refused += 1;
+            match tehas_core::lock::Held::try_take(File::create(&path).unwrap()) {
+                Ok(held) => drop(held),
+                Err(_) => refused += 1,
             }
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
