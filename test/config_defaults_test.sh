@@ -225,7 +225,7 @@ t_stub nproc 'echo 12'
 # awk keeps an empty field in place, where read would close the gap of tabs.
 cp -R "$T_ROOT/instances/tehas-tehas" "$T/worked"
 awk -F'\t' '$1 == "setting" && $3 != "" { print $2, $3 }' "$T_ROOT/api/renames-1.0.tsv" |
-  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done
+  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i '/^TEHAS_CONTROL_ISSUE=/d' "$T/worked/instance.env"
 TEHAS_INSTANCE_DIR=$T/worked
 mkdir -p "$T/home/.config/tehas"
 echo TEHAS_GITHUB_APP_ID=1 >"$T/home/.config/tehas/private.env"
@@ -785,7 +785,7 @@ values=('' ' ' 0 1 2 6 16 17 99 100 600 601 1440 1441 123456 999999999 100000000
 names=(PI_ENSEMBLE_MODEL_ PI_ENSEMBLE_PROVIDER_ PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_SUBAGENT_PROVIDER PI_RUKAS_FOLLOW
   TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS TEHAS_SITE_ANALYTICS_COOKIE TEHAS_SITE_ANALYTICS_NAME TEHAS_SITE_ANALYTICS_SRC
   TEHAS_BRANCH TEHAS_BRANCH_CHECK TEHAS_BUILD_TIMEOUT TEHAS_CHILD_TIMEOUT TEHAS_CLEAN_AFTER TEHAS_CLEAN_DIRS
-  TEHAS_CLEAN_MIN_FREE TEHAS_WORKSTREAMS TEHAS_CONTROL_ISSUE TEHAS_CYCLE_MIN_FREE
+  TEHAS_CLEAN_MIN_FREE TEHAS_WORKSTREAMS TEHAS_CYCLE_MIN_FREE
   TEHAS_CYCLE_RESERVE TEHAS_DESIGN TEHAS_DOMAIN TEHAS_GITHUB_APP_ID TEHAS_HOME
   TEHAS_HOST_ADDR
   TEHAS_SITE_INDEXING TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
@@ -800,7 +800,7 @@ for name in "${names[@]}"; do
   for value in "${values[@]}"; do printf '%s\0%s\0' "$name" "$value"; done
 done >"$T/pairs"
 TEHAS_HOME=/h/tehas TEHAS_INSTANCE_DIR=/i/ TEHAS_WORK_REPO=/w "$T_CONSOLE" settings valid <"$T/pairs" >"$T/verb"
-t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "7637314c7a02592293d965dc40b0af4e3b4b0b5fb244b17d7627a210641ee83c"
+t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "aea5a3cab9559dc600952e60c95c14f9369c9d0d2742d1e803b8a1b0a766bd40"
 
 t_stub nproc 'echo 8'
 t_case "each kind of instance leaves the environment and the words bash left"
@@ -899,7 +899,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "05aca692321c9317e866983b79760a8823c33dd6281c4682ae732e778a9e0733"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "9a3b4d309abdd2952a84f973ee3b701d1bd5ed1de3f3ffa822bb9d211f114bdb"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"

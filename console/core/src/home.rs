@@ -75,6 +75,9 @@ pub enum State {
     McpFetchLock,
     /// The flag `tehas pause` sets.
     Pause,
+    /// Written once by `tehas update` beside a pause it carried from the
+    /// old control issue (src/update/carry.rs).
+    PauseCarried,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
     /// When the platform was last fetched.
@@ -149,6 +152,7 @@ impl State {
             State::Limit => "state/limit.json",
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
+            State::PauseCarried => "state/pause-carried",
             State::PluginFiles => "state/plugin-files",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",

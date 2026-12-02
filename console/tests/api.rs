@@ -198,8 +198,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "events");
-    assert_eq!(raw(".features | length", o), "33");
+    assert_eq!(raw(".features | last", o), "config-set");
+    assert_eq!(raw(".features | length", o), "34");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.
@@ -648,7 +648,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[33]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[34]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")

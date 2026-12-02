@@ -1,0 +1,30 @@
+{
+  "api": 1,
+  "by": "week",
+  "days": 365,
+  "entries": [
+    {
+      "failureKinds": {},
+      "outcomes": {
+        "merged": 5
+      },
+      "parkReasons": {},
+      "runs": 5,
+      "week": "2026-10-12"
+    },
+    {
+      "failureKinds": {},
+      "outcomes": {
+        "merged": 4,
+        "parked": 4
+      },
+      "parkReasons": {
+        "needs-human": 4
+      },
+      "runs": 8,
+      "week": "2026-10-05"
+    }
+  ],
+  "generatedAt": "2026-10-20T08:46:07Z",
+  "stale": true
+}

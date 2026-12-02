@@ -298,7 +298,6 @@ mod tests {
         Settings::parse(&json!({
             "TEHAS_ALLOWED_LABELERS": "alice bob",
             "TEHAS_MILLWRIGHT_LOGIN": "acme-millwright[bot]",
-            "TEHAS_CONTROL_ISSUE": "1",
         }))
     }
 
