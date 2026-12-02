@@ -450,13 +450,18 @@ fn pause_args(rest: &[String]) -> Result<String, &'static str> {
     Ok(reason.unwrap_or_default())
 }
 
-/// The bytes of a pause flag, the one form of them: who holds, when, and
-/// why. Every writer of the flag goes through here, `tehas pause` and the
-/// update's carry alike (R1).
-pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str) -> String {
+/// The bytes of a pause flag, the one form of them: who holds, when, why,
+/// and, for a temporary hold, who owns it. A flag with no owner is a pause
+/// a person asked for. Every writer of the flag goes through here, `tehas
+/// pause` and the update's carry alike (R1).
+pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str, owner: Option<&str>) -> String {
     let held = |text: &str| Value::String(text.to_string()).to_string();
+    let owner = match owner {
+        Some(word) => format!(",\"owner\":{}", held(word)),
+        None => String::new(),
+    };
     format!(
-        "{{\"by\":{},\"at\":{},\"reason\":{}}}\n",
+        "{{\"by\":{},\"at\":{},\"reason\":{}{owner}}}\n",
         held(by),
         held(at),
         held(reason),
@@ -506,7 +511,7 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
     }
     let said = oneline(reason);
     let (by, at) = (account::name(), time::iso(now()));
-    let doc = flag_bytes(&by, &at, &said);
+    let doc = flag_bytes(&by, &at, &said, None);
     // The name is the one name, so a leftover of a run killed mid-write, or
     // something planted in state/ under it, is removed first and the new file
     // made from nothing at mode 0600: what lands is this document.

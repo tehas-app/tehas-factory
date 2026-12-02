@@ -280,6 +280,96 @@ fn an_unreadable_event_list_stops_the_carry_with_69() {
 }
 
 #[test]
+fn an_operators_pause_over_the_update_hold_survives_the_clean_retry() {
+    // A failed carry holds the host with the update's flag, owned by the
+    // update. The operator who then pauses does not keep that flag as if
+    // it were their own: their pause takes the name with a flag of their
+    // own. The next run's clean read lifts only a hold the update still
+    // owns, so the host stays paused, as the operator asked.
+    let h = host("pause-over-hold");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(false, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "owner"), "update");
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas pause --reason \"hold for release\"",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let by = flag_field(&h, "by");
+    assert_ne!(by, "tehas update", "the pause kept the update's hold");
+    assert_ne!(by, "", "the pause flag names nobody: {by}");
+    assert_eq!(flag_field(&h, "reason"), "hold for release");
+    assert_eq!(
+        flag_field(&h, "owner"),
+        "",
+        "a person's flag names no owner"
+    );
+    // The answer can be had at last: the once is spent, and the hold of
+    // the update comes off only when the update still owns it. It does
+    // not: the person's flag stands and the host is still paused.
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(flag(&h).exists(), "the carry lifted the operator's pause");
+    assert_eq!(flag_field(&h, "by"), by);
+    assert!(marker(&h).exists());
+}
+
+#[test]
+fn a_hold_from_before_the_owner_key_stands_until_resume() {
+    // A host updated from before the owner key can hold an update flag
+    // with no owner. It is no hold the carry may lift: it stands as a
+    // person's flag does, failing closed, and `tehas resume` is the way
+    // out. The changelog tells the operator so.
+    let h = host("legacy-hold");
+    let held = br#"{"by":"tehas update","at":"2026-12-01T00:00:00Z","reason":"control issue #7 could not be read: tehas update holds the host until the carry reads it again"}"#;
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), held).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // Neither read nor lift: a flag the update does not own stands whole,
+    // and the once goes on with it.
+    assert_eq!(
+        fs::read(flag(&h)).unwrap(),
+        held,
+        "the carry lifted a flag it did not write"
+    );
+    assert!(marker(&h).exists());
+    lacks(&calls(&h), "issues/7");
+    // The operator lets the host work again.
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas resume",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+}
+
+#[test]
+fn a_carried_pause_is_not_the_updates_hold() {
+    // The carry writes a carried pause as the person's own flag: it
+    // names no owner, so no later read can lift it, and it fails closed
+    // if the marker of the once cannot be written.
+    let h = host("carried-not-hold");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    assert_eq!(carry(&h).rc, 0);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "owner"), "", "a carried pause is not a hold");
+}
+
+#[test]
 fn an_instance_without_the_line_reads_nothing_and_is_marked() {
     // The load refuses a run whose instance sets no control issue; the
     // carry needs no load, reads nothing of itself, and marks the once:

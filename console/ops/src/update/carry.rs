@@ -51,6 +51,11 @@ use tehas_ports::{Act, HappenedKind, Mark, Outcome, TicketKey, Tickets, Window, 
 /// Who writes the carried flag.
 const BY: &str = "tehas update";
 
+/// The owner the hold of a failed read writes on its flag: only a flag the
+/// update still owns may be lifted by a later clean read. A flag with no
+/// owner is a pause a person asked for, whatever its `by` says.
+pub(crate) const OWNER_UPDATE: &str = "update";
+
 /// Why the carry holds, from the reads of the control issue.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Why {
@@ -193,7 +198,7 @@ fn fail_closed(file: &Path, name: &str) -> Result<(), String> {
     let reason = format!(
         "control issue #{name} could not be read: tehas update holds the host until the carry reads it again"
     );
-    let doc = crate::holds::flag_bytes(BY, &at, &reason);
+    let doc = crate::holds::flag_bytes(BY, &at, &reason, Some(OWNER_UPDATE));
     write_flag_doc(file, doc.as_bytes())?;
     Err(format!(
         "issue #{name} could not be read: the host is held by the pause flag written; tehas resume lifts it, and the next run reads again"
@@ -284,7 +289,9 @@ fn write_flag(file: &Path, marker: &Path, name: &str, line: String) -> Result<()
     // The word of the label belongs to the adapter's table (R1): the
     // reason of the ruling quotes it, so this builds it from its halves.
     let reason = format!("carried from tehas:{} on control issue #{name}", "pause");
-    let doc = crate::holds::flag_bytes(BY, &at, &reason);
+    // The carried pause is the person's own: it names no owner, so no
+    // later read lifts it and only `tehas resume` takes it off.
+    let doc = crate::holds::flag_bytes(BY, &at, &reason, None);
     write_flag_doc(file, doc.as_bytes())?;
     if let Err(e) = tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable) {
         // The flag holds the host already; a lost marker would let a later
