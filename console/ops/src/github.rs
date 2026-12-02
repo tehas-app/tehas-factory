@@ -664,7 +664,7 @@ const MAX_PAGES: usize = 100;
 /// unreadable body is its own kind: read as an empty page it would settle a
 /// repository the token reaches as one it does not, and stop the pages.
 #[derive(Debug, PartialEq, Eq)]
-enum Page {
+enum Answer {
     /// The page names the repository.
     Found,
     /// The page does not name it and no page follows.
@@ -676,33 +676,33 @@ enum Page {
 }
 
 /// What one page of the installation's repositories says about `repo`.
-fn reaches(answer: &[u8], repo: &str) -> Page {
+fn reaches(answer: &[u8], repo: &str) -> Answer {
     let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
-        return Page::Unreadable;
+        return Answer::Unreadable;
     };
     let Some(all) = answer["repositories"].as_array() else {
-        return Page::Unreadable;
+        return Answer::Unreadable;
     };
     if all.iter().any(|r| r["full_name"] == repo) {
-        return Page::Found;
+        return Answer::Found;
     }
     if all.len() < PER_PAGE {
-        return Page::NotHere;
+        return Answer::NotHere;
     }
-    Page::NextPage
+    Answer::NextPage
 }
 
 /// What the pages of one read answer together: the first page that speaks
 /// wins, `Some(true)` on Found and `Some(false)` on NotHere; None when a
 /// page is unreadable, when its call failed, or when no page answers and
 /// the limit passes. Pure: the pages come as already read.
-fn settles(pages: impl Iterator<Item = Option<Page>>) -> Option<bool> {
+fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
     for page in pages {
         match page? {
-            Page::Found => return Some(true),
-            Page::NotHere => return Some(false),
-            Page::NextPage => {}
-            Page::Unreadable => return None,
+            Answer::Found => return Some(true),
+            Answer::NotHere => return Some(false),
+            Answer::NextPage => {}
+            Answer::Unreadable => return None,
         }
     }
     None
@@ -1073,11 +1073,11 @@ mod tests {
     #[test]
     fn the_repository_is_found_by_its_whole_name() {
         let answer = br#"{"repositories":[{"full_name":"acme/widget"}]}"#;
-        assert_eq!(reaches(answer, "acme/widget"), Page::Found);
-        assert_eq!(reaches(answer, "acme/other"), Page::NotHere);
+        assert_eq!(reaches(answer, "acme/widget"), Answer::Found);
+        assert_eq!(reaches(answer, "acme/other"), Answer::NotHere);
         assert_eq!(
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
-            Page::NotHere
+            Answer::NotHere
         );
     }
 
@@ -1085,17 +1085,17 @@ mod tests {
     /// would call a token that reaches the repository one that does not.
     #[test]
     fn a_page_that_cannot_be_read_says_nothing() {
-        assert_eq!(reaches(b"not json", "acme/widget"), Page::Unreadable);
+        assert_eq!(reaches(b"not json", "acme/widget"), Answer::Unreadable);
         assert_eq!(
             reaches(b"{\"repositories\":[", "acme/widget"),
-            Page::Unreadable
+            Answer::Unreadable
         );
         assert_eq!(
             reaches(
                 br#"{"message":"Server Error","documentation_url":"https://docs.github.com"}"#,
                 "acme/widget"
             ),
-            Page::Unreadable
+            Answer::Unreadable
         );
     }
 
@@ -1105,8 +1105,8 @@ mod tests {
             .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}") }))
             .collect();
         let page = serde_json::to_vec(&serde_json::json!({ "repositories": names })).unwrap();
-        assert_eq!(reaches(&page, "acme/widget"), Page::NextPage);
-        assert_eq!(reaches(&page, "acme/r42"), Page::Found);
+        assert_eq!(reaches(&page, "acme/widget"), Answer::NextPage);
+        assert_eq!(reaches(&page, "acme/r42"), Answer::Found);
     }
 
     /// The pages of one read settle on their own, without a network: the
@@ -1116,16 +1116,22 @@ mod tests {
     #[test]
     fn the_pages_settle_on_their_answer() {
         assert_eq!(
-            settles(vec![Some(Page::Unreadable), Some(Page::NotHere)].into_iter()),
+            settles(vec![Some(Answer::Unreadable), Some(Answer::NotHere)].into_iter()),
             None
         );
         assert_eq!(
-            settles(vec![Some(Page::NextPage), Some(Page::Found)].into_iter()),
+            settles(vec![Some(Answer::NextPage), Some(Answer::Found)].into_iter()),
             Some(true)
         );
-        assert_eq!(settles(vec![Some(Page::NotHere)].into_iter()), Some(false));
+        assert_eq!(
+            settles(vec![Some(Answer::NotHere)].into_iter()),
+            Some(false)
+        );
         assert_eq!(settles(vec![None].into_iter()), None);
-        assert_eq!(settles((0..MAX_PAGES).map(|_| Some(Page::NextPage))), None);
+        assert_eq!(
+            settles((0..MAX_PAGES).map(|_| Some(Answer::NextPage))),
+            None
+        );
     }
 
     #[test]
