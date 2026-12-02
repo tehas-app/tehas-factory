@@ -16,7 +16,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::events::{pause_holds, Events};
 use tehas_core::home::{Home, State};
-use tehas_ports::{BlockerState, BlueprintNo, Board, Bound, Outcome, Unread};
+use tehas_ports::{
+    BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
+};
 
 /// Where the snapshot reads from, and with what.
 pub struct Sources<'a> {
@@ -413,7 +415,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         }
         issues.insert(o.number.to_string(), Value::Object(i));
     }
-    // Those the page left out are read as the bash reads them, side by side.
+    // Those the page left out have their whole history read of the port,
+    // once each: the answer serves the page and the credit judge alike.
     // The bot's `RUNNING` mark is the one label the queue does not ask about:
     // every running cycle carries it, the bot applies it alone, and the rules
     // read the mark and the lock file rather than its events. The control
@@ -437,12 +440,27 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })
         .map(|o| o.number)
         .collect();
-    for (n, r) in dropped.iter().zip(events_all(calls, &c.repo, &dropped)) {
-        issues[&n.to_string()]["events"] = r;
+    // The dropped issues' events are the whole histories the credit judge
+    // reads of them: one read of the port answers both, bounded by the
+    // port's own cap. The page keeps the shape the REST read gave, and a
+    // history that could not be read is the same failed answer.
+    let mut answers: BTreeMap<u64, Got<Took<TicketEvent>>> = BTreeMap::new();
+    for &n in &dropped {
+        let got = NonZeroU64::new(n)
+            .and_then(|no| src.tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
+        issues[&n.to_string()]["events"] = match &got {
+            Some(Ok(took)) => github::events(&json!({github::TIMELINE: {"nodes":
+                board::event_nodes(&took.items, &src.mark_name)}})),
+            _ => json!({"failed": true}),
+        };
+        if let Some(got) = got {
+            answers.insert(n, got);
+        }
     }
     src.credit = Some(credit::Inputs {
         work,
         cut: dropped.iter().copied().collect(),
+        answers,
         marks_before: marks,
     });
     match q.open.iter().find(|o| o.number == c.control) {
@@ -2601,7 +2619,7 @@ esac"#,
     #[test]
     fn an_epic_titled_issue_is_listed_and_its_events_read_whole_when_the_page_shows_none() {
         use tehas_ports::{At, Happened, Mark};
-        let mut w = world();
+        let w = world();
         let at = Some(At::new(
             tehas_core::time::from_iso("2026-10-02T00:00:00Z").unwrap(),
         ));

@@ -2,10 +2,11 @@
 //! comment answer the rules read today, and the edited comments' histories
 //! on `Tickets::note_edits` (the shape `fill_comment_edits` put back). The
 //! mapping is the poll's one reader of the port's typed comment: it spells
-//! the page's words, and no rule sees the port. Where the ticket carries no
-//! notes and its key names the blueprint that is the same item, the
-//! comments are the blueprint's and the blueprints port answers them (the
-//! answer the tickets port promises to be the same).
+//! the page's words, and no rule sees the port. One item's comments are the
+//! blueprint's: its key names the same item, the ticket answers no notes
+//! there, so the blueprint answers and the ticket is never asked. The ticket
+//! is asked only where its notes are its own to answer, and none there is
+//! the answer, not a call for the blueprint beside it.
 
 use serde_json::{json, Value};
 use tehas_core::time::iso;
@@ -134,20 +135,21 @@ fn one(
             page: json!({"failed": true, "line": NO_HANDLE}),
         };
     };
-    let mut comments = match t.notes(&key, Window::Last(NEWEST)) {
-        Ok(took) => took.items,
-        Err(o) => return fail(&o),
+    // The choice is made before the first read, not after an empty one: a
+    // same-item ticket answers no notes, so asking it would pay two reads of
+    // the one item for the issue that has no comments at all. A site whose
+    // ticket refuses notes as unsupported is answered from the blueprint
+    // here too, as the port's word on the one item's comments asks.
+    let comments = match (key.same_item(), blueprints) {
+        (Some(no), Some(b)) => match b.comments(no, Bound::from(NEWEST)) {
+            Ok(whole) => whole.into_items(),
+            Err(o) => return fail(&o),
+        },
+        _ => match t.notes(&key, Window::Last(NEWEST)) {
+            Ok(took) => took.items,
+            Err(o) => return fail(&o),
+        },
     };
-    if comments.is_empty() {
-        // Where ticket and blueprint are one item and the ticket answers no
-        // notes, the item's comments are the blueprint's, as the port says.
-        if let (Some(no), Some(b)) = (key.same_item(), blueprints) {
-            match b.comments(no, Bound::from(NEWEST)) {
-                Ok(whole) => comments = whole.into_items(),
-                Err(o) => return fail(&o),
-            }
-        }
-    }
     let mut nodes = Vec::with_capacity(comments.len());
     for c in &comments {
         // The edit history of the comment as the port carried it: the

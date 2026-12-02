@@ -1122,6 +1122,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
+        &inputs.answers,
         &inputs.marks_before,
         pins,
         &approvers,

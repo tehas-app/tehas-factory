@@ -30,21 +30,24 @@ pub trait Reads {
     fn marks(&mut self) -> Got<Whole<MarkHeld>>;
 }
 
+/// An issue's history of marks and retitles, read whole: the kinds and the
+/// bound the credit reads histories with, spelled once here. The page's read
+/// of an issue it does not trust whole asks this, so the judge's read and
+/// the page's answer are the one read of the port.
+pub fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+    // Retitled beside the marks: the read takes the timeline, whose
+    // events carry their ids.
+    let kinds = [
+        HappenedKind::Marked,
+        HappenedKind::Unmarked,
+        HappenedKind::Retitled,
+    ];
+    Tickets::history(t, &TicketKey::Number(n), Window::Whole(ALL_MAX), Some(&kinds))
+}
+
 impl Reads for dyn Tickets + '_ {
     fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
-        // Retitled beside the marks: the read takes the timeline, whose
-        // events carry their ids.
-        let kinds = [
-            HappenedKind::Marked,
-            HappenedKind::Unmarked,
-            HappenedKind::Retitled,
-        ];
-        Tickets::history(
-            self,
-            &TicketKey::Number(n),
-            Window::Whole(ALL_MAX),
-            Some(&kinds),
-        )
+        whole_history(self, n)
     }
 
     fn marks(&mut self) -> Got<Whole<MarkHeld>> {
@@ -145,11 +148,16 @@ fn is_start_mark(name: &str) -> bool {
 }
 
 /// What the snapshot read that the credit takes: the board's open work,
-/// the issues whose board history the poll does not trust whole, and the
-/// repository's marks as read before the histories.
+/// the issues whose board history the poll does not trust whole, the whole
+/// histories it already read of those issues, and the repository's marks as
+/// read before the histories.
 pub struct Inputs {
     pub work: OpenWork,
     pub cut: BTreeSet<u64>,
+    /// The whole histories the snapshot already read of the issues it cut
+    /// short, as [`whole_history`] gives them: the judge takes these rather
+    /// than read again.
+    pub answers: BTreeMap<u64, Got<Took<TicketEvent>>>,
     pub marks_before: Got<Whole<MarkHeld>>,
 }
 
@@ -201,7 +209,9 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 
 /// Judge the open work. `cut` names the issues whose board history the
 /// poll does not trust whole beside those the board says it cut: each is
-/// read again on its own, up to [`OWN_READS_MAX`]. The marks are read again
+/// read again on its own, up to [`OWN_READS_MAX`], unless `answers` holds
+/// the whole history the snapshot already read of it, which judges instead
+/// and spends no own read. The marks are read again
 /// only when it made one of those reads: with none, the second answer
 /// could only repeat the queue's, so a poll that reads no history of its
 /// own asks once (#3821).
@@ -215,6 +225,7 @@ pub fn judge<R: Reads + ?Sized>(
     reads: &mut R,
     work: &OpenWork,
     cut: &BTreeSet<u64>,
+    answers: &BTreeMap<u64, Got<Took<TicketEvent>>>,
     marks_before: &Got<Whole<MarkHeld>>,
     pins: &PinState,
     approvers: &Approvers,
@@ -232,6 +243,17 @@ pub fn judge<R: Reads + ?Sized>(
         let t = &item.ticket;
         let history = if !t.history.more && !cut.contains(&n.get()) {
             Ok(t.history.clone())
+        } else if let Some(got) = answers.get(&n.get()) {
+            // The page read this history of the port already: the same
+            // answer judges, and it spends no own read of the cap.
+            let got = got.clone();
+            if let Err(o) = &got {
+                lines.push(format!(
+                    "tehas: #{n} waits: its label history could not be read: {}",
+                    o.line()
+                ));
+            }
+            got
         } else if own == OWN_READS_MAX {
             lines.push(format!(
                 "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
@@ -390,6 +412,7 @@ mod tests {
             &mut stub,
             &open,
             &cut.iter().copied().collect(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -499,6 +522,7 @@ mod tests {
             &mut stub,
             &open,
             &[1].into_iter().collect(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),

@@ -16,7 +16,8 @@ use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
     AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got, Happened,
-    Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketKey, Unread, Whole, WorkItem,
+    Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread, Whole,
+    WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -155,28 +156,7 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         .map(|m| Some((words.mark)(m)).filter(|l| !l.is_empty()))
         .collect::<Option<Vec<String>>>()
         .ok_or(UNSUPPORTED)?;
-    // An event of a mark with no label authorises nothing and is left out.
-    let events: Vec<_> = (t.history.items.iter())
-        .filter_map(|e| {
-            let (kind, mark) = match &e.what {
-                Happened::Marked(m) => ("LabeledEvent", Some(m)),
-                Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
-                Happened::Retitled { .. } => ("RenamedTitleEvent", None),
-                _ => return None,
-            };
-            let mut node = json!({"__typename": kind, CREATED: e.at.map(stamp),
-                "actor": account!(&e.by)});
-            if let Some(m) = mark {
-                let name = (words.mark)(m);
-                if name.is_empty() {
-                    return None;
-                }
-                let id = e.mark_id.as_ref().map(|i| i.as_str());
-                node["label"] = json!({"id": id, "name": name});
-            }
-            Some(node)
-        })
-        .collect();
+    let events = event_nodes(&t.history.items, &|m| (words.mark)(m));
     let parts = t.parts.len();
     let done = t.parts.iter().filter(|p| !p.open).count();
     let blocked_by = (t.blockers.iter())
@@ -223,6 +203,36 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         labels,
         node,
     })
+}
+
+/// The typed events as the page's timeline nodes: labeled, unlabeled and
+/// renamed, each with its label, actor and stamp. An event of a mark with
+/// no label authorises nothing and is left out. The board's page and the
+/// snapshot's answer of a cut issue are written with it, the one owner of
+/// the mapping.
+pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String) -> Vec<Value> {
+    events
+        .iter()
+        .filter_map(|e| {
+            let (kind, m) = match &e.what {
+                Happened::Marked(m) => ("LabeledEvent", Some(m)),
+                Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
+                Happened::Retitled { .. } => ("RenamedTitleEvent", None),
+                _ => return None,
+            };
+            let mut node = json!({"__typename": kind, CREATED: e.at.map(stamp),
+                "actor": account!(&e.by)});
+            if let Some(m) = m {
+                let name = mark(m);
+                if name.is_empty() {
+                    return None;
+                }
+                let id = e.mark_id.as_ref().map(|i| i.as_str());
+                node["label"] = json!({"id": id, "name": name});
+            }
+            Some(node)
+        })
+        .collect()
 }
 
 /// A time as the page writes it.

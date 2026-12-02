@@ -257,6 +257,7 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         &mut Read(&mut *t, marks()),
         &open,
         &Default::default(),
+        &Default::default(),
         &marks(),
         &pins,
         &approvers,
