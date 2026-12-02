@@ -96,7 +96,7 @@ taken() {
   jq -n --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "[{id: 4002, body: \$b, created_at: \$t}]" >"$T/fx/comments.json"
 }
-not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+not_found() { echo "Not Found" >&2; exit 1; }
 # api_rest <verb> <path-glob>: whether this is gh api -X <verb> on that path
 # of the issues endpoint.
 api_rest() {
