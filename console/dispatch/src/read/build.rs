@@ -17,7 +17,7 @@ use std::path::Path;
 use tehas_core::events::{pause_holds, Events};
 use tehas_core::home::{Home, State};
 use tehas_ports::{
-    BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
+    BlockerState, BlueprintNo, Board, Bound, Got, Mark, Outcome, TicketEvent, Took, Unread,
 };
 
 /// Where the snapshot reads from, and with what.
@@ -314,6 +314,22 @@ fn read<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> 
     }
 }
 
+/// The page's events answer for the whole history the page read for the
+/// judge: the events as the REST list gives them. A read that failed, or
+/// that came back holding more than it took, is the failed answer: the
+/// judge reads a `more` history as cut and lets the issue wait, and the
+/// page says so rather than show a cut history as whole.
+fn page_events(
+    got: &Option<tehas_ports::Got<Took<TicketEvent>>>,
+    mark_name: &dyn Fn(&Mark) -> String,
+) -> Value {
+    match got {
+        Some(Ok(took)) if !took.more => github::events(&json!({github::TIMELINE: {"nodes":
+            board::event_nodes(&took.items, mark_name)}})),
+        _ => json!({"failed": true}),
+    }
+}
+
 /// The snapshot, or the line the poll logs when a read it cannot do
 /// without failed.
 pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
@@ -451,11 +467,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .as_deref_mut()
                 .map(|t| credit::whole_history(t, no))
         });
-        issues[&n.to_string()]["events"] = match &got {
-            Some(Ok(took)) => github::events(&json!({github::TIMELINE: {"nodes":
-                board::event_nodes(&took.items, &src.mark_name)}})),
-            _ => json!({"failed": true}),
-        };
+        issues[&n.to_string()]["events"] = page_events(&got, &src.mark_name);
         if let Some(got) = got {
             answers.insert(n, got);
         }
@@ -1410,6 +1422,26 @@ mod tests {
     use std::time::Duration;
     use tehas_ports::fake::World;
     use tehas_ports::TicketKey;
+
+    /// The page shows a whole history it read, refuses one that failed,
+    /// and refuses one that came back holding more than it took: the
+    /// judge reads that answer as a cut history, and the page does not
+    /// show it as whole.
+    #[test]
+    fn the_events_answer_refuses_a_history_holding_more_than_it_took() {
+        let mark_name = &|_: &Mark| String::new();
+        let mut took = Took::default();
+        took.more = false;
+        assert!(page_events(&Some(Ok(took)), mark_name).is_array());
+        let mut took = Took::default();
+        took.more = true;
+        assert_eq!(page_events(&Some(Ok(took)), mark_name), json!({"failed": true}));
+        assert_eq!(
+            page_events(&Some(Err(Outcome::Unread(Unread::Cut))), mark_name),
+            json!({"failed": true})
+        );
+        assert_eq!(page_events(&None, mark_name), json!({"failed": true}));
+    }
 
     /// The edit history is read only of an edited issue a rule may start,
     /// a question whose Retry box may be ticked among them.
