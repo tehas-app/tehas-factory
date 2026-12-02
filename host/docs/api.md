@@ -1531,6 +1531,43 @@ command does not know, which writes nothing; 78 when the settings are missing
 or malformed, before any `df`,
 `docker` or walk.
 
+## tehas console
+
+```
+tehas console <issue> [--json]
+```
+
+```json
+{"api": 1, "ended": false, "issue": "7",
+ "lines": ["cycle for issue 7 begins", "build: 3 of 5 checks pass"],
+ "name": "console-7.txt"}
+```
+
+The tail of the console file of one issue: the same file `tehas top` shows
+one tail of on the screen, and by the same rule. The cycle rows of
+`live/running.json` name the file of the issue; with no row of its own the
+issue falls back to `console-<issue>.txt`. The bytes are sanitized and the
+last 200 non-empty lines are kept. It writes nothing, calls no GitHub, no
+model and no Docker, and loads no instance settings. Without `--json` the
+lines print one per line.
+
+`api/console.schema.json` in the source says what the object holds, and
+`api/console.sample.json` and `api/console.ended.json` are samples of it:
+one reading of a running cycle, one of the cycle that ended last. A file
+that is not there is no answer: the command exits 1.
+
+| Field | Meaning |
+| --- | --- |
+| `ended` | `true` when no running row carries the issue: the answer is the file of the cycle that ended last, or the fallback of an issue with no row at all |
+| `issue` | The number given, as words: digits, no leading zero |
+| `lines` | The kept lines, oldest first: at most 200, none empty |
+| `name` | The file the answer came from, as `live/` names it |
+
+Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
+an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is
+set. It loads no settings, so there is no 78: as with `tehas top`, the
+address is a home, not an instance.
+
 ## tehas host-message
 
 ```

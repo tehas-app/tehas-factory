@@ -187,6 +187,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "pause" => flag(pause_words(rest)),
         "analytics" => analytics(rest),
         "top" => top::view(rest),
+        "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
         "plugin" => tehas_ops::plugin::main(
@@ -422,6 +423,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "api" => include_str!("usage/api.txt"),
         "blockers" => include_str!("usage/blockers.txt"),
         "check-product" => include_str!("usage/check-product.txt"),
+        "console" => include_str!("usage/console.txt"),
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
         "drain" => include_str!("usage/drain.txt"),

@@ -1231,4 +1231,70 @@ mod tests {
             "the call ended at its bound, not when the sleep did"
         );
     }
+
+    /// The answer of `tehas console`: the row of the issue named, the last
+    /// one, or the fallback file, by the one tail rule of the screen. The
+    /// object prints without `api`, which the command puts first.
+    #[test]
+    fn console_of_answers_the_row_the_last_or_the_fallback() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of");
+        let live = d.path();
+        fs::write(live.join("running.json"), r#"{"cycles":[{"issue":7,"running":true,"console":"the-log.txt"}],"last":{"issue":9,"running":false}}"#)
+            .expect("write running.json");
+        fs::write(live.join("the-log.txt"), "one\ntwo\n").expect("write");
+        fs::write(live.join("console-9.txt"), "nine\n").expect("write");
+        fs::write(live.join("console-5.txt"), "five one\nfive two\n").expect("write");
+        // A running row: the name it carries, ended false.
+        assert_eq!(
+            console_of(live, "7", 10),
+            Some(
+                r#"{"ended":false,"issue":"7","lines":["one","two"],"name":"the-log.txt"}"#
+                    .to_string()
+            )
+        );
+        // No row of its own, the last one: ended true, the fallback name.
+        assert_eq!(
+            console_of(live, "9", 10),
+            Some(
+                r#"{"ended":true,"issue":"9","lines":["nine"],"name":"console-9.txt"}"#.to_string()
+            )
+        );
+        // No row at all: the fallback file, ended true. The last row of 9
+        // has no file of its name, so only the fallback of 5 answers.
+        assert_eq!(
+            console_of(live, "5", 10),
+            Some(
+                r#"{"ended":true,"issue":"5","lines":["five one","five two"],"name":"console-5.txt"}"#
+                    .to_string()
+            )
+        );
+        // No file of any name: no answer.
+        assert_eq!(console_of(live, "3", 10), None);
+    }
+
+    /// The tail bound keeps the last lines, and a name that is not a plain
+    /// file name is no answer, whatever the row says.
+    #[test]
+    fn console_of_keeps_the_last_lines_and_refuses_a_tricky_name() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-bounds");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\nb\nc\nd\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["c","d"],"name":"console-7.txt"}"#
+        );
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"../escape"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name that climbs");
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"sub/dir.txt"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name with a path");
+    }
 }
