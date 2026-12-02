@@ -565,7 +565,7 @@ impl GitHub {
             beside(),
             window.map(|w| events(None, w)).unwrap_or_default()
         );
-        let mut first: Answer = self.ask_issue(issue, &of_issue(&asks), None, false)?;
+        let mut first: Answer = self.ask_issue(issue, &of_issue(&asks), None, false, false)?;
 
         digest.parent = self.parent_of(first.parent.take())?;
         let closer = self.newest_closer(&digest.state, first.closes.take())?;
@@ -580,7 +580,7 @@ impl GitHub {
                 cut.more = true;
                 cut
             }
-            Some(w) => self.pages(issue, None, w, Some(first), false)?,
+            Some(w) => self.pages(issue, None, w, Some(first), false, false)?,
         };
 
         // `present` refused an answer with no body: None is its null.
@@ -634,7 +634,7 @@ impl GitHub {
             part::<Rest>(&out, "")?;
             return take(Vec::new(), window);
         }
-        self.pages(issue, only, window, None, true)
+        self.pages(issue, only, window, None, true, true)
     }
 
     /// The ticket an issue is a part of, from an answer that asked it: one
@@ -680,7 +680,7 @@ impl GitHub {
     /// A ticket's parts, whole: `Tickets::parts`.
     pub(crate) fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&parts(true)), None, true)?;
+        let first: Answer = self.ask_issue(issue, &of_issue(&parts(true)), None, true, false)?;
         let subs = first.sub_issues.ok_or(MALFORMED)?;
         Ok(Whole::new(self.parts_from(issue, subs)?))
     }
@@ -689,7 +689,7 @@ impl GitHub {
     /// and rule as `Ticket.blockers`.
     pub(crate) fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true)?;
+        let first: Answer = self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true, false)?;
         let blocked = first.blocked_by.ok_or(MALFORMED)?;
         Ok(Whole::new(self.blockers_from(blocked)?))
     }
@@ -925,12 +925,17 @@ impl GitHub {
     /// One issue's answer to a question. With `settle`, a failure gh gives
     /// no reason for is settled by the issue's REST read, which says
     /// whether the issue is there; a caller that has read it passes false.
+    /// With `probe`, a settled 404 is judged against the repository's own
+    /// read before it may answer absence (`GitHub::visible_or`); only the
+    /// tickets' reads ask it, so a parts or blockers read keeps its plain
+    /// answer and its one call.
     fn ask_issue(
         &mut self,
         issue: u64,
         question: &str,
         cursor: Option<&str>,
         settle: bool,
+        probe: bool,
     ) -> Got<Answer> {
         match self.ask("the issue's question", question, Some(issue), cursor) {
             Ok(out) => crate::graphql::part(&out, "/data/repository/issue", (self.now)()),
@@ -941,7 +946,10 @@ impl GitHub {
                 }
                 Err(match self.issue_answer(issue) {
                     Ok(out) if gh::is_pull(&out) => Outcome::NotFound,
-                    Err(e) if self.outcome(&e) == Outcome::NotFound => self.visible_or(&e),
+                    Err(e) if self.outcome(&e) == Outcome::NotFound && probe => {
+                        self.visible_or(&e)
+                    }
+                    Err(e) if self.outcome(&e) == Outcome::NotFound => Outcome::NotFound,
                     _ => was,
                 })
             }
@@ -959,6 +967,7 @@ impl GitHub {
         window: Window,
         mut first: Option<Answer>,
         settle: bool,
+        probe: bool,
     ) -> Got<Took<TicketEvent>> {
         let asks = events(kinds, window);
         let question = of_issue(&asks);
@@ -968,7 +977,7 @@ impl GitHub {
         loop {
             let answer = match first.take() {
                 Some(a) => a,
-                None => self.ask_issue(issue, &question, cursor.as_deref(), settle)?,
+                None => self.ask_issue(issue, &question, cursor.as_deref(), settle, probe)?,
             };
             let page = answer.events.ok_or(MALFORMED)?;
             let mut read = Vec::new();
@@ -1212,7 +1221,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false)?;
+            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
             page = more.sub_issues.ok_or(MALFORMED)?;
         }
         if out.len() as u64 != total {
@@ -1258,7 +1267,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false)?;
+            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
             page = more.mentions.ok_or(MALFORMED)?;
         }
         // GitHub's count of them, where the question asked it: fewer read
