@@ -49,7 +49,7 @@ const NOW: u64 = 1_793_404_800;
 /// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
 fn base() -> (Value, Value) {
     let settings = json!({
-        "TEHAS_REPO": "acme/widget", "TEHAS_CONTROL_ISSUE": 1,
+        "TEHAS_REPO": "acme/widget",
         "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
         "TEHAS_BOT_LOGIN": "tehas-bot",
     });

@@ -141,15 +141,22 @@ fn a_retired_and_a_renamed_setting_each_fail_and_hide_what_the_load_does_after()
 
 #[test]
 fn a_required_setting_with_a_bad_value_fails() {
-    let dir = instance("bad-required", &["TEHAS_CONTROL_ISSUE=abc".into()]);
+    let dir = instance("bad-required", &[]);
+    let file = dir.join("instance.env");
+    let text = fs::read_to_string(&file).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("TEHAS_REPO="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, text);
+    fs::write(&file, format!("{kept}TEHAS_REPO=a/b/c\n")).unwrap();
     let r = check(&["--settings", &dir.to_string_lossy()]);
     assert_eq!(r.rc, 78, "{}{}", r.out, r.err);
     let got = lines(&r);
     assert_eq!(got.len(), 2, "{}", r.out);
     assert!(
-        got[0].starts_with(
-            "fail TEHAS_CONTROL_ISSUE: TEHAS_CONTROL_ISSUE is not valid: expected a positive whole number (see "
-        ),
+        got[0].starts_with("fail TEHAS_REPO: TEHAS_REPO is not valid: expected owner/name (see "),
         "{}",
         r.out
     );

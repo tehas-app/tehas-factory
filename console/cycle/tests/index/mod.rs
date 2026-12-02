@@ -25,7 +25,6 @@ use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
