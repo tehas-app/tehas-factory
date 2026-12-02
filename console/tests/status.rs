@@ -364,24 +364,31 @@ fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_la
     issues(
         &w,
         &[
-            issue(1, "tehas:ready", "OPEN"),
-            issue(3, "tehas:ready", "OPEN"),
-            issue(1, "tehas:running", "OPEN"),
-            issue(1, "needs-human-attention", "OPEN"),
-            issue(1, "tehas:awaiting-merge", "OPEN"),
-            issue(3, "tehas:awaiting-merge", "OPEN"),
+            issue(
+                1,
+                "tehas:ready,tehas:running,needs-human-attention,tehas:awaiting-merge",
+                "OPEN",
+            ),
+            issue(3, "tehas:ready,tehas:awaiting-merge", "OPEN"),
             issue(6, "needs-human-attention", "OPEN"),
         ],
     );
     ok(&w.status());
     assert_eq!(
         sc(&w, "[.queued, .running, .stopped, .awaiting] | map(length)"),
-        "[2,1,2,2]"
+        "[1,1,1,2]"
     );
     assert_eq!(sr(&w, "[.running[]?.number] | join(\",\")"), "1");
-    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "1,3");
-    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "1,6");
+    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "3");
+    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "6");
     assert_eq!(sr(&w, "[.awaiting[].number] | join(\",\")"), "1,3");
+    assert_eq!(
+        sr(
+            &w,
+            "[.queued, .running, .stopped, .awaiting] | map(map(.number)) | add | unique | join(\",\")"
+        ),
+        "1,3,6"
+    );
 }
 
 // A cycle starts with --restart and pi-rukas takes needs-human-attention off
