@@ -1798,6 +1798,28 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_rerun_keeps_a_line_it_does_not_write() {
+        // The update's carry reads TEHAS_CONTROL_ISSUE once on the host's
+        // first 2.0 run, before an update has finished. setup writes only
+        // its own keys, so the line of a kept instance survives a re-run.
+        let d = scratch("keep-control-issue");
+        let f = d.join("instance.env");
+        fs::write(
+            &f,
+            "TEHAS_REPO=a/b\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b\"\n",
+        )
+        .unwrap();
+        assert!(!put(&f, "TEHAS_REPO", "a/b", false).unwrap());
+        assert!(put(&f, "TEHAS_REPO", "c/d", false).unwrap());
+        assert!(put(&f, "TEHAS_ALLOWED_LABELERS", "a b c", true).unwrap());
+        assert!(put(&f, "TEHAS_GITHUB_APP_ID", "42", false).unwrap());
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "TEHAS_REPO=c/d\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b c\"\nTEHAS_GITHUB_APP_ID=42\n"
+        );
+    }
+
+    #[test]
     fn the_checks_take_what_the_settings_take() {
         assert!(is_repo("acme/widget") && is_repo("a.b_c/d-e"));
         assert!(!is_repo("acme widget") && !is_repo("acme/") && !is_repo("a/b/c"));
