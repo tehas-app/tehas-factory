@@ -31,11 +31,14 @@ use std::time::Duration;
 /// exec closes it. Closing the file alone can then leave the lock held for a
 /// moment after the drop, which the next taker reads as a lock still held.
 /// So the drop unlocks first, which frees the lock for every copy at once.
-/// Two locks are handed down to children on purpose and must never be a
-/// `Held`, whose drop would free them under the children that still run:
-/// a cycle's lock and the code index's (`tehas-cycle`'s `lock::take` and
-/// `lock::hand_down`), and the update's lock (`tehas-ops`'s `update::lock`,
-/// `Held::inherit`).
+/// A lock that is handed down to children on purpose must never be a
+/// `Held`, whose drop would free it under the children that still run:
+/// a cycle's own lock and the code index's (`tehas-cycle`'s `lock::take`
+/// and `lock::hand_down`), and the update's lock (`tehas-ops`'s
+/// `update::lock`, `Held::inherit`). A holder that opens a lock file only
+/// to take and give it back - the poll's reap and sweep of a cycle's lock
+/// file, the dispatcher's poll lock, publish's - is no hand-down and holds
+/// it as a `Held`.
 #[derive(Debug)]
 pub struct Held(File);
 

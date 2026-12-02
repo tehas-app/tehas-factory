@@ -532,11 +532,12 @@ fn remove_failed(name: &str, e: std::io::Error) -> Fail {
     (1, format!("remove live/{name}: {e}"))
 }
 
-/// state/publish.lock, held until the returned file is dropped. None when
-/// there is no state/: the store is missing too, and the read says so.
-fn take_lock(home: &Path) -> Result<Option<File>, Fail> {
+/// state/publish.lock, held until the returned `Held` is dropped, which
+/// unlocks before the close. None when there is no state/: the store is
+/// missing too, and the read says so.
+fn take_lock(home: &Path) -> Result<Option<tehas_core::lock::Held>, Fail> {
     let path = Home::new(home).state(State::PublishLock);
-    let f = match OpenOptions::new()
+    let mut f = match OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -554,18 +555,20 @@ fn take_lock(home: &Path) -> Result<Option<File>, Fail> {
     // applied.
     let bound = crate::db::lock_wait();
     loop {
-        match f.try_lock() {
-            Ok(()) => return Ok(Some(f)),
-            Err(TryLockError::WouldBlock) if start.elapsed() < bound => {
-                std::thread::sleep(Duration::from_millis(10));
+        match tehas_core::lock::Held::try_take(f) {
+            Ok(held) => return Ok(Some(held)),
+            Err((TryLockError::WouldBlock, back)) => {
+                f = back;
+                if start.elapsed() < bound {
+                    std::thread::sleep(Duration::from_millis(10));
+                } else {
+                    return Err((
+                        1,
+                        format!("busy: {} is held", State::PublishLock.relative()),
+                    ));
+                }
             }
-            Err(TryLockError::WouldBlock) => {
-                return Err((
-                    1,
-                    format!("busy: {} is held", State::PublishLock.relative()),
-                ))
-            }
-            Err(TryLockError::Error(e)) => {
+            Err((TryLockError::Error(e), _)) => {
                 return Err((1, format!("lock {}: {e}", State::PublishLock.relative())))
             }
         }

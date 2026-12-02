@@ -466,12 +466,15 @@ fn remove_held(file: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let f = File::open(file).map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(false),
-        Err(TryLockError::Error(e)) => return Err(e.to_string()),
-    }
     let m = f.metadata().map_err(|e| e.to_string())?;
+    // A `Held` to the end of the removal: the drop unlocks before the close,
+    // so a child this process forked while the lock was taken cannot keep a
+    // removed lock held. The binding only keeps it alive.
+    let _held = match tehas_core::lock::Held::try_take(f) {
+        Ok(held) => held,
+        Err((TryLockError::WouldBlock, _)) => return Ok(false),
+        Err((TryLockError::Error(e), _)) => return Err(e.to_string()),
+    };
     if m.dev() != before.dev() || m.ino() != before.ino() {
         return Ok(false);
     }
