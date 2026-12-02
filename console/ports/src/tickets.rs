@@ -716,8 +716,19 @@ pub trait Tickets: Reports + Cites {
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>>;
     /// A ticket's parts.
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>>;
-    /// The tickets closed since a time, in list order.
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>>;
+    /// The tickets closed since a time, in list order. The filter narrows
+    /// the read: `open` must not ask for open tickets (this read is of
+    /// closed ones: `Refused(Invalid)`), a kind or a target is
+    /// `Refused(Unsupported)` where the read cannot express one, and the
+    /// marks narrow at the site when the adapter can, so a read bounded by
+    /// what the marks name fits its bound when the whole window would not.
+    /// A caller that wants every close passes the default filter.
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>>;
     /// The first `first` hits in the site's order of relevance, with
     /// `more`: a search is never a whole list, and a common word is not
     /// `Unread(Cut)`. `within` asks for titles alone or everything.

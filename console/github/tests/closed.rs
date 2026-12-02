@@ -7,8 +7,9 @@ mod replay;
 use std::num::NonZeroU64;
 use tehas_github::GitHub;
 use tehas_ports::{
-    laws, At, Bound, ChangeNo, ChangeState, CloseReason, Closer, CommitId, ItemName, KeyText,
-    Outcome, Passing, ProjectName, Refusal, Sent, TicketKey, TicketState, Tickets, Unread, WebLink,
+    laws, At, Bound, ChangeNo, ChangeState, CloseReason, Closer, CommitId, Filter, ItemName,
+    KeyText, Outcome, Passing, ProjectName, Refusal, Sent, TicketKey, TicketState, Tickets, Unread,
+    WebLink,
 };
 
 const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -133,7 +134,7 @@ fn a_key_that_is_no_number_is_refused_without_a_question() {
 fn closed_since_holds_each_ticket_closed_since_in_list_order() {
     let (mut gh, asked) = replay::adapter_of(replay::PROJECT);
     let got = gh
-        .closed_since(at("2026-02-02T00:00:00Z"), bound(10))
+        .closed_since(&Filter::default(), at("2026-02-02T00:00:00Z"), bound(10))
         .unwrap()
         .into_items();
     assert_eq!(asked.get(), 2);
@@ -194,7 +195,7 @@ fn closed_since_holds_each_ticket_closed_since_in_list_order() {
 fn closed_since_past_its_bound_is_cut() {
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-02-02T00:00:00Z"), bound(2)),
+        gh.closed_since(&Filter::default(), at("2026-02-02T00:00:00Z"), bound(2)),
         Err(CUT)
     );
 }
@@ -203,7 +204,7 @@ fn closed_since_past_its_bound_is_cut() {
 fn closed_since_with_more_closing_changes_than_one_read_names_is_cut() {
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-03-01T00:00:00Z"), bound(10)),
+        gh.closed_since(&Filter::default(), at("2026-03-01T00:00:00Z"), bound(10)),
         Err(CUT)
     );
 }
@@ -212,7 +213,7 @@ fn closed_since_with_more_closing_changes_than_one_read_names_is_cut() {
 fn closed_since_reads_no_missing_count_as_none() {
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-03-02T00:00:00Z"), bound(10)),
+        gh.closed_since(&Filter::default(), at("2026-03-02T00:00:00Z"), bound(10)),
         Err(INCONSISTENT)
     );
 }
@@ -221,7 +222,7 @@ fn closed_since_reads_no_missing_count_as_none() {
 fn closed_since_with_a_closed_issue_of_no_close_time_is_malformed() {
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-03-03T00:00:00Z"), bound(10)),
+        gh.closed_since(&Filter::default(), at("2026-03-03T00:00:00Z"), bound(10)),
         Err(MALFORMED)
     );
 }
@@ -230,7 +231,7 @@ fn closed_since_with_a_closed_issue_of_no_close_time_is_malformed() {
 fn closed_since_that_github_refused_is_its_outcome() {
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-03-04T00:00:00Z"), bound(10)),
+        gh.closed_since(&Filter::default(), at("2026-03-04T00:00:00Z"), bound(10)),
         Err(SERVER)
     );
 }
@@ -241,7 +242,7 @@ fn closed_since_with_errors_beside_its_data_is_no_answer() {
     // the tickets it does hold are no whole answer, so none is read.
     let mut gh = adapter();
     assert_eq!(
-        gh.closed_since(at("2026-03-05T00:00:00Z"), bound(10)),
+        gh.closed_since(&Filter::default(), at("2026-03-05T00:00:00Z"), bound(10)),
         Err(INCONSISTENT)
     );
 }

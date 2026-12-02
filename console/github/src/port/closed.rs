@@ -15,11 +15,13 @@ use serde::Deserialize;
 
 use super::board::Pull;
 use super::number;
-use crate::ticket::{closes, digest_fields, present, time, Event, Node, Page, Pages};
+use crate::ticket::{
+    closes, digest_fields, filter_takes, present, time, Event, Node, Page, Pages, SEARCH_PAGE,
+};
 use crate::GitHub;
 use tehas_ports::{
-    At, Bound, ChangeDigest, ChangeState, ChangeStates, ClosedTicket, Got, Outcome, TicketDigest,
-    TicketKey, TicketState, Unread, Whole, WithCloser, ALL_MAX,
+    At, Bound, ChangeDigest, ChangeState, ChangeStates, ClosedTicket, Filter, Got, Outcome,
+    Refusal, TicketDigest, TicketKey, TicketState, Unread, Whole, WithCloser, ALL_MAX,
 };
 
 const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -83,6 +85,20 @@ fn several_question(numbers: &[u64]) -> String {
 fn since_question() -> String {
     format!(
         "query($owner: String!, $name: String!, $cursor: String, $since: DateTime!) {{ repository(owner: $owner, name: $name) {{ databaseId issues(first: {SINCE_PAGE}, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}, filterBy: {{states: [CLOSED], since: $since}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
+        digest_fields(),
+        closes(),
+        closing_references()
+    )
+}
+
+/// The marked read's question: the closed issues the search words name, a
+/// page of them, each with what a closed issue holds. The words carry the
+/// sort (`sort:created-asc`): the search pages hold their order while a
+/// close moves an issue in the site's order, and two reads ask the same
+/// pages. The cursor asks the page after the one held.
+fn marked_question() -> String {
+    format!(
+        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
         digest_fields(),
         closes(),
         closing_references()
@@ -211,8 +227,41 @@ impl GitHub {
     }
 
     /// The tickets closed at or after `since`, whole, oldest filed first,
-    /// ties by number. More than `bound` is `Unread(Cut)`.
-    pub(super) fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
+    /// ties by number. More than `bound` is `Unread(Cut)`. The marks of
+    /// `filter` narrow the read at the site, through the search: a read
+    /// bounded by what the marks name fits its bound when the whole
+    /// window would not. A filter that asks open tickets, or names a kind
+    /// or a target, is refused.
+    pub(super) fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        if matches!(filter.open, Some(true)) {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        if filter.kind.is_some() || filter.target.is_some() {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        let mut all = if filter.carrying.is_empty() && filter.carrying_any.is_empty() {
+            self.closed_since_window(since, bound)?
+        } else {
+            self.closed_since_marked(filter, since, bound)?
+        };
+        all.sort_by(|a, b| {
+            let no = |d: &TicketDigest| number(&d.key).unwrap_or_default();
+            a.digest
+                .created
+                .cmp(&b.digest.created)
+                .then_with(|| no(&a.digest).cmp(&no(&b.digest)))
+        });
+        Ok(Whole::new(all))
+    }
+
+    /// The window read: every closed issue, through the repository's own
+    /// list of closed issues seen since `since`.
+    fn closed_since_window(&mut self, since: At, bound: Bound) -> Got<Vec<ClosedTicket>> {
         let (owner, name) = self.owner_name();
         let query = format!("query={}", since_question());
         let from = format!("since={}", tehas_core::time::iso(since.secs()));
@@ -232,15 +281,7 @@ impl GitHub {
                 .map_err(|e| self.outcome(&e))?;
             let page: Page<ClosedNode> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
-            for node in page.nodes {
-                let closed = self.closed_ticket(node.ok_or(INCONSISTENT)?)?;
-                if all.iter().any(|c| c.digest.key == closed.digest.key) {
-                    return Err(INCONSISTENT);
-                }
-                if closed.closed >= since {
-                    all.push(closed);
-                }
-            }
+            all = self.closed_page(page, since, all)?;
             if all.len() > bound.get() as usize {
                 return Err(CUT);
             }
@@ -249,14 +290,65 @@ impl GitHub {
                 None => break,
             }
         }
-        all.sort_by(|a, b| {
-            let no = |d: &TicketDigest| number(&d.key).unwrap_or_default();
-            a.digest
-                .created
-                .cmp(&b.digest.created)
-                .then_with(|| no(&a.digest).cmp(&no(&b.digest)))
-        });
-        Ok(Whole::new(all))
+        Ok(all)
+    }
+
+    /// The marked read: the closed issues the marks name, through the
+    /// search, oldest filed first by its sort. Every page's issues are
+    /// held to the caller's filter again, as the list reads hold theirs.
+    fn closed_since_marked(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Vec<ClosedTicket>> {
+        let narrow = Filter {
+            open: Some(false),
+            carrying: filter.carrying.clone(),
+            carrying_any: filter.carrying_any.clone(),
+            ..Default::default()
+        };
+        let words = format!("{} sort:created-asc", crate::ticket::search_words(self, &narrow)?);
+        let query = marked_question();
+        let mut all: Vec<ClosedTicket> = Vec::new();
+        let mut pages = Pages::default();
+        let mut cursor: Option<String> = None;
+        loop {
+            let out = self.search_paged("the marked closed issues", &query, &words, cursor.as_deref())?;
+            let page: Page<ClosedNode> =
+                crate::graphql::part(&out, "/data/search", (self.now)())?;
+            let kept = std::mem::take(&mut all);
+            all = self.closed_page(page, since, kept)?;
+            all.retain(|c| filter_takes(filter, &c.digest));
+            if all.len() > bound.get() as usize {
+                return Err(CUT);
+            }
+            match pages.next(page.page_info)? {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok(all)
+    }
+
+    /// The closed issues of one answer that closed at or after `since`,
+    /// added to `all`; a key twice in the pages read does not add up.
+    fn closed_page(
+        &mut self,
+        page: Page<ClosedNode>,
+        since: At,
+        mut all: Vec<ClosedTicket>,
+    ) -> Got<Vec<ClosedTicket>> {
+        for node in page.nodes {
+            let closed = self.closed_ticket(node.ok_or(INCONSISTENT)?)?;
+            if all.iter().any(|c| c.digest.key == closed.digest.key) {
+                return Err(INCONSISTENT);
+            }
+            if closed.closed >= since {
+                all.push(closed);
+            }
+        }
+        Ok(all)
     }
 
     /// A closed issue as the port holds it.

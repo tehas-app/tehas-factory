@@ -123,11 +123,11 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
     all.sort_by_key(|x| std::cmp::Reverse(digest(x).updated));
 }
 
-/// The closed tickets whose close time `when` takes, in list order. A
-/// ticket's merged changes are those that close it where ticket and
-/// blueprint are one item; none in a split world.
-fn closed_tickets(s: &State, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
-    listed(s, |i| !i.open && i.closed.is_some_and(&when))
+/// The closed tickets whose close time `when` takes and whose item
+/// `filter` takes, in list order. A ticket's merged changes are those that
+/// close it where ticket and blueprint are one item; none in a split world.
+fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
+    listed(s, |i| !i.open && i.closed.is_some_and(&when) && takes(filter, i))
         .into_iter()
         .filter_map(|d| {
             let at = s.ticket_at(&d.key)?;
@@ -329,7 +329,7 @@ impl Tickets for Handle {
 
     fn recently_closed(&mut self, n: NonZeroU32) -> Got<Took<ClosedTicket>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = closed_tickets(s, |_| true);
+            let mut all = closed_tickets(s, &Filter::default(), |_| true);
             newest_first(&mut all, |c| &c.digest);
             Ok(first(all, n.get()))
         })
@@ -426,9 +426,20 @@ impl Tickets for Handle {
         })
     }
 
-    fn closed_since(&mut self, since_at: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since_at: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
         self.run(Pool::Calls, |s, _| {
-            whole(closed_tickets(s, |c| c >= since_at), bound)
+            if matches!(filter.open, Some(true)) {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            if filter.kind.is_some() || filter.target.is_some() {
+                return Err(Outcome::Refused(Refusal::Unsupported));
+            }
+            whole(closed_tickets(s, filter, |c| c >= since_at), bound)
         })
     }
 

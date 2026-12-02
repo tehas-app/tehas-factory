@@ -695,8 +695,14 @@ impl GitHub {
     }
 
     /// The tickets the filter takes, whole, oldest filed first:
-    /// `Tickets::list`. More than `bound` is `Unread(Cut)`.
+    /// `Tickets::list`. More than `bound` is `Unread(Cut)`. A filter that
+    /// names marks goes onto the search, which narrows at the site: the
+    /// read is then bounded by the tickets the marks name, not by every
+    /// ticket of the project.
     pub(crate) fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        if !filter.carrying_any.is_empty() {
+            return self.list_marked(filter, bound);
+        }
         let invalid = Outcome::Refused(Refusal::Invalid);
         let mut narrow = Vec::new();
         match filter.open {
@@ -737,6 +743,43 @@ impl GitHub {
                 .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
+            for node in page.nodes {
+                let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+                if all.iter().any(|d| d.key == digest.key) {
+                    return Err(INCONSISTENT);
+                }
+                if filter_takes(filter, &digest) {
+                    all.push(digest);
+                }
+            }
+            if all.len() > bound.get() as usize {
+                return Err(CUT);
+            }
+            match pages.next(page.page_info)? {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        all.sort_by(|a, b| {
+            let no = |d: &TicketDigest| number(&d.key).unwrap_or_default();
+            a.created.cmp(&b.created).then_with(|| no(a).cmp(&no(b)))
+        });
+        Ok(Whole::new(all))
+    }
+
+    /// The marked `list`: the tickets the marks name, through the search,
+    /// oldest filed first by its sort, a page at a time. Every page's
+    /// tickets are held to the caller's filter again; more than `bound` of
+    /// them is `Unread(Cut)`, one past it: a partial list is never whole.
+    fn list_marked(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let words = format!("{} sort:created-asc", search_words(self, filter)?);
+        let query = paged_search_question(SEARCH_PAGE);
+        let mut all: Vec<TicketDigest> = Vec::new();
+        let mut pages = Pages::default();
+        let mut cursor: Option<String> = None;
+        loop {
+            let out = self.search_paged("the list of issues", &query, &words, cursor.as_deref())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
             for node in page.nodes {
                 let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
                 if all.iter().any(|d| d.key == digest.key) {
@@ -803,11 +846,46 @@ impl GitHub {
         self.call(call, &["api", "graphql", "-f", &q, "-f", &question])
             .map_err(|e| self.outcome_queue_read(&e))
     }
+
+    /// A page of the bounded search reads: the hits `words` ask, from
+    /// `cursor` on, with `question`'s fields; the outcome's words are the
+    /// queue read's, as the list's are.
+    pub(crate) fn search_paged(
+        &mut self,
+        call: &str,
+        question: &str,
+        words: &str,
+        cursor: Option<&str>,
+    ) -> Got<String> {
+        let q = format!("q={words}");
+        let query = format!("query={question}");
+        let mut args = vec!["api".to_string(), "graphql".to_string(), "-f".to_string(), q, "-f".to_string(), query];
+        if let Some(c) = cursor {
+            args.extend(["-f".to_string(), format!("cursor={c}")]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call(call, &args)
+            .map_err(|e| self.outcome_queue_read(&e))
+    }
+}
+
+/// The hits one page of a bounded search read asks. The search names a
+/// hundred at once.
+pub(crate) const SEARCH_PAGE: u32 = 100;
+
+/// The search question of the bounded reads: a page of the hits the words
+/// ask, from `$cursor` on, each read by [`GitHub::digest_from`]. The page
+/// says whether another waits and names its cursor.
+fn paged_search_question(first: u32) -> String {
+    format!(
+        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {first}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} }} }} }} }}",
+        digest_fields()
+    )
 }
 
 /// Does the filter take this digest? The page is the site's, so every
 /// item of it is held to the caller's filter again.
-fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
+pub(crate) fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
     filter
         .open
         .is_none_or(|o| o == (digest.state == TicketState::Open))
@@ -829,7 +907,7 @@ fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
 /// must hold and the `carrying_any` marks as one word any of which
 /// matches. A kind or a target is no search word: `Refused(Unsupported)`,
 /// as `Tickets::count` promises.
-fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
+pub(crate) fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
     if filter.kind.is_some() || filter.target.is_some() {
         return Err(Outcome::Refused(Refusal::Unsupported));
     }
