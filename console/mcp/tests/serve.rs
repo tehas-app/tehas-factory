@@ -1137,18 +1137,25 @@ fn a_served_log_masks_the_private_names_given() {
     );
 }
 
-// A model key of no known shape, printed alone on a line, is masked by its sum:
-// the host gives the server the sums of its secret values and not the values.
+// A model key of no known shape is masked by its sum: the host gives the
+// server the sums of its secret values and not the values. Alone on the
+// file's first line it is muted, as the tail mutes it: a window that
+// starts on key-shaped lines may start inside a key, and muting fails
+// closed. Alone in the middle of the file it stays raw without sums: only
+// the sums hide a value with no shape of its own.
 #[test]
 fn a_served_log_masks_the_values_given_as_sums() {
     let value = "Hq7vNc3Xs9Jd2Wr5TbLp".to_string();
-    let text = format!("{value}\nthe key was {value}.\n");
+    let text = format!("{value}\nplain line\n{value}\nthe key was {value}.\n");
     let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
     assert!(!line.contains(&value));
-    assert_eq!(served_text("bare", &text, &[], None), text);
+    assert_eq!(
+        served_text("bare", &text, &[], None),
+        format!("***\nplain line\n{value}\nthe key was {value}.\n")
+    );
     assert_eq!(
         served_text("sums", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
-        "***\nthe key was ***.\n"
+        format!("***\nplain line\n***\nthe key was ***.\n")
     );
 }
 
