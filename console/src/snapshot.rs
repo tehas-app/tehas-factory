@@ -1329,6 +1329,36 @@ mod tests {
         assert_eq!(console_of(live, "3", 10), None);
     }
 
+    /// The console section of the top view masks its kept lines as the
+    /// console verb does, with the one mask of the core (#4014).
+    #[test]
+    fn the_top_console_section_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-top-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let section = Cycle {
+            cycles: vec![Brief {
+                console: Echo::default(),
+                issue: Echo::of("7".to_string()),
+                running: Echo::of("false".to_string()),
+                status: Echo::default(),
+                step: Echo::default(),
+                started_at: None,
+                time: None,
+            }],
+            last: None,
+        };
+        let c = console(live, Some(&section), 10).expect("the console section");
+        assert_eq!(
+            c.lines,
+            ["first", "export DB_PASSWORD=***", "last line"]
+        );
+    }
+
     /// The tail bound keeps the last lines, and a name that is not a plain
     /// file name is no answer, whatever the row says.
     #[test]
