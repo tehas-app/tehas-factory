@@ -345,15 +345,21 @@ mod tests {
         e
     }
 
-    /// Open issues 1 to `n`, each carrying ready with ann's event.
+    /// Open issues 1 to `n`, each carrying ready with ann's event. The
+    /// board answers ready with the pinned id, as a site answers every
+    /// label it carries with one: the judge's board check runs, and a
+    /// test that wants another id seeds it, or clears it to have the
+    /// answer refused (#4050).
     fn world(n: u64) -> World {
-        (1..=n).fold(World::new(), |w, i| {
+        let w = (1..=n).fold(World::new(), |w, i| {
             w.ticket(i, |t| {
                 t.title("t")
                     .mark(Mark::Act(Act::Approve))
                     .seeded(ready_by_ann())
             })
-        })
+        });
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
+        w
     }
 
     fn approvers() -> Approvers {
@@ -481,11 +487,57 @@ mod tests {
         assert!(calls.is_empty());
     }
 
+    /// A mark the board answers with no id: the fake refuses the item,
+    /// as the real board read refuses the answer. The poll's queue read
+    /// fails whole — no page with the check silently off (#4050).
     #[test]
-    fn the_idle_judge_credits_where_the_board_named_no_ids() {
-        let (why, calls) = idle_standing(world(1));
-        assert_eq!(why, None, "no ids enforce nothing");
-        assert!(calls.is_empty());
+    fn the_poll_refuses_a_board_answer_where_a_mark_carries_no_id() {
+        use tehas_ports::{Outcome, Unread};
+        let w = world(1);
+        w.unseed_board_id(&Mark::Act(Act::Approve));
+        let got = crate::read::board::fake::try_open_work(&w);
+        assert_eq!(
+            got.err(),
+            Some(Outcome::Unread(Unread::Malformed)),
+            "the queue read fails the page, it does not skip the item"
+        );
+    }
+
+    /// The same shape on the credit path: the item arrives refused, so
+    /// no credit stands. A judge never credits an item whose board
+    /// answer it could not read (#4050).
+    #[test]
+    fn the_judge_credits_nothing_for_an_item_whose_board_answer_was_refused() {
+        use tehas_ports::{Outcome, TicketKey, Unread, WorkItem};
+        let w = world(1);
+        let refused: Vec<(TicketKey, Got<WorkItem>)> =
+            vec![(w.key(1), Err(Outcome::Unread(Unread::Malformed)))];
+        let open = OpenWork {
+            items: Whole::new(refused),
+            control: None,
+        };
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&Default::default()),
+            None,
+        );
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::NotJudged),
+            "the refused item credits nothing"
+        );
+        assert!(stub.calls.is_empty(), "a refused item asks for no read");
     }
 
     /// An idle judge makes no read of its own: with no history read between

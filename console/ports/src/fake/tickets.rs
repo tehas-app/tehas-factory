@@ -1299,4 +1299,73 @@ mod tests {
             assert_eq!(got.items, [e.clone(), bare.clone()]);
         }
     }
+
+    /// A site's board answer names every label it carries, so a digest
+    /// names every mark it carries with a board id: the seeded id where
+    /// a test seeded one, and the label's own name as `LA_<name>`
+    /// otherwise, as the stubs and hand-made answers give them (#4050).
+    #[test]
+    fn every_mark_a_digest_carries_names_its_board_id() {
+        use crate::{Filter, MarkHeld, MarkId};
+        let ready = Mark::Act(Act::Approve);
+        let w = World::new()
+            .ticket(1, |t| t.title("a").mark(ready.clone()))
+            .ticket(2, |t| t.title("b").mark(Mark::Epic));
+        w.board_id(&ready, "LE_seeded");
+        let site = FakeSite::new(&w);
+        let mut h = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let all = h.list(&Filter::default(), Bound::new(100).unwrap()).unwrap();
+        let held = |n: u64| {
+            all.items
+                .iter()
+                .find(|d| d.key == w.key(n))
+                .expect("the ticket is listed")
+                .marks_held
+                .clone()
+        };
+        assert_eq!(
+            held(1),
+            [MarkHeld::new(ready.clone(), MarkId::new("LE_seeded"))]
+        );
+        assert_eq!(
+            held(2),
+            [MarkHeld::new(Mark::Epic, MarkId::new("LA_mark:epic"))]
+        );
+    }
+
+    /// The explicit clear: a mark the board answers with no id is
+    /// refused, as the board's own read refuses such an answer. Every
+    /// read of an item carrying it fails; none drops it in silence
+    /// (#4050).
+    #[test]
+    fn a_cleared_board_id_refuses_the_item_to_every_read() {
+        use crate::{Depth, Filter, Outcome, Unread};
+        let ready = Mark::Act(Act::Approve);
+        let w = World::new().ticket(1, |t| t.title("a").mark(ready.clone()));
+        w.unseed_board_id(&ready);
+        let site = FakeSite::new(&w);
+        let mut h = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let malformed = Outcome::Unread(Unread::Malformed);
+        assert_eq!(
+            h.ticket(&w.key(1), Depth::All, None).err(),
+            Some(malformed.clone())
+        );
+        assert_eq!(
+            h.list(&Filter::default(), Bound::new(100).unwrap()).err(),
+            Some(malformed.clone())
+        );
+        assert_eq!(h.count(&Filter::default()).err(), Some(malformed.clone()));
+        let (_, got) = h.several(&[w.key(1)]).remove(0);
+        assert_eq!(got.err(), Some(malformed.clone()));
+        let (_, got) = h.several_with_closers(&[w.key(1)]).remove(0);
+        assert_eq!(got.err(), Some(malformed.clone()));
+        assert_eq!(
+            h.delta(None, Bound::new(100).unwrap()).err(),
+            Some(malformed)
+        );
+    }
 }
