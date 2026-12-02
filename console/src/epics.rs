@@ -90,9 +90,11 @@ struct SubIssue {
 }
 
 /// The answer of one page read: the issue nodes, and the shape that says the
-/// answer is whole. A field the answer gives in another type reads as no
-/// value, never as a failed read: what is no whole answer is no list of
-/// issues at all, or an answer that is no JSON.
+/// answer is whole. A field of a wrong type is a bad answer and refuses the
+/// page; what reads as no value is a field that is absent or null, as
+/// GitHub's GraphQL says absent with null, and a number written as a string
+/// is read. What is no whole answer is no list of issues at all, or an
+/// answer that is no JSON.
 #[derive(Deserialize)]
 struct Answer {
     /// Present in any form, null included, means GitHub said no.
