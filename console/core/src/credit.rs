@@ -1408,7 +1408,7 @@ mod tests {
     fn the_board_check_leaves_a_label_it_does_not_name_to_the_other_reads() {
         // The board names another label only: absent from the board, the
         // credit stands on the pins and the marks reads as before.
-        let c = recreated_with_board(Some(board_at("tehas:blocked", "LA_b")));
+        let c = recreated_with_board(Some(board_at("bug", "LA_b")));
         assert!(c.credited().is_some());
     }
 
