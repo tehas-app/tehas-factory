@@ -34,17 +34,12 @@ fn words(given: &[String]) -> Result<Asked, u8> {
     if number.is_none() {
         return Err(bad("<issue> is a number"));
     }
-    match &given[1..] {
-        [] => Ok(Asked {
-            issue: issue.clone(),
-            json: false,
-        }),
-        [f] if f == "--json" => Ok(Asked {
-            issue: issue.clone(),
-            json: true,
-        }),
-        _ => Err(bad("--json, once, is all else it takes")),
-    }
+    let json = crate::commands::json_only(&given[1..])
+        .map_err(|_| bad("--json, once, is all else it takes"))?;
+    Ok(Asked {
+        issue: issue.clone(),
+        json,
+    })
 }
 
 fn var(name: &str) -> String {
@@ -89,6 +84,7 @@ pub fn main(given: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::words;
+    use crate::commands::JSON_FLAG;
 
     fn words_of(given: &[&str]) -> Vec<String> {
         given.iter().map(|w| w.to_string()).collect()
@@ -98,7 +94,7 @@ mod tests {
     fn the_issue_is_a_number_and_json_is_all_else() {
         let a = words(&words_of(&["7"])).expect("a number");
         assert_eq!((a.issue.as_str(), a.json), ("7", false));
-        let a = words(&words_of(&["12", "--json"])).expect("the flag");
+        let a = words(&words_of(&["12", JSON_FLAG])).expect("the flag");
         assert_eq!((a.issue.as_str(), a.json), ("12", true));
         for bad in [
             &words_of(&[])[..],
@@ -107,8 +103,8 @@ mod tests {
             &words_of(&["0"])[..],
             &words_of(&["-1"])[..],
             &words_of(&["07"])[..],
-            &words_of(&["7", "--json", "--json"])[..],
-            &words_of(&["7", "--json", "9"])[..],
+            &words_of(&["7", JSON_FLAG, JSON_FLAG])[..],
+            &words_of(&["7", JSON_FLAG, "9"])[..],
             &words_of(&["7", "--lines", "5"])[..],
         ] {
             assert_eq!(words(bad).err(), Some(64), "{bad:?}");

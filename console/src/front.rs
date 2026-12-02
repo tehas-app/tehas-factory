@@ -285,6 +285,7 @@ pub fn main(given: &[OsString]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::JSON_FLAG;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn words(w: &[&str]) -> Vec<String> {
@@ -338,7 +339,7 @@ mod tests {
             &["top", "--once"],
             &["top"],
             &["console", "7"],
-            &["console", "7", "--json"],
+            &["console", "7", JSON_FLAG],
             &["mcp", "key"],
             &["dev"],
         ] {

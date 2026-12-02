@@ -19,14 +19,9 @@ const USAGE: &str = "usage: tehas blockers [--json]";
 
 /// Whether the arguments ask for `--json`, or 64 with the usage.
 pub fn words(given: &[String]) -> Result<bool, u8> {
-    match given {
-        [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
-        _ => {
-            eprintln!("{USAGE}");
-            Err(64)
-        }
-    }
+    crate::commands::json_only(given).inspect_err(|_| {
+        eprintln!("{USAGE}");
+    })
 }
 
 /// What holds `n` at the end of a chain.

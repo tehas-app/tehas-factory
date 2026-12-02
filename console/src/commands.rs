@@ -54,6 +54,21 @@ use std::process::{Command, Stdio};
 use tehas_core::exit;
 use tehas_core::settings::INSTANCE_SETTINGS;
 
+/// The CLI's `--json` flag word, one owner. The verbs that answer with an
+/// object ask for it with [`json_only`], and the tests build their words
+/// from it rather than spell it.
+pub const JSON_FLAG: &str = "--json";
+
+/// Whether the arguments ask for `--json` and nothing else, or 64. The
+/// caller prints its own usage on the error.
+pub fn json_only(given: &[String]) -> Result<bool, u8> {
+    match given {
+        [] => Ok(false),
+        [flag] if flag == JSON_FLAG => Ok(true),
+        _ => Err(64),
+    }
+}
+
 fn strings(words: &[&str], rest: &[String]) -> Vec<String> {
     words
         .iter()
