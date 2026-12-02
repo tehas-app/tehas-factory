@@ -73,6 +73,7 @@ pub mod snapshot;
 pub mod starts;
 #[cfg(feature = "mask")]
 pub mod sum;
+pub mod tail;
 pub mod testdir;
 pub mod testing;
 pub mod text;
