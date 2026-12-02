@@ -689,7 +689,8 @@ impl GitHub {
     /// and rule as `Ticket.blockers`.
     pub(crate) fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true, false)?;
+        let first: Answer =
+            self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true, false)?;
         let blocked = first.blocked_by.ok_or(MALFORMED)?;
         Ok(Whole::new(self.blockers_from(blocked)?))
     }
@@ -946,9 +947,7 @@ impl GitHub {
                 }
                 Err(match self.issue_answer(issue) {
                     Ok(out) if gh::is_pull(&out) => Outcome::NotFound,
-                    Err(e) if self.outcome(&e) == Outcome::NotFound && probe => {
-                        self.visible_or(&e)
-                    }
+                    Err(e) if self.outcome(&e) == Outcome::NotFound && probe => self.visible_or(&e),
                     Err(e) if self.outcome(&e) == Outcome::NotFound => Outcome::NotFound,
                     _ => was,
                 })

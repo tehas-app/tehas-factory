@@ -766,10 +766,7 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
         Err(": HTTP 404"),
         Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
     ]);
-    assert_eq!(
-        gh.history(&key(7), whole, priority),
-        Err(Outcome::NotFound)
-    );
+    assert_eq!(gh.history(&key(7), whole, priority), Err(Outcome::NotFound));
     assert_eq!(asked.lock().unwrap().len(), 2);
     let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
     assert_eq!(
