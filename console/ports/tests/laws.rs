@@ -181,6 +181,77 @@ fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
 }
 
 #[test]
+fn tickets_a_rename_onto_a_name_the_ticket_holds_keeps_one_mark() {
+    let ready = MarkName::new("ready").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    let other = MarkName::new("SHIPPED").unwrap();
+    for split in [false, true] {
+        let w = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        // A World builder holds both names, so no put-on dedup is on the way.
+        let w = w.ticket(1, |t| {
+            t.title("renamed onto")
+                .mark(Mark::Project(shipped.clone()))
+                .mark(Mark::Project(ready.clone()))
+        });
+        // Rename onto the other case of the name already on: the old mark
+        // goes and the one held stays with the case it was put on with.
+        w.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(
+            d.marks,
+            vec![Mark::Project(shipped.clone())],
+            "{:?}",
+            d.marks
+        );
+    }
+}
+
+#[test]
+fn tickets_a_rename_naming_only_the_case_of_the_held_mark_renames_it() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let same = MarkName::new("ready").unwrap();
+    for split in [false, true] {
+        // Rename onto the other case of its own name: a site's rename
+        // renames, it does not delete: the mark stays, named READY.
+        let a = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let a = a.ticket(1, |t| {
+            t.title("case only").mark(Mark::Project(ready.clone()))
+        });
+        a.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&a);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[a.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(other.clone())], "{:?}", d.marks);
+        // Rename onto its own name, the same case: still a rename, not a
+        // delete: the mark stays.
+        let b = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let b = b.ticket(2, |t| {
+            t.title("identity").mark(Mark::Project(ready.clone()))
+        });
+        b.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(same.clone()));
+        let site = FakeSite::new(&b);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[b.key(2)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(ready.clone())], "{:?}", d.marks);
+    }
+}
+
+#[test]
 fn tickets_closing_a_closed_ticket_is_done() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("done").closed(CloseReason::Done));

@@ -590,7 +590,7 @@ fn comments_retry(w: &World) -> work::Run {
             {"source": "issue-comment", "id": 5, "by": "alice", "at": "2026-01-01T00:10:00Z",
                 "url": "https://example.com/x#5", "text": "on the issue"},
             {"source": "issue-comment", "id": 72, "by": "two words", "at": "2026-01-01T00:20:00Z",
-                "url": "u72", "text": "a bad login"}
+                "url": "https://example.com/x#72", "text": "a bad login"}
         ]);
     });
     w.work7()
