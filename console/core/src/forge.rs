@@ -273,17 +273,24 @@ impl Bounded {
         };
         let reading = drain(Box::new(out));
         let reading_err = drain(Box::new(child.stderr.take().expect("piped")));
-        // Dropped once written, so gh sees the end of its input.
+        // Dropped once written, so gh sees the end of its input. The end of
+        // the writing comes over a channel, not a join: a join waits on the
+        // thread, whose write a descendant outside the group can hold open
+        // by keeping stdin's read end unread; the deadline below waits on
+        // the call.
         let writing = child.stdin.take().map(|mut pipe| {
             let text = input.unwrap_or_default().to_string();
+            let (send, done) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = pipe.write_all(text.as_bytes());
-            })
+                let _ = send.send(());
+            });
+            done
         });
 
         let ended = wait(&mut child, self.bound, self.grace);
-        if let Some(w) = writing {
-            let _ = w.join();
+        if let Some(done) = writing {
+            let _ = done.recv_timeout(self.grace);
         }
         // The group's end is the child's end: whatever of it still runs
         // holds a pipe open and would hold its drain with it, so it is
