@@ -1048,9 +1048,14 @@ fn scan(
     // the whole masked file.
     if raw_read >= stop {
         if let Some(open) = tail {
-            for m in &mut masked[open..] {
-                *m = "***".to_string();
-            }
+            // Nothing of the muted tail answers, and the reading on must
+            // start at its first line: the answers are taken over the
+            // closed window alone, so `last_end` stays off the mute and
+            // the next call reads the tail again. A muted run answered by
+            // stars kept its cut length in the offsets and landed the
+            // resume inside it (#4125 review, rc-reviewer2's M1).
+            masked.truncate(open);
+            ends.truncate(open);
         }
     }
     // The answers over the final whole-masked window. The test is on the
