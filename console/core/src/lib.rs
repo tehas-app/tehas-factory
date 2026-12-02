@@ -74,6 +74,7 @@ pub mod starts;
 #[cfg(feature = "mask")]
 pub mod sum;
 pub mod testdir;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
 pub mod textcheck;
