@@ -487,32 +487,41 @@ mod tests {
         assert!(calls.is_empty());
     }
 
-    /// A mark the board answers with no id: the fake refuses the item,
-    /// as the real board read refuses the answer. The poll's queue read
-    /// fails whole — no page with the check silently off (#4050).
+    /// A mark the board answers with no id: the fake's board read refuses
+    /// the ticket for its own key, as the site's board read does. The read
+    /// fails per item, not whole: the page stands (#4050).
     #[test]
-    fn the_poll_refuses_a_board_answer_where_a_mark_carries_no_id() {
+    fn try_open_work_refuses_a_cleared_board_id_for_its_item_alone() {
         use tehas_ports::{Outcome, Unread};
         let w = world(1);
         w.unseed_board_id(&Mark::Act(Act::Approve));
-        let got = crate::read::board::fake::try_open_work(&w);
+        let got = crate::read::board::fake::try_open_work(&w)
+            .expect("the page stands, the refusal is the item's own");
+        let (_, item) = got
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(1))
+            .expect("the page names the ticket");
         assert_eq!(
-            got.err(),
-            Some(Outcome::Unread(Unread::Malformed)),
-            "the queue read fails the page, it does not skip the item"
+            item.as_ref().err(),
+            Some(&Outcome::Unread(Unread::Malformed)),
+            "the board read refuses the item for its own key, not the page"
         );
     }
 
-    /// The same shape on the credit path: the judge skips an item whose
-    /// answer came back refused, so no credit stands. The refused item
-    /// is the queue's own answer for an unseeded mark, read key by key:
-    /// `several` carries it as a per-key refusal (pinned in the fake's
-    /// tests), and a judge that never sees the item credits nothing
-    /// (#4050).
+    /// The same shape on the credit path: the board's answer carries a
+    /// refused item beside creditable ones, refused for its own key. The
+    /// judge skips that item, so no credit stands for it, and the
+    /// creditable ones are judged as if it were not there (#4050).
     #[test]
     fn the_judge_credits_nothing_for_an_item_the_queue_refused() {
-        let w = world(1);
-        let open = OpenWork::default();
+        let w = world(2);
+        let mut open = work(&w);
+        let refused = TicketKey::Number(3.try_into().unwrap());
+        let mut items = open.items.into_items();
+        items.push((refused, Err(Outcome::Unread(Unread::Malformed))));
+        open.items = Whole::new(items);
         let mut stub = Stub {
             world: w,
             marks: vec![held(READY_ID)],
@@ -529,8 +538,15 @@ mod tests {
             Some(&Default::default()),
             None,
         );
+        for n in 1..=2 {
+            assert_eq!(
+                why(j.credits.standing(n, GrantLabel::Ready)),
+                None,
+                "the refused item does not stop the creditable ones: #{n}"
+            );
+        }
         assert_eq!(
-            why(j.credits.standing(1, GrantLabel::Ready)),
+            why(j.credits.standing(3, GrantLabel::Ready)),
             Some(Why::NotJudged),
             "an item the queue refused is not judged, so it credits nothing"
         );
