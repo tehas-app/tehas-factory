@@ -468,7 +468,20 @@ fn the_update_itself_reads_the_control_issue_nothing() {
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&calls(&h), "issues/7");
-    lacks(&r.out, "carried");
+    // The carry's own words, as the carry of update/carry.rs writes them:
+    // were the update to carry again, these lines come back. The kept
+    // TEHAS_CONTROL_ISSUE warning names the marker file in its keep
+    // clause, so the blanket check drops that loader line and nothing
+    // else: a carry cannot hide behind it, its words name no setting.
+    lacks(&r.out, "the pause is carried");
+    lacks(&r.out, "the pause is not carried");
+    let run: String = r
+        .out
+        .lines()
+        .filter(|l| !l.contains("TEHAS_CONTROL_ISSUE is no longer read"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    lacks(&run, "carried");
 }
 
 #[test]
