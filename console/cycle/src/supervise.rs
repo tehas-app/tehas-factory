@@ -673,13 +673,6 @@ mod tests {
         vec!["-c".to_string(), script.to_string()]
     }
 
-    /// The word the tries below answer with, as a done rule of their own:
-    /// the rule of the reads kept whole by `says_not_found` is pinned by
-    /// the two tests that name it.
-    fn says_the_words(s: &str) -> bool {
-        s.contains("Not Found")
-    }
-
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {
         let began = std::time::Instant::now();
@@ -719,7 +712,8 @@ mod tests {
     }
 
     /// Q6 place 8: a removal killed by a signal is no removal done, though
-    /// its error stream says "Not Found": each try is made, and it fails.
+    /// its error stream says what `says_not_found` accepts, in the words
+    /// real gh writes: each try is made, and it fails.
     #[test]
     fn a_killed_call_that_says_not_found_is_not_done() {
         for signal in ["KILL", "TERM"] {
@@ -728,12 +722,18 @@ mod tests {
             let script = stand_in(
                 &d,
                 &format!(
-                    "echo x >>'{}'\necho 'gh: Not Found' >&2\nkill -{signal} $$\n",
+                    "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nkill -{signal} $$\n",
                     calls.display()
                 ),
             );
             let args = strings(&["sh", &script], &["api"]);
-            let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some(says_the_words));
+            let got = ask(
+                "sh",
+                &args,
+                ASK_BOUND,
+                Duration::ZERO,
+                Some(tehas_core::forge::says_not_found),
+            );
             assert!(got.is_err(), "{signal}: {got:?}");
             assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
         }
