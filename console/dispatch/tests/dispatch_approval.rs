@@ -1192,6 +1192,42 @@ fn a_refused_approval_comment_gets_a_reply_with_the_line_to_copy() {
     assert!(tehas_core::approval::names_approval(&line, 7, &sum));
 }
 
+/// #4022: a dry poll with comment approval on and a refused approval
+/// comment says the refusal in its log and posts nothing: a dry run
+/// writes nothing to GitHub.
+#[test]
+fn a_dry_poll_with_a_refused_approval_comment_posts_no_reply() {
+    let w = World::new("ap-comment-dry");
+    comment_world(&w, "mallory", true);
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: the account that wrote its approval comment may not approve",
+    );
+    assert!(
+        w.said(7).is_empty(),
+        "a dry run posted a reply: {:?}",
+        w.said(7)
+    );
+}
+
+/// The live poll says the refused reply once: the one comment with the
+/// line to copy, and no second copy of it.
+#[test]
+fn a_live_poll_says_the_refused_reply_once() {
+    let w = World::new("ap-comment-once");
+    comment_world(&w, "mallory", true);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let said = w.said(7);
+    let copies = said
+        .iter()
+        .filter(|s| s.contains("the account that wrote it may not approve"))
+        .count();
+    assert_eq!(copies, 1, "{said:?}");
+}
+
 /// With comment approval on and no comment naming the sum, a label of
 /// someone who may not approve is said in the log by the label's own line
 /// alone: the comment path adds no second line for the same refusal.

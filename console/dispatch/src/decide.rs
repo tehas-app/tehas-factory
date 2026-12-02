@@ -2154,11 +2154,13 @@ impl<'a> Poll<'a> {
         let Some(sum) = text::approval_sum(&self.text(n)) else {
             return;
         };
-        self.act(Action::SayOnce {
-            issue: n,
-            key: format!("approval-comment-{key}"),
-            say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
-        });
+        if !self.dry {
+            self.act(Action::SayOnce {
+                issue: n,
+                key: format!("approval-comment-{key}"),
+                say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
+            });
+        }
     }
 
     /// approval: who applied the label, and whether it approves the issue.
