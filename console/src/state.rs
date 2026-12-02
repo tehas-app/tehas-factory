@@ -1013,9 +1013,10 @@ mod tests {
         assert_eq!(got, sent);
     }
 
-    /// The rollback's token moves answer by name: only the ones the staging
-    /// directory holds are moved back, and a move that fails is kept and
-    /// named rather than dropped.
+    /// The rollback's token moves answer by path: only the ones the staging
+    /// directory holds are moved back, a move that fails is kept, its token
+    /// stays where it stands and the home's own token stays home, and the
+    /// failure names the exact path the stuck token stands at.
     #[test]
     fn a_token_the_rollback_cannot_put_back_is_named() {
         let d = tehas_core::testdir::TestDir::new("state-tokens-back");
@@ -1037,10 +1038,19 @@ mod tests {
         // The app's token is nowhere under the staging directory: no word
         // about it. The cycle's cannot land on the home's own full
         // directory: it is stuck where it stands.
-        assert_eq!(tokens_back(&home, &new), [TokenDir::Cycle.relative()]);
+        assert_eq!(
+            tokens_back(&home, &new),
+            [Home::new(&new).token_dir(TokenDir::Cycle)]
+        );
         assert!(Home::new(&new)
             .token_dir(TokenDir::Cycle)
             .join("token")
+            .exists());
+        // The home's own token stayed home: the blocked move took nothing
+        // out of it.
+        assert!(Home::new(&home)
+            .token_dir(TokenDir::Cycle)
+            .join("keep")
             .exists());
         // A free way back puts it home and says nothing.
         fs::remove_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
@@ -1049,16 +1059,39 @@ mod tests {
             .token_dir(TokenDir::Cycle)
             .join("token")
             .exists());
-        // The failure line for a stuck token names where it stands: the
-        // staging directory, not only the token.
+        // The failure line for a stuck token names the exact path it
+        // stands at, so no one has to search the staging tree for it.
         assert_eq!(
-            rollback_tokens_line("could not place state", &[TokenDir::Cycle.relative()], &new),
+            rollback_tokens_line(
+                "could not place state",
+                &[Home::new(&new).token_dir(TokenDir::Cycle)]
+            ),
             format!(
-                "could not place state; could not put back the tokens {} stand in {}",
-                TokenDir::Cycle.relative(),
-                new.display()
+                "could not place state; could not put back the tokens {}",
+                Home::new(&new).token_dir(TokenDir::Cycle).display()
             )
         );
+    }
+
+    /// A scratch is made under its parent and removed when dropped, and
+    /// left in place when kept: the words of a failure that says what is
+    /// left in it must stay true.
+    #[test]
+    fn a_scratch_is_removed_when_not_kept_and_left_when_kept() {
+        let d = tehas_core::testdir::TestDir::new("state-scratch-keep");
+        let parent = d.join("work");
+        fs::create_dir_all(&parent).unwrap();
+        let gone = Scratch::new(&parent, "gone").unwrap();
+        fs::write(gone.dir.join("token"), "t\n").unwrap();
+        let gone_dir = gone.dir.clone();
+        drop(gone);
+        assert!(!gone_dir.exists());
+        let held = Scratch::new(&parent, "held").unwrap();
+        fs::write(held.dir.join("token"), "t\n").unwrap();
+        let held_dir = held.dir.clone();
+        held.keep = true;
+        drop(held);
+        assert!(held_dir.join("token").exists());
     }
 
     #[test]
