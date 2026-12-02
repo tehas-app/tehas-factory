@@ -676,6 +676,9 @@ const KEYWORDS: &[&str] = &[
     "maxItems",
     "minProperties",
     "format",
+    "allOf",
+    "if",
+    "then",
 ];
 
 fn api(name: &str) -> PathBuf {
