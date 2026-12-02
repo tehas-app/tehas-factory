@@ -192,6 +192,55 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
 }
 
 #[test]
+fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file() {
+    // The queue's own file beside the health file is read and parsed by one
+    // fallible step (#4029): an unreadable file, one that is not valid JSON
+    // and one that is not there all leave the lists, their links and the
+    // resources word out, with no word said and the same answer as before.
+    let w = World::new("contract-queue-file");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("busy.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let previews = fixtures().join("busy.previews.json");
+    if previews.exists() {
+        fs::copy(previews, w.live_file("previews.json")).unwrap();
+    }
+    let queue = w.live_file("status.json");
+    let _ = fs::remove_file(&queue);
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    fs::write(&queue, "").unwrap();
+    let empty = w.summary(&["--json"]);
+    assert_eq!(corrupt.rc, none.rc, "{}", corrupt.out);
+    assert_eq!(empty.rc, none.rc, "{}", empty.out);
+    // The clock may tick between the runs; the object is otherwise the same.
+    let clockless = "del(.age, .stale, .demand.oldestWait?)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq(clockless, &empty.out), jq(clockless, &none.out));
+    let names = [
+        "queued",
+        "awaiting",
+        "stopped",
+        "completed",
+        "links",
+        "noResources",
+    ];
+    let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
+    let absent = "[false,false,false,false,false,false]";
+    assert_eq!(jq(&fields, &corrupt.out), absent, "the corrupt file gave fields");
+    assert_eq!(jq(&fields, &none.out), absent, "busy without a queue file gave fields");
+    // With the fixture file the fields are there, so the runs above answer
+    // for a file that cannot be read, not for a fixture that holds nothing.
+    fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
+    let full = w.summary(&["--json"]);
+    assert_eq!(jq(&fields, &full.out), "[true,true,true,true,true,true]");
+}
+
+#[test]
 fn tehas_status_json_gives_a_preview_s_address_only_while_it_serves() {
     let w = World::new("contract-previews");
     fs::create_dir_all(&w.live).unwrap();
