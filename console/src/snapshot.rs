@@ -556,11 +556,15 @@ fn tail(
         return None;
     }
     let text = sanitized(&bytes);
-    let all: Vec<&str> = text.split_inclusive('\n').collect();
-    let kept: Vec<String> = all[all.len().saturating_sub(lines)..]
-        .iter()
+    let kept: Vec<String> = text
+        .split_inclusive('\n')
         .map(|l| l.trim_end_matches('\n').to_string())
         .filter(|l| !l.is_empty())
+        .rev()
+        .take(lines)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
     Some(ConsoleSection {
         ended,
@@ -572,9 +576,11 @@ fn tail(
 
 /// The console of one issue, as `tehas console` answers it: the file the
 /// cycle's row names, or `console-<issue>.txt` when no running row carries
-/// it, read by the same tail rule `tehas top` takes its section from. The
-/// object as the command prints it, without the leading `api` field, which
-/// the command puts first. None when no file of that name can be read.
+/// it, read by the same tail rule `tehas top` takes its section from. Each
+/// kept line is masked as a log is, with the one mask of the core that the
+/// MCP's factory_console uses too. The object as the command prints it,
+/// without the leading `api` field, which the command puts first. None when
+/// no file of that name can be read.
 pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
     let section = cycle(&live.join("running.json"));
     let running = section
@@ -597,7 +603,10 @@ pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
         Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
         _ => format!("console-{issue}.txt"),
     };
-    let section = tail(live, issue, name, ended, lines)?;
+    let mut section = tail(live, issue, name, ended, lines)?;
+    for line in &mut section.lines {
+        *line = tehas_core::mask::mask(line);
+    }
     Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 
@@ -1298,5 +1307,37 @@ mod tests {
         )
         .expect("write");
         assert_eq!(console_of(live, "7", 10), None, "a name with a path");
+    }
+
+    /// The kept lines are masked as a log is, with the one mask of the core:
+    /// a name that marks a secret masks the value beside it.
+    #[test]
+    fn console_of_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let body = console_of(live, "7", 10).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["first","export DB_PASSWORD=***","last line"],"name":"console-7.txt"}"#
+        );
+    }
+
+    /// The bound counts non-empty lines: blanks between and after them
+    /// take no room of the last 200.
+    #[test]
+    fn console_of_keeps_the_last_non_empty_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-blanks");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\n\nb\n\n\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["a","b"],"name":"console-7.txt"}"#
+        );
     }
 }

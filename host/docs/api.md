@@ -1546,10 +1546,11 @@ tehas console <issue> [--json]
 The tail of the console file of one issue: the same file `tehas top` shows
 one tail of on the screen, and by the same rule. The cycle rows of
 `live/running.json` name the file of the issue; with no row of its own the
-issue falls back to `console-<issue>.txt`. The bytes are sanitized and the
-last 200 non-empty lines are kept. It writes nothing, calls no GitHub, no
-model and no Docker, and loads no instance settings. Without `--json` the
-lines print one per line.
+issue falls back to `console-<issue>.txt`. The bytes are sanitized, each
+kept line is masked as a log is (`DB_PASSWORD=***`), with the same mask
+the MCP's `factory_console` uses, and the last 200 non-empty lines are
+kept. It writes nothing, calls no GitHub, no model and no Docker, and
+loads no instance settings. Without `--json` the lines print one per line.
 
 `api/console.schema.json` in the source says what the object holds, and
 `api/console.sample.json` and `api/console.ended.json` are samples of it:
@@ -1560,7 +1561,7 @@ that is not there is no answer: the command exits 1.
 | --- | --- |
 | `ended` | `true` when no running row carries the issue: the answer is the file of the cycle that ended last, or the fallback of an issue with no row at all |
 | `issue` | The number given, as words: digits, no leading zero |
-| `lines` | The kept lines, oldest first: at most 200, none empty |
+| `lines` | The kept lines, oldest first: at most 200, none empty, each masked as a log is |
 | `name` | The file the answer came from, as `live/` names it |
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
