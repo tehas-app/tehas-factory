@@ -330,14 +330,16 @@ const OPERATOR_PAUSE: &str =
     r#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"pause in the window"}"#;
 
 /// The gh stub line that answers the digest read: it first writes the
-/// operator's flag, as a person pausing in the window between the carry's
-/// first reading of the flag and its act on it, and then answers from
-/// `answer`. A false `answer` leaves the question unanswered, as the
-/// unreadable-digest case does.
-fn digest_case_with_pause(answer: bool) -> String {
+/// operator's flag at `file`, as a person pausing in the window between
+/// the carry's first reading of the flag and its act on it, and then
+/// answers from `answer`. A false `answer` leaves the question
+/// unanswered, as the unreadable-digest case does. The name of the flag
+/// comes from `Home`, as everywhere in this file: no layout of the home
+/// is written here.
+fn digest_case_with_pause(answer: bool, file: &str) -> String {
     format!(
-        "  \"api repos/acme/widget/issues/7\") mkdir -p \"$T/home/tehas/state\"; \
-         printf '%s\\n' '{OPERATOR_PAUSE}' > \"$T/home/tehas/state/pause.json\"; \
+        "  \"api repos/acme/widget/issues/7\") mkdir -p \"$(dirname '{file}')\"; \
+         printf '%s\\n' '{OPERATOR_PAUSE}' > '{file}'; \
          {}\n",
         if answer {
             "cat \"$T/digest.json\" ;;"
@@ -363,7 +365,8 @@ fn an_operators_pause_taken_during_the_read_survives_the_clean_answer() {
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(h.join("digest.json"), digest(false)).unwrap();
     fs::write(h.join("events.json"), "[]").unwrap();
-    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true)));
+    let flag = flag(&h).display().to_string();
+    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true, &flag)));
     let r = carry(&h);
     assert_eq!(
         fs::read(flag(&h)).expect("the flag after the clean answer"),
@@ -389,7 +392,8 @@ fn an_operators_pause_taken_during_the_read_survives_a_failed_answer() {
     fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
     fs::write(flag(&h), UPDATE_HOLD).unwrap();
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
-    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false)));
+    let flag = flag(&h).display().to_string();
+    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false, &flag)));
     let r = carry(&h);
     assert_eq!(r.rc, 69, "{}", r.out);
     assert_eq!(
