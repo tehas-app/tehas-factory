@@ -152,6 +152,20 @@ gives.
 | --- | --- |
 | `repository/here/name.json` | `acme/widget`, id 7001: the repository the configured name resolves to is the project's. The replays answer the question of the name with it |
 
+## The repository's own read, for the absence probe
+
+No recording asks this call: the fixture projects were recorded before the
+adapter probed the repository on a settling 404 (#4083). Source: made by
+hand, not a recording, in the shape of GitHub's REST answer to
+`GET repos/{owner}/{repo}`, with the id and name every recording of
+`acme/widget` gives. The live re-record of the repository read of the
+fixture project is owed: the kit's recording replaces this file when it is
+made.
+
+| File | What it is |
+| --- | --- |
+| `repository/here/rest.json` | `acme/widget`, id 7001, `private: false`. The replay runners answer the repository's own read with it, so a sample recorded before the probe still answers its recorded verdict |
+
 ## anonymous/
 
 Read by `tests/anonymous.rs` through `Stub::synthetic(<case>)`, before
