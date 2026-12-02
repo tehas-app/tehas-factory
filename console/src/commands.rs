@@ -6,6 +6,7 @@
 //!   console tehas state pack|unpack ... | check [--json]
 //!   console tehas limit [--json] | set ... | clear
 //!   console tehas blockers [--json]
+//!   console tehas preview [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
 //!   console tehas top [--once | --json] [--every <seconds>]
@@ -44,7 +45,8 @@
 
 use crate::{
     answer, api, blockers, clean, dev, disk, export, freeze, github, health, history, holds,
-    host_message, labels, mcp, order, question, queue, start, state, status, stop, top, wake,
+    host_message, labels, mcp, order, preview, question, queue, start, state, status, stop, top,
+    wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -181,6 +183,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "limit" => flag(limit_words(rest)),
         "order" => order::main(rest),
         "blockers" => blockers::main(rest),
+        "preview" => preview::print(rest),
         "start" => start::main(rest),
         "answer" => answer::main(rest),
         "question" => question::main(rest),
@@ -443,6 +446,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "plugin" => include_str!("usage/plugin.txt"),
         "pause" => include_str!("usage/pause.txt"),
         "plan" => include_str!("usage/plan.txt"),
+        "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
         "resume" => include_str!("usage/resume.txt"),

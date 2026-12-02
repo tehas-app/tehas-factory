@@ -1140,3 +1140,25 @@ setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
 tool factory_status answer manager.name
 setting TEHAS_COMMENT_APPROVAL
+command preview
+flag preview --json
+field preview.api
+field preview.disk
+field preview.disk.freeBytes
+field preview.disk.low
+field preview.disk.minFreeBytes
+field preview.generatedAt
+field preview.lastSweep
+field preview.lastSweep.removed
+field preview.lastSweep.time
+field preview.previews
+field preview.previews[].address
+field preview.previews[].name
+field preview.previews[].number
+field preview.previews[].reason
+field preview.previews[].sha
+field preview.previews[].state
+field preview.previews[].time
+field preview.previews[].title
+field preview.previews[].url
+field preview.state
