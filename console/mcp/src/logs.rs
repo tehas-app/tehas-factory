@@ -1259,6 +1259,100 @@ mod tests {
         assert_eq!(all, whole);
     }
 
+    // The three cases of the read-back at the interface: a key across
+    // lines, the same key cut by the head, and the answers that were
+    // never multi-line. #4031.
+
+    const KEY_HEAD: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    const KEY_BODY1: &str = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    const KEY_BODY2: &str = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+    const KEY_FOOT: &str = "-----END OPENSSH PRIVATE KEY-----";
+
+    fn a_file_with(name: &str, text: &str) -> (tehas_core::testdir::TestDir, std::path::PathBuf) {
+        let dir = tehas_core::testdir::TestDir::new("mcp-logs-unit");
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_key_across_lines_never_reaches_the_answer() {
+        // A whole key file is served as an answer: its header and footer
+        // are plain text of their own and its body lines are plain base64
+        // of their own, so the line-by-line rule saw none of them and the
+        // body printed in the clear. The lines are masked as one whole,
+        // as the whole-string rule masks the one string.
+        let (_dir, path) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!("before\n{KEY_HEAD}\n{KEY_BODY1}\n{KEY_BODY2}\n{KEY_FOOT}\nafter\n"),
+        );
+        let out = masked(&path).unwrap();
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert_eq!(
+            out,
+            "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n***\nafter\n"
+        );
+    }
+
+    #[test]
+    fn a_key_cut_by_the_head_is_still_masked() {
+        // The head of the file is the same bytes as the head of the whole
+        // masked text, cut at a line: a body line inside the head reads
+        // as stars, and the block does not open only because the answer
+        // stopped before the footer.
+        let (_dir, path) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!(
+                "before\n{KEY_HEAD}\n{KEY_BODY1}\n{KEY_BODY2}\n{KEY_FOOT}\nafter\n{}",
+                (0..50).map(|i| format!("tail {i}\n")).collect::<String>()
+            ),
+        );
+        let whole = masked(&path).unwrap();
+        let cut = whole.find("after").unwrap_or_else(|| panic!("{whole}"));
+        let (head, to_end) = masked_upto(&path, cut as u64 - 1).unwrap();
+        assert!(!to_end);
+        assert!(!head.contains("MHcCAQEE"), "{head}");
+        assert!(!head.contains("dGVzdGluZ2xpbmVz"), "{head}");
+        assert!(head.contains("***"), "{head}");
+        assert!(whole.starts_with(&head));
+    }
+
+    #[test]
+    fn single_line_answers_do_not_change() {
+        // A file without PEM markers answers exactly as the line-by-line
+        // rule answered: each line masked on its own, kept until past
+        // upto. And a whole key on one line is muted as the whole-string
+        // rule always muted it: the line rule opens no block for a
+        // header whose footer shares the line.
+        let (_dir, path) = a_log(500);
+        let each: Vec<String> = (0..500).map(|i| mask(&format!("line {i}"))).collect();
+        let expected_whole: String =
+            each.iter().map(|l| format!("{l}\n")).collect::<Vec<_>>().join("");
+        assert_eq!(masked(&path).unwrap(), expected_whole);
+        let (head, to_end) = masked_upto(&path, 42).unwrap();
+        let mut expected = String::new();
+        let mut lines = 0;
+        for line in &each {
+            expected.push_str(line);
+            expected.push('\n');
+            lines += 1;
+            if expected.len() as u64 > 42 {
+                break;
+            }
+        }
+        assert_eq!(head, expected);
+        assert_eq!(to_end, lines == 500);
+        let (_dir, one) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after\n"),
+        );
+        assert_eq!(
+            masked(&one).unwrap(),
+            format!("{}\n", mask(&format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after")))
+        );
+    }
+
     #[test]
     fn a_search_keeps_only_the_lines_that_match_and_stops_at_enough() {
         let (_dir, path) = a_log(10_000);
