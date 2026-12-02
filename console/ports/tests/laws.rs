@@ -181,6 +181,38 @@ fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
 }
 
 #[test]
+fn tickets_a_rename_onto_a_name_the_ticket_holds_keeps_one_mark() {
+    let ready = MarkName::new("ready").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    let other = MarkName::new("SHIPPED").unwrap();
+    for split in [false, true] {
+        let w = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        // A World builder holds both names, so no put-on dedup is on the way.
+        let w = w.ticket(1, |t| {
+            t.title("renamed onto")
+                .mark(Mark::Project(shipped.clone()))
+                .mark(Mark::Project(ready.clone()))
+        });
+        // Rename onto the other case of the name already on: the old mark
+        // goes and the one held stays with the case it was put on with.
+        w.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(
+            d.marks,
+            vec![Mark::Project(shipped.clone())],
+            "{:?}",
+            d.marks
+        );
+    }
+}
+
+#[test]
 fn tickets_closing_a_closed_ticket_is_done() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("done").closed(CloseReason::Done));
