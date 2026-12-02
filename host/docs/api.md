@@ -1806,6 +1806,9 @@ rewrite to `/health.json` and answer 503 with the same body while
 
 ## The host bridge
 
+Legacy in 2.x: the bridge takes no new features, and its removal is planned
+for 3.0. The surface stays as it is through 2.x and no name is removed.
+
 ```
 GET /host/bridge.json
 ```
