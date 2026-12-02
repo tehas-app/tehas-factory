@@ -349,7 +349,9 @@ pub fn text(
             why.to_string()
         };
         eprintln!("tehas work: {shown}, not starting a cycle");
-        let made = gh.map(PathBuf::from).unwrap_or_else(crate::relay::gh_word);
+        let made = gh
+            .map(PathBuf::from)
+            .unwrap_or_else(crate::relay::gh_word);
         comment(t.issue, &t.repo, t.wait, why, &made);
         Err(i32::from(tehas_core::exit::work::NOT_STARTED))
     };
