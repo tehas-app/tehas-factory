@@ -722,6 +722,26 @@ fn the_list_is_read_as_it_is_when_the_issues_count_says_more() {
 }
 
 #[test]
+fn comments_are_read_when_the_issues_count_says_none() {
+    // The counter can leave a whole account's comments out, so 0 is no
+    // proof of none: where comments are asked for, page 1 is read.
+    let (mut gh, _, calls) = adapter(drifted(0, 3));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 3));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let whole = gh.comments(no(9), Bound::new(10).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 3));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(2) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(1, 3));
+    assert!(last.comments.more);
+    // At Cut 0 no comment is asked for, so none is read.
+    calls.lock().unwrap().clear();
+    let cut = gh.blueprint(no(9), CUT0).unwrap();
+    assert!(cut.comments.items.is_empty());
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9]);
+}
+
+#[test]
 fn a_full_page_is_followed_past_the_page_the_issues_count_ends_on() {
     // The counter says 150, the list holds 230: pages are read until one
     // is short, and the issue once more after them.

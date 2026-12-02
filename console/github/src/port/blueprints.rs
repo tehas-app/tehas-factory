@@ -359,13 +359,15 @@ impl GitHub {
     }
 
     /// The newest `n` of the issue's comments, oldest first, with `more`
-    /// when it holds more than `n`. The issue's count says which page to
+    /// when it holds more than `n`: page 1 is read even when the issue's
+    /// count is 0, as the count can leave comments out. At `n` 0 no page
+    /// is read, and `more` is the count's. The issue's count says which page to
     /// start on; when the pages from there hold fewer than `n`, the count
     /// ran past the list and the read starts again from the first page.
     fn last_comments(&mut self, no: BlueprintNo, stamp: &Stamp, n: u32) -> Got<Took<Comment>> {
         let n = n as usize;
         let mut took = Took::default();
-        if n == 0 || stamp.count == 0 {
+        if n == 0 {
             took.more = stamp.count > 0;
             return Ok(took);
         }
@@ -404,8 +406,9 @@ impl GitHub {
         one(self.comments_edits(std::slice::from_ref(id), bound))
     }
 
-    /// Every one of the issue's comments, or `Unread(Cut)` past `bound`:
-    /// with no page read when the issue's own count is past it.
+    /// Every one of the issue's comments, page 1 read even when the issue's
+    /// count is 0, or `Unread(Cut)` past `bound`: with no page read when
+    /// the issue's own count is past it.
     fn whole_comments(
         &mut self,
         no: BlueprintNo,
@@ -414,9 +417,6 @@ impl GitHub {
     ) -> Got<Whole<Comment>> {
         if stamp.count > bound.get() as usize {
             return Err(Outcome::Unread(Unread::Cut));
-        }
-        if stamp.count == 0 {
-            return Ok(Whole::new(Vec::new()));
         }
         Ok(Whole::new(self.comments_from(
             no,
