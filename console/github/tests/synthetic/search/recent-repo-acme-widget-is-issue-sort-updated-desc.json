@@ -1,1 +1,74 @@
-{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"Issue","number":28,"title":"Add the blockers","body":"b","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/28","createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-27T08:10:36Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":0,"nodes":[]},"parent":{"number":27,"repository":{"databaseId":1474040929,"nameWithOwner":"tehas-app/tehas-rec-tickets"}}},{"__typename":"Issue","number":27,"title":"The tickets of beta2b","body":"b","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/27","createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-27T08:10:38Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":0,"nodes":[]},"parent":null},{"__typename":"Issue","number":30,"title":"A parentless ticket","body":"b","state":"CLOSED","stateReason":null,"url":"https://github.com/acme/widget/issues/30","createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-27T08:10:41Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":0,"nodes":[]},"parent":null}]}}}
+{
+ "data": {
+  "search": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "__typename": "Issue",
+     "number": 28,
+     "title": "Add the blockers",
+     "body": "b",
+     "state": "OPEN",
+     "stateReason": null,
+     "url": "https://github.com/acme/widget/issues/28",
+     "createdAt": "2026-11-01T00:00:00Z",
+     "updatedAt": "2026-11-27T08:10:36Z",
+     "author": null,
+     "issueType": null,
+     "milestone": null,
+     "labels": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "parent": {
+      "number": 27,
+      "repository": {
+       "databaseId": 1474040929,
+       "nameWithOwner": "tehas-app/tehas-rec-tickets"
+      }
+     }
+    },
+    {
+     "__typename": "Issue",
+     "number": 27,
+     "title": "The tickets of beta2b",
+     "body": "b",
+     "state": "OPEN",
+     "stateReason": null,
+     "url": "https://github.com/acme/widget/issues/27",
+     "createdAt": "2026-11-01T00:00:00Z",
+     "updatedAt": "2026-11-27T08:10:38Z",
+     "author": null,
+     "issueType": null,
+     "milestone": null,
+     "labels": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "parent": null
+    },
+    {
+     "__typename": "Issue",
+     "number": 30,
+     "title": "A parentless ticket",
+     "body": "b",
+     "state": "CLOSED",
+     "stateReason": null,
+     "url": "https://github.com/acme/widget/issues/30",
+     "createdAt": "2026-11-01T00:00:00Z",
+     "updatedAt": "2026-11-27T08:10:41Z",
+     "author": null,
+     "issueType": null,
+     "milestone": null,
+     "labels": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "parent": null
+    }
+   ]
+  }
+ }
+}

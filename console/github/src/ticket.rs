@@ -1286,20 +1286,21 @@ impl GitHub {
             .nodes
             .into_iter()
             .map(|l| {
-                l.map(|l| (l.name, l.id.filter(|i| !i.is_empty())))
-                    .ok_or(INCONSISTENT)
+                let l = l.ok_or(INCONSISTENT)?;
+                // A label the board answers without an id would switch the
+                // pin's board check off in silence, so it is refused, as
+                // the repository's marks read refuses it (#4049).
+                let id = l.id.filter(|i| !i.is_empty()).ok_or(MALFORMED)?;
+                Ok((l.name, id))
             })
-            .collect::<Got<Vec<(String, Option<String>)>>>()?;
+            .collect::<Got<Vec<(String, String)>>>()?;
         let names: Vec<String> = labels.iter().map(|(n, _)| n.clone()).collect();
         let marks = self.read_marks(&names);
         let marks_held: Vec<MarkHeld> = labels
             .iter()
             .zip(&marks)
             .filter_map(|((_, id), m)| {
-                Some(MarkHeld::new(
-                    m.as_ref()?.clone(),
-                    MarkId::new(id.as_ref()?.clone()),
-                ))
+                Some(MarkHeld::new(m.as_ref()?.clone(), MarkId::new(id.clone())))
             })
             .collect();
         let marks = marks.into_iter().flatten().collect();
@@ -1431,5 +1432,89 @@ mod tests {
         let last = events(None, Window::Last(std::num::NonZeroU32::MIN));
         assert!(last.contains("last: 100, before: $cursor"));
         assert!(last.contains("hasPreviousPage startCursor"));
+    }
+
+    struct NoAsk;
+
+    impl tehas_core::forge::GhRunner for NoAsk {
+        fn run(&mut self, _: &[&str]) -> Result<String, String> {
+            unreachable!()
+        }
+        fn run_answer(
+            &mut self,
+            _: &[&str],
+        ) -> Result<String, tehas_core::forge::Failed> {
+            unreachable!()
+        }
+    }
+
+    /// A board node carrying the labels given, as the question answers it.
+    fn node_with(labels: Vec<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({
+            "number": 7,
+            "title": "t",
+            "body": "b",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.test/acme/widget/issues/7",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "author": null,
+            "issueType": null,
+            "milestone": null,
+            "labels": {
+                "totalCount": labels.len(),
+                "pageInfo": null,
+                "nodes": labels,
+            },
+            "parent": null,
+        })
+    }
+
+    fn digest_of(labels: Vec<serde_json::Value>) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_value(node_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from(n)
+    }
+
+    /// The board's label selection must ask for the node ids: the judge
+    /// checks the pin against what the board saw, and an answer without
+    /// ids keeps that check off. If the query drops the id, this is red
+    /// (#4049).
+    #[test]
+    fn the_board_query_asks_the_label_nodes_for_their_ids() {
+        assert!(
+            digest_fields().contains("labels(first: 100) { totalCount nodes { id name } }"),
+            "{}",
+            digest_fields()
+        );
+    }
+
+    /// The ids the board answers ride into the digest beside the names:
+    /// what the pin's board check reads (#4049).
+    #[test]
+    fn the_board_answer_carries_the_label_ids_into_the_digest() {
+        let d = digest_of(vec![serde_json::json!({"id": "LA_ready", "name": "tehas:ready"})])
+            .expect("the answer parses");
+        let names: Vec<tehas_ports::Mark> =
+            d.marks_held.iter().map(|h| h.mark.clone()).collect();
+        assert_eq!(d.marks, names);
+        assert_eq!(d.marks_held[0].id.as_str(), "LA_ready");
+    }
+
+    /// A label the board answers without an id is refused, as the
+    /// repository's marks read refuses it: the check is never switched
+    /// off in silence (#4049).
+    #[test]
+    fn a_label_the_board_answers_without_an_id_is_refused() {
+        for label in [
+            serde_json::json!({"name": "tehas:ready"}),
+            serde_json::json!({"id": "", "name": "tehas:ready"}),
+        ] {
+            let got = digest_of(vec![label]);
+            assert!(
+                matches!(&got, Err(o) if o.line() == MALFORMED.line()),
+                "{got:?}"
+            );
+        }
     }
 }
