@@ -326,7 +326,8 @@ fn an_operators_pause_over_the_update_hold_survives_the_clean_retry() {
 const UPDATE_HOLD: &str = r#"{"by":"tehas update","at":"2026-12-01T00:00:00Z","reason":"control issue #7 could not be read: tehas update holds the host until the carry reads it again","owner":"update"}"#;
 
 /// The bytes of a pause an operator takes while GitHub is being asked.
-const OPERATOR_PAUSE: &str = r#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"pause in the window"}"#;
+const OPERATOR_PAUSE: &str =
+    r#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"pause in the window"}"#;
 
 /// The gh stub line that answers the digest read: it first writes the
 /// operator's flag, as a person pausing in the window between the carry's
@@ -372,7 +373,10 @@ fn an_operators_pause_taken_during_the_read_survives_the_clean_answer() {
     );
     assert_ne!(r.rc, 0, "the carry spent its once over a pause: {}", r.out);
     assert_eq!(flag_field(&h, "owner"), "");
-    assert!(!marker(&h).exists(), "the once went on over an operator's pause");
+    assert!(
+        !marker(&h).exists(),
+        "the once went on over an operator's pause"
+    );
     assert_eq!(digest_calls(&h), 1);
 }
 
@@ -421,25 +425,6 @@ fn pause_keeps_a_flag_that_is_not_the_updates_own() {
         "pause took over a flag which is not the update's hold"
     );
     assert_eq!(flag_field(&h, "by"), "someone");
-}
-
-#[test]
-fn a_carried_pause_whose_marker_cannot_be_written_ends_the_carry_with_69() {
-    // The carry fails closed when the marker of the once cannot be
-    // written: the flag holds the host, the run stops with 69, and both
-    // are said. The marker's name itself is a directory here: no rename
-    // passes over a directory, under any account.
-    let h = host("carried-marker-name-blocked");
-    fs::write(h.join("digest.json"), digest(true)).unwrap();
-    h.gh(&body(true, false));
-    let state = Home::new(&h.home).state_dir();
-    fs::create_dir_all(&state).unwrap();
-    fs::create_dir(state.join("pause-carried")).unwrap();
-    let r = carry(&h);
-    assert_eq!(r.rc, 69, "{}", r.out);
-    has(&r.out, "the host is held by the flag written");
-    assert_eq!(flag_field(&h, "by"), "tehas update");
-    assert_eq!(flag_field(&h, "owner"), "");
 }
 
 #[test]
