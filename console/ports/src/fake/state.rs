@@ -305,7 +305,19 @@ impl State {
             }
         };
         for item in &mut self.items {
-            item.marks.iter_mut().for_each(rename);
+            // The site holds a name once: renaming onto a name another of
+            // its marks holds already drops the old one, not leaving two
+            // equal. A rename naming only the case of the mark itself is
+            // that mark, not another: it renames, as a code host does.
+            let onto_other = item
+                .marks
+                .iter()
+                .any(|x| super::same_mark(x, to) && !super::same_mark(x, from));
+            if onto_other {
+                item.marks.retain(|m| !super::same_mark(m, from));
+            } else {
+                item.marks.iter_mut().for_each(rename);
+            }
             if item.marks.iter().any(|x| super::same_mark(x, to)) {
                 item.labels.retain(|(_, n)| !super::same_label(n, &new));
             }
