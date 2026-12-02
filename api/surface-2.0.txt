@@ -1179,6 +1179,27 @@ field console.issue
 field console.lines
 field console.name
 flag console --json
+tool factory_ticket
+tool factory_ticket arg number
+tool factory_tickets
+tool factory_tickets arg grep
+tool factory_tickets arg kind
+tool factory_tickets arg limit
+tool factory_tickets arg state
+tool factory_git_log
+tool factory_git_log arg after
+tool factory_git_log arg grep
+tool factory_git_log arg limit
+tool factory_git_log arg path
+tool factory_git_log arg seen
+tool factory_git_show
+tool factory_git_show arg commit
+tool factory_git_show arg seen
+tool factory_git_blame
+tool factory_git_blame arg end
+tool factory_git_blame arg path
+tool factory_git_blame arg seen
+tool factory_git_blame arg start
 command epics
 flag epics --json
 field epics.epics
