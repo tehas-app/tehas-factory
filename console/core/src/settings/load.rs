@@ -126,75 +126,115 @@ const PROTOLAB: &str = "the Protolab was removed in 2.0";
 /// The names of features 2.0 took out, each with why. Unlike `RETIRED`, a
 /// line of one loads: a 1.4.x instance must never fail to load (the owner,
 /// 2026-11-22). The load warns once and drops the name, so nothing reads it.
-pub(super) const IGNORED: &[(&str, &str)] = &[
+/// The closing clause of the load's warning for a name gone for good: the
+/// instance may drop the line at once.
+const REMOVED: &str = "remove it from the instance";
+
+/// The one name whose line must stay a little longer: the update's carry of
+/// a live pause reads it once, on the host's first 2.0 run. Deleting the
+/// line before that run carries nothing and lets a host paused only by the
+/// label start cycles again.
+const KEEP_UNTIL_FIRST_UPDATE: &str =
+    "keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it";
+
+pub(super) const IGNORED: &[(&str, &str, &str)] = &[
     (
         "TEHAS_REVIEW",
         "the review loop left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_REVIEW_REPO",
         "the review loop left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_ENERGY",
         "energy use left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_ENERGY_URL",
         "energy use left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_ENERGY_SOURCE_URL",
         "energy use left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_WIKI",
         "the product wiki left core in 2.0 and returns as a plugin",
+        REMOVED,
     ),
     (
         "TEHAS_SPEC_PIPE",
         "the spec mark, an issue's `Spec:` line, was dropped in 2.0",
+        REMOVED,
     ),
-    ("TEHAS_OUTSOURCE", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_TIMEOUT", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_GRACE", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_RETRIES", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_REST", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_REPOS", "outsource was dropped in 2.0"),
+    ("TEHAS_OUTSOURCE", "outsource was dropped in 2.0", REMOVED),
+    (
+        "TEHAS_OUTSOURCE_TIMEOUT",
+        "outsource was dropped in 2.0",
+        REMOVED,
+    ),
+    ("TEHAS_OUTSOURCE_GRACE", "outsource was dropped in 2.0", REMOVED),
+    (
+        "TEHAS_OUTSOURCE_RETRIES",
+        "outsource was dropped in 2.0",
+        REMOVED,
+    ),
+    ("TEHAS_OUTSOURCE_REST", "outsource was dropped in 2.0", REMOVED),
+    ("TEHAS_OUTSOURCE_REPOS", "outsource was dropped in 2.0", REMOVED),
     (
         "TEHAS_OUTSOURCE_CONTRACTORS",
         "outsource was dropped in 2.0",
+        REMOVED,
     ),
-    ("TEHAS_OUTSOURCE_JOIN_TTL", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_PROXY_ADDR", "outsource was dropped in 2.0"),
-    ("TEHAS_OUTSOURCE_PROXY_IDLE", "outsource was dropped in 2.0"),
+    ("TEHAS_OUTSOURCE_JOIN_TTL", "outsource was dropped in 2.0", REMOVED),
+    (
+        "TEHAS_OUTSOURCE_PROXY_ADDR",
+        "outsource was dropped in 2.0",
+        REMOVED,
+    ),
+    (
+        "TEHAS_OUTSOURCE_PROXY_IDLE",
+        "outsource was dropped in 2.0",
+        REMOVED,
+    ),
     (
         "TEHAS_TOP",
         "the host panel left core in 2.0 and returns as a plugin; tehas top stays",
+        REMOVED,
     ),
-    ("TEHAS_PROTOLAB_URL", PROTOLAB),
-    ("TEHAS_PROTOLAB_ZIP_URL", PROTOLAB),
-    ("TEHAS_PROTOLAB_ZIP_HOSTS", PROTOLAB),
-    ("TEHAS_PROTOTYPE_FILE", PROTOLAB),
-    ("TEHAS_WORK_DESCRIBE", GIVEN),
-    ("TEHAS_WORK_FILES", GIVEN),
-    ("TEHAS_WORK_ZIPS", GIVEN),
-    ("TEHAS_WORK_COMMENTS", GIVEN),
+    ("TEHAS_PROTOLAB_URL", PROTOLAB, REMOVED),
+    ("TEHAS_PROTOLAB_ZIP_URL", PROTOLAB, REMOVED),
+    ("TEHAS_PROTOLAB_ZIP_HOSTS", PROTOLAB, REMOVED),
+    ("TEHAS_PROTOTYPE_FILE", PROTOLAB, REMOVED),
+    ("TEHAS_WORK_DESCRIBE", GIVEN, REMOVED),
+    ("TEHAS_WORK_FILES", GIVEN, REMOVED),
+    ("TEHAS_WORK_ZIPS", GIVEN, REMOVED),
+    ("TEHAS_WORK_COMMENTS", GIVEN, REMOVED),
     (
         "TEHAS_MILLWRIGHT_MAX_RETRIES",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
+        REMOVED,
     ),
     (
         "TEHAS_MILLWRIGHT_FEED",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
+        REMOVED,
     ),
     (
         "TEHAS_MILLWRIGHT_MAX_FEEDS",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
+        REMOVED,
     ),
     (
         "TEHAS_CONTROL_ISSUE",
         "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses",
+        KEEP_UNTIL_FIRST_UPDATE,
     ),
 ];
 
@@ -206,20 +246,20 @@ const IGNORED_KINDS: &[(&str, &str)] = &[("prototype", PROTOLAB)];
 
 /// Whether `name` is one the load warns of and drops (`IGNORED`).
 pub(super) fn ignored(name: &str) -> bool {
-    IGNORED.iter().any(|(n, _)| *n == name)
+    IGNORED.iter().any(|(n, _, _)| *n == name)
 }
 
 /// Why the load drops `name`, when it is one of `IGNORED`.
 pub fn ignored_why(name: &str) -> Option<&'static str> {
     IGNORED
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, why)| *why)
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, why, _)| *why)
 }
 
 /// The names of `IGNORED`, for a check that every one is covered.
 pub fn ignored_list() -> impl Iterator<Item = &'static str> {
-    IGNORED.iter().map(|(n, _)| *n)
+    IGNORED.iter().map(|(n, _, _)| *n)
 }
 
 /// The names the lines of `text` set, each once, in the order of their first
@@ -576,12 +616,10 @@ fn retired_names(vars: &mut Vars, file: &str) -> Result<(), String> {
 
 /// One warning for each name of `list` the instance set, and every one of
 /// them dropped, set or not.
-fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str)]) {
-    for (name, why) in list {
+fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str)]) {
+    for (name, why, removal) in list {
         if vars.is_set(name) {
-            host.warn(&format!(
-                "{name} is no longer read: {why}; remove it from the instance"
-            ));
+            host.warn(&format!("{name} is no longer read: {why}; {removal}"));
         }
         vars.unset(name.as_bytes());
     }
@@ -2610,7 +2648,8 @@ mod tests {
         }
     }
 
-    const GONE: &[(&str, &str)] = &[("TEHAS_GONE", "the gone feature left core in 2.0")];
+    const GONE: &[(&str, &str, &str)] =
+        &[("TEHAS_GONE", "the gone feature left core in 2.0", REMOVED)];
 
     /// `ignored_names` returns nothing to refuse with, and the rest of the
     /// load passes a name no row rules.
@@ -2680,11 +2719,32 @@ mod tests {
             assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
             assert_eq!(
                 host.warned,
-                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; remove it from the instance"],
+                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it"],
                 "{value}"
             );
             assert!(!vars.is_set("TEHAS_CONTROL_ISSUE"), "{value}");
         }
+    }
+
+    /// The danger the words hold off: a host that deletes the line before
+    /// its first 2.0 run carries no pause the label made, and cycles start
+    /// again. The warning must tell the operator to keep it, not to drop it
+    /// at once.
+    #[test]
+    fn the_control_issue_warning_tells_the_operator_to_keep_the_line_a_while() {
+        let mut vars = start(&[]);
+        let mut host = Fake::with(&["TEHAS_CONTROL_ISSUE=7"]);
+        assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
+        let line = host.warned.first().expect("the load warned once");
+        assert!(
+            line.contains("keep the line until the first 2.0 update has run"),
+            "{line}"
+        );
+        assert!(line.contains("then remove it"), "{line}");
+        assert!(
+            !line.contains("remove it from the instance"),
+            "{line} still says to delete the line at once"
+        );
     }
 
     #[test]
@@ -2859,14 +2919,14 @@ mod tests {
         // What 2.0 dropped of v1.4.0's is all of IGNORED: a name on it that
         // v1.4.0 never read would be a warning for a line no config holds.
         dropped.sort_unstable();
-        let mut all: Vec<&str> = IGNORED.iter().map(|(n, _)| *n).collect();
+        let mut all: Vec<&str> = IGNORED.iter().map(|(n, _, _)| *n).collect();
         all.sort_unstable();
         assert_eq!(dropped, all);
     }
 
     #[test]
     fn ignored_why_gives_the_tables_reason_and_nothing_for_another_name() {
-        for (name, why) in IGNORED {
+        for (name, why, _) in IGNORED {
             assert_eq!(ignored_why(name), Some(*why));
         }
         assert_eq!(ignored_list().count(), IGNORED.len());
@@ -2875,8 +2935,9 @@ mod tests {
 
     #[test]
     fn an_ignored_name_is_neither_a_setting_nor_kept_nor_retired() {
-        for (name, why) in IGNORED {
+        for (name, why, removal) in IGNORED {
             assert!(!why.is_empty(), "{name} gives no reason");
+            assert!(!removal.is_empty(), "{name} gives no removal word");
             assert!(
                 !TABLE.iter().any(|s| s.name == *name),
                 "{name} is ignored and in TABLE"

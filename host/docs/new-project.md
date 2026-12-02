@@ -424,7 +424,7 @@ turn one on.
 | Setting                                | What to put there                                                                                   |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `TEHAS_REPO`                           | `owner/name` of the product repository                                                              |
-| `TEHAS_CONTROL_ISSUE`                  | Ignored from 2.0, goes in 3.0: it named the pause issue. Pause is the host flag alone |
+| `TEHAS_CONTROL_ISSUE`                  | Ignored from 2.0: keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it. It named the pause issue. Pause is the host flag alone. Goes in 3.0 |
 | `TEHAS_ALLOWED_LABELERS`               | Logins whose labels count, space separated: `tehas:ready`, `tehas:plan`. Never the bot |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
