@@ -533,44 +533,55 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
 }
 
 /// `tehas resume`: the flag is gone. The name pause writes through goes too,
-/// so a leftover of it cannot outlive the flag.
+/// so a leftover of it cannot outlive the flag. The removing stands under
+/// the carry's door on the lock of the flag's name, like every other act on
+/// it: a hold the update writes behind that lock cannot land over a resume
+/// it predates.
 /// Each of the two names is ours only when we can take it: what is left of
 /// another uid's run, or planted under one of them, is reported and keeps the
 /// command from saying the host resumed. <me> is the uid of this run, asked
 /// once by the caller: a case which wants a run that does not know its own uid
 /// gives None.
 fn pause_clear(file: &Path, me: Option<u32>) -> u8 {
-    let tmp = file.with_extension("json.new");
-    let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
-    // A name is ours to remove only when it holds a regular file of this run.
-    // A symlink is not: the command that follows it would be this one, and the
-    // link stays where whoever made it left it. The flag path reads through a
-    // symlink, so the same rule holds there.
-    for name in [file, &tmp] {
-        if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
-            eprintln!("tehas resume: {} is not ours to remove", name.display());
-            return 1;
-        }
-    }
-    for name in [file, &tmp] {
-        match fs::remove_file(name) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                eprintln!("tehas resume: could not remove {}", name.display());
-                return 1;
+    match crate::update::carry::pause_door(file, |_, _| {
+        let tmp = file.with_extension("json.new");
+        let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
+        // A name is ours to remove only when it holds a regular file of this
+        // run. A symlink is not: the command that follows it would be this
+        // one, and the link stays where whoever made it left it. The flag
+        // path reads through a symlink, so the same rule holds there.
+        for name in [file, &tmp] {
+            if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
+                eprintln!("tehas resume: {} is not ours to remove", name.display());
+                return Ok(1);
             }
         }
-    }
-    tehas_core::outln!(
-        "{}",
-        if there {
-            "resumed: the pause flag is gone"
-        } else {
-            "no pause flag on this host"
+        for name in [file, &tmp] {
+            match fs::remove_file(name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    eprintln!("tehas resume: could not remove {}", name.display());
+                    return Ok(1);
+                }
+            }
         }
-    );
-    0
+        tehas_core::outln!(
+            "{}",
+            if there {
+                "resumed: the pause flag is gone"
+            } else {
+                "no pause flag on this host"
+            }
+        );
+        Ok(0)
+    }) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("tehas resume: {e}");
+            1
+        }
+    }
 }
 
 /// 64 with the usage: `tehas resume` takes no argument.
