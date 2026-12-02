@@ -82,7 +82,13 @@ fn split_version(v: &str) -> (Option<String>, Option<String>) {
         return (Some(v.to_string()), None);
     }
     let tehas = (parts.len() == 2 && !parts[0].is_empty()).then(|| parts[0].to_string());
-    (tehas, parts.last().filter(|p| !p.is_empty()).map(|p| p.to_string()))
+    (
+        tehas,
+        parts
+            .last()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string()),
+    )
 }
 
 fn or_null(v: &Option<String>) -> J {
