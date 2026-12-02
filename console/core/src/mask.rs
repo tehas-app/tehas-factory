@@ -381,7 +381,8 @@ fn hide(names: Option<&Regex>, s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        mask, model_key_values, models_of_home, read_models_of_home, secret_values, MODELS_BYTES,
+        mask, mask_lines, model_key_values, models_of_home, read_models_of_home, secret_values,
+        MODELS_BYTES,
     };
     use crate::testdir::TestDir;
     use std::path::Path;
@@ -546,6 +547,106 @@ mod tests {
         assert_eq!(mask(&format!("sk-ant-{}", "x".repeat(30))), "sk-***");
         assert_eq!(mask("a task-oriented run"), "a task-oriented run");
         assert_eq!(mask("sk-short"), "sk-short");
+    }
+
+    // The tail readers keep lines and mask them one by one, so a key that
+    // crosses lines needs the one owner to answer for the window too. #4019.
+
+    #[test]
+    fn masks_a_key_across_the_lines_of_a_window() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----",
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=",
+            "-----END EC PRIVATE KEY-----",
+        ];
+        let out = mask_lines(&lines.map(String::from));
+        assert_eq!(
+            out,
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+            ],
+        );
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+    }
+
+    #[test]
+    fn an_orphan_footer_mutes_the_window_above_it() {
+        // The window can start inside a key: body lines and a footer, with
+        // no header before them. The muting starts at the window's first line.
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----END EC PRIVATE KEY-----".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unterminated_block_masks_to_the_end_of_the_window() {
+        let lines = [
+            "key -----BEGIN PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRn".to_string(),
+            "and the file stops mid-key".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "key -----BEGIN PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_whole_key_on_one_line_mutes_itself_only() {
+        // A header and its footer on one line are the whole-string rule's:
+        // the lines above it are logs and stay.
+        let lines = [
+            "the cycle started".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----TVh5Z2lmd2FiMTIzNDU=-----END RSA PRIVATE KEY-----"
+                .to_string(),
+            "done".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "the cycle started".to_string(),
+                "-----BEGIN RSA PRIVATE KEY-----***".to_string(),
+                "done".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_masked_header_opens_nothing_and_plain_lines_stay_plain() {
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "nothing secret here".to_string(),
+            format!("key is {key} ok"),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "nothing secret here".to_string(),
+                mask(&format!("key is {key} ok")),
+            ],
+        );
     }
 
     #[test]

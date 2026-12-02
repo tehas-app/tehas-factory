@@ -601,6 +601,55 @@ fn the_console_tail_is_masked() {
     assert!(text.ends_with("***\nlast line\n"), "{text}");
 }
 
+// A key that crosses lines is masked across them: the reader masks its
+// window with the core's one owner, which knows the block. The rule is the
+// core's (src/mask.rs); this pins the MCP's path. #4019.
+#[test]
+fn the_console_tail_masks_a_key_across_lines() {
+    let c = copy("console-pem");
+    std::fs::write(
+        c.join("console-7.txt"),
+        "before\n-----BEGIN EC PRIVATE KEY-----\n\
+         MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\n\
+         dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=\n\
+         -----END EC PRIVATE KEY-----\nafter\n",
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(text.starts_with("before\n"), "{text}");
+    assert!(text.ends_with("after\n"), "{text}");
+    assert!(
+        !text.contains("MHcCAQEE") && !text.contains("dGVzdGluZ2xpbmVz"),
+        "{text}"
+    );
+}
+
+// The lead of 4096 bytes cannot reach the header of a key that ends near
+// the tail: the window the mask sees holds body lines and a footer with no
+// header above them, and the body mutes from the window's first line. #4019.
+#[test]
+fn a_console_tail_starting_inside_a_key_mutes_its_body() {
+    let c = copy("console-pem-orphan");
+    let filler = "x".repeat(5000);
+    std::fs::write(
+        c.join("console-7.txt"),
+        format!(
+            "-----BEGIN EC PRIVATE KEY-----\n{filler}\n\
+             MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\n\
+             -----END EC PRIVATE KEY-----\nafter\n"
+        ),
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7, "bytes": 40})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(
+        !text.contains("MHcCAQEE") && !text.contains("dGVzdGluZ2xpbmVz"),
+        "{text}"
+    );
+    assert!(text.ends_with("***\nafter\n"), "{text}");
+}
+
 #[test]
 fn a_console_file_is_opened_only_by_its_own_name() {
     for name in [

@@ -92,3 +92,60 @@ fn a_signed_number_is_a_usage_error() {
     assert_eq!(rc, 64, "out: {out}");
     assert!(err.contains("usage"), "stderr: {err}");
 }
+
+/// A key that crosses lines prints no body of it. The rule is the core's
+/// (its own tests are in src/mask.rs); these pin the verb's path, plain and
+/// `--json`, and the window that starts inside a key: the kept 200 lines
+/// begin below the header, so the body and an orphan footer mute from the
+/// window's first line. #4019.
+#[test]
+fn a_key_that_spans_lines_prints_no_body() {
+    let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+    let key = format!(
+        "-----BEGIN EC PRIVATE KEY-----\n{body1}\n{body2}\n-----END EC PRIVATE KEY-----\n"
+    );
+    let d = TestDir::new("console-verb-pem");
+    let home = d.path().join("tehas");
+    let live = Home::new(&home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("console-7.txt"), format!("before\n{key}after\n")).unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["7"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(out.starts_with("before\n"), "{out}");
+    assert!(out.ends_with("after\n"), "{out}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+
+    // The `--json` answer keeps its shape and prints no body either.
+    fs::write(live.join("console-9.txt"), format!("before\n{key}after\n")).unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["9", "--json"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+    assert!(out.contains("\"after\""), "{out}");
+
+    // A window whose kept 200 lines start inside a key: four lines with the
+    // header sit above the window, so its first lines are a body line, the
+    // other body line and the footer, and they mute from the window's start.
+    let mut lines: Vec<String> = (1..4).map(|i| format!("filler {i}")).collect();
+    lines.push("-----BEGIN EC PRIVATE KEY-----".to_string());
+    lines.push(body1.to_string());
+    lines.push(body2.to_string());
+    lines.push("-----END EC PRIVATE KEY-----".to_string());
+    lines.extend((9..205).map(|i| format!("more {i}")));
+    lines.push("done".to_string());
+    fs::write(live.join("console-8.txt"), lines.join("\n") + "\n").unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["8"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+    assert!(out.ends_with("done\n"), "{out}");
+    assert!(out.starts_with("***\n"), "{out}");
+}
