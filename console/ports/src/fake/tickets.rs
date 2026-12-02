@@ -36,7 +36,7 @@ fn open_of(s: &State, key: &TicketKey) -> bool {
 
 fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ticket> {
     let item = &s.items[at];
-    let digest = digest(s, item)?.ok_or(Outcome::NotFound)?;
+    let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
     let history = match history.or(depth.history()) {
         Some(w) => window(&item.history, w)?,
         None => Took {
@@ -88,14 +88,14 @@ fn blocker(s: &State, on: &Item) -> Blocker {
     }
 }
 
-/// Every ticket's digest, in list order. A ticket the board answers
-/// with no id for one of its marks fails the whole read, as the
-/// adapter's node map does: the item is refused, not dropped in
-/// silence (#4050).
+/// Every ticket's digest, in list order. A named mark the board answers
+/// with no id is taken here, not refused: the site's digest reads take
+/// the label, and only the board's own read refuses it (the board read's
+/// refusal is pinned beside these reads' acceptance below, #4050).
 fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Got<Vec<TicketDigest>> {
     let mut all: Vec<TicketDigest> = Vec::new();
     for i in s.items.iter().filter(|i| keep(i)) {
-        if let Some(d) = digest(s, i)? {
+        if let Some(d) = digest(s, i, false)? {
             all.push(d);
         }
     }
@@ -352,7 +352,7 @@ impl Tickets for Handle {
     fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
-            digest(s, &s.items[at])?.ok_or(Outcome::NotFound)
+            digest(s, &s.items[at], false)?.ok_or(Outcome::NotFound)
         })
     }
 
@@ -360,7 +360,7 @@ impl Tickets for Handle {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
             let item = &s.items[at];
-            let digest = digest(s, item)?.ok_or(Outcome::NotFound)?;
+            let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
             let mut with = WithCloser::new(digest);
             if !item.open {
                 with.closer = item.closer.clone();
@@ -581,7 +581,7 @@ impl Tickets for Handle {
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
-                let Some(d) = digest(s, item)? else { continue };
+                let Some(d) = digest(s, item, false)? else { continue };
                 if item.seq > after {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
@@ -1340,13 +1340,14 @@ mod tests {
         );
     }
 
-    /// The explicit clear: a mark the board answers with no id is
-    /// refused, as the board's own read refuses such an answer. Every
-    /// read of an item carrying it fails; none drops it in silence
-    /// (#4050).
+    /// The explicit clear, and its scope: the digest reads take a mark
+    /// the board answers with no id, as the site's digest reads parse
+    /// such an answer, the name kept and no id held. The four reads
+    /// named here pin that scope: the refusal is the board read's own,
+    /// nowhere else (#4050).
     #[test]
-    fn a_cleared_board_id_refuses_the_item_to_every_read() {
-        use crate::{Depth, Filter, Outcome, Unread};
+    fn a_cleared_board_id_refuses_only_the_board_read() {
+        use crate::{CloseReason, Filter};
         let ready = Mark::Act(Act::Approve);
         let w = World::new().ticket(1, |t| t.title("a").mark(ready.clone()));
         w.unseed_board_id(&ready);
@@ -1354,23 +1355,82 @@ mod tests {
         let mut h = site
             .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
             .unwrap();
-        let malformed = Outcome::Unread(Unread::Malformed);
-        assert_eq!(
-            h.ticket(&w.key(1), Depth::All, None).err(),
-            Some(malformed.clone())
+        let listed = h
+            .list(&Filter::default(), Bound::new(100).unwrap())
+            .unwrap();
+        let d = listed
+            .items()
+            .iter()
+            .find(|d| d.key == w.key(1))
+            .expect("list takes the item");
+        assert!(d.marks.contains(&ready), "the name is kept");
+        assert!(
+            !d.marks_held.iter().any(|held| held.mark == ready),
+            "the read holds no id for a mark that has none"
         );
-        assert_eq!(
-            h.list(&Filter::default(), Bound::new(100).unwrap()).err(),
-            Some(malformed.clone())
+        let recent = h
+            .recent(&Filter::default(), std::num::NonZeroU32::new(10).unwrap())
+            .unwrap();
+        assert!(
+            recent.items.iter().any(|d| d.key == w.key(1)),
+            "recent takes the item"
         );
-        assert_eq!(h.count(&Filter::default()).err(), Some(malformed.clone()));
-        let (_, got) = h.several(&[w.key(1)]).remove(0);
-        assert_eq!(got.err(), Some(malformed.clone()));
-        let (_, got) = h.several_with_closers(&[w.key(1)]).remove(0);
-        assert_eq!(got.err(), Some(malformed.clone()));
-        assert_eq!(
-            h.delta(None, Bound::new(100).unwrap()).err(),
-            Some(malformed)
+        let (key, got) = h.several_with_closers(&[w.key(1)]).remove(0);
+        assert_eq!(key, w.key(1));
+        got.expect("several_with_closers takes the item");
+        site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test.write"))
+            .unwrap()
+            .close(&w.key(1), &CloseReason::Done)
+            .unwrap();
+        let closed = h
+            .closed_since(&Filter::default(), At::new(0), Bound::new(100).unwrap())
+            .unwrap();
+        assert!(
+            closed.items().iter().any(|c| c.digest.key == w.key(1)),
+            "closed_since takes the item"
         );
+    }
+
+    /// The board's own read is the one that refuses: the ticket that
+    /// carries a named mark with no id is refused for its own key, as
+    /// the site's board read refuses it, and the rest of the page
+    /// stands (#4050).
+    #[test]
+    fn the_board_read_refuses_a_ticket_with_a_cleared_board_id() {
+        use crate::{BoardAsk, Depth, Outcome, Unread};
+        let ready = Mark::Act(Act::Approve);
+        let plan = Mark::Act(Act::Plan);
+        let w = World::new()
+            .ticket(1, |t| t.title("a").mark(ready.clone()))
+            .ticket(2, |t| t.title("b").mark(plan));
+        w.unseed_board_id(&ready);
+        let site = FakeSite::new(&w);
+        let mut b = site
+            .board(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let work = b
+            .open_work(
+                &BoardAsk::new(Depth::Cut { notes: 0 }),
+                Bound::new(100).unwrap(),
+            )
+            .unwrap();
+        let refused = work
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(1))
+            .expect("the page names the ticket");
+        assert_eq!(
+            refused.1.as_ref().err(),
+            Some(&Outcome::Unread(Unread::Malformed)),
+            "the board read refuses the item, not the page"
+        );
+        let stands = work
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(2))
+            .expect("the page names the other ticket");
+        stands.1.as_ref().expect("the rest of the page stands");
     }
 }
