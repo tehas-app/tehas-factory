@@ -303,11 +303,7 @@ fn search_page(info: &str, nodes: &[String]) -> Result<String, &'static str> {
 
 /// One page of the marked search read whose figure of hits is `count`,
 /// whatever number of `nodes` it holds.
-fn search_page_count(
-    info: &str,
-    nodes: &[String],
-    count: u64,
-) -> Result<String, &'static str> {
+fn search_page_count(info: &str, nodes: &[String], count: u64) -> Result<String, &'static str> {
     Ok(format!(
         r#"{{"data":{{"search":{{"issueCount":{count},"pageInfo":{{{info}}},"nodes":[{}]}}}}}}"#,
         nodes.join(",")

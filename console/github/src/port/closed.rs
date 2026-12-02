@@ -349,8 +349,7 @@ impl GitHub {
                 &words,
                 cursor.as_deref(),
             )?;
-            let mut page: MarkedPage =
-                crate::graphql::part(&out, "/data/search", (self.now)())?;
+            let mut page: MarkedPage = crate::graphql::part(&out, "/data/search", (self.now)())?;
             let info = page.page.page_info.take();
             let count = page.issue_count.ok_or(INCONSISTENT)?;
             if figure.is_none() {
@@ -521,7 +520,11 @@ mod tests {
     /// hits: a page that names none cannot say the read saw them all.
     #[test]
     fn the_marked_question_asks_the_figure_of_hits() {
-        assert!(marked_question().contains("issueCount"), "{}", marked_question());
+        assert!(
+            marked_question().contains("issueCount"),
+            "{}",
+            marked_question()
+        );
     }
 
     #[test]
