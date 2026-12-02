@@ -20,12 +20,22 @@ fn here() -> PathBuf {
 
 /// A runner that answers each call from the recording of the fixture item
 /// it asks about: `<item>/<read>.json` is gh's answer, `<item>/<read>.fail`
-/// the reason the call failed. A call with no recording fails.
+/// the reason the call failed. A call with no recording fails. The
+/// repository's own read, the probe of #4083, answers as a visible
+/// repository from `tests/synthetic/repository/here/rest.json`: the
+/// recordings predate the probe and were made against repositories that
+/// existed.
 struct Replay;
 
 impl GhRunner for Replay {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
         let path = args.get(1).copied().unwrap_or_default();
+        if path == format!("repos/{PROJECT}") {
+            return std::fs::read_to_string(
+                here().join("tests/synthetic/repository/here/rest.json"),
+            )
+            .map_err(|_| format!("no recording of {path}"));
+        }
         let rest = path
             .strip_prefix(&format!("repos/{PROJECT}/issues/"))
             .ok_or_else(|| format!("no recording of {path}"))?;

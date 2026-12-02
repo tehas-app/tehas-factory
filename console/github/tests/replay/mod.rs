@@ -4,8 +4,11 @@
 //! `<item>/<read>.answer.json` beside it what gh printed as it failed. A
 //! call with no recording fails. The question of the repository's name,
 //! asked before a write, is answered from
-//! `tests/synthetic/repository/here/name.json`. It counts the calls it was
-//! asked.
+//! `tests/synthetic/repository/here/name.json`. The repository's own read,
+//! the probe of #4083, answers as a visible repository from
+//! `tests/synthetic/repository/here/rest.json`: the recordings predate the
+//! probe and every one was made against a repository that existed. It
+//! counts the calls it was asked.
 //!
 //! The parents' question is answered alias by alias from each asked
 //! issue's `parent.json`, the answer of the one question that asked them
@@ -238,6 +241,11 @@ impl GhRunner for Replay {
         }
         let (dir, name) = match args {
             ["api", "graphql", ..] => question(&self.repo, args),
+            ["api", path] if *path == format!("repos/{}", self.repo) => {
+                let at = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/synthetic/repository/here/rest.json");
+                return std::fs::read_to_string(at).map_err(|_| none());
+            }
             ["api", "-X", "DELETE", path] => {
                 let rest = path
                     .strip_prefix(&format!("repos/{}/issues/", self.repo))
