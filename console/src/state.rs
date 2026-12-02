@@ -1056,7 +1056,7 @@ mod tests {
         let home = base.path();
         let new = base.join("new");
         let scratch = base.join("scratch");
-        fs::create_dir_all(new.join("state")).unwrap();
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::App).parent().unwrap()).unwrap();
         fs::create_dir_all(&scratch).unwrap();
         keep_tokens(home, &new, &scratch).unwrap();
         for t in TokenDir::ALL {
@@ -1078,7 +1078,7 @@ mod tests {
         let home = base.path();
         let new = base.join("new");
         let scratch = base.join("scratch");
-        fs::create_dir_all(new.join("state")).unwrap();
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::App).parent().unwrap()).unwrap();
         fs::create_dir_all(&scratch).unwrap();
         // The cycle token's place in the unpacked store is held by other
         // contents, so the second move fails after the first has succeeded.
@@ -1108,7 +1108,7 @@ mod tests {
                 1,
                 "could not keep this host's token: Permission denied".to_string(),
             ),
-            &["state/github", "state/github-cycle"],
+            &[TokenDir::App.relative(), TokenDir::Cycle.relative()],
             Path::new("/home/tehas/tehas-incoming-7"),
         );
         assert!(u.keep_scratch, "a left-in failure keeps the scratch");
