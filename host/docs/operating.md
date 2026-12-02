@@ -2327,9 +2327,11 @@ An issue that is not there, and a setting that names no issue, can hold no
 mark: the read is marked and the update goes on. A read that fails stops
 install.sh with 69 before any program is copied and writes the host pause
 flag first (fail closed), so the old programs and the old dispatcher keep
-running and no new cycle starts: fix the network or the token, or drop
-`TEHAS_CONTROL_ISSUE` from `instance.env` (the setting is retired in
-2.0), and update again; run `tehas status` after updating, and `tehas
+running and no new cycle starts: fix the network or the token and run
+`tehas update` again, or let the host skip the read by making the marker
+of the carry's once by hand, an empty file at
+`$TEHAS_HOME/state/pause-carried` in mode 0600, the way the carry itself
+writes it; run `tehas status` after updating, and `tehas
 resume` after checking when the host should work. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next

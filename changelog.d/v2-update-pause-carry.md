@@ -4,4 +4,4 @@
 
 ### Adopter action
 
-After updating, check `tehas status`: a pause left only on the old control issue is carried to the host flag, and `tehas resume` lifts it when the host should work. If the update stopped with 69, fix the network or the token, or drop `TEHAS_CONTROL_ISSUE` from `instance.env` (the setting is retired in 2.0), and update again; run `tehas resume` after checking.
+After updating, check `tehas status`: a pause left only on the old control issue is carried to the host flag, and `tehas resume` lifts it when the host should work. If the update stopped with 69, fix the network or the token and update again, or let the host skip the read by making the marker of the carry's once by hand: an empty `state/pause-carried` file in the state directory, mode 0600, as the carry writes it. Run `tehas resume` after checking.

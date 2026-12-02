@@ -590,9 +590,10 @@ A 69 leaves the host held by the pause flag of `tehas update`, with the
 old programs in place: the carry reads the old control issue under the
 dispatcher's hold, before the first copy of a program, and fails closed
 when the answer cannot be had. The way out is the network or the token,
-or dropping `TEHAS_CONTROL_ISSUE` from `instance.env` (the setting is
-retired in 2.0), then `tehas update` again; run `tehas status` after
-updating, and `tehas resume` after checking when the host should work.
+then `tehas update` again; or skip the read by making the marker of the
+carry's once by hand: an empty `$TEHAS_HOME/state/pause-carried` in mode
+0600, as the carry writes it. Run `tehas status` after updating, and
+`tehas resume` after checking when the host should work.
 
 ## install.sh
 

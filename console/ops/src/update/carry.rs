@@ -20,11 +20,12 @@
 //! defeats, and a console which can make no handle to ask with, fail
 //! closed: the flag of `tehas update` is written and the run stops with
 //! 69 without the marker, so nothing starts and the next run reads again.
-//! The way out of a stuck 69 is the network or the token, or dropping
-//! `TEHAS_CONTROL_ISSUE` from `instance.env` (the setting is retired in
-//! 2.0), and updating again; `tehas resume` after checking lifts a
-//! fail-closed flag. A flag or a marker which cannot be written stops the
-//! run with 69 too.
+//! The way out of a stuck 69 is the network or the token, and updating
+//! again; or, to let the host skip the read, the marker
+//! `state/pause-carried` made by hand, empty and in mode 0600 as the
+//! carry writes it. `tehas resume` after checking lifts a fail-closed
+//! flag. A flag or a marker which cannot be written stops the run with 69
+//! too.
 //!
 //! install.sh runs this by `console update carry`, the newly installed
 //! console and not the one the update started from: on a host's first
@@ -60,9 +61,10 @@ pub enum Why {
     RemovedBy(String),
     /// The last pause event applied the mark: nothing took it back.
     Applied,
-    /// The issue is not there, or the number names no issue at all:
-    /// nothing can hold a mark there. `run` marks the read done and goes
-    /// on, so a deleted issue never blocks updates.
+    /// The issue is not there, or its repository is not there, or the
+    /// number names no issue at all: nothing can hold a mark there. `run`
+    /// marks the read done and goes on, so a deleted issue never blocks
+    /// updates.
     Missing,
     /// No answer could be had: a read a passing minute defeated, or a
     /// console which can make no handle to ask with. `run` fails closed:
@@ -221,11 +223,11 @@ fn lift_fail_flag(file: &Path, held: &Pause) -> Result<(), String> {
 /// `console update carry`: the one call install.sh makes under the
 /// dispatcher's hold, before the first copy of a program, by the newly
 /// built console. 69 says a read failed and its fail-closed flag was
-/// written, or the carry could not write what a live pause asks for, or
-/// the host's own settings are refused: install.sh stops there, before
-/// any program is copied, so the old programs and the old dispatcher
-/// stand, and the next run reads again. 0 says this host needed no read,
-/// or had its one.
+/// written, or the carry could not write what a live pause asks for; 78
+/// says the host's own settings are refused. Either way install.sh stops
+/// there, before any program is copied, so the old programs and the old
+/// dispatcher stand, and the next run reads again. 0 says this host needed
+/// no read, or had its one.
 pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
     let host = match super::host_or_refuse() {
         Ok(host) => host,
