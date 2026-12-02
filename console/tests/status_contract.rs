@@ -231,8 +231,16 @@ fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file
     ];
     let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
     let absent = "[false,false,false,false,false,false]";
-    assert_eq!(jq(&fields, &corrupt.out), absent, "the corrupt file gave fields");
-    assert_eq!(jq(&fields, &none.out), absent, "busy without a queue file gave fields");
+    assert_eq!(
+        jq(&fields, &corrupt.out),
+        absent,
+        "the corrupt file gave fields"
+    );
+    assert_eq!(
+        jq(&fields, &none.out),
+        absent,
+        "busy without a queue file gave fields"
+    );
     // With the fixture file the fields are there, so the runs above answer
     // for a file that cannot be read, not for a fixture that holds nothing.
     fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
