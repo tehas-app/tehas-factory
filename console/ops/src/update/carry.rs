@@ -549,9 +549,11 @@ mod tests {
     }
 
     #[test]
-    fn the_door_makes_a_private_lock_when_none_is_there() {
-        // No lock yet: the door makes one, private to its maker, as the
-        // flag and the marker of the carry are private.
+    fn the_door_makes_a_readable_lock_when_none_is_there() {
+        // No lock yet: the door makes one. The lock of the flag's name
+        // is empty and only held, so the other accounts that knock on
+        // the door must be able to open it too: a first pause run as
+        // root may not lock the service user out of its own pause.
         let dir = door_home("new");
         let flag = dir.join("pause");
         let got = pause_door(&flag, |_current, _own| Ok(()));
@@ -561,7 +563,11 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o600, "the lock the door made is private");
+        assert_eq!(
+            mode & 0o044,
+            0o044,
+            "the lock the door made is readable by the other makers: {mode:o}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
