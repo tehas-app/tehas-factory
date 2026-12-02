@@ -4,7 +4,8 @@
 //! allowed accounts that may write, up to the tick, not edited after it, not
 //! the bot's. This takes from the record only what fits that shape, and only
 //! for the start that may carry it: a comments retry's comments, the task of
-//! a refresh.
+//! a refresh. One exception to the title rule: the refresh note carries
+//! id 0, which the runner drops until pi-rukas#2724 lands.
 
 use regex::Regex;
 use serde::Serialize;
@@ -24,11 +25,16 @@ pub const FILE: &str = "comments.json";
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z").unwrap()
 });
+// The runner's login keeps a dot and an underscore after the first
+// character, so this does too.
 static BY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap());
 static URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
-static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^`\p{Cc}]{1,300}\z").unwrap());
+// Format characters (bidi, zero-width) reach the runner as text, so tehas
+// leaves those items out too. The runner's own rule stops at the backtick
+// and the control characters.
+static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^`\p{Cc}\p{Cf}]{1,300}\z").unwrap());
 /// A record written before #1492 names a comment `pr-comment:<id>`.
 static OLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pr-comment:([0-9]{1,20})\z").unwrap());
 
@@ -100,7 +106,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
             return None;
         }
         let url = format!("https://github.com/{repo}/issues/{issue}");
-        if !is(Some(url.as_str()), &URL) {
+        if !URL.is_match(&url) {
             return None;
         }
         return Some(Item {
@@ -127,7 +133,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
         // GitHub keeps a pull request's conversation comment as an issue
         // comment, and the old record names no pull request.
         let url = tehas_core::forge::issue_comment_url(repo, id);
-        if !is(Some(url.as_str()), &URL) {
+        if !URL.is_match(&url) {
             return None;
         }
         return Some(Item {
@@ -167,7 +173,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
     };
     let inline = source == "review-comment";
     let path = e.path.filter(|_| inline);
-    if !path.is_none_or(|p| is(Some(p), &PATH)) {
+    if !path.is_none_or(|p| PATH.is_match(p)) {
         return None;
     }
     let line = e.line.filter(|_| inline);
@@ -264,7 +270,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
 mod tests {
     use super::*;
 
-    /// The runner's `parseItem` (pi-rukas v0.16.0,
+    /// The runner's `parseItem` (pi-rukas release 0.15,
     /// extension/src/work-driver-issue-comments.ts): an item it would drop
     /// without a word fails here instead.
     mod runner {
@@ -601,6 +607,19 @@ mod tests {
         let mut tick_path = inline.clone();
         tick_path.path = Some("src/`x`.rs".to_string());
         assert_eq!(of("reply", &[tick_path]), None);
+        let mut ctrl_path = inline.clone();
+        ctrl_path.path = Some("src/x\u{1}.rs".to_string());
+        assert_eq!(of("reply", &[ctrl_path]), None);
+        let mut fmt_path = inline.clone();
+        fmt_path.path = Some("src/x\u{200e}.rs".to_string());
+        assert_eq!(of("reply", &[fmt_path]), None);
+        let mut long_path = inline.clone();
+        long_path.path = Some(format!("src/{}.rs", "x".repeat(296)));
+        assert_eq!(of("reply", &[long_path]), None);
+        // The cap is on the whole path: 300 characters stay.
+        let mut full_path = inline.clone();
+        full_path.path = Some(format!("src/{}", "x".repeat(296)));
+        assert_eq!(of("reply", &[full_path]).unwrap().count, 1);
         let mut zero_line = inline.clone();
         zero_line.line = Some(0);
         assert_eq!(of("reply", &[zero_line]), None);
