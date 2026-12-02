@@ -66,7 +66,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 35] = [
+const VERBS: [&str; 36] = [
     "work",
     "index",
     "dispatch",
@@ -102,6 +102,7 @@ const VERBS: [&str; 35] = [
     "blockers",
     "answer",
     "question",
+    "epics",
 ];
 
 fn tehas(words: &[String]) -> Go {
@@ -832,7 +833,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 26] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 27] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -840,6 +841,7 @@ mod tests {
         ("console", None, &["console"]),
         ("disk", None, &["disk", "disk-cycles"]),
         ("drain", None, &["drain"]),
+        ("epics", None, &["epics"]),
         ("export", None, &["export"]),
         ("freeze", None, &["freeze"]),
         ("history", None, &["history"]),

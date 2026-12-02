@@ -632,6 +632,7 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("host-messages", "console/tests/host_message.rs", ""),
     ("wake", "console/src/wake.rs", ""),
     ("blockers", "console/src/blockers.rs", ""),
+    ("epics", "console/src/epics.rs", ""),
     ("settings-rules", "console/tests/settings_rules.rs", "own"),
     ("host-bridge", "console/tests/host_bridge.rs", "open"),
     ("answer", "console/tests/answer.rs", ""),

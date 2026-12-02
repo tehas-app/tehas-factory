@@ -16,6 +16,10 @@ path = "src/lib.rs"
 
 [features]
 mask = ["dep:regex", "dep:sha2"]
+# The test helpers of src/testing.rs, for the workspace's test targets: a
+# crate reaches them by enabling this in its dev-dependencies. A build for
+# shipping leaves them out (#4018).
+testing = []
 
 [dependencies]
 regex = { version = "1", optional = true }

@@ -75,6 +75,7 @@ pub mod starts;
 pub mod sum;
 pub mod tail;
 pub mod testdir;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
 pub mod textcheck;

@@ -24,6 +24,10 @@ sha2 = "0.11"
 # without mask.
 tehas-core = { path = "../core", features = ["mask"] }
 
+[dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }
+
 # Kani proofs sit in #[cfg(kani)] modules; the Kani job of
 # the release gate (.github/workflows/release-gate.yml) runs them.
 [lints.rust]
