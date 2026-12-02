@@ -260,7 +260,7 @@ fn listed(narrow: &str) -> String {
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
 /// a [`Node`].
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ name }} }} {PARENT}")
+    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
 /// The ticket an issue is a part of, if any.

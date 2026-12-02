@@ -1313,6 +1313,31 @@ mod tests {
     }
 
     #[test]
+    fn the_judge_today_credits_a_recreated_label_whose_board_id_no_one_checks() {
+        // The hole of #4020: the label was deleted, recreated and re-pinned
+        // between the board read and the marks read. The pins, both mark
+        // reads and the newest application sit on the new id, so the judge
+        // credits it while the board still saw the old label object. The
+        // fix makes the pin check the ids the board read saw as well; this
+        // says today's answer plainly.
+        let mut p = pinned();
+        p.insert(Ready.name().to_string(), "LA_new".to_string());
+        let mut e = on(Ready, "E1", "ann", 100);
+        e.label_id = Some("LA_new".to_string());
+        let c = judge_issues(
+            &PinState(Pins::Read(p.clone())),
+            &MarksRead {
+                before: MarkRead::Whole(p.clone()),
+                after: MarkRead::Whole(p),
+            },
+            &approvers(),
+            &[issue(&[Ready], vec![e])],
+        );
+        let c = c.standing(7, Ready).credited().expect("today's answer");
+        assert_eq!(c.label_id(), "LA_new");
+    }
+
+    #[test]
     fn no_pin_file_grants_nothing() {
         let c = judge_issues(
             &PinState(Pins::NoFile),
