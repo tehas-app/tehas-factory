@@ -29,6 +29,7 @@ tehas disk [--full] [--json]     # how full this host is, and what fills it
 tehas limit [set ...|clear]      # an outside cap on what this factory starts
 tehas order [set ...|clear]      # the order ready issues start in
 tehas blockers [--json]          # which issues hold which, as the last poll read them
+tehas epics [--json]             # the open epics, and what is labelled epic without links
 tehas start <issue> [--clear]    # approve an issue for a start, from the host
 tehas answer <issue> <choice> --by LOGIN  # answer a stop or a planning question, for a person
 tehas question <issue> [--json]  # the question an issue waits on, and its choices
@@ -342,8 +343,8 @@ from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # developer's: the lint, then shellcheck and the tests of what the change touched
-scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, the front page's tests where node is
-scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy) and the build of tehas-core without the mask feature; a missing node fails
+scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, its format and lints (rustfmt, clippy), the build of tehas-core without the mask feature, and the front page's tests where node is
+scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
 
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a

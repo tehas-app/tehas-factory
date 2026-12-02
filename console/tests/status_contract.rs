@@ -174,6 +174,12 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         if from.exists() {
             fs::copy(from, to).unwrap();
         }
+        let to = w.live_file("status.json");
+        let _ = fs::remove_file(&to);
+        let from = fixtures().join(format!("{name}.status.json"));
+        if from.exists() {
+            fs::copy(from, to).unwrap();
+        }
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);

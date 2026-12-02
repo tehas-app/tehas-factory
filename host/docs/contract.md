@@ -438,6 +438,17 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **The status answer reaches what the dashboard shows of the queue.**
+  #3897.
+  `tehas status --json` now also answers from the queue's own file beside
+  the health file: `queued`, `awaiting`, `stopped` and `completed` with
+  their rows (`number`, `title`, `url`, `updatedAt`, and `closedAt` for a
+  closed one), the five `links`, and the `noResources` word; and `versions`
+  carries `manager` (`name`, `version`) and the name of the image the
+  sandbox runs as `rukas.image`. A host with no queue file leaves the lists
+  out, as it leaves `previews` out.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: none.
 - **`tehas answer`, a question answered for a person.**
   #2794, #2808, #2813.
   `tehas answer <issue> <choice> --by <login> [--json]`, or
@@ -1988,6 +1999,15 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | An argument other than `--json` |
 
 The command reads a file of the home and loads no settings, so it has no 78.
+
+### tehas epics
+
+| Status | When |
+| --- | --- |
+| 0 | The epics are printed |
+| 1 | GitHub gave no whole answer |
+| 64 | An argument other than `--json`; nothing is printed |
+| 78 | The settings are missing or malformed; nothing is printed |
 
 ### tehas work
 

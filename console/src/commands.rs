@@ -21,6 +21,7 @@
 //!   console tehas freeze <issue> [--reason TEXT] [--json]
 //!   console tehas thaw <issue> [--json]
 //!   console tehas wake [--json]
+//!   console tehas epics [--json]
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
 //!   console tehas github writes
@@ -44,9 +45,9 @@
 //! Exit: the status of the command; 64 usage.
 
 use crate::{
-    answer, api, blockers, clean, console, dev, disk, export, freeze, github, health, history,
-    holds, host_message, labels, mcp, order, preview, question, queue, start, state, status, stop,
-    top, wake,
+    answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, start, state,
+    status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -55,8 +56,8 @@ use std::process::{Command, Stdio};
 use tehas_core::exit;
 use tehas_core::settings::INSTANCE_SETTINGS;
 
-/// The CLI's `--json` flag word, one owner. `console`, `api` and
-/// `blockers` ask for it with [`json_only`], and their tests build their
+/// The CLI's `--json` flag word, one owner. `console`, `api`, `blockers`
+/// and `epics` ask for it with [`json_only`], and their tests build their
 /// words from it. The verbs and test files that still spell the flag
 /// follow in #4005.
 pub const JSON_FLAG: &str = "--json";
@@ -228,6 +229,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "mcp" => mcp::main(rest),
         "github" => github_verb(rest),
         "wake" => wake::main(rest),
+        "epics" => epics::command(rest),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -344,6 +346,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "analytics"] => analytics_words(rest),
         ["tehas", "api"] => api::words(rest).map(|_| ()),
         ["tehas", "wake"] => wake::words(rest).map(|_| ()),
+        ["tehas", "epics"] => epics::words(rest).map(|_| ()),
         ["tehas", "labels"] => labels::words(rest),
         ["tehas", "plugin"] => tehas_ops::plugin::words(rest).map(|_| ()),
         ["tehas", "host-message"] => host_message::words(rest).map(|_| ()),
@@ -409,8 +412,8 @@ fn issue_words(word: Option<&String>, usage: &str) -> Result<(), u8> {
 pub fn required(given: &[String]) -> &'static [&'static str] {
     let words: Vec<&str> = given.iter().take(2).map(String::as_str).collect();
     match words[..] {
-        ["tehas", "api" | "check-product" | "export" | "history" | "index" | "init-product" | "labels"
-        | "question"]
+        ["tehas", "api" | "check-product" | "epics" | "export" | "history" | "index" | "init-product"
+        | "labels" | "question"]
         | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
         // What writes or calls GitHub stops on the three before it does.
         ["tehas", "resume"]
@@ -446,6 +449,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
         "drain" => include_str!("usage/drain.txt"),
+        "epics" => include_str!("usage/epics.txt"),
         "export" => include_str!("usage/export.txt"),
         "freeze" => freeze::FREEZE_USAGE,
         "github" => GITHUB,

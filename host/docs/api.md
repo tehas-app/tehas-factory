@@ -206,9 +206,23 @@ tehas status --json
   "demand": {"waiting": 2, "oldestWait": 5400},
   "hold": {"why": "pause", "text": "paused by the flag tehas pause wrote: weekend"},
   "held": [],
+  "queued": [{"number": 7, "title": "The queue says what it is waiting for",
+              "url": "https://github.com/tehas-app/tehas-factory/issues/7", "updatedAt": "2026-10-17T12:00:00Z"}],
+  "awaiting": [{"number": 8, "title": "An issue waits for its merge",
+                "url": "https://github.com/tehas-app/tehas-factory/issues/8", "updatedAt": "2026-10-17T11:00:00Z"}],
+  "stopped": [],
+  "completed": [{"number": 4, "title": "A closed issue",
+                 "url": "https://github.com/tehas-app/tehas-factory/issues/4", "updatedAt": "2026-10-15T10:00:00Z", "closedAt": "2026-10-15T10:00:00Z"}],
+  "links": {"queued": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aready",
+            "awaiting": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aawaiting-merge",
+            "stopped": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Aneeds-human-attention",
+            "completed": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped",
+            "all": "https://github.com/tehas-app/tehas-factory/issues"},
+  "noResources": false,
   "room": {"cycles": 0, "slice": 2},
   "versions": {"platform": {"release": "v0.25.0", "commit": "0123456789abcdef0123456789abcdef01234567", "latest": "v0.26.0", "behind": true},
-               "rukas": {"version": "v0.14.54", "latest": "v0.14.54", "behind": false}},
+               "rukas": {"image": "tehas-sandbox-01234567", "version": "v0.14.54", "latest": "v0.14.54", "behind": false},
+               "manager": {"name": "obeya", "version": "v1.2.3"}},
   "previews": [{"number": 31, "state": "serving", "url": "https://uat-31.example.org/"},
                {"number": 30, "state": "building"}]
 }
@@ -249,22 +263,54 @@ tehas status --json
 | `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since. Treat it as an open list |
 | `held.text` | The reason for a person. Do not parse it |
 | `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment |
+| `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when there is no such file, as on a host that never polled. A row is left out when it cannot be shown or followed |
+| `queued.number` | The issue number |
+| `queued.title` | The issue's title, as GitHub holds it |
+| `queued.url` | Where the issue is on GitHub |
+| `queued.updatedAt` | When it last moved there |
+| `awaiting` | The issues waiting for their merge, the same fields: the dashboard's Waiting for your review |
+| `awaiting.number` | The issue number |
+| `awaiting.title` | The issue's title, as GitHub holds it |
+| `awaiting.url` | Where the issue is on GitHub |
+| `awaiting.updatedAt` | When it last moved there |
+| `stopped` | The open issues waiting for a person, the same fields: the dashboard's Stopped |
+| `stopped.number` | The issue number |
+| `stopped.title` | The issue's title, as GitHub holds it |
+| `stopped.url` | Where the issue is on GitHub |
+| `stopped.updatedAt` | When it last moved there |
+| `completed` | The issues this factory closed, the same fields beside `closedAt`: the dashboard's Completed |
+| `completed.number` | The issue number |
+| `completed.title` | The issue's title, as GitHub holds it |
+| `completed.url` | Where the issue is on GitHub |
+| `completed.updatedAt` | When it last moved there |
+| `completed.closedAt` | When GitHub closed it |
+| `links` | Where the queries behind the four lists and all open issues live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
+| `links.queued` | The queued issues on GitHub |
+| `links.awaiting` | The issues waiting for their merge on GitHub |
+| `links.stopped` | The stopped issues on GitHub |
+| `links.completed` | The closed issues on GitHub |
+| `links.all` | All issues of the repository on GitHub |
+| `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when there is no queue file to read |
 | `room.cycles` | Free slots under `TEHAS_MAX_CYCLES`. Below 0 when more cycles run than it allows, as after it was lowered |
 | `room.refreshes` | Free slots of the refresh lane, `TEHAS_REFRESH_SLOTS`; left out when no lane is kept: `TEHAS_REFRESH_SLOTS=0`, or no refresh request waiting and no refresh running |
 | `room.maxAwaiting` | Room under `TEHAS_MAX_AWAITING`, the cycles running and pull requests waiting for review together. Below 0 when more wait than it allows. Left out when the last poll did not need to read it |
 | `room.slice` | Cycles `tehas.slice` has room for |
 | `room.limit` | Room under the limit: its `cycles` less the cycles running, 0 when the limit expired or cannot be read; left out without a limit. The others never count the limit |
 | `room` | `null` when no poll got as far as the room check in the last ten minutes, as while the factory is paused |
-| `versions` | The platform and the pi-rukas this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform` and `checks.rukas`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
+| `versions` | The platform, the pi-rukas and the managing program this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform`, `checks.rukas` and `checks.manager`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
 | `versions.platform` | The tehas release: `release`, `commit`, `latest` and `behind` |
 | `versions.platform.release` | The release the host runs, such as `v0.25.0` or a prerelease such as `v1.0.0-alpha.1`; `null` on a host that runs a checkout, or with no platform reading |
 | `versions.platform.commit` | The commit the release was built from (its `COMMIT` file), or the commit of the checkout; `null` when it is not known |
 | `versions.platform.latest` | The newest published release, without prereleases; `null` when it is not known, and on a checkout host |
 | `versions.platform.behind` | `true` when `latest` is newer than `release`; on a checkout host, `true` when the checkout is behind its upstream. `null` when it cannot be told |
-| `versions.rukas` | The pi-rukas cycles run: `version`, `latest` and `behind`. All three `null` on a host with no pi-rukas reading |
+| `versions.rukas` | The pi-rukas cycles run: `image`, `version`, `latest` and `behind`. All four `null` on a host with no pi-rukas reading |
+| `versions.rukas.image` | The name of the image the sandbox runs, as health read it; `null` when it is not known |
 | `versions.rukas.version` | The version the sandbox image's pi-rukas answers, such as `v0.14.53`; `null` when it is not known |
 | `versions.rukas.latest` | The version of the pi-rukas commit the host follows (`PI_RUKAS_FOLLOW`); `null` when that commit is no release, as when the host follows a branch |
 | `versions.rukas.behind` | `true` when the image is not on the commit the host follows, compared by commit, so it can be `true` while both versions are `null` |
+| `versions.manager` | The program that manages this factory, as health read it. Always there: a value that cannot be read is `null`, never left out |
+| `versions.manager.name` | Its own name, which the managing program writes as `TEHAS_MANAGER_NAME`; `null` when it has not written it |
+| `versions.manager.version` | Its version, from `TEHAS_MANAGER_VERSION`; `null` when it is unknown |
 | `previews` | The [previews](/tools-clean#tehasbot-preview) of the open pull requests, newest first, from `live/previews.json` as the previews last wrote it. The preview of the default branch is not one of them. Left out when there is no such list, as on a host that does not run previews (`TEHAS_PREVIEWS` is not `1`). A pull request the previews do not build, such as one from a fork, is not in it. The feature `status-previews` of [`tehas api`](#tehas-api) says a factory has the field |
 | `previews.number` | The pull request's number |
 | `previews.state` | The preview's own word for where it is: `building`, `serving`, `build-failed`, `no-recipe`, `over-limit` or `no-space`. Treat it as an open list: later releases add words |
@@ -286,9 +332,11 @@ samples made by the code that prints it, `api/status.busy.json`,
 `api/status.quiet.json` and `api/status.readonly.json` among them. Its tests keep
 them in step, and a program can copy the samples into its own tests.
 
-It reads `~/tehas/live/health.json`, and `protolab.json` and `previews.json`
-beside it when they are there, and nothing else: no network, no instance
-settings, and it writes nothing. Without a health file it prints nothing on
+It reads `~/tehas/live/health.json`, and `protolab.json`, `previews.json` and
+`status.json` beside it when they are there, and nothing else: no network, no
+instance settings, and it writes nothing. The four lists, their `links` and
+`noResources` are then as the queue's own file, `live/status.json`, last
+wrote them: `tehasbot status` rewrites it in each round of the queue. Without a health file it prints nothing on
 standard output and exits 3. Exit 0 on `pass` and `warn`; 3 on `fail`, a stale
 file or no file; 64 on an argument other than `--json`.
 
@@ -814,6 +862,99 @@ poll. A factory whose `tehas api` lists the feature `wake` has it.
 
 Exit 0 the poll is asked for; 1 the file could not be written; 64 an argument
 other than `--json`, which writes nothing; 78 without an instance.
+
+## tehas epics
+
+```
+tehas epics [--json]
+```
+
+```json
+{
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "epics": [
+    {
+      "number": 20,
+      "title": "Issue 20",
+      "url": "https://github.com/acme/widget/issues/20",
+      "total": 3,
+      "completed": 2,
+      "more": 1,
+      "subIssues": [
+        {
+          "number": 21,
+          "title": "Sub 21",
+          "url": "https://github.com/acme/widget/issues/21",
+          "state": "closed"
+        },
+        {
+          "number": 22,
+          "title": "Sub 22",
+          "url": "https://github.com/acme/widget/issues/22",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "title": "Issue 9",
+      "url": "https://github.com/acme/widget/issues/9",
+      "total": 1,
+      "completed": 1,
+      "more": 0,
+      "subIssues": [
+        {
+          "number": 10,
+          "title": "Sub 10",
+          "url": "https://github.com/acme/widget/issues/10",
+          "state": "open"
+        }
+      ]
+    }
+  ],
+  "unlinked": [13]
+}
+```
+
+Prints the repository's open epics: the open issues that hold sub-issues,
+GitHub's own links, the same ones the dispatcher reads. Text mode gives one
+line per epic, newest first, and one line for the unlinked issues when there
+are any; `--json` prints the document above instead. The same read and the
+same builder also write `live/epics.json` for the dashboard's epics panel
+([Files under live/](#files-under-live)), so the terminal and the panel say
+the same thing. The command makes no write to GitHub.
+
+- **A sub-issue of another repository**: it counts in `total` and shows up in
+  `more`, but is never named, so a sub-issue elsewhere, perhaps in a private
+  repository, is not printed.
+- **An epic with no sub-issues**: it is not an epic; it is a person's word
+  waiting for links. It appears under `unlinked`, and `tehasbot health` warns
+  about these too.
+
+`api/epics.schema.json` in the source says what the object holds, and
+`api/epics.sample.json` is the object.
+
+| Field | Meaning |
+| --- | --- |
+| `generatedAt` | When the command read GitHub, UTC |
+| `repo` | The repository, `owner/name`, as `TEHAS_REPO` gives it |
+| `epics` | The open issues that hold sub-issues, newest first |
+| `epics.number` | The issue's number |
+| `epics.title` | The issue's title, at most 300 characters |
+| `epics.url` | The issue's address on GitHub |
+| `epics.total` | All of the epic's sub-issues, GitHub's count |
+| `epics.completed` | Of those, the ones closed |
+| `epics.more` | Sub-issues of the count that are not in `subIssues`: they are elsewhere, perhaps private, and are named by no field |
+| `epics.subIssues` | The epic's sub-issues of this repository, in the order the epic gives them |
+| `epics.subIssues.number` | The sub-issue's number |
+| `epics.subIssues.title` | The sub-issue's title, at most 300 characters |
+| `epics.subIssues.url` | The sub-issue's address on GitHub |
+| `epics.subIssues.state` | `open` or `closed` |
+| `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
+
+Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
+other than `--json`, which prints nothing; 78 without an instance.
 
 ## tehas drain
 

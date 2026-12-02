@@ -36,6 +36,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
 use tehas_core::home::{Home, Live, State};
+use tehas_core::queue_lists;
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
 
@@ -230,6 +231,14 @@ fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[Str
                 .and_then(|t| J::parse(&t));
             if let (J::Obj(o), Some(p)) = (&mut said, shown.as_ref().and_then(previews)) {
                 o.push(("previews".to_string(), p));
+            }
+            // The queue's own file beside the health file carries what the
+            // dashboard draws of the queue itself (#3897).
+            let queue = fs::read_to_string(beside(file, "status.json"))
+                .ok()
+                .and_then(|t| J::parse(&t));
+            if let (J::Obj(o), Some(q)) = (&mut said, queue.as_ref()) {
+                o.extend(queue_fields(q));
             }
             tehas_core::outln!("{}", said.dump())
         }
@@ -747,10 +756,11 @@ fn text_or_null(v: &J) -> J {
     }
 }
 
-/// `versions`: the platform and the pi-rukas, as health read them (#1534),
-/// each value null when it cannot be read and never left out (#1680). The
-/// platform's commit is the one its release was built from, or the
-/// checkout's.
+/// `versions`: the platform, the pi-rukas and the managing program, as
+/// health read them (#1534), each value null when it cannot be read and
+/// never left out (#1680). The platform's commit is the one its release was
+/// built from, or the checkout's. The rukas carries the name of the image
+/// the sandbox runs beside its version (#3897).
 fn versions(checks: &J) -> J {
     let p = checks.get("platform");
     let release = text_or_null(p.get("release"));
@@ -781,9 +791,20 @@ fn versions(checks: &J) -> J {
         (
             "rukas",
             obj(vec![
+                ("image", text_or_null(r.get("image"))),
                 ("version", text_or_null(r.get("imageVersion"))),
                 ("latest", text_or_null(r.get("targetVersion"))),
                 ("behind", rukas_behind),
+            ]),
+        ),
+        (
+            "manager",
+            obj(vec![
+                ("name", text_or_null(checks.get("manager").get("name"))),
+                (
+                    "version",
+                    text_or_null(checks.get("manager").get("version")),
+                ),
             ]),
         ),
     ])
@@ -1041,6 +1062,54 @@ pub fn previews(list: &J) -> Option<J> {
     ))
 }
 
+/// The queue facts of the queue's own file beside the health file, as the
+/// dashboard draws them: the four lists, the links beside them, and whether
+/// the last round found no resources. A list is there when the file names
+/// it as an array; the links and the word are left out when the file gives
+/// them incompletely, and all of it when there is no file to read, as on a
+/// host that never polled.
+fn queue_fields(q: &J) -> Vec<(String, J)> {
+    let mut out = Vec::new();
+    for (name, closed) in [
+        (queue_lists::QUEUED, false),
+        (queue_lists::AWAITING, false),
+        (queue_lists::STOPPED, false),
+        (queue_lists::COMPLETED, true),
+    ] {
+        if let J::Arr(rows) = q.get(name) {
+            out.push((
+                name.to_string(),
+                J::Arr(
+                    rows.iter()
+                        .filter_map(|r| queue_lists::dash_row(r, closed))
+                        .collect(),
+                ),
+            ));
+        }
+    }
+    let l = q.get("links");
+    let keys = [
+        queue_lists::QUEUED,
+        queue_lists::AWAITING,
+        queue_lists::STOPPED,
+        queue_lists::COMPLETED,
+        "all",
+    ];
+    if keys
+        .iter()
+        .all(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
+    {
+        out.push((
+            "links".to_string(),
+            obj(keys.iter().map(|k| (*k, l.get(k).clone())).collect()),
+        ));
+    }
+    if matches!(q.get("noResources"), J::Bool(_)) {
+        out.push(("noResources".to_string(), q.get("noResources").clone()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1049,6 +1118,145 @@ mod tests {
 
     fn h(text: &str) -> J {
         J::parse(text).unwrap()
+    }
+
+    /// A row of the queue's file, its fields of the list owner's order given
+    /// by position: number, title, address, creation time, move time, close
+    /// time.
+    fn issue(number: f64, title: &str, url: J, created: J, updated: &str, closed: J) -> J {
+        queue_lists::listed([
+            J::num(number),
+            J::str(title),
+            url,
+            created,
+            J::str(updated),
+            closed,
+        ])
+    }
+
+    #[test]
+    fn the_queue_file_gives_the_lists_their_links_and_the_resources_word() {
+        let q = obj(vec![
+            (
+                queue_lists::QUEUED,
+                J::Arr(vec![
+                    issue(
+                        7.,
+                        "Fix",
+                        J::str("https://github.com/t/t/issues/7"),
+                        J::str("2026-10-01T00:00:00Z"),
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                    issue(
+                        8.,
+                        "",
+                        J::str("https://github.com/t/t/issues/8"),
+                        J::Null,
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                    issue(
+                        9.,
+                        "No address",
+                        J::Null,
+                        J::Null,
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                ]),
+            ),
+            (queue_lists::AWAITING, J::Arr(vec![])),
+            (
+                queue_lists::COMPLETED,
+                J::Arr(vec![issue(
+                    4.,
+                    "Done",
+                    J::str("https://github.com/t/t/issues/4"),
+                    J::Null,
+                    "2026-10-03T00:00:00Z",
+                    J::str("2026-10-04T00:00:00Z"),
+                )]),
+            ),
+            (
+                "links",
+                obj(vec![
+                    (
+                        queue_lists::QUEUED,
+                        J::str("https://github.com/t/t/labels/a"),
+                    ),
+                    (
+                        queue_lists::AWAITING,
+                        J::str("https://github.com/t/t/pulls"),
+                    ),
+                    (
+                        queue_lists::STOPPED,
+                        J::str("https://github.com/t/t/issues?q=stopped"),
+                    ),
+                    (
+                        queue_lists::COMPLETED,
+                        J::str("https://github.com/t/t/issues?q=closed"),
+                    ),
+                    ("all", J::str("https://github.com/t/t/issues")),
+                ]),
+            ),
+            ("noResources", J::Bool(true)),
+        ]);
+        let f = queue_fields(&q);
+        let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                queue_lists::QUEUED,
+                queue_lists::AWAITING,
+                queue_lists::COMPLETED,
+                "links",
+                "noResources"
+            ]
+        );
+        // A row is slimmed to what shows and follows it: its creation time
+        // is not asked for. A row that cannot be shown is dropped.
+        assert_eq!(
+            f[0].1,
+            J::Arr(vec![obj(vec![
+                (queue_lists::NUMBER, J::num(7.)),
+                (queue_lists::TITLE, J::str("Fix")),
+                (queue_lists::URL, J::str("https://github.com/t/t/issues/7")),
+                (queue_lists::UPDATED_AT, J::str("2026-10-02T00:00:00Z")),
+            ])])
+        );
+        // A completed row keeps its closed date.
+        let done = f[2].1.items();
+        assert_eq!(
+            done[0].get(queue_lists::CLOSED_AT).as_str(),
+            Some("2026-10-04T00:00:00Z")
+        );
+        // Links without one of the five give no links; a word that is no
+        // bool gives no word.
+        let q = h(r#"{"queued":[],"links":{"queued":"https://a"},"noResources":"yes"}"#);
+        let f = queue_fields(&q);
+        let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, [queue_lists::QUEUED]);
+        // A file that is none of these gives nothing, as on a host that
+        // never polled.
+        assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#)).is_empty());
+    }
+
+    #[test]
+    fn versions_carries_the_manager_and_the_image_name() {
+        let v = versions(&h(r#"{"manager":{"name":"obeya","version":"v1.2.3"},
+                "rukas":{"image":"pi-rukas-01234567","imageVersion":"v0.14.1","targetVersion":"v0.14.2","behind":false}}"#));
+        assert_eq!(v.get("manager").get("name").as_str(), Some("obeya"));
+        assert_eq!(v.get("manager").get("version").as_str(), Some("v1.2.3"));
+        assert_eq!(
+            v.get("rukas").get("image").as_str(),
+            Some("pi-rukas-01234567")
+        );
+        // Never left out: a reading that is not there is null (#1680).
+        let v = versions(&h("{}"));
+        assert!(v.get("manager").get("name").is_null());
+        assert!(v.get("manager").get("version").is_null());
+        assert!(v.get("rukas").get("image").is_null());
     }
 
     #[test]
@@ -1356,14 +1564,14 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}}"#
         );
     }
 
     #[test]
     fn the_versions_are_what_health_read_and_null_where_it_read_nothing() {
         let v = |checks: &str| versions(&h(checks)).dump();
-        let none = r#"{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}"#;
+        let none = r#"{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#;
         assert_eq!(v("{}"), none);
         assert_eq!(v(r#"{"platform":null,"rukas":null}"#), none);
         assert_eq!(
@@ -1372,7 +1580,7 @@ mod tests {
                  "rukas":{"follow":"release:0","target":"abc1234","targetVersion":"v0.14.54",
                           "image":"def5678","imageVersion":"v0.14.53","clone":"abc1234","behind":true}}"#
             ),
-            r#"{"platform":{"release":"v0.24.0","commit":null,"latest":"v0.25.0","behind":true},"rukas":{"version":"v0.14.53","latest":"v0.14.54","behind":true}}"#
+            r#"{"platform":{"release":"v0.24.0","commit":null,"latest":"v0.25.0","behind":true},"rukas":{"image":"def5678","version":"v0.14.53","latest":"v0.14.54","behind":true},"manager":{"name":null,"version":null}}"#
         );
         // A release with no newest known; a pi-rukas with commits and no
         // versions, as on a host that follows a branch.
@@ -1381,7 +1589,7 @@ mod tests {
                 r#"{"platform":{"release":"v0.25.0","newest":null,"behind":0},
                  "rukas":{"target":"abc1234","targetVersion":null,"image":"abc1234","imageVersion":null,"behind":false}}"#
             ),
-            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":false}}"#
+            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"image":"abc1234","version":null,"latest":null,"behind":false},"manager":{"name":null,"version":null}}"#
         );
         // A prerelease ahead of the newest release is not behind, and the
         // commit it was built from is named.
@@ -1389,26 +1597,26 @@ mod tests {
             v(
                 r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","newest":"v0.30.7"}}"#
             ),
-            r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","latest":"v0.30.7","behind":false},"rukas":{"version":null,"latest":null,"behind":null}}"#
+            r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","latest":"v0.30.7","behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A commit that is no text is null.
         assert_eq!(
             v(r#"{"platform":{"release":"v0.25.0","commit":7}}"#),
-            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}"#
+            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A prerelease ahead of the newest release is not behind.
         assert_eq!(
             v(r#"{"platform":{"release":"v0.26.0-rc.1","newest":"v0.25.0"}}"#),
-            r#"{"platform":{"release":"v0.26.0-rc.1","commit":null,"latest":"v0.25.0","behind":false},"rukas":{"version":null,"latest":null,"behind":null}}"#
+            r#"{"platform":{"release":"v0.26.0-rc.1","commit":null,"latest":"v0.25.0","behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A checkout host: no release, behind by its commit count.
         assert_eq!(
             v(r#"{"platform":{"commit":"cb6912a0","behind":19,"upstream":"origin/main"}}"#),
-            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":true},"rukas":{"version":null,"latest":null,"behind":null}}"#
+            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":true},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         assert_eq!(
             v(r#"{"platform":{"commit":"cb6912a0","behind":0,"upstream":"origin/main"}}"#),
-            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":false},"rukas":{"version":null,"latest":null,"behind":null}}"#
+            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
     }
 
