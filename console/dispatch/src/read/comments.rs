@@ -239,9 +239,12 @@ mod tests {
     use serde_json::{json, Value};
     use std::num::NonZeroU32;
     use tehas_core::events::{edit_history_unread, edit_holds};
-    use tehas_ports::fake::{marker_text, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+    use tehas_ports::fake::{
+        marker_text, BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World,
+    };
     use tehas_ports::{
-        Actor, Caller, CommentId, Marker, MarkerKind, QuestionKind, Ref, Scope, Site, TicketKey,
+        Actor, Caller, CommentId, Marker, MarkerKind, QuestionKind, Ref, Refusal, Scope, Site,
+        TicketKey,
     };
 
     fn marker(m: &Marker) -> String {
@@ -495,6 +498,107 @@ mod tests {
             assert_eq!(v["line"], json!(NO_HANDLE));
         }
         assert_eq!(unjudged(None, None, &words(), 7)["failed"], json!(true));
+    }
+
+    /// The item's comments are the blueprint's where ticket and blueprint
+    /// are one item, and the read asks the ticket for none: the port says
+    /// the ticket answers no notes there, so the read goes to the blueprint
+    /// first and the notes are never asked. The old read asked the ticket
+    /// first and, answered empty, paid for the blueprint beside it: two
+    /// reads of the one item for the issue that had no comments at all.
+    #[test]
+    fn a_same_item_issue_is_answered_by_the_blueprint_alone() {
+        let world = World::new().ticket(7, |t| t.comment("alice", "one").comment("bob", "two"));
+        let faulty = Faulty::new(FakeSite::new(&world))
+            .on(Op::Tickets(TicketsOp::Notes), Fault::Unreachable);
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut tickets = faulty.tickets(&by, caller).unwrap();
+        let mut blueprints = faulty.blueprints(&by, caller).unwrap();
+        let ns = nodes(
+            all(
+                Some(tickets.as_mut()),
+                Some(blueprints.as_mut()),
+                &words(),
+                &[7],
+            )
+            .pop()
+            .unwrap(),
+        );
+        assert_eq!(ns.len(), 2, "the blueprint answers them: {ns:?}");
+        assert_eq!(ns[0]["body"], "one");
+        assert_eq!(ns[1]["body"], "two");
+    }
+
+    /// The same of the issue that has no comments: the ticket is not asked,
+    /// and the blueprint's emptiness is the answer. A faulted notes read
+    /// says the read never paid it.
+    #[test]
+    fn an_issue_with_no_comments_never_asks_the_ticket() {
+        let world = World::new().ticket(7, |t| t.text("asked."));
+        let faulty = Faulty::new(FakeSite::new(&world))
+            .on(Op::Tickets(TicketsOp::Notes), Fault::Unreachable);
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut tickets = faulty.tickets(&by, caller).unwrap();
+        let mut blueprints = faulty.blueprints(&by, caller).unwrap();
+        let ns = nodes(
+            all(
+                Some(tickets.as_mut()),
+                Some(blueprints.as_mut()),
+                &words(),
+                &[7],
+            )
+            .pop()
+            .unwrap(),
+        );
+        assert!(ns.is_empty(), "the blueprint's none is the answer: {ns:?}");
+    }
+
+    /// A site whose tickets answer no notes at all, refusing the read as
+    /// unsupported, is answered from the blueprint where the item is one:
+    /// it answers instead of failing the poll, as the port's word on the
+    /// one item's comments asks.
+    #[test]
+    fn a_ticket_refused_as_unsupported_reads_the_blueprint() {
+        let world = World::new().ticket(7, |t| t.comment("alice", "here"));
+        let faulty = Faulty::new(FakeSite::new(&world)).on(
+            Op::Tickets(TicketsOp::Notes),
+            Fault::Refused(Refusal::Unsupported),
+        );
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut tickets = faulty.tickets(&by, caller).unwrap();
+        let mut blueprints = faulty.blueprints(&by, caller).unwrap();
+        let ns = nodes(
+            all(
+                Some(tickets.as_mut()),
+                Some(blueprints.as_mut()),
+                &words(),
+                &[7],
+            )
+            .pop()
+            .unwrap(),
+        );
+        assert_eq!(ns.len(), 1, "the blueprint answers the refused ticket");
+        assert_eq!(ns[0]["body"], "here");
+    }
+
+    /// A ticket's own notes, where they are its own to answer, are the
+    /// whole answer: none is none, and no blueprint is read beside them.
+    /// The number names the item alone when no blueprints handle is wired.
+    #[test]
+    fn a_ticket_answered_empty_reads_no_blueprint() {
+        let world = World::new().ticket(7, |t| t.text("no notes here"));
+        let faulty = Faulty::new(FakeSite::new(&world)).on(
+            Op::Blueprints(BlueprintsOp::Comments),
+            Fault::Unreachable,
+        );
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut tickets = faulty.tickets(&by, caller).unwrap();
+        let ns = nodes(
+            all(Some(tickets.as_mut()), None, &words(), &[7])
+                .pop()
+                .unwrap(),
+        );
+        assert!(ns.is_empty(), "none is the answer, not a failed read");
     }
 
     fn park_marker() -> tehas_ports::ParkMarker {

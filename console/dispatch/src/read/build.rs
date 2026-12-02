@@ -2614,18 +2614,59 @@ esac"#,
             })
             .ticket(32, |t| t.title(epic).marked(Mark::Epic, "alice"))
             .ticket(33, |t| t.title("feat: a part of epic 30"));
-        w["events"]["30"] = json!([{"event": "unlabeled", "label": {"name": "epic"},
-            "actor": {"login": "bob"}, "created_at": "2026-09-01T00:00:00Z"}]);
         let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
         assert_eq!(snap["epic_titled"], json!([30, 31]));
+        // #30's events are read through the tickets port, as the credit
+        // judge's read of it is: the page's REST read beside it is gone, so
+        // no issue of the page pays a read by name. Its history is empty,
+        // and the rules read it empty rather than a failed REST answer.
         for n in 30..=33 {
             let read = calls
                 .iter()
                 .filter(|c| c.contains(&format!("issues/{n}/events?")))
                 .count();
-            assert_eq!(read, usize::from(n == 30), "#{n}: {calls:?}");
+            assert_eq!(read, 0, "#{n}: {calls:?}");
         }
-        assert_eq!(snap["issues"]["30"]["events"], w["events"]["30"]);
+        assert_eq!(snap["issues"]["30"]["events"], json!([]));
+    }
+
+    /// An issue whose page timeline disagrees with its labels is read whole
+    /// once, through the tickets port: the REST events read beside the page
+    /// is not made at all, and what the rules read is the history the port
+    /// gave - the same read the credit judge judges, one owner in `credit`.
+    #[test]
+    fn a_cut_page_issue_is_answered_from_the_port_history_once() {
+        use tehas_ports::{Act, At, Happened, Mark};
+        let at = Some(At::new(
+            tehas_core::time::from_iso("2026-10-01T00:00:00Z").unwrap(),
+        ));
+        // #30 carries the blocked label with no event of it on the page, so
+        // the guard reads it whole; its one event is the epic mark's.
+        let epics = blocked().ticket(30, |t| {
+            t.title("issue 30")
+                .text("a body")
+                .author("alice")
+                .mark(Mark::Act(Act::Block))
+                .mark(Mark::Epic)
+                .event(Happened::Marked(Mark::Epic), Some("bob"), at)
+        });
+        let mut w = world();
+        // The answer the REST read would have given, had it been made: no
+        // rule may read this, for the read is not made.
+        w["events"]["30"] = json!([{"event": "labeled", "label": {"name": crate::decide::BLOCKED},
+            "actor": {"login": "alice"}, "created_at": "2026-09-01T00:00:00Z"}]);
+        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let read = calls
+            .iter()
+            .filter(|c| c.contains("issues/30/events?"))
+            .count();
+        assert_eq!(read, 0, "no REST events read by name: {calls:?}");
+        let ev = &snap["issues"]["30"]["events"];
+        assert_eq!(ev.as_array().map(Vec::len), Some(1), "{ev}");
+        assert_eq!(ev[0]["event"], json!("labeled"));
+        assert_eq!(ev[0]["label"]["name"], json!("epic"));
+        assert_eq!(ev[0]["actor"]["login"], json!("bob"));
+        assert_eq!(ev[0]["created_at"], json!("2026-10-01T00:00:00Z"));
     }
 
     /// A ready issue whose page timeline was cut right after the `tehas:ready`
