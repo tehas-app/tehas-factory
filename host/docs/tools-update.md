@@ -589,7 +589,13 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 A 69 leaves the host held by the pause flag of `tehas update`, with the
 old programs in place: the carry reads the old control issue under the
 dispatcher's hold, before the first copy of a program, and fails closed
-when the answer cannot be had. The way out is the network or the token,
+when the answer cannot be had. The hold owns its flag: a later clean read
+takes off only a flag the update still owns, never a pause an operator
+asked for, and a `tehas pause` taken over the hold writes a flag of the
+operator's own. A hold written by an update from before the flag carried
+an owner names nobody: it stands until `tehas resume`, so after updating
+an older host, check `tehas status` and resume when the host should work.
+The way out is the network or the token,
 then `tehas update` again; or skip the read by making the marker of the
 carry's once by hand: an empty `$TEHAS_HOME/state/pause-carried` in mode
 0600, as the carry writes it. The marker skips the carry for good: before
