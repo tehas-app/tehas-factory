@@ -361,7 +361,7 @@ mod tests {
             "=z9kL".to_string(),
             "-----END PGP PRIVATE KEY BLOCK-----".to_string(),
         ];
-        let out = crate::mask::mask_lines(&lines);
+        let out = crate::mask::mask_lines(&lines).0;
         assert_eq!(out[0], "-----BEGIN PGP PRIVATE KEY BLOCK-----***");
         assert!(out[1..].iter().all(|l| l == "***"), "{out:?}");
         let joined = out.join("\n");
