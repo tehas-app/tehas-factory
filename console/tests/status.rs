@@ -1034,7 +1034,7 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
 #[test]
 fn status_with_invalid_settings_writes_nothing_exit_78() {
     let w = World::new("invalid");
-    w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_REPO=bad"]);
     let r = w.status();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(w.gh(), "");
