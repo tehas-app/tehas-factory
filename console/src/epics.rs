@@ -475,16 +475,25 @@ mod tests {
     }
 
     // The object tehas epics --json prints is the sample beside the schema.
+    // The page is the one the glue test stubs (tests/epics.rs): the sample is
+    // written from it, its own urls, so the committed sample names no host.
     #[test]
     fn the_command_document_is_the_sample() {
-        let mut other = sub(3, "CLOSED");
-        other["repository"]["nameWithOwner"] = json!("acme/secret");
-        let mut unlinked = issue(13, 0, 0, vec![]);
+        let u_sub = |n: u64, state: &str| {
+            json!({"number": n, "title": format!("Sub {n}"), "url": format!("u{n}"),
+                "state": state, "repository": {"nameWithOwner": REPO}})
+        };
+        let u_issue = |n: u64, total: u64, completed: u64, subs: Vec<Value>| {
+            json!({"number": n, "title": format!("Issue {n}"), "url": format!("u{n}"),
+                "subIssuesSummary": {"total": total, "completed": completed},
+                "subIssues": {"nodes": subs}})
+        };
+        let mut unlinked = u_issue(13, 0, 0, vec![]);
         unlinked["labels"] = json!({"nodes": [{"name": EPIC_LABEL}]});
         let nodes = vec![
-            issue(20, 3, 2, vec![sub(21, "CLOSED"), sub(22, "OPEN"), other]),
+            u_issue(20, 3, 2, vec![u_sub(21, "CLOSED"), u_sub(22, "OPEN")]),
             unlinked,
-            issue(9, 1, 1, vec![sub(10, "OPEN")]),
+            u_issue(9, 1, 0, vec![u_sub(10, "OPEN")]),
         ];
         let ask = |_c: Option<&str>| Ok::<String, String>(page(nodes.clone(), None));
         let doc = document(REPO, ask, "2026-11-05T09:00:00Z").unwrap();

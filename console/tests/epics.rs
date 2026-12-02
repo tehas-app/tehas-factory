@@ -42,6 +42,10 @@ fn page(w: &World) {
     ]);
 }
 
+/// The object as the writer prints it, with the sample's own clock, as the
+/// api samples keep theirs (tests/api.rs).
+const STEADY: &str = r#".generatedAt = "2026-11-05T09:00:00Z""#;
+
 /// Writes api/epics.sample.json from the command once per run when
 /// TEHAS_SAMPLES_WRITE asks.
 fn maybe_write(w: &World) {
@@ -50,7 +54,7 @@ fn maybe_write(w: &World) {
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
             let r = w.tehas("epics", &["--json"]);
             ok(&r);
-            let doc = jq("del(.generatedAt)", &r.out);
+            let doc = jq(STEADY, &r.out);
             fs::write(
                 root().join("api/epics.sample.json"),
                 format!("{}\n", pretty(&doc)),
@@ -87,7 +91,7 @@ fn json_mode_prints_what_the_writer_builds_and_the_sample_holds_it() {
     );
     assert_eq!(
         jq(
-            "[.epics[0] | [.total, .completed, .more], .epics[1] | [.total, .completed, .more]]",
+            "[(.epics[0] | [.total, .completed, .more]), (.epics[1] | [.total, .completed, .more])]",
             &r.out
         ),
         "[[3,2,1],[1,0,0]]"
