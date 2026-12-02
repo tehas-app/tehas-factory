@@ -680,7 +680,7 @@ hand)` and `## scripts/test.sh` stay here.
 | [tehas dev and tehas index](/tools-dev) | An interactive session on the host, and the code index the agents search. |
 | [tehas setup, labels, check-product and init-product](/tools-setup) | Writing this host's instance and starting the factory, and the checks of the product's contract. |
 | [The commands that hold work back](/tools-control) | An outside cap, a drain, the records of what ended, and stopping a cycle by hand. |
-| [tehas status, api, disk, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, and its runs. |
+| [tehas status, api, disk, preview, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
 | [tehasbot and tehasbot cycle](/tools-tehasbot) | The command the units run, and one cycle for one issue with its report. |
 | [The console and health](/tools-health) | The files that feed the dashboard, and what watches the host's health and its models. |
 | [The GitHub commands](/tools-github) | Asking for refreshes, the App's tokens, and the writes of the last day. |
