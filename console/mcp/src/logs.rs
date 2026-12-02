@@ -1838,16 +1838,30 @@ mod tests {
         assert_eq!(joined, ["saw deadbeef here\n"]);
         // The reading on starts at the run's first line, not from inside
         // the mute: nothing that was muted is skipped for good.
-        assert_eq!(s1.last_end, Some(offs[2]), "the resume starts at the first muted line");
+        assert_eq!(
+            s1.last_end,
+            Some(offs[2]),
+            "the resume starts at the first muted line"
+        );
         // And the hits come back: the next reading answers every SHA line.
-        let s2 = scan(&path, s1.last_end.unwrap(), SEARCH_BYTES_MAX, "deadbeef", 10).unwrap();
+        let s2 = scan(
+            &path,
+            s1.last_end.unwrap(),
+            SEARCH_BYTES_MAX,
+            "deadbeef",
+            10,
+        )
+        .unwrap();
         let texts: Vec<&str> = s2.found.iter().map(|l| l.text.as_str()).collect();
         let expected: Vec<String> = ['a', 'b', 'c', 'd']
             .iter()
             .map(|t| format!("{}\n", sha(*t)))
             .collect();
         let expected: Vec<&str> = expected.iter().map(|s| s.as_str()).collect();
-        assert_eq!(texts, expected, "every muted hit comes back over the resume");
+        assert_eq!(
+            texts, expected,
+            "every muted hit comes back over the resume"
+        );
     }
 
     #[test]
@@ -1874,8 +1888,18 @@ mod tests {
         // per line), the window opened with one whole mask, and the rounds
         // to the end of the file double from the span. A reading on that
         // masked line by line, or grew its spans by one, pays here.
-        assert!(calls <= 12, "{calls} masks for 8192 lines: the reading on must double, not grind");
-        assert_eq!(s.found.len(), 0, "the body answers as stars, the rest holds no needle");
-        assert!(!s.stopped, "the reading met the end of the file, not the cap");
+        assert!(
+            calls <= 12,
+            "{calls} masks for 8192 lines: the reading on must double, not grind"
+        );
+        assert_eq!(
+            s.found.len(),
+            0,
+            "the body answers as stars, the rest holds no needle"
+        );
+        assert!(
+            !s.stopped,
+            "the reading met the end of the file, not the cap"
+        );
     }
 }
