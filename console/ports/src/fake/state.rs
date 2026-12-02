@@ -295,8 +295,7 @@ impl State {
             return;
         }
         self.board_ids.retain(|(n, _)| !super::same_label(n, &name));
-        self.board_cleared
-            .retain(|n| !super::same_label(n, &name));
+        self.board_cleared.retain(|n| !super::same_label(n, &name));
         self.board_ids.push((name, id));
     }
 

@@ -297,8 +297,8 @@ pub(crate) mod fake {
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind,
-        Mark, OpenWork, Scope, Site, Window, ALL_MAX,
+        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind, Mark,
+        OpenWork, Scope, Site, Window, ALL_MAX,
     };
 
     const THE_TABLE: &str = include_str!("../../../../host/labels.tsv");

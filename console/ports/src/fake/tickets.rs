@@ -129,11 +129,7 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
 /// The closed tickets whose close time `when` takes and whose item
 /// `filter` takes, in list order. A ticket's merged changes are those that
 /// close it where ticket and blueprint are one item; none in a split world.
-fn closed_tickets(
-    s: &State,
-    filter: &Filter,
-    when: impl Fn(At) -> bool,
-) -> Got<Vec<ClosedTicket>> {
+fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Got<Vec<ClosedTicket>> {
     Ok(listed(s, |i| {
         !i.open && i.closed.is_some_and(&when) && takes(filter, i)
     })?
@@ -1323,7 +1319,9 @@ mod tests {
         let mut h = site
             .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
             .unwrap();
-        let all = h.list(&Filter::default(), Bound::new(100).unwrap()).unwrap();
+        let all = h
+            .list(&Filter::default(), Bound::new(100).unwrap())
+            .unwrap();
         let held = |n: u64| {
             all.items()
                 .iter()

@@ -1564,13 +1564,13 @@ mod tests {
                 None => serde_json::json!({ "name": l.name }),
             })
             .collect();
-        answer_from(nodes)
+        answer_from(&nodes)
     }
 
     /// A board node answering the label nodes given as they are, for an
     /// answer no `Label` can spell: one carrying `"id": null` or a value
     /// of another type.
-    fn answer_from(nodes: Vec<serde_json::Value>) -> String {
+    fn answer_from<T: serde::Serialize>(nodes: &[T]) -> String {
         serde_json::json!({
             "number": 7,
             "title": "t",
@@ -1673,7 +1673,7 @@ mod tests {
     /// (#4050).
     #[test]
     fn a_label_node_answering_id_null_is_refused_by_the_board_read() {
-        let answer = answer_from(vec![serde_json::json!({
+        let answer = answer_from(&[serde_json::json!({
             "id": null,
             "name": crate::table::APPROVAL_LABEL,
         })]);
@@ -1696,7 +1696,7 @@ mod tests {
     /// the same MALFORMED (#4050).
     #[test]
     fn a_numeric_label_id_is_no_answer() {
-        let answer = answer_from(vec![serde_json::json!({
+        let answer = answer_from(&[serde_json::json!({
             "id": 42,
             "name": crate::table::APPROVAL_LABEL,
         })]);
