@@ -516,10 +516,8 @@ mod tests {
     /// A fresh directory for one door test. The name carries the test's
     /// word, and an old home of the same name is gone before the case.
     fn door_home(word: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tehas-carry-door-{word}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tehas-carry-door-{word}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -538,7 +536,10 @@ mod tests {
         fs::write(&lock, b"marker bytes").unwrap();
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
         let got = pause_door(&flag, |_current, _own| Ok(()));
-        assert!(got.is_ok(), "the door takes a lock it cannot write: {got:?}");
+        assert!(
+            got.is_ok(),
+            "the door takes a lock it cannot write: {got:?}"
+        );
         assert_eq!(
             fs::read(&lock).unwrap(),
             b"marker bytes",
