@@ -470,24 +470,29 @@ pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str, owner: Option<&str>) 
 
 /// `tehas pause`: the first pause wins. A host already paused says what already
 /// is and its flag is kept as it was; a file which is no flag holds no flag to
-/// keep, so it is replaced with one which can be read.
+/// keep, so it is replaced with one which can be read. The one name the pause
+/// does not keep is the update's hold of a failed carry read: the operator's
+/// pause takes the name with a flag of their own, which no later read lifts.
 fn pause_set(file: &Path, reason: &str) -> u8 {
-    match read_pause(file) {
-        Reading { state, fields, .. } if state == "ok" && !fields.is_empty() => {
-            // The field of the flag with its quotes off: what a reader of the
-            // object would take from it.
-            let of = |want: &str| {
-                fields
-                    .iter()
-                    .find(|(name, _)| name == want)
-                    .map(|(_, value)| value.trim_matches('"').to_string())
-                    .unwrap_or_default()
-            };
-            tehas_core::outln!("{}", pause_kept(&of("at"), &of("by"), &of("reason"), file));
-            return 0;
+    // The core's one reading of the flag: its fields, and its owner.
+    match tehas_core::pause::read(file) {
+        tehas_core::pause::Pause {
+            state: "ok",
+            owner,
+            at,
+            by,
+            reason: said,
+        } => {
+            if owner != crate::update::carry::OWNER_UPDATE {
+                tehas_core::outln!("{}", pause_kept(&at, &by, &said, file));
+                return 0;
+            }
+            // What stands here is the update's hold of a failed carry
+            // read, not a pause: fall through and write the operator's
+            // own flag over it.
         }
-        Reading { state, fields, .. } => {
-            if state != "none" && (state != "ok" || fields.is_empty()) {
+        tehas_core::pause::Pause { state, .. } => {
+            if state != "none" {
                 // The file in the way is named by this command, which is the
                 // one that knows its path, and says what it is not.
                 eprintln!("tehas pause: {}; writing a new one", not_a_flag(file));

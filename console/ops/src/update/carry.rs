@@ -146,9 +146,13 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
         return Ok(());
     }
     let held = read_flag(&file);
-    // A flag of the carry itself falls through to the read below: a carry
-    // writes both again, and an answer which finds no pause lifts the hold.
-    if held.state != "none" && held.by != BY {
+    // Only the update's own hold falls through to the read below: a clean
+    // answer may lift it, and the retry writes both again. Every other
+    // flag stands, whatever its by says: an operator's pause, a carried
+    // pause, a hold of an older update which named no owner, and a file
+    // which is no flag to read.
+    let update_hold = held.state == "ok" && held.by == BY && held.owner == OWNER_UPDATE;
+    if held.state != "none" && !update_hold {
         // The person's own flag holds every start. The once goes on with
         // it, so a resume cannot be undone by a stale label of a later
         // read.
@@ -206,11 +210,13 @@ fn fail_closed(file: &Path, name: &str) -> Result<(), String> {
 }
 
 /// A fail-closed flag of an earlier failed read comes off when the read
-/// is had at last and answers that nothing pauses. The person's flag and
-/// a carried pause never come here: the caller reads the flag before the
-/// ask and returns on both.
+/// is had at last and answers that nothing pauses. Only a flag the update
+/// still owns comes off: an operator's pause over the hold wrote a flag
+/// with no owner, and a lift by the update never removes a pause a person
+/// asked for. The person's flag and a carried pause never come here: the
+/// caller reads the flag before the ask and returns on both.
 fn lift_fail_flag(file: &Path, held: &Pause) -> Result<(), String> {
-    if held.state != "ok" || held.by != BY {
+    if held.state != "ok" || held.by != BY || held.owner != OWNER_UPDATE {
         return Ok(());
     }
     if let Err(e) = fs::remove_file(file) {
