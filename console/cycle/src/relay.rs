@@ -1359,14 +1359,18 @@ mod tests {
         .is_ok());
     }
 
+    /// A marker of another item, as a cycle could write one.
+    const MARKED: &str = "<!-- tehas:millwright issue=3 action=change -->";
+
     #[test]
     fn a_marker_with_a_character_the_posted_text_drops_is_refused() {
         let marker = MARKER.to_string();
         for body in [
-            "<!--\u{200b} tehas:millwright issue=3 action=change -->",
-            "<!-- te\u{2060}has:millwright issue=3 action=change -->",
-            "\u{feff}<!-- tehas:millwright issue=3 action=change -->",
+            MARKED.replacen("<!--", "<!--\u{200b}", 1),
+            MARKED.replacen("te", "te\u{2060}", 1),
+            format!("\u{feff}{MARKED}"),
         ] {
+            let body = body.as_str();
             assert_eq!(
                 plan(
                     &args(&["issue", "comment", "3", "--body", body]),
@@ -1390,7 +1394,7 @@ mod tests {
 
     #[test]
     fn a_marker_anywhere_is_refused() {
-        let body = "text\n```\n<!-- tehas:millwright issue=3 action=change -->\n```";
+        let body = &format!("text\n```\n{MARKED}\n```");
         let marker = MARKER.to_string();
         assert_eq!(
             plan(
