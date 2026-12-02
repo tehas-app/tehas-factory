@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use tehas_core::exit;
 use tehas_core::home::{Home, Live, State};
 use tehas_core::queue_lists;
+use tehas_core::text::to_space;
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
 
@@ -292,12 +293,10 @@ pub fn age(t: &J, now: i64) -> String {
 /// A run of control characters, U+2028 or U+2029 is one space, and the
 /// spaces at the ends go: a reason is printed as one line.
 pub fn oneline(s: &str) -> String {
-    let control =
-        |c: char| matches!(c, '\u{1}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}');
     let mut out = String::new();
     let mut run = false;
     for c in s.chars() {
-        if control(c) {
+        if to_space(c) {
             if !run {
                 out.push(' ');
             }
