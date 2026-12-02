@@ -272,11 +272,12 @@ fn run_watch(home: &Path, args: &[&str], seen: &(Mutex<usize>, Condvar)) -> Watc
         }
     }
     let status = child.wait().unwrap();
+    let waits = met_lock_bytes(&stderr);
     Watched {
         code: status.code(),
         stdout: stdout.join().unwrap(),
         stderr,
-        waits: met_lock_bytes(&stderr),
+        waits,
     }
 }
 
