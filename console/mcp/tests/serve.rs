@@ -1143,6 +1143,22 @@ fn a_served_log_masks_the_private_names_given() {
 // starts on key-shaped lines may start inside a key, and muting fails
 // closed. Alone in the middle of the file it stays raw without sums: only
 // the sums hide a value with no shape of its own.
+#[test]
+fn a_served_log_masks_the_values_given_as_sums() {
+    let value = "Hq7vNc3Xs9Jd2Wr5TbLp".to_string();
+    let text = format!("{value}\nplain line\n{value}\nthe key was {value}.\n");
+    let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
+    assert!(!line.contains(&value));
+    assert_eq!(
+        served_text("bare", &text, &[], None),
+        format!("***\nplain line\n{value}\nthe key was {value}.\n")
+    );
+    assert_eq!(
+        served_text("sums", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
+        "***\nplain line\n***\nthe key was ***.\n"
+    );
+}
+
 // A private key across lines served through the tool: its header and footer
 // are plain text of their own and its body lines are plain base64 of their
 // own, so the line-by-line rule of the old reader saw none of them. The
@@ -1163,22 +1179,6 @@ fn a_served_log_masks_a_key_across_its_lines() {
     assert_eq!(
         out,
         "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n***\n***\nafter\n"
-    );
-}
-
-#[test]
-fn a_served_log_masks_the_values_given_as_sums() {
-    let value = "Hq7vNc3Xs9Jd2Wr5TbLp".to_string();
-    let text = format!("{value}\nplain line\n{value}\nthe key was {value}.\n");
-    let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
-    assert!(!line.contains(&value));
-    assert_eq!(
-        served_text("bare", &text, &[], None),
-        format!("***\nplain line\n{value}\nthe key was {value}.\n")
-    );
-    assert_eq!(
-        served_text("sums", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
-        "***\nplain line\n***\nthe key was ***.\n"
     );
 }
 

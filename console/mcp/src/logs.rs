@@ -897,13 +897,14 @@ struct Scanned {
 /// know and nothing more, and a match's offset is one to give `factory_log`.
 /// Only a line that holds `needle` is kept, cut, and the reading stops once
 /// `want` are found: the answer holds at most a few hundred cut lines, and the
-/// rest of what was read is not held while the rest is read. The stop asks
-/// the mask's own state at the window's end: a tail that could still be a
-/// key makes the reading go on to the cap or the end and the mask run once
-/// more, for a footer below the stop retro-mutes the segment above it; a tail
-/// still open at the cap is muted, never answered, for the cap is no place
-/// for a key to answer in the clear. A log whose segment holds no blank and
-/// no body line is not touched by any of this.
+/// rest of what was read is not held while the rest is read. The reading may
+/// go on past its stop, to the cap or the end, on two accounts: the window
+/// ends inside a run no footer has met, and a footer below it retro-mutes
+/// the segment above; or the stop was counted on the lines' own masks and
+/// the whole mask mutes a line that was counted, and the real matches lie
+/// below. At the cap the runs no footer has met are muted, never answered,
+/// for the cap is no place for a key to answer in the clear. A log whose
+/// runs all close before the stop is not touched by any of this.
 /// `from` is one of those offsets: a line that begins before it is read and
 /// masked, but not looked at, because the search reads on from where a `Resume`
 /// left off and a line is one unit of it - the line that holds a `from` in the
@@ -987,59 +988,113 @@ fn scan(
         }
         masked_read += text.len() as u64;
     }
-    // The window masked as one whole, and the mask's own state at its end.
-    let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
-    // A tail that could still be a key and a budget not spent: the footer
-    // may close it just past the stop, and a footer retro-mutes its whole
-    // segment, so the reading goes on to the cap or the end and the mask
-    // runs once more over the whole of it.
+    // The window masked as one whole, the mask's state at its end, and the
+    // runs of its open segment.
+    let (mut masked, mut tail, mut runs) = tehas_core::mask::mask_lines(&lines);
+    // The reading may go on past its stop, to the cap or the end, on two
+    // accounts: an open tail, whose footer may lie just below and
+    // retro-mutes the segment above it, read in spans that grow; and a
+    // short answer, whose stop counted a line the whole mask mutes, read
+    // one line at a time so the answer ends on the match that completes
+    // it. Each round masks the whole window once more.
+    let stopped_want = seen >= want;
+    let mut at_end = false;
     if tail.is_some() && raw_read < stop {
-        loop {
+        let mut span = 64usize;
+        while raw_read < stop {
             if raw_read > LOG_MAX {
                 return Err(err("is over 16 MiB and is not served"));
             }
-            if raw_read >= stop {
+            let mut left = span;
+            while left > 0 && raw_read < stop {
+                if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
+                    at_end = true;
+                    break;
+                }
+                left -= 1;
+            }
+            (masked, tail, runs) = tehas_core::mask::mask_lines(&lines);
+            if at_end || tail.is_none() || raw_read >= stop {
                 break;
             }
-            let mut raw = Vec::new();
-            let n = r
-                .read_until(b'\n', &mut raw)
-                .map_err(|_| err("could not be read"))?;
-            if n == 0 {
-                break;
-            }
-            raw_read += n as u64;
-            let end = raw.strip_suffix(b"\n");
-            let (had_newline, body) = match end {
-                Some(body) => (true, body),
-                None => (false, &raw[..]),
-            };
-            lines.push(String::from_utf8_lossy(body).into_owned());
-            ends.push(had_newline);
+            span = span.saturating_mul(2);
         }
-        (masked, tail) = tehas_core::mask::mask_lines(&lines);
     }
-    // Still open at the cap: the open tail is muted, never answered, as
-    // that footer would have muted it. The cap is no place for a key to
-    // answer in the clear.
+    while stopped_want && !at_end && raw_read < stop {
+        if answers(&masked, &ends, from, needle).0.len() >= want {
+            break;
+        }
+        if raw_read > LOG_MAX {
+            return Err(err("is over 16 MiB and is not served"));
+        }
+        if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
+            break;
+        }
+        (masked, _, runs) = tehas_core::mask::mask_lines(&lines);
+    }
+    // At the cap the runs no footer has met are muted, never answered, as
+    // that footer would have muted them: the cap is no place for a key to
+    // answer in the clear. What is not a run answers as the plain reading
+    // always answered it.
     if raw_read >= stop {
-        if let Some(i) = tail {
-            for m in &mut masked[i..] {
+        for (start, end) in runs {
+            for m in &mut masked[start..end] {
                 *m = "***".to_string();
             }
         }
     }
-    // The answers over the final whole-masked window: its offsets are
-    // masked bytes of that text, so they agree with `masked_upto` over the
-    // same lines. The newline belongs to the masked text as the whole-file
-    // reader keeps it, so the offset of the next line counts it too. The
-    // line is looked at when it begins at `from` or later; the one that
-    // holds a `from` in the middle of it is read and masked for nothing.
-    // The test is on the uncut line, as the answer has always made it.
+    // The answers over the final whole-masked window. The test is on the
+    // uncut line, as the answer has always made it.
+    let (found, last_end) = answers(&masked, &ends, from, needle);
+    Ok(Scanned {
+        found,
+        last_end,
+        read: raw_read,
+        stopped: raw_read >= stop,
+    })
+}
+
+/// One raw line onto the buffered window, its newline kept apart: false at
+/// the end of the file.
+fn pull(
+    r: &mut std::io::BufReader<std::fs::File>,
+    lines: &mut Vec<String>,
+    ends: &mut Vec<bool>,
+    raw_read: &mut u64,
+) -> Result<bool, ToolError> {
+    let mut raw = Vec::new();
+    let n = r
+        .read_until(b'\n', &mut raw)
+        .map_err(|_| file_error("log", "could not be read"))?;
+    if n == 0 {
+        return Ok(false);
+    }
+    *raw_read += n as u64;
+    let (had_newline, body) = match raw.strip_suffix(b"\n") {
+        Some(body) => (true, body),
+        None => (false, &raw[..]),
+    };
+    lines.push(String::from_utf8_lossy(body).into_owned());
+    ends.push(had_newline);
+    Ok(true)
+}
+
+/// The answers over a whole-masked window: its offsets are masked bytes of
+/// that text, so they agree with `masked_upto` over the same lines. The
+/// newline belongs to the masked text as the whole-file reader keeps it, so
+/// the offset of the next line counts it too. The line is looked at when it
+/// begins at `from` or later; the one that holds a `from` in the middle of
+/// it is read and masked for nothing.
+fn answers(
+    masked: &[String],
+    ends: &[bool],
+    from: u64,
+    needle: &str,
+) -> (Vec<MaskedLine>, Option<u64>) {
     let mut found = Vec::new();
     let mut last_end = None;
     let mut masked_read = 0u64;
-    for (line, had_newline) in masked.iter().zip(&ends) {
+    for (line, had_newline) in masked.iter().zip(ends) {
         let mut text = line.clone();
         if *had_newline {
             text.push('\n');
@@ -1057,12 +1112,7 @@ fn scan(
         }
         masked_read = masked_end;
     }
-    Ok(Scanned {
-        found,
-        last_end,
-        read: raw_read,
-        stopped: raw_read >= stop,
-    })
+    (found, last_end)
 }
 
 /// `line` cut to `MATCH_LINE` characters, never inside one. The newline of the
@@ -1608,7 +1658,7 @@ mod tests {
             ],
             "needle",
             3,
-            77,
+            76,
         );
         assert_eq!(joined, "needle one\n|needle two\n|needle three\n");
         assert!(s.stopped, "the cap was reached");

@@ -117,17 +117,21 @@ pub fn mask(s: &str) -> String {
 /// in a later one; stars with text after them are a key the rule closed
 /// within its entry, and open nothing. A footer sharing its line with a new
 /// header closes the block and opens the new one. A block the window never
-/// ends mutes to the window's end. The state is one flag and a start index, so the buffer is
-/// the caller's window, which both tail readers bound. #4019.
+/// ends mutes to the window's end. The state is one flag, a start index and
+/// the runs of the open segment, so the buffer is the caller's window, which
+/// both tail readers bound. #4019.
 ///
 /// The second value is that state at the window's end, for a reader that
-/// stopped short of it: `Some(i)` says the window's tail from `i` could
-/// still be a key, because the window ended inside a block or because the
-/// segment since the last closed block holds a blank or a body line whose
-/// footer was never met; `None` says the tail is closed. A reader that can
-/// read on reads on and asks again; one that cannot mutes the tail from `i`
-/// itself, as an unmet footer would have. #4031.
-pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
+/// stopped short of it: `Some(i)` says the window ends inside a run of
+/// blank and body lines that no footer has met, or inside a block from
+/// where it opened; `None` says every run closed before the end. A reader
+/// that can read on reads on and asks again. The third value is the runs
+/// themselves, each a start and an end into the lines, of the open segment
+/// since the last closed block: a reader that cannot read on mutes each of
+/// them and answers the rest as it always did, as a footer below would
+/// have muted the runs and no more. A closed run is muted at the cap and
+/// is never a reason to read on, and a plain log keeps its answers. #4031.
+pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>, Vec<(usize, usize)>) {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
     let mut seg_start = 0;
@@ -175,19 +179,38 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
             out.push(mask(line));
         }
     }
-    // The tail probe, on the shapes the window's start is judged by. A
-    // closed segment with no blank or body line left in it holds nothing a
-    // footer below the window could still retro-mute.
+    // The tail probe, on the runs of the open segment. A run no footer has
+    // met that reaches the window's end could still be a key: that is the
+    // one reading on asks about. Every run of the segment stands mute at the
+    // cap, as a footer there would have muted it; a run closed by a plain
+    // line is closed at the cap too, and a plain line at the window's end
+    // reads as the plain log it is.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut k = seg_start;
+    while k < lines.len() {
+        if lines[k].is_empty() || crate::secret::key_body_line(&lines[k]) {
+            let start = k;
+            while k < lines.len()
+                && (lines[k].is_empty() || crate::secret::key_body_line(&lines[k]))
+            {
+                k += 1;
+            }
+            runs.push((start, k));
+        } else {
+            k += 1;
+        }
+    }
     let tail = if in_block {
         Some(open_from)
-    } else if (seg_start..lines.len())
-        .any(|k| lines[k].is_empty() || crate::secret::key_body_line(&lines[k]))
+    } else if lines
+        .last()
+        .is_some_and(|l| l.is_empty() || crate::secret::key_body_line(l))
     {
-        Some(seg_start)
+        runs.last().map(|r| r.0)
     } else {
         None
     };
-    (out, tail)
+    (out, tail, runs)
 }
 
 // The literal values the mask hides: the values this program was started with
@@ -962,11 +985,7 @@ mod tests {
             body.to_string(),
         ];
         assert_eq!(mask_lines(&lines).1, Some(2));
-        let lines = [
-            "saw one".to_string(),
-            body.to_string(),
-            String::new(),
-        ];
+        let lines = ["saw one".to_string(), body.to_string(), String::new()];
         assert_eq!(mask_lines(&lines).1, Some(1));
     }
 
