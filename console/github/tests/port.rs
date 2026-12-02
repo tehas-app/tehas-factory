@@ -658,7 +658,7 @@ fn an_answer_that_is_no_whole_issue_is_unread_and_a_failure_is_its_outcome() {
     // repository makes the 404 the issue's own (#4083).
     let (mut gh, _) = adapter(vec![
         Err("HTTP 404"),
-        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#),
     ]);
     assert_eq!(gh.several(&[key(7)]).remove(0).1, Err(Outcome::NotFound));
 }
