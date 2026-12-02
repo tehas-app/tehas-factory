@@ -411,9 +411,10 @@ fn pull_ask(bodies: bool) -> PullAsk {
     }
 }
 
-/// The most pages of pull requests one `changes` reads: a thousand pull
-/// requests. A list longer than that is `Unread(Cut)`, as a bound is.
-const PAGES_MAX: u32 = 10;
+/// The most pages of pull requests one `changes` reads: the five thousand
+/// pull requests the manual names (host/docs/tools-dispatch.md). A list
+/// longer than that is `Unread(Cut)`, as a bound is.
+const PAGES_MAX: u32 = 50;
 
 /// One page of pull requests, read.
 struct Page {
