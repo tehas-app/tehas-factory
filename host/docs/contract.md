@@ -438,13 +438,14 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
-- **A running cycle leaves out `since` when its start cannot be read.**
-  #4035, 2026-12-02.
-  `tehas status --json` printed `running[].since` as null when the health
-  file held no start that reads as a time, which its own schema forbids.
-  It now leaves the field out, as it already leaves out `stepSince` when
-  the step's start is unknown, and the schema lists `since` as optional
-  on a running row. A reader treats `since` as optional.
+- **`running[].since` is null when the start cannot be read (the schema
+  now says so).** #4035, 2026-12-02.
+  `tehas status --json` has always printed `running[].since` as null when
+  the health file held no start that reads as a time; its own schema
+  forbade that. The field stays required, as the rules for 2.x keep an
+  existing field, and its type becomes a date-time string or null, the
+  widening matching what 2.0 already wrote. A running cycle never
+  disappears and the field is never left out.
   Readers: the industry UI layer, the consumer that runs many factories.
   Adopter action: none.
 - **The status answer reaches what the dashboard shows of the queue.**

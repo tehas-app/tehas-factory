@@ -863,9 +863,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
             {
                 f.push(("cycle", J::Str(id)));
             }
-            if c.get("startedAt").as_str().and_then(from_iso_jq).is_some() {
-                f.push(("since", c.get("startedAt").clone()));
-            }
+            // The field is required: an unreadable start says null, as the
+            // schema allows beside the date-time string.
+            let since = match c.get("startedAt").as_str().and_then(from_iso_jq) {
+                Some(_) => c.get("startedAt").clone(),
+                None => J::Null,
+            };
+            f.push(("since", since));
             for k in ["how", "by"] {
                 if matches!(c.get(k), J::Str(_)) {
                     f.push((k, c.get(k).clone()));
@@ -1719,11 +1723,12 @@ mod tests {
         );
     }
 
-    /// A running cycle says `since` only when the check's start reads as a
-    /// time: a start the file leaves out, nulls, or holds of another shape
-    /// leaves the field out, never nulls it, as `stepSince` is left out.
+    /// A running cycle always says `since`: a start the file leaves out,
+    /// nulls, or holds of another shape is said as null, which the schema
+    /// now allows beside the date-time string. A row is never left out and
+    /// the field is never omitted, as the contract keeps an existing field.
     #[test]
-    fn a_running_cycle_leaves_since_out_when_the_start_cannot_be_read() {
+    fn a_running_cycle_says_since_null_when_the_start_cannot_be_read() {
         let health = h(r#"{"status":"pass","checks":{"cycles":[
               {"issue":12},
               {"issue":13,"startedAt":null},
@@ -1732,7 +1737,7 @@ mod tests {
               {"issue":16,"startedAt":"2026-10-17T13:50:20Z"}]}}"#);
         assert_eq!(
             status_json(&health, NOW, false).get("running").dump(),
-            r#"[{"issue":12},{"issue":13},{"issue":14},{"issue":15},{"issue":16,"since":"2026-10-17T13:50:20Z"}]"#
+            r#"[{"issue":12,"since":null},{"issue":13,"since":null},{"issue":14,"since":null},{"issue":15,"since":null},{"issue":16,"since":"2026-10-17T13:50:20Z"}]"#
         );
     }
 
