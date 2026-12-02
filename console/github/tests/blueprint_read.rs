@@ -1325,6 +1325,46 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
 }
 
 #[test]
+fn a_comment_naming_an_approval_is_asked_for_its_edit_even_at_its_written_time() {
+    // Times are to the second, so an edit in the second the comment was
+    // written leaves updated_at as created_at. A comment that names an
+    // approval of the issue is asked for its last edit all the same.
+    let maintainer = Some(("User", "Maint-Ainer", 300003));
+    let mut site = issue_9(3);
+    site.comments.get_mut(&9).unwrap()[1]["body"] = "Start #9 on 0123abcd.".into();
+    let site = site.edited("IC_kwDOAbCdEf6Vt0001", maintainer, "2026-11-21T00:00:00Z");
+    let (mut gh, _, calls) = adapter(site);
+    let all = gh.blueprint(no(9), Depth::All).unwrap();
+    let c = &all.comments.items[1];
+    assert!(c.edited.is_some());
+    assert_eq!(c.editor.as_ref().unwrap().login.as_str(), "maint-ainer");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 1),
+            comment_edits(&["IC_kwDOAbCdEf6Vt0001"])
+        ]
+    );
+    // Comments that name no approval, or another issue's, are not asked.
+    for body in [
+        "Start #8 on 0123abcd.",
+        "Start #9 on 0123abcd, please.",
+        "A comment.",
+    ] {
+        let mut site = issue_9(3);
+        site.comments.get_mut(&9).unwrap()[1]["body"] = body.into();
+        let (mut gh, _, calls) = adapter(site);
+        gh.blueprint(no(9), Depth::All).unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [ISSUE_9.to_string(), page(9, 1)],
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn a_comment_whose_updated_at_moved_but_was_not_edited_is_unedited() {
     // The sample's third comment moved; GraphQL says it was never edited.
     let (mut gh, _, _) = adapter(Site::default().seven());

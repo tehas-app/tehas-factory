@@ -1192,6 +1192,29 @@ fn a_refused_approval_comment_gets_a_reply_with_the_line_to_copy() {
     assert!(tehas_core::approval::names_approval(&line, 7, &sum));
 }
 
+/// An approval comment edited in the second it was written keeps its
+/// `updated_at` at its `created_at`. It is asked for its last edit all
+/// the same, and an edit by its own author refuses it too.
+#[test]
+fn an_approval_comment_edited_by_its_author_in_the_second_it_was_written_starts_nothing() {
+    let w = World::new("ap-comment-self-edit");
+    comment_world(&w, "alice", true);
+    w.fx(
+        "comment-edits.json",
+        &json!({"data": {"nodes": [{"__typename": "IssueComment", "id": "IC_52",
+            "lastEditedAt": "2026-10-30T09:00:00Z",
+            "editor": {"__typename": "User", "login": "alice", "databaseId": uid("alice")}}]}})
+        .to_string(),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: its approval comment was edited after it was written",
+    );
+}
+
 /// #4022: a dry poll with comment approval on and a refused approval
 /// comment says the refusal in its log and posts nothing: a dry run
 /// writes nothing to GitHub.

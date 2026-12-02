@@ -752,7 +752,7 @@ fn read_comments(
         let mut comment = Comment::new(CommentId::new(id.to_string()), created, sum, link);
         comment.author = author(c.user.as_ref(), bot);
         comment.raw = Some(raw.to_string());
-        if updated != created {
+        if updated != created || may_name_approval(raw, no) {
             let node = c
                 .node_id
                 .filter(|n| is_node_id(n))
@@ -766,8 +766,19 @@ fn read_comments(
     Ok((comments, touched))
 }
 
-/// A comment of a page whose `updated_at` moved: where it stands in the
-/// page, and its node id.
+/// Whether a comment could name the approval of issue `no`, for any sum:
+/// the approval rule's own test, given the comment's last word as the sum.
+/// Times are to the second, so an edit in the second a comment was written
+/// leaves its `updated_at` at its `created_at`. Such a comment is asked
+/// for its last edit whatever its times say.
+fn may_name_approval(raw: &str, no: BlueprintNo) -> bool {
+    raw.split_whitespace().last().is_some_and(|w| {
+        tehas_core::approval::names_approval(raw, no.get(), w.strip_suffix('.').unwrap_or(w))
+    })
+}
+
+/// A comment of a page whose `updated_at` moved, or one that may name an
+/// approval: where it stands in the page, and its node id.
 type Touched = (usize, String);
 
 /// A node id GitHub gives: letters, digits, `_` and `-`, so it goes in a
