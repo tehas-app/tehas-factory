@@ -243,8 +243,9 @@ a line that sets one stops every command with exit 78; take them out too.
   edit only on an issue the cycle created during that cycle. A cycle has at
   most 50 such writes. A label, an assignee, a milestone, a project, a
   state, another repository, a body over 1 MiB, a link in place of a file,
-  and a title or body with `<!-- tehas:` in it, in any letter case and with
-  any white space after `<!--`, are refused with the reason. A planning turn
+  a title or body with `<!-- tehas:` in it, in any letter case and with
+  any white space after `<!--`, and a title or body that reads as the
+  factory's used-approval mark are refused with the reason. A planning turn
   and a session have no relay. `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
@@ -410,6 +411,8 @@ to the cycle:
 - an edit of an issue the cycle did not create during that cycle;
 - a body over 1 MiB, a link in place of a file, and any text containing
   `<!-- tehas:`, in any letter case and with any white space after `<!--`;
+- a title or body that reads as the factory's used-approval mark: only the
+  factory posts that mark, when a start has taken an approval comment;
 - a create without a title and a body, a comment without a body or with a
   title, and an edit with neither;
 - the 51st write of a cycle.
