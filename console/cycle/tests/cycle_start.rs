@@ -228,21 +228,31 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
 }
 
 /// How many times the body editor of #7 was asked of the site, among the
-/// calls the start made before tehas work ran.
+/// calls made before tehas work ran, from the `before`-th line on.
 fn editor_asks(w: &World, before: usize) -> usize {
+    let text = w.gh();
+    let taken: Vec<&str> = text.lines().take(before).collect();
+    count_having(&taken.join("\n"), "lastEditedAt")
+}
+
+/// The line of the first call asking the body editor of #7, in the calls
+/// made before tehas work ran. None when none asks.
+fn editor_ask_line(w: &World, before: usize) -> Option<usize> {
+    w.gh().lines().take(before).position(|l| l.contains("lastEditedAt"))
+}
+
+/// The line of the first beside question, in the calls made before tehas
+/// work ran.
+fn beside_ask_line(w: &World, before: usize) -> Option<usize> {
     w.gh()
         .lines()
         .take(before)
-        .filter(|l| l.contains("lastEditedAt"))
-        .count()
+        .position(|l| l.contains("subIssues(first: 100"))
 }
 
 /// How many times the beside question of the labels read was asked.
 fn beside_asks(w: &World) -> usize {
-    w.gh()
-        .lines()
-        .filter(|l| l.contains("subIssues(first: 100"))
-        .count()
+    count_having(&w.gh(), "subIssues(first: 100")
 }
 
 #[test]
@@ -263,6 +273,26 @@ fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() 
         assert_eq!(r.rc, 0, "{name}: {}", r.out);
         let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
         assert_eq!(editor_asks(&w, before), usize::from(touched), "{name}");
+        if touched {
+            // The one ask comes first: the read of the labels, beside
+            // questions and all, follows it.
+            let asked = editor_ask_line(&w, before).expect("the touched issue is asked");
+            let beside = beside_ask_line(&w, before).expect("the labels are read");
+            assert!(asked < beside, "{name}: the editor ask is not before the labels read");
+        }
+        // The report asks the body editor no second time, touched or not:
+        // only the adapter's blueprint read asks it, of an issue changed
+        // since it was opened, and the report's one blueprint read is the
+        // develop timeout's for the last attempt. This cycle is no develop
+        // timeout; what its report reads of the issue goes through the
+        // ticket and the comments, whose fields name no editor.
+        let text = w.gh();
+        let rest: Vec<&str> = text.lines().skip(before).collect();
+        assert_eq!(
+            count_having(&rest.join("\n"), "lastEditedAt"),
+            0,
+            "{name}: the report asks the body editor"
+        );
         assert_eq!(work_calls(&w), "7");
         lacks(&r.out, "refuse #7");
     }
@@ -283,6 +313,7 @@ fn labels_the_site_cannot_be_asked_about_refuse_the_start_after_three_tries() {
     // three times, and nothing ran.
     assert_eq!(beside_asks(&w), 3);
     assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
     assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
 }
 
