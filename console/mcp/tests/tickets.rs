@@ -197,8 +197,7 @@ fn read_at_says_the_cursor_when_the_ticket_names_one_too() {
         &d,
         5,
         json!({"api": 1, "kind": "issue", "number": 5, "title": "Both times",
-        "updatedAt": "2026-11-02T00:00:00Z", "readAt": "2026-11-05T00:00:00Z",
-        "body": "", "comments": []}),
+        "readAt": "2026-11-05T00:00:00Z", "body": "", "comments": []}),
     );
     std::fs::write(
         d.join("tickets/.cursor.json"),
@@ -222,8 +221,7 @@ fn read_at_says_the_ticket_when_the_cursor_has_not_read() {
         &d,
         7,
         json!({"api": 1, "kind": "issue", "number": 7, "title": "Its own time",
-        "updatedAt": "2026-11-02T00:00:00Z", "readAt": "2026-11-05T00:00:00Z",
-        "body": "", "comments": []}),
+        "readAt": "2026-11-05T00:00:00Z", "body": "", "comments": []}),
     );
     let v = ask(&d, ONE, json!({"number": 7}));
     assert_eq!(v["readAt"], "2026-11-05T00:00:00Z");
