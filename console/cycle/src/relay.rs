@@ -1289,7 +1289,7 @@ mod tests {
     #[test]
     fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
         let mark = tehas_core::approval::used_mark_text("2501240001");
-        let refused = Err(no("refuses text that reads as a used approval mark"));
+        let refused = Err(super::no("refuses text that reads as a used approval mark"));
         for (argv, file) in [
             (vec!["issue", "comment", "3", "--body", mark.as_str()], None),
             (vec!["issue", "comment", "3", "--body-file", "b"], Some(mark.as_str())),
