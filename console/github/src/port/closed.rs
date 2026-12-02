@@ -92,13 +92,15 @@ fn since_question() -> String {
 }
 
 /// The marked read's question: the closed issues the search words name, a
-/// page of them, each with what a closed issue holds. The words carry the
-/// sort (`sort:created-asc`): the search pages hold their order while a
-/// close moves an issue in the site's order, and two reads ask the same
-/// pages. The cursor asks the page after the one held.
+/// page of them, each with what a closed issue holds, beside the search's
+/// figure of hits. The words carry the sort (`sort:created-asc`): the
+/// search pages hold their order while a close moves an issue in the
+/// site's order, and two reads ask the same pages. The figure tells the
+/// read whether its pages held every hit: the search caps them and then
+/// says no next page. The cursor asks the page after the one held.
 fn marked_question() -> String {
     format!(
-        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
+        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ issueCount pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
         digest_fields(),
         closes(),
         closing_references()
@@ -132,6 +134,18 @@ struct ClosedNode {
 #[serde(rename_all = "camelCase")]
 struct Total {
     total_count: Option<u64>,
+}
+
+/// One page of the marked read: the search's figure of its hits beside
+/// the page itself. The figure is what the read holds its whole against:
+/// the search caps its pages, so a figure above the hits served names a
+/// window the pages could not have covered.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkedPage {
+    issue_count: Option<u64>,
+    #[serde(flatten)]
+    page: Page<ClosedNode>,
 }
 
 #[derive(Deserialize)]
@@ -295,8 +309,16 @@ impl GitHub {
     }
 
     /// The marked read: the closed issues the marks name, through the
-    /// search, oldest filed first by its sort. Every page's issues are
-    /// held to the caller's filter again, as the list reads hold theirs.
+    /// search, oldest filed first by its sort. The words carry the
+    /// window (`closed:>=`) as well as the marks: the search caps its
+    /// hits and then says no next page, so a window narrowed only after
+    /// the pages is a short list kept as the whole past a thousand
+    /// closed marks. Every page's issues are held to the caller's
+    /// filter again, as the list reads hold theirs, only after the
+    /// duplicate check: a hit is a hit whatever the marks make of it.
+    /// The search's figure of hits is what the whole is held against: a
+    /// figure above the hits served is `Unread(Cut)`, never a silent
+    /// whole.
     fn closed_since_marked(
         &mut self,
         filter: &Filter,
@@ -310,13 +332,16 @@ impl GitHub {
             ..Default::default()
         };
         let words = format!(
-            "{} sort:created-asc",
-            crate::ticket::search_words(self, &narrow)?
+            "{} closed:>={} sort:created-asc",
+            crate::ticket::search_words(self, &narrow)?,
+            tehas_core::time::iso(since.secs()),
         );
         let query = marked_question();
         let mut all: Vec<ClosedTicket> = Vec::new();
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
+        let mut served: u64 = 0;
+        let mut figure: Option<u64> = None;
         loop {
             let out = self.search_paged(
                 "the marked closed issues",
@@ -324,13 +349,22 @@ impl GitHub {
                 &words,
                 cursor.as_deref(),
             )?;
-            let mut page: Page<ClosedNode> =
+            let mut page: MarkedPage =
                 crate::graphql::part(&out, "/data/search", (self.now)())?;
-            let info = page.page_info.take();
+            let info = page.page.page_info.take();
+            let count = page.issue_count.ok_or(INCONSISTENT)?;
+            if figure.is_none() {
+                figure = Some(count);
+            }
+            served += page.page.nodes.len() as u64;
             let kept = std::mem::take(&mut all);
-            all = self.closed_page(page, since, kept)?;
-            all.retain(|c| filter_takes(filter, &c.digest));
-            if all.len() > bound.get() as usize {
+            all = self.closed_page(page.page, since, kept)?;
+            if all
+                .iter()
+                .filter(|c| filter_takes(filter, &c.digest))
+                .count()
+                > bound.get() as usize
+            {
                 return Err(CUT);
             }
             match pages.next(info)? {
@@ -338,6 +372,10 @@ impl GitHub {
                 None => break,
             }
         }
+        if figure.ok_or(INCONSISTENT)? > served {
+            return Err(CUT);
+        }
+        all.retain(|c| filter_takes(filter, &c.digest));
         Ok(all)
     }
 
