@@ -19,7 +19,6 @@ pub fn code_of(text: &str) -> &'static str {
         ("not in the start order", code::NOT_IN_ORDER),
         ("its cycle is still running", code::RUNNING),
         ("a planning session is open", code::PLANNING),
-        ("the control issue is never worked on", code::CONTROL),
         ("a closed issue is never taken", code::CLOSED),
         ("it is a pull request", code::NOT_ISSUE),
         ("a blocked-by link holds it", code::BLOCKED_LINK),

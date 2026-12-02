@@ -55,9 +55,6 @@ fn refine() -> &'static str {
 fn shipped() -> &'static str {
     word("State::Shipped")
 }
-fn pause() -> &'static str {
-    word("Act::Pause")
-}
 fn replaced() -> &'static str {
     word("State::Replaced")
 }
@@ -429,7 +426,6 @@ fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
         NEXT,
         PROTOTYPE,
         epic(),
-        pause(),
         replaced(),
         refined(),
     ] {

@@ -31,12 +31,7 @@ t_env
 t_case "the footers are given the checkout's newest tag and its commit"
 fresh
 instance
-tagged=$T/tagged
-rm -rf "$tagged"
-mkdir -p "$tagged"
-cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-  "$fixture/libexec" "$tagged/"
-t_console_source "$tagged" "$fixture"
+tagged=$T/tagged; checkout "$tagged"
 t_run "$tagged/install.sh"
 t_eq "$t_rc" 0
 # Not a repository of its own: no version, and the pages show none.
@@ -71,11 +66,7 @@ t_lacks "$t_out" "rukas-version.txt"
 t_case "a checkout without the console's source installs nothing and exits 1"
 fresh
 instance
-bare=$T/bare
-rm -rf "$bare"
-mkdir -p "$bare"
-cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-  "$fixture/libexec" "$bare/"
+bare=$T/bare; checkout_body "$bare"
 t_tree_commit "$bare"
 t_run "$bare/install.sh"
 t_eq "$t_rc" 1

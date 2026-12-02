@@ -166,8 +166,8 @@ console and no checkout to build one from.
 tehas labels        # one line for the labels, one per label pinned
 ```
 
-Creates the twenty labels tehas uses in the product repository: `tehas:ready`,
-`tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`, `tehas:pause`,
+Creates the nineteen labels tehas uses in the product repository: `tehas:ready`,
+`tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`,
 `needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:refine`, `tehas:planning`,
 `tehas:replaced` and `tehas:refined` (an issue a [refine](/operating#refining-a-request)
 filed a ticket for), `tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
@@ -176,6 +176,8 @@ pull request a [refresh](/operating#refreshes) works on),
 `epic` (see [epics](/operating#3-what-happens-next)), `tehas:finish` (see
 [finishing a stopped cycle](/operating#finishing-a-stopped-cycle)),
 and `tehas:improvement` (a proposal the factory files).
+`tehas:pause` is made no more: the control issue is gone, the label does
+nothing from 2.0, and its name goes from the public surface in 3.0.
 Run it once for a new product, and again after pulling a version that adds a
 label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that
