@@ -512,7 +512,7 @@ fn install_script_runs_the_carry_under_the_hold_before_the_first_program() {
     let hold = script
         .find("\n  dispatch_hold\n")
         .expect("install.sh holds the dispatcher before the carry");
-    assert!(hold < carry, "the carry comes before the dispatch hold");
+    assert!(hold < carry, "the dispatch hold comes before the carry");
     // Every copy of a program, and every call of the two unit starters,
     // comes after it: the definitions of the functions stand earlier, so
     // the bare call lines are judged.

@@ -1020,7 +1020,17 @@ fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
     // unit is restarted or enabled. The real install.sh and the real
     // console make the run: where [ -x ] finds no built console,
     // install.sh carries with the test console itself.
-    let h = real("carry-halt");
+    let mut h = real("carry-halt");
+    // The case names the control issue itself: the carry must be set to
+    // read, whatever the shared fixture holds.
+    h.instance_with(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_CONTROL_ISSUE=1",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+    ]);
     installed_once(&h);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
