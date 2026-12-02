@@ -660,33 +660,65 @@ const PER_PAGE: usize = 100;
 /// Pages read before giving up: 10,000 repositories.
 const MAX_PAGES: usize = 100;
 
-/// What one page of the installation's repositories says: `Some(true)` when it
-/// names `repo`, `Some(false)` when it does not and no page follows, `None`
-/// when the next page has to be read or the body cannot be read. A body that
-/// cannot be read is no answer: read as an empty list it would settle a
-/// repository the token reaches as one it does not.
-fn reaches(answer: &[u8], repo: &str) -> Option<bool> {
-    let answer: Value = serde_json::from_slice(answer).ok()?;
-    let all = answer["repositories"].as_array()?;
+/// What one page of the installation's repositories says about `repo`. An
+/// unreadable body is its own kind: read as an empty page it would settle a
+/// repository the token reaches as one it does not, and stop the pages.
+#[derive(Debug, PartialEq, Eq)]
+enum Page {
+    /// The page names the repository.
+    Found,
+    /// The page does not name it and no page follows.
+    NotHere,
+    /// The page is full and does not name it: the next page has to be read.
+    NextPage,
+    /// The body cannot be read: no answer, in either direction.
+    Unreadable,
+}
+
+/// What one page of the installation's repositories says about `repo`.
+fn reaches(answer: &[u8], repo: &str) -> Page {
+    let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
+        return Page::Unreadable;
+    };
+    let Some(all) = answer["repositories"].as_array() else {
+        return Page::Unreadable;
+    };
     if all.iter().any(|r| r["full_name"] == repo) {
-        return Some(true);
+        return Page::Found;
     }
-    (all.len() < PER_PAGE).then_some(false)
+    if all.len() < PER_PAGE {
+        return Page::NotHere;
+    }
+    Page::NextPage
+}
+
+/// What the pages of one read answer together: the first page that speaks
+/// wins, `Some(true)` on Found and `Some(false)` on NotHere; None when a
+/// page is unreadable, when its call failed, or when no page answers and
+/// the limit passes. Pure: the pages come as already read.
+fn settles(pages: impl Iterator<Item = Option<Page>>) -> Option<bool> {
+    for page in pages {
+        match page? {
+            Page::Found => return Some(true),
+            Page::NotHere => return Some(false),
+            Page::NextPage => {}
+            Page::Unreadable => return None,
+        }
+    }
+    None
 }
 
 /// Whether the token's installation reaches `repo`, read page by page; None
-/// when a page cannot be read or the page limit is passed without an answer.
+/// when a page cannot be read, its call fails, or the page limit is passed
+/// without an answer.
 fn reaches_any(token: &str, repo: &str) -> Option<bool> {
-    for page in 1..=MAX_PAGES {
+    settles((1..=MAX_PAGES).map(|page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
             api()
         );
-        if let Some(said) = reaches(&curl(token, &[], &url)?, repo) {
-            return Some(said);
-        }
-    }
-    None
+        curl(token, &[], &url).ok().map(|body| reaches(&body, repo))
+    }))
 }
 
 fn check(app: &App, dir: &Path, lookup: &Path, token: &str) -> u8 {
