@@ -150,8 +150,12 @@ wait "$s""#
     // reads the issue twice, the second time with the ticket's question.
     // The stop's four calls are the list of pull requests, then the
     // repository's name, the label taken off (one that may have been posted
-    // was started) and at most three issue reads. Every call is counted.
-    // Under load a call whose second is up before gh starts is not made.
+    // was started) and at most three issue reads, one per state write the
+    // stop makes whose answer was cut short: the mark taken off, the mark
+    // of a person's attention and the question's mark. Their notes settle
+    // by reads of the comment thread, which answer no such line. Every
+    // call is counted. Under load a call whose second is up before gh
+    // starts is not made.
     let gh = w.gh();
     let calls: Vec<&str> = gh.lines().collect();
     let issue = "api repos/acme/widget/issues/7";
