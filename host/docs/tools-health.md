@@ -390,8 +390,10 @@ labelled or answered. An issue held only by a planning session is left out,
 and a poll that ends that session writes the file again at its end with the
 issue counted. It is `null` when no poll
 wrote it in the last ten minutes. `checks.slice` also carries `free`, the free
-slots, and `awaitRoom`, the room under `TEHAS_MAX_AWAITING` when that poll
-read it. [`tehas status --json`](/api#tehas-status---json) is built from these.
+slots, `awaitRoom`, the room under `TEHAS_MAX_AWAITING` when that poll
+read it, and `maxCycles`, `sliceContainers` and `ceilingBytes`, the counts that
+poll ran under and one container's memory ceiling in bytes (left out when the
+slice could not be used). [`tehas status --json`](/api#tehas-status---json) is built from these.
 
 `checks.failed` lists the cycles among the last ten that ended, newest first,
 that ended as anything but `merged` or `handoff`: `issue`, `status`, `step`,

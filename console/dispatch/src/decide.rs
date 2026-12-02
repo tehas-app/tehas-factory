@@ -1362,6 +1362,7 @@ impl<'a> Poll<'a> {
             Err(why) => slice_hold = format!("holding: {why}"),
         }
         let slice_ok = slice_hold.is_empty() && mem_why != "unreadable";
+        let ceiling = slice_hold.is_empty().then_some(ceiling_mb);
         let limit_ok = !matches!(limit_state, LimitState::Expired | LimitState::Unreadable);
         let limit_plan_ok = limit_ok && !limit_plan_off;
         for line in s.endpoint_log.clone() {
@@ -1613,6 +1614,9 @@ impl<'a> Poll<'a> {
                 refresh_room: lane,
                 endpoint: (!s.endpoint.is_empty()).then(|| s.endpoint.clone()),
                 held: Vec::new(),
+                max_cycles: Some(concurrency),
+                slice_containers: tehas_core::slice::num(&c.slice_containers),
+                ceiling_mb: ceiling,
             });
             self.d.plan.push(PlanStep::Report);
         }

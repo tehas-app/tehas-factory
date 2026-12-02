@@ -35,6 +35,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
+use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
@@ -217,6 +218,7 @@ fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[Str
             lines.extend(ends.iter().cloned());
             lines.extend(plan_lines(&health, now));
             lines.push(slice_line(&health, now));
+            lines.extend(counts_line(&health));
             lines.extend(platform_line(&health, now));
             lines.extend(product.and_then(|p| product_line(Path::new(p), now)));
             for line in lines {
@@ -613,10 +615,14 @@ fn in_flight(p: &J) -> bool {
     matches!(p.get("state"), J::Null) || p.get("state").as_str() == Some("running")
 }
 
+/// Bytes in GiB to one decimal, 0 when `v` is no number.
+fn gib(v: &J) -> J {
+    J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0)
+}
+
 /// The slice check of the dispatcher's last poll.
 fn slice_line(h: &J, now: i64) -> String {
     let s = h.at(&["checks", "slice"]);
-    let gib = |v: &J| J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0);
     let resources = match s.get("why") {
         J::Null | J::Bool(false) => true,
         why => matches!(why.as_str(), Some("" | "resources")),
@@ -643,6 +649,49 @@ fn slice_line(h: &J, now: i64) -> String {
             age(s.get("time"), now)
         )
     }
+}
+
+/// The counts the last poll ran under: `capacity` of `--json`, null when the
+/// poll is too old or did not say them.
+fn capacity(slice: &J) -> J {
+    let whole = |key: &str| {
+        slice
+            .get(key)
+            .as_f64()
+            .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+    };
+    let (Some(cycles), Some(containers)) = (whole(KEY_MAX_CYCLES), whole(KEY_SLICE_CONTAINERS))
+    else {
+        return J::Null;
+    };
+    obj(vec![
+        ("maxCycles", J::num(cycles)),
+        ("sliceContainers", J::num(containers)),
+        (
+            "ceilingBytes",
+            whole(KEY_CEILING_BYTES).map_or(J::Null, J::num),
+        ),
+    ])
+}
+
+/// The line of [`capacity`], none when it is null.
+fn counts_line(h: &J) -> Option<String> {
+    let c = capacity(h.at(&["checks", "slice"]));
+    if c.is_null() {
+        return None;
+    }
+    let ceiling = match c.get("ceilingBytes") {
+        J::Null => "a ceiling the slice did not give".to_string(),
+        b => format!("{} GiB each", gib(b).text()),
+    };
+    let cycles = match c.get("maxCycles").text().as_str() {
+        "1" => "1 cycle".to_string(),
+        n => format!("{n} cycles"),
+    };
+    Some(format!(
+        "counts    at most {cycles}, {} containers of {ceiling}",
+        c.get("sliceContainers").text()
+    ))
 }
 
 /// Whether version a is newer than version b, both released versions: a
@@ -966,6 +1015,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("hold", hold),
         ("held", held),
         ("room", room),
+        ("capacity", capacity(s)),
         ("versions", versions(checks)),
     ];
     fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault") || !v.is_null());
@@ -1285,6 +1335,44 @@ mod tests {
     }
 
     #[test]
+    fn the_counts_are_those_of_the_last_poll_and_null_without_them() {
+        let poll = |slice: &str| h(&format!(r#"{{"checks":{{"slice":{slice}}}}}"#));
+        let full = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":4,"{KEY_SLICE_CONTAINERS}":4,"{KEY_CEILING_BYTES}":6442450944}}"#
+        ));
+        assert_eq!(
+            capacity(full.at(&["checks", "slice"])).dump(),
+            r#"{"maxCycles":4,"sliceContainers":4,"ceilingBytes":6442450944}"#
+        );
+        assert_eq!(
+            counts_line(&full).as_deref(),
+            Some("counts    at most 4 cycles, 4 containers of 6 GiB each")
+        );
+        let unusable = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":1,"{KEY_SLICE_CONTAINERS}":4}}"#
+        ));
+        assert_eq!(
+            capacity(unusable.at(&["checks", "slice"])).dump(),
+            r#"{"maxCycles":1,"sliceContainers":4,"ceilingBytes":null}"#
+        );
+        assert_eq!(
+            counts_line(&unusable).as_deref(),
+            Some("counts    at most 1 cycle, 4 containers of a ceiling the slice did not give")
+        );
+        for old in [
+            poll(r#"{"why":""}"#),
+            poll(&format!(r#"{{"why":"","{KEY_MAX_CYCLES}":4}}"#)),
+            poll(&format!(
+                r#"{{"why":"","{KEY_MAX_CYCLES}":"4","{KEY_SLICE_CONTAINERS}":4}}"#
+            )),
+            h("{}"),
+        ] {
+            assert!(capacity(old.at(&["checks", "slice"])).is_null());
+            assert_eq!(counts_line(&old), None);
+        }
+    }
+
+    #[test]
     fn the_platform_a_release_or_a_checkout() {
         let out = h(
             r#"{"checks":{"platform":{"release":"v0.16.1","newest":"v0.16.2","fetchedAt":"2026-10-17T13:40:20Z"}}}"#,
@@ -1340,7 +1428,7 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"capacity":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"version":null,"latest":null,"behind":null}}}"#
         );
     }
 

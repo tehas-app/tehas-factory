@@ -1142,3 +1142,9 @@ setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
 tool factory_status answer manager.name
 setting TEHAS_COMMENT_APPROVAL
+command config
+command config set
+field status.capacity
+field status.capacity.ceilingBytes
+field status.capacity.maxCycles
+field status.capacity.sliceContainers

@@ -5,6 +5,7 @@
 //!   console tehas disk [...]
 //!   console tehas state pack|unpack ... | check [--json]
 //!   console tehas limit [--json] | set ... | clear
+//!   console tehas config set NAME=VALUE...
 //!   console tehas blockers [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
@@ -314,6 +315,7 @@ pub fn check(given: &[String]) -> u8 {
     let rest = given.get(2..).unwrap_or_default();
     let said = match words[..] {
         ["tehas", "limit"] => limit_words(rest).map(|_| ()),
+        ["tehas", "config"] => tehas_ops::config::words(rest).map(|_| ()),
         ["tehas", "order"] => order::words(rest).map(|_| ()),
         ["tehas", "blockers"] => blockers::words(rest).map(|_| ()),
         ["tehas" | "tehasbot", "mcp"] => mcp::words(rest).map(|_| ()),
@@ -418,6 +420,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "api" => include_str!("usage/api.txt"),
         "blockers" => include_str!("usage/blockers.txt"),
         "check-product" => include_str!("usage/check-product.txt"),
+        "config" => include_str!("usage/config.txt"),
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
         "drain" => include_str!("usage/drain.txt"),
@@ -632,6 +635,15 @@ mod tests {
             0
         );
         assert_eq!(check(&words(&["tehas", "limit", "set", "--bad"])), 0);
+        assert_eq!(check(&words(&["tehas", "config"])), 64);
+        assert_eq!(
+            check(&words(&["tehas", "config", "set", "TEHAS_REPO=a/b"])),
+            64
+        );
+        assert_eq!(
+            check(&words(&["tehas", "config", "set", "TEHAS_MAX_CYCLES=4"])),
+            0
+        );
         assert_eq!(check(&words(&["tehas", "state", "bogus"])), 0);
         assert_eq!(check(&words(&["tehasbot", "health"])), 0);
         assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
