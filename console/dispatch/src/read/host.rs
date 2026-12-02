@@ -155,11 +155,22 @@ pub const REQUEST_BOUND: u64 = 4096;
 
 /// refresh_requests: the issues with a request, lowest first, with what each
 /// file holds (null when it cannot be read as JSON), and a warning for each
-/// file over the bound, which is not read.
+/// file over the bound, which is not read, and for a directory that cannot be
+/// listed. Only its absence is quiet.
 pub fn requests(home: &Path) -> (Vec<(u64, Value)>, Vec<String>) {
     let dir = Home::new(home).state(State::Refreshes);
     let mut warn = Vec::new();
-    let mut out: Vec<(u64, Value)> = fs::read_dir(&dir)
+    // A directory that cannot be listed is a warning, not an empty list:
+    // the poll would decide as though no request waited.
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            warn.push(format!("WARN: {} could not be listed: {e}", dir.display()));
+            None
+        }
+    };
+    let mut out: Vec<(u64, Value)> = entries
         .into_iter()
         .flatten()
         .flatten()
