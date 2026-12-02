@@ -1047,7 +1047,7 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
         Call::Park(asked) => park::call(dirs, asked)?.into(),
         Call::Decisions(asked) => decisions::call(dirs, asked)?.into(),
-        Call::Disk => disk::call(dirs)?.into(),
+        Call::Disk => disk::call(dirs)?,
     };
     out.insert("api".into(), json!(1));
     let out = Value::Object(out);

@@ -72,11 +72,11 @@ pub fn tool() -> Value {
 /// names, so no field of the host's own reaches the answer. A file that is
 /// not there is the tool error the read says, which is the shape of a host
 /// where nobody has asked yet.
-pub(crate) fn call(dirs: &Dirs) -> Result<DiskOut, ToolError> {
+pub(crate) fn call(dirs: &Dirs) -> Result<Map<String, Value>, ToolError> {
     call_at(dirs, tools::now())
 }
 
-fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
+fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
     let answer = tools::read(&dirs.live, FILE)?;
     let refuse = |why: &str| ToolError::File {
         file: FILE.to_string(),
@@ -105,7 +105,7 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
         _ => "scratch",
     };
     let scalar = |v: &Value| serde_json::from_value::<Scalar>(v.clone()).ok();
-    Ok(DiskOut {
+    let out = DiskOut {
         time: scalar(&answer["time"]),
         filesystems: answer["filesystems"].as_array().map(|a| {
             a.iter()
@@ -207,16 +207,13 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
             .as_str()
             .and_then(tehas_core::time::from_iso)
             .is_none_or(|t| now - t > STALE_SECS),
-    })
-}
-
-impl From<DiskOut> for Map<String, Value> {
-    fn from(answer: DiskOut) -> Self {
-        serde_json::to_value(answer)
-            .expect("an answer serialises")
-            .as_object()
-            .expect("an answer is an object")
-            .clone()
+    };
+    // A tool refuses rather than panics. The types hold nothing that cannot
+    // serialise today, so this step cannot fail as they stand; were a field
+    // ever to make it fail, the answer is the refusal the read says.
+    match serde_json::to_value(out) {
+        Ok(Value::Object(m)) => Ok(m),
+        _ => Err(refuse("could not be served")),
     }
 }
 
