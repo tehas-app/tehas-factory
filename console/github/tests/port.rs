@@ -251,6 +251,12 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
             _ => unreachable!(),
         })
         .collect();
+    // The 404 of #9 asks the repository once, after its own read and
+    // before the questions (#4083).
+    answers.insert(
+        9,
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    );
     answers.push(Ok(parents(&asked_numbers[..100])));
     answers.push(Ok(parents(&asked_numbers[100..])));
     let (mut gh, asked) = adapter(
@@ -261,8 +267,8 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
     );
     let got = gh.several(&keys);
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), keys.len() + 2);
-    let questions = &asked[keys.len()..];
+    assert_eq!(asked.len(), keys.len() + 3);
+    let questions = &asked[keys.len() + 1..];
     assert_eq!(questions[0].matches(": issue(number: ").count(), 100);
     assert_eq!(questions[1].matches(": issue(number: ").count(), 49);
     assert!(questions[1].contains(" n150: issue(number: 150) "));
@@ -648,7 +654,12 @@ fn an_answer_that_is_no_whole_issue_is_unread_and_a_failure_is_its_outcome() {
             sent: Sent::Maybe
         })
     );
-    let (mut gh, _) = adapter(vec![Err("HTTP 404")]);
+    // The repository's own read answers beside the 404: a visible
+    // repository makes the 404 the issue's own (#4083).
+    let (mut gh, _) = adapter(vec![
+        Err("HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#),
+    ]);
     assert_eq!(gh.several(&[key(7)]).remove(0).1, Err(Outcome::NotFound));
 }
 
