@@ -19,6 +19,34 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.0.0 (2026-12-02)
+
+tehas 2.0 makes pause the host flag alone, makes approvals carry proof, and stops a step whose read fails.
+
+What 2.0 changes from 1.4.x:
+
+- Pause is the host flag alone: `tehas pause` and `tehas resume`. The control issue is retired and is an ordinary issue now.
+- The first update carries a live pause on the old control issue to the host flag, once. If it cannot read that issue, it pauses the host and stops with 69.
+- Approval by comment is off by default (`TEHAS_COMMENT_APPROVAL`).
+- Approvals carry proof. One given before 2.0 starts nothing.
+- A read that fails stops the step that needed it and says which read failed.
+- `tehas config set` changes the cycle counts of a running factory.
+- 1.4.x gets security fixes for 30 days after the 2.0.0 releases of tehas, tehas-industry and tehas-obeya (`SECURITY.md`).
+
+### Known issues
+
+- A live poll can post the comment-approval reply again on a later poll (#4022, the live half).
+- `tehas resume` does not take the pause lock, so an update running at that moment can put its hold back; the host stays held: resume again (#4142).
+- Run `tehas pause` as the factory's service user. A pause run as another user, such as root, leaves a lock file the service user cannot open, and its later pauses fail with a permission error; remove state/pause.json.lock to recover (#4142).
+- A multi-line private key can show in the MCP log read, search and events, which mask line by line, and the mask does not know a PGP private key block (#4019, #4031, #4093, #4110, #4111).
+- `tehas state unpack` can lose this host's token when moving a later token fails (#4102).
+- A factory near 5000 open pull requests makes up to 50 page calls a poll, and the read has no time limit (#4072).
+- A run's analytics events can be lost for good when storing them fails after the status file is written (#4082).
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
+- An idle poll reads the repository's labels twice (#3821).
+
 ### Changes
 
 - `tehas answer <issue> <choice> --by <login> [--json]` answers the question a stopped ticket or a planning session waits on, for a person, from a program on the host such as an industry: `retry`, `retry-text` or `park` for a stop, `option:<k>`, `update`, `end` or `--text <file>` for a planning question. `--by` must be an account of `TEHAS_ALLOWED_LABELERS`, or it stops with 78. The answer is recorded in the state store with who gave it and when, and the next poll acts on it as on a reply of that account that names the same choice (#2782).
@@ -510,8 +538,25 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - The open pull request read reaches the 5000 open pull requests the manual names. Before, a repository with more than 1000 of them ended every poll with a failed read; the poll and the cycle's finish now read the same list whole, so a started cycle does not refuse at it, and a longer list still ends the poll as the manual says.
 - Comment approval: a comment that names an approval is always checked for an edit, so an edit made in the same second the comment was written is caught and the comment approves nothing.
 - The relay refuses a title or body from a cycle that reads as the factory's used-approval mark.
+- An operator's `tehas pause` taken while the update's carry holds the host after a failed read of the old control issue is no longer lost when the carry reads again: the hold owns its flag, a clean re-read takes off only a hold the update still owns, and a pause taken over the hold writes a flag of the operator's own (#3931).
+- An update no longer carries a pause over when the operator's `GH_TOKEN`
+  names an account that cannot see the repository: such a token's 404 is a
+  refused read, not a missing issue, so the update holds the host, says the
+  control issue could not be read, and reads again on the next run.
 
 ### Adopter action
+
+Coming from 1.4.x, upgrade a host's factories and their programs together:
+
+- Check `instance.env` against "What 2.0 does with a setting" in the contract, and fix every line 2.0 refuses.
+- Take `tehas:ready` and `tehas:plan` off the old control issue, see that no answered retry waits on it, and leave it open. If it has `tehas:pause`, run `tehas pause`.
+- Run `tehas update`, then `bootstrap.sh user`.
+- When `state/pause-carried` exists, take the `TEHAS_CONTROL_ISSUE` line out and close the old control issue.
+- Check `tehas status`, and run `tehas resume` when the host should work. After a stop with 69, fix the network or the token and update again.
+- Approve again each issue you want worked. Answer a question by a reply comment or `tehas answer`.
+- An alert on the old lines for a failed read of one issue must match the new form: `could not be read` catches each. Other failed-read lines changed too: match their new words or drop the alert.
+
+Coming from a beta, read the rc.1 notes first.
 
 Run `tehas update`, which migrates the store to 2.0's schema, 35. Answer a stopped cycle or a planning question by a reply in a comment, or through `tehas answer`: ticking a box does nothing now. A program that ticked boxes for a person moves to `tehas answer`, and reads the choices with `tehas question`. A program that counts retries by `how` reads `reply` beside `answer`.
 
@@ -672,6 +717,8 @@ under "Supported versions".
 Keep the `TEHAS_CONTROL_ISSUE` line in `instance.env` until an update has finished without error (`state/pause-carried` exists): the update's carry of a live pause reads it once. Then you may take it out. After updating, check `tehas status`: a pause left only on the old control issue is carried to the host flag, and `tehas resume` lifts it when the host should work. If the update stopped with 69, fix the network or the token and update again, or let the host skip the read by making the marker of the carry's once by hand: an empty `state/pause-carried` file in the state directory, mode 0600, as the carry writes it. The marker skips the carry for good: before making it, look at the old control issue for a `tehas:pause` label and run `tehas pause` first if it has one. Run `tehas resume` after checking.
 
 If you watch the host's log for failures, an alert that matched the old `gh repo view failed` or `gh issue list failed` lines no longer matches: a failed read of an issue now says what tehas was trying to do. Match the new words, or drop the alert.
+
+If `tehas status` shows a pause by `tehas update` after updating, run `tehas resume` when the host should work. A hold written by an update from before this release names no owner and stands until you do.
 
 ## v2.0.0-rc.2 (2026-12-02)
 
