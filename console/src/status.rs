@@ -1066,8 +1066,8 @@ pub fn previews(list: &J) -> Option<J> {
 /// dashboard draws them: the four lists, the links beside them, and whether
 /// the last round found no resources. A list is there when the file names
 /// it as an array; the links and the word are left out when the file gives
-/// them incompletely, and all of it when there is no file to read, as on a
-/// host that never polled.
+/// them incompletely, and all of it when the file is not there, cannot be
+/// read, or is not valid JSON, as on a host that never polled.
 fn queue_fields(q: &J) -> Vec<(String, J)> {
     let mut out = Vec::new();
     for (name, closed) in [

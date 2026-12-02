@@ -662,7 +662,9 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// (the ports spec, "How a row left unknown is settled", `OpenBlueprint`).
 /// Some(Some) is the factory's own, with its link; Some(None) is none, or only
 /// a person's copy, so it was not made; None is a read that cannot tell: a
-/// match by an account that could be ours but is not vouched for among them.
+/// match by an account that could be ours but is not vouched for among them,
+/// or a hit list with nothing in it, the index lagging a write the site may
+/// have taken.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
@@ -674,6 +676,11 @@ fn opened(
     let hits = writes
         .search(title, Within::Titles, Some(true), first)
         .ok()?;
+    // An empty list settles nothing: the index lags a write the site may
+    // have taken, so only a list that answers can say the open is not in it.
+    if hits.items.is_empty() {
+        return None;
+    }
     for hit in hits.items.iter().filter(|h| h.title == title) {
         if scope.created.contains(&hit.no.get()) {
             continue;
@@ -1935,7 +1942,14 @@ mod tests {
     #[test]
     fn an_open_that_may_have_been_made_and_was_not_says_it_failed() {
         use tehas_ports::fake::{BlueprintsOp, Fault, Op};
-        let w = world();
+        // A list that answers: its one hit shares words with the title and
+        // is none of ours with this text, so the open was not made. An
+        // empty list settles nothing, the test below.
+        let w = world().blueprint(70, |b| {
+            b.title("A new issue too")
+                .body("Another text.")
+                .author("alice")
+        });
         let mut scope = Scope::new(3);
         let mut writes = faulty_handle(
             &w,
@@ -1946,6 +1960,29 @@ mod tests {
         assert_eq!((out.as_str(), rc), ("", 1));
         assert!(
             err.starts_with("gh-shim: the relay could not create the issue: "),
+            "{err}"
+        );
+        assert!(scope.created.is_empty());
+    }
+
+    #[test]
+    fn an_open_whose_title_search_answers_empty_is_not_settled() {
+        use tehas_ports::fake::{BlueprintsOp, Fault, Op};
+        // The index lags a write the site may have taken: a title search
+        // with nothing in it cannot tell an open that landed from one that
+        // did not, as a failed read cannot.
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = faulty_handle(
+            &w,
+            Op::Blueprints(BlueprintsOp::Open),
+            Fault::TimeoutMaybe { applied: false },
+        );
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!(rc, 1);
+        assert!(
+            err.contains("may have created the issue but could not read it back")
+                && err.contains("before you create it again"),
             "{err}"
         );
         assert!(scope.created.is_empty());
