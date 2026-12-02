@@ -159,7 +159,11 @@ case "$1 $2" in
     elif [ -f "$T/fx/issue-$3.json" ]; then
       cat "$T/fx/issue-$3.json" || exit 1
     else
-      cat "$T/fx/control.json" || exit 1
+      # No answer: a whole read of an issue no case wrote is a read that
+      # fails. The control issue's whole read was the only one that came
+      # here without a fixture, and it has left the poll.
+      echo "issue view $3: no fixture" >&2
+      exit 1
     fi ;;
   "issue list")
     # The closed issues console tidy run searches for, when a case names some.
@@ -347,9 +351,6 @@ case "$1 $2" in
         # needs when the case wrote none.
         # The fields of an issue every read of the tickets port needs, where
         # the case wrote none: its title, times and id (1000 past its number).
-        # The control issue carries the labels of $fx/control.json: they
-        # hold the pause, and an answer that is no list is no answer. Its
-        # state fixture answers first, as it answers `gh issue view`.
         # The keys a whole ticket read parses are required, not optional:
         # the body, the close time and the assignees of the issue are named
         # even when the case wrote none.
@@ -359,11 +360,6 @@ case "$1 $2" in
             . + {html_url: (.html_url // $url), state: ((.state // "OPEN") | ascii_upcase),
             closed_at: (.closed_at // null), assignees: (.assignees // [])}' \
             "$T/fx/issue-1.json")
-        elif [ "$n" = 1 ] && [ -e "$T/fx/control.json" ]; then
-          base=$(jq -c --arg url "$url" --argjson cnt 0 '{number: 1, state: "open", html_url: $url, body: "",
-            title: "an issue", id: 1001, created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z", comments: $cnt} +
-            . + {closed_at: (.closed_at // null), assignees: (.assignees // [])}' "$T/fx/control.json")
         elif [ -e "$T/fx/work-$n.json" ]; then
           base=$(jq -c --arg url "$url" --argjson n "$n" --argjson cnt "$cnt" 'if type == "object" then {number: $n, state: "open", title: "an issue",
             created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", labels: [], id: (1000 + $n), comments: $cnt}
@@ -549,9 +545,8 @@ case "$1 $2" in
         [ ! -e "$T/fx/prs-fails" ] || exit 1
         cat "$T/fx/prs-$n.json" 2>/dev/null || cat "$T/fx/prs.json" || exit 1 ;;
       # The ticket read whole, and a history read apart: what stands beside
-      # an issue, and its events of the kinds asked. The control issue's
-      # whole read reaches here too, and is answered from the same fixtures
-      # the page's timeline reads.
+      # an issue, and its events of the kinds asked, answered from the same
+      # fixtures the page's timeline reads.
       *"events: timelineItems"*) "$T/issue-stub" "$n" || exit 1 ;;
       
       # The ticket each issue is a part of, as the GitHub adapter asks it
@@ -613,8 +608,8 @@ const PULLS: &str = include_str!("../fixtures/pulls-stub.sh");
 
 /// One issue as the ticket read whole and a history read apart ask it:
 /// what stands beside the issue, and its events of the kinds asked, from
-/// the same fixtures the page's timeline reads. A read the page cut short,
-/// and the control issue, both come here.
+/// the same fixtures the page's timeline reads. A read the page cut short
+/// comes here.
 const ISSUE: &str = include_str!("../fixtures/issue-stub.sh");
 
 /// The other stubs, by name: what each does after it records its call.
@@ -777,7 +772,6 @@ esac"####;
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -1185,7 +1179,6 @@ impl World {
             r#"{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}"#,
         );
         self.fx("repo.json", r#"{"full_name":"acme/widget"}"#);
-        self.fx("control.json", r#"{"labels":[]}"#);
         self.fx(
             "plan-result.json",
             r#"{"session":"abc-123","text":"Two ways.","question":{"question":"Adopt?","options":[{"label":"Adopt all","description":"Apply all five"},{"label":"Change some","description":""}]}}"#,
@@ -1222,7 +1215,6 @@ impl World {
             &json!([{"event": "labeled",
             "label": {"name": READY_MARK}, "actor": {"login": "alice"}}]),
         );
-        self.fx("events-1.json", "[]");
         let cgroup = self.t.join("cgroup").to_string_lossy().into_owned();
         *self.env.borrow_mut() = [
             ("TEHAS_CYCLE_START_CMD", "fake-start"),

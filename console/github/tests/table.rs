@@ -1,5 +1,8 @@
 //! The adapter's table of labels against `host/labels.tsv`, the table's one
-//! source: the same labels, each with the same word, in the same order.
+//! source: the labels `tehas labels` makes, each with the same word, in the
+//! same order. The 2.0 port freeze keeps one word the file no longer holds:
+//! `Act::Pause`, so a `tehas:pause` a person left on an issue still reads as
+//! a mark nobody acts on.
 
 use tehas_github::table;
 use tehas_ports::{Mark, Marker};
@@ -27,11 +30,29 @@ fn the_table_is_host_labels_tsv() {
             (cols[0].to_string(), word(cols[cols.len() - 1]))
         })
         .collect();
+    // The 2.0 port freeze keeps this word in the table though the file has
+    // no row for it and `tehas labels` makes the label no more.
+    const KEPT_NOT_MADE: (&str, Mark) = ("tehas:pause", Mark::Act(tehas_ports::Act::Pause));
     let ours: Vec<(String, Mark)> = table::words()
         .into_iter()
+        .filter(|(l, _)| *l != KEPT_NOT_MADE.0)
         .map(|(l, m)| (l.to_string(), m))
         .collect();
     assert_eq!(ours, file);
+    assert!(
+        !file.iter().any(|(l, _)| l == KEPT_NOT_MADE.0),
+        "the table must make the label no more"
+    );
+    assert_eq!(
+        table::word(KEPT_NOT_MADE.0).as_ref(),
+        Some(&KEPT_NOT_MADE.1),
+        "the freeze keeps the word"
+    );
+    assert_eq!(
+        table::label(&KEPT_NOT_MADE.1).as_deref(),
+        Some(KEPT_NOT_MADE.0),
+        "the freeze keeps the label of the mark"
+    );
     for (label, mark) in &file {
         assert!(!matches!(mark, Mark::Unknown), "{label}");
         assert_eq!(table::word(label).as_ref(), Some(mark), "{label}");

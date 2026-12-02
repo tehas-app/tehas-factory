@@ -405,24 +405,6 @@
    }
   },
   {
-   "case": "when the pause check cannot reach GitHub nothing is dispatched",
-   "snapshot": {
-    "control": {
-     "labels": {
-      "failed": true
-     }
-    }
-   },
-   "expect": {
-    "exit": 1,
-    "picked": [],
-    "nothing": true,
-    "log": [
-     "ERROR: the labels of the control issue #1 could not be read"
-    ]
-   }
-  },
-  {
    "case": "when the awaiting-merge count cannot be read nothing is dispatched",
    "snapshot": {
     "awaiting": {

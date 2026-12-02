@@ -34,7 +34,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--control-issue <n>` | The control issue. Without it one is made, titled "tehas control" |
+| `--control-issue <n>` | Ignored: setup makes no control issue. The flag goes in 3.0 |
 | `--no-build` | Leave out the sandbox image and the product's gates |
 | `--force` | Replace a setting that is there and differs |
 
@@ -91,7 +91,7 @@ In order, stopping at the first step that fails:
    slug (`GET /app`) and the ID of its bot, `<slug>[bot]`
    (`GET /users/<slug>[bot]`). Another repository `instance.env` names
    (`TEHAS_RELEASE_REPO`) that the app does not reach is named with the install
-   link, and the run goes on. Then it makes the control issue. A check that
+   link, and the run goes on. A check that
    fails stops the run with 1 and nothing written, except the key and the ID
    `--new-app` wrote. The token is kept in no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one
@@ -141,8 +141,8 @@ In order, stopping at the first step that fails:
    server, runs `tehas github check` (one mint, the login, the reach
    of `TEHAS_REPO`, never the token) and prints the dashboard's address.
 
-A second run changes nothing that is right: a value that is there is kept, the
-control issue is not made again, no second app is made and an image that is
+A second run changes nothing that is right: a value that is there is kept, no
+second app is made and an image that is
 there is not rebuilt unless its recipe changed. A
 setting that is there and differs is never replaced without `--force`. The run
 names each one and stops with 78 before it calls GitHub or the endpoint and
@@ -166,8 +166,8 @@ console and no checkout to build one from.
 tehas labels        # one line for the labels, one per label pinned
 ```
 
-Creates the twenty labels tehas uses in the product repository: `tehas:ready`,
-`tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`, `tehas:pause`,
+Creates the nineteen labels tehas uses in the product repository: `tehas:ready`,
+`tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`,
 `needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:refine`, `tehas:planning`,
 `tehas:replaced` and `tehas:refined` (an issue a [refine](/operating#refining-a-request)
 filed a ticket for), `tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
@@ -176,6 +176,8 @@ pull request a [refresh](/operating#refreshes) works on),
 `epic` (see [epics](/operating#3-what-happens-next)), `tehas:finish` (see
 [finishing a stopped cycle](/operating#finishing-a-stopped-cycle)),
 and `tehas:improvement` (a proposal the factory files).
+`tehas:pause` is made no more: the control issue is gone, the label does
+nothing from 2.0, and its name goes from the public surface in 3.0.
 Run it once for a new product, and again after pulling a version that adds a
 label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that

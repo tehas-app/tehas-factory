@@ -196,7 +196,7 @@ pub fn tehas(given: &[String]) -> u8 {
             crate::wiring::host_gh(),
         ),
         "host-message" => host_message::main(rest),
-        "resume" => holds::resume(rest, &mut *control_tickets()),
+        "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
         "history" => history::main(rest),
         "export" => export::main(rest),
@@ -392,15 +392,11 @@ pub fn required(given: &[String]) -> &'static [&'static str] {
         ["tehas", "api" | "check-product" | "export" | "history" | "index" | "init-product" | "labels"
         | "question"]
         | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
-        // What writes or calls GitHub stops on the three before it does.
+        // What writes or calls GitHub stops on the two before it does.
         ["tehas", "resume"]
         | ["tehasbot", "status"]
         | ["tehas", "start" | "answer" | "limit" | "order" | "blockers" | "host-message" | "freeze"
-        | "thaw" | "pause" | "drain" | "wake"] => &[
-            "TEHAS_REPO",
-            "TEHAS_CONTROL_ISSUE",
-            "TEHAS_ALLOWED_LABELERS",
-        ],
+        | "thaw" | "pause" | "drain" | "wake"] => &["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"],
         ["tehasbot", "clean" | "dispatch" | "refresh" | "plugin-gate"] => &INSTANCE_SETTINGS,
         ["tehas", "plan" | "work"] => &[
             "TEHAS_REPO",
@@ -470,12 +466,6 @@ pub fn usage(given: &[String]) -> u8 {
             64
         }
     }
-}
-
-/// The handle `tehas resume` reads the control issue with.
-fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    path_tickets(&repo, crate::forge::CALL_BOUND)
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
@@ -712,11 +702,7 @@ mod tests {
         assert_eq!(required(&words(&["tehas", "export"])), ["TEHAS_REPO"]);
         assert_eq!(
             required(&words(&["tehas", "resume"])),
-            [
-                "TEHAS_REPO",
-                "TEHAS_CONTROL_ISSUE",
-                "TEHAS_ALLOWED_LABELERS"
-            ]
+            ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"]
         );
         assert_eq!(
             required(&words(&["tehasbot", "status"])),

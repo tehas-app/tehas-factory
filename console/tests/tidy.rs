@@ -55,9 +55,6 @@ fn refine() -> &'static str {
 fn shipped() -> &'static str {
     word("State::Shipped")
 }
-fn pause() -> &'static str {
-    word("Act::Pause")
-}
 fn replaced() -> &'static str {
     word("State::Replaced")
 }
@@ -103,19 +100,10 @@ fn rc(r: &Run, want: i32) {
 #[test]
 fn without_the_repository_nothing_is_called_exit_78() {
     let w = host("no-repo");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set");
-}
-
-#[test]
-fn without_the_control_issue_nothing_is_called_exit_78() {
-    let w = host("no-control");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
-    let r = tidy(&w, "");
-    rc(&r, 78);
-    has(&r.out, "TEHAS_CONTROL_ISSUE is not set");
 }
 
 #[test]
@@ -157,11 +145,7 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
     // to run the tidy stops naming its path, which tells it from a missing
     // setting (#3694, hard rule 2). The host here never installs one.
     let w = host("no-shim");
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
-        "TEHAS_REPO=acme/widget",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "cannot be run");
@@ -438,7 +422,6 @@ fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
         NEXT,
         PROTOTYPE,
         epic(),
-        pause(),
         replaced(),
         refined(),
     ] {
@@ -921,39 +904,6 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
     lacks(&e, "fake");
     assert_eq!(count_lines(&r.out, "tidy #55"), 2);
     lacks(&r.out, "forged line");
-}
-
-#[test]
-fn the_control_issue_is_tidied_like_any_other_and_the_label_never_goes_on_it() {
-    // The host's status leaves the number the control issue names out of
-    // every list and every count: it holds the pause switch and is not
-    // work. tidy writes the label too, so it follows the same rule,
-    // whatever the closer read answers.
-    let w = poll_host("control-issue");
-    merged(&w, 1);
-    merged(&w, 23);
-    w.fx(
-        "fx/closed.json",
-        &closed_answer(&[
-            closed_row(1, Some("CLOSED"), &[running()]),
-            closed_row(23, Some("CLOSED"), &[running()]),
-        ]),
-    );
-    let r = tidy(&w, "");
-    rc(&r, 0);
-    assert_eq!(
-        edits(&w),
-        format!(
-            "{GH_ISSUE_EDIT} 23 --repo acme/widget --remove-label {RUNNING} --add-label {SHIPPED}",
-            RUNNING = running(),
-            SHIPPED = shipped()
-        )
-    );
-    lacks(&r.out, "#1:");
-    let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 1, "{reads}");
-    lacks(&reads, "issue(number: 1)");
-    has(&reads, "i23: issue(number: 23)");
 }
 
 #[test]

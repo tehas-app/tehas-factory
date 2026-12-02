@@ -34,8 +34,8 @@ than one, is refused: exit 64 with `tehas dispatch: unknown argument: <argument>
 and the usage on standard error, before the instance settings are read. A mistyped
 `--dryrun` therefore starts no poll and changes nothing.
 
-Order of rules: the pause switches (this host's flag, then the label on the
-control issue) decide that this poll starts nothing. They do not stop it cleaning
+Order of rules: the pause switch, this host's flag, decides that this poll
+starts nothing. It does not stop the poll cleaning
 up what this host already has: it still stops a cycle whose issue is closed or
 whose pull request, the bot's on the issue's own branch, is merged or closed,
 stops a cycle nobody has heard from, and
@@ -104,8 +104,7 @@ one edit and logs `tidy #N: removed <labels>`. The names it takes off are the
 state labels above and no others, whatever the search sent back: the console
 drops every other name before the plan reaches the edit or the log. An open issue is
 never touched, and a closed one whose cycle still holds its lock on this host
-waits for that cycle. The control issue `TEHAS_CONTROL_ISSUE` names is left out
-of every edit: it is not work, whatever label it carries. To the issues it tidies
+waits for that cycle. To the issues it tidies
 that do not carry `tehas:shipped` it adds the label, in the same edit, when the
 last closed event of the issue is a merged pull request of this repository, or,
 when that event names no pull request of this repository as its closer, when

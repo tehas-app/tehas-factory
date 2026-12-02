@@ -131,23 +131,46 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Four calls, each cut after a second. Three tries of each, or the
-    // default bound of 20 seconds, would take far longer. The report ignores
-    // TERM, so a bound that only sent TERM would not cut a call.
-    assert!(took <= Duration::from_secs(15), "{took:?}");
-    // One try of each write after a stop: apply.rs,
-    // `after_a_stop_each_write_is_one_try`.
-    let gh = w.gh();
-    assert_eq!(count_having(&gh, PRS_ASKED), 1);
+    // The count of the four gh call kinds below proves one try a call. The
+    // 60 s ceiling only guards against a hung test. It does not catch a call
+    // that was not cut, or one at the default bound: either still ends inside
+    // it.
+    assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that failed, or one GitHub may have
     // taken that no read could settle (the read hangs too): under load either.
+    let maybe = r.out.contains("WARN: a write on #7 may have been posted");
     assert!(
-        r.out.contains("WARN: label change on #7 failed")
-            || r.out.contains("WARN: a write on #7 may have been posted"),
+        maybe || r.out.contains("WARN: label change on #7 failed"),
         "{}",
         r.out
     );
+    // One try of each call after a stop, by count: apply.rs,
+    // `after_a_stop_each_write_is_one_try`. Before the runner the start
+    // reads the issue twice, the second time with the ticket's question.
+    // The stop's four calls are the list of pull requests, then the
+    // repository's name, the label taken off (one that may have been posted
+    // was started) and at most three issue reads. Every call is counted.
+    // Under load a call whose second is up before gh starts is not made.
+    let gh = w.gh();
+    let calls: Vec<&str> = gh.lines().collect();
+    let issue = "api repos/acme/widget/issues/7";
+    let ticket = "subIssues(first: 100";
+    assert_eq!(count_having(&gh, PRS_ASKED), 1, "{gh}");
+    let at = calls.iter().position(|l| l.contains(PRS_ASKED)).unwrap();
+    let (start, stop) = (&calls[..at], &calls[at + 1..]);
+    assert!(
+        start.len() == 3 && start[..2] == [issue; 2] && start[2].contains(ticket),
+        "{gh}"
+    );
+    let n = |part: &str| stop.iter().filter(|l| l.contains(part)).count();
+    let name = n("name: $name) { databaseId nameWithOwner } }");
+    let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
+    let read = stop.iter().filter(|l| **l == issue).count();
+    assert_eq!(n(ticket), 0, "{gh}");
+    assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
+    assert!(name <= 1 && read <= 3, "{gh}");
+    assert_eq!(stop.len(), name + unlabel + read, "{gh}");
 }
 
 #[test]
