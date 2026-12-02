@@ -248,7 +248,7 @@ fails, it:
 1. checks that the endpoint offers the model, makes the app with
    `--new-app`, checks that the app is installed on the repository and may
    write its contents, issues and pull requests, names any other repository
-   of the instance it does not reach, and makes the control issue;
+   of the instance it does not reach;
 2. writes `~/.config/tehas/instance.env` with the required settings and
    `TEHAS_GITHUB_APP_ID`, `models.json`, the app's key in
    `~/.config/tehas/github-app.pem` and the model key in
