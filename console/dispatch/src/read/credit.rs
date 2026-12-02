@@ -602,6 +602,47 @@ mod tests {
         );
     }
 
+    /// A pin that moved between the reads is refused through the answers
+    /// path too: a poll whose cut issues were all answered by the page
+    /// still reads the marks a second time, so the two reads can differ.
+    /// The answered history is the page's read further in the past than
+    /// an own one, which makes the second answer all the more needed.
+    #[test]
+    fn the_answered_history_refuses_a_pin_moved_between_the_reads() {
+        let w = world(1);
+        let open = work(&w);
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held("LA_made_again")],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &[1].into_iter().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::PinChangedBetweenReads)
+        );
+        assert_eq!(
+            stub.calls,
+            ["marks"],
+            "the answered history pays a marks read, not a history read"
+        );
+    }
+
     #[test]
     fn the_second_marks_read_comes_after_the_history_reads() {
         let (j, calls) = judged(3, &[1, 3], held(READY_ID));
