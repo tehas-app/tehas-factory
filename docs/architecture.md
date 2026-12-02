@@ -178,7 +178,7 @@ of a manifest changes the table in the same commit.
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
 | tehas-github | attach, tehas-core, tehas-ports | tehas-core |
-| tehas-host-feed | tehas-core | |
+| tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
