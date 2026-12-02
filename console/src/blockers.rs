@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn it_takes_json_alone() {
         assert_eq!(words(&[]), Ok(false));
-        assert_eq!(words(&["--json".to_string()]), Ok(true));
+        assert_eq!(words(&[crate::commands::JSON_FLAG.to_string()]), Ok(true));
         assert_eq!(words(&["x".to_string()]), Err(64));
     }
 }

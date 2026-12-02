@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn status_disk_top_console_and_mcp_key_are_verbs_with_no_settings() {
         for w in [
-            &["status", "--json"][..],
+            &["status", JSON_FLAG][..],
             &["disk", "--full"],
             &["top", "--once"],
             &["top"],
