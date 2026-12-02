@@ -152,7 +152,7 @@ pub struct GitHub {
     /// The verdict of the repository's own read, once a 404 has asked for
     /// it: a token that cannot see the repository must not have its
     /// refusal answer as absence (#4083). None until a 404 asks.
-    seen: Option<tehas_ports::Outcome>,
+    pub(crate) seen: Option<tehas_ports::Outcome>,
     /// The accounts the site was given: what the list of pull requests is
     /// vouched by. None vouches by the process's settings.
     pub(crate) accounts: Option<std::sync::Arc<tehas_core::accounts::Accounts>>,
