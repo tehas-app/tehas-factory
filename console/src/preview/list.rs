@@ -547,7 +547,7 @@ const USAGE: &str = "usage: tehas preview [--json]";
 
 /// Whether the arguments ask for the flag, or 64 with the usage. The flag
 /// word has its owner in [`crate::commands`]; the usage line is ours.
-pub fn words(given: &[String]) -> Result<bool, u8> {
+fn words(given: &[String]) -> Result<bool, u8> {
     crate::commands::json_only(given).inspect_err(|_| {
         eprintln!("{USAGE}");
     })
