@@ -33,7 +33,7 @@ use tehas_core::accounts::folded;
 use tehas_core::issue_pull::names_change;
 use tehas_ports::{
     Access, BlueprintNo, Body, Bound, Branch, ChangeDigest, ChangeFilter, ChangeStates, NewChange,
-    Outcome, Sent, Unread,
+    Outcome, Sent, Unread, OPEN_PULLS_PAGES_MAX,
 };
 
 /// Where the run's repository keeps the workspace's refs: its branches under
@@ -390,20 +390,20 @@ pub fn has_commits(count: &str) -> bool {
 /// rule reads the author's user id, which `gh pr list` does not give.
 ///
 /// The list is read to its last page. A page that says more follow but names
-/// no cursor, or more pages than [`PAGES_MAX`], refuses the run: a pull request
-/// beyond the first page names the issue just the same.
+/// no cursor, or more pages than [`OPEN_PULLS_PAGES_MAX`], refuses the run: a
+/// pull request beyond the first page names the issue just the same.
 fn open_pull(plan: &Plan, ports: &mut Ports, pushed: &str) -> Result<Option<String>, Why> {
     let filter = ChangeFilter {
         states: ChangeStates::Open,
         bodies: true,
         ..Default::default()
     };
-    let bound = Bound::new(100 * PAGES_MAX as u32).expect("a bound");
+    let bound = Bound::new(100 * OPEN_PULLS_PAGES_MAX).expect("a bound");
     let all = match ports.code_host.changes(&filter, bound) {
         Ok(all) => all,
         Err(Outcome::Unread(Unread::Cut)) => {
             return Err(Why::only(format!(
-                "{UNREAD}: more than {PAGES_MAX} pages of them"
+                "{UNREAD}: more than {OPEN_PULLS_PAGES_MAX} pages of them"
             )))
         }
         Err(e) => {
@@ -447,9 +447,6 @@ fn remote_of(plan: &Plan, ports: &mut Ports) -> Result<String, Why> {
 }
 
 const UNREAD: &str = "the open pull requests could not be read";
-
-/// The most pages of open pull requests one run reads, 100 to a page.
-pub const PAGES_MAX: usize = 10;
 
 /// Rules 5 and 6: the rebase, the count of what it left, the push, the draft.
 fn rebase_push_open(

@@ -1266,6 +1266,9 @@ fn slice(live: &Path, now: i64) -> J {
         hold::KEY_AWAIT_ROOM,
         hold::KEY_LIMIT_ROOM,
         hold::KEY_REFRESH_ROOM,
+        hold::KEY_MAX_CYCLES,
+        hold::KEY_SLICE_CONTAINERS,
+        hold::KEY_CEILING_BYTES,
     ] {
         if !d.get(k).is_null() {
             f.push((k.to_string(), d.get(k).clone()));
@@ -1732,21 +1735,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let messages_unreadable = host_messages.is_none();
 
     let flag = pause_flag(home);
-    let bool_or_false = |v: &J| match v {
-        J::Bool(b) => *b,
-        _ => false,
-    };
-    let label = match (queue.at(&["pause", "label"]), queue.get("paused")) {
-        (J::Bool(b), _) => *b,
-        (_, J::Bool(b)) => *b,
-        _ => false,
-    };
-    let lifted = bool_or_false(queue.at(&["pause", "lifted"]));
-    let pause = obj(vec![
-        ("flag", flag.clone()),
-        ("label", J::Bool(label)),
-        ("lifted", J::Bool(lifted)),
-    ]);
+    let pause = obj(vec![("flag", flag.clone())]);
 
     // systemd did not answer: no list, and no warning raised from one.
     let units = g.units.as_deref().map(units);
@@ -1867,7 +1856,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let no_resources = !slice.is_null()
         && slice.get(hold::KEY_WHY).as_str() == Some(hold::Why::Resources.as_str());
     let old_queue = queue_age.is_some_and(|a| a > QUEUE_MAX_AGE);
-    let paused = !flag.is_null() || label || lifted;
+    let paused = !flag.is_null();
     let limit_holds = in_list(limit.get("state"), &["expired", "unreadable"]);
     let over_budget = !poll_cost.is_null() && !poll_cost.get("over").is_empty();
     let old_backup = backup_known
@@ -2567,7 +2556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_flag_or_label_warns() {
+    fn a_pause_flag_warns_and_a_stale_snapshot_answer_does_not() {
         let h = home("pause");
         h.write(
             State::Pause,
@@ -2577,7 +2566,7 @@ mod tests {
         assert_eq!(said(&r), ("warn".into(), "The factory is paused.".into()));
         assert_eq!(
             r.at(&["checks", "pause"]).dump(),
-            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"},"label":false,"lifted":false}"#
+            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"}}"#
         );
         h.write(State::Pause, "not a flag");
         let r = h.report(&Given::default());
@@ -2586,11 +2575,15 @@ mod tests {
             r#"{"at":null,"reason":null}"#
         );
         fs::remove_file(h.at().state(State::Pause)).unwrap();
+        // An old snapshot still holding a true label or lifted is not a
+        // pause: nothing reads those names.
         h.write(
             Live::Status,
-            r#"{"generatedAt":"2026-10-17T14:00:10Z","pause":{"label":false,"lifted":true}}"#,
+            r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[],"paused":true,"pause":{"flag":null,"label":true,"lifted":true}}"#,
         );
-        assert_eq!(h.report(&Given::default()).get("status").text(), "warn");
+        let r = h.report(&Given::default());
+        assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
+        assert_eq!(r.at(&["checks", "pause"]).dump(), r#"{"flag":null}"#);
     }
 
     /// The fault of a sandbox that cannot push, read straight off
@@ -2899,6 +2892,9 @@ mod tests {
             refresh_room: Some(1),
             endpoint: Some("backup".into()),
             held: Vec::new(),
+            max_cycles: Some(2),
+            slice_containers: Some(4),
+            ceiling_mb: Some(5120),
         };
         poll_report(&h, "2026-10-17T14:00:00Z", &r);
         let got = h.report(&Given::default());
@@ -2923,6 +2919,9 @@ mod tests {
             (hold::KEY_AWAIT_ROOM, 3.0),
             (hold::KEY_LIMIT_ROOM, 0.0),
             (hold::KEY_REFRESH_ROOM, 1.0),
+            (hold::KEY_MAX_CYCLES, 2.0),
+            (hold::KEY_SLICE_CONTAINERS, 4.0),
+            (hold::KEY_CEILING_BYTES, 5120.0 * 1_048_576.0),
         ] {
             assert_eq!(slice.get(key).as_f64(), Some(want), "{key}");
         }
