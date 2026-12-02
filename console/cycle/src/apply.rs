@@ -1749,10 +1749,11 @@ esac
 
     /// Case `n` of fixture suite `suite`, its report written on `site`.
     fn case(h: &Host, site: &impl Site, suite: &str, n: usize, tries: u32) -> Written {
-        case_with(h, site, suite, n, tries, true)
+        case_with(h, site, suite, n, tries, true, false)
     }
 
-    /// [`case`], its comments numbered or not.
+    /// [`case`], its comments numbered or not, and its end put on record
+    /// after the writes when `record_end`, as the binary's report does.
     fn case_with(
         h: &Host,
         site: &impl Site,
@@ -1760,6 +1761,7 @@ esac
         n: usize,
         tries: u32,
         numbered: bool,
+        record_end: bool,
     ) -> Written {
         let path = format!("{}/tests/fixtures/{suite}.json", env!("CARGO_MANIFEST_DIR"));
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
@@ -1778,13 +1780,17 @@ esac
             grace: Duration::ZERO,
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
         };
-        write(
+        let w = write(
             h.dir.path(),
             &how,
             &mut r,
             &facts,
             h.handles_numbered(site, numbered),
-        )
+        );
+        if record_end {
+            end(h.dir.path(), &r, &facts);
+        }
+        w
     }
 
     /// The calls that start with one of `of`, cut at the first ` --` or ` <<<`.
@@ -1807,12 +1813,17 @@ esac
     }
 
     #[test]
-    fn a_park_goes_marks_record_question_asked_mark() {
+    fn a_park_goes_marks_record_question_asked_mark_and_the_end() {
         let h = Host::new("park");
         let w = world();
-        park(&h, &FakeSite::new(&w), 3);
+        // Case 5 with its end put on record after the writes, as the
+        // binary's report does: the park's order ends with its record.
+        case_with(&h, &FakeSite::new(&w), "park", 5, 3, true, true);
         assert_eq!(
-            order(&h, &["write", "store park", "store question"]),
+            order(
+                &h,
+                &["write", "store park", "store question", "store cycle-end"]
+            ),
             [
                 "write unmark State(Running)",
                 "write mark State(NeedsPerson)",
@@ -1820,6 +1831,7 @@ esac
                 "write note question",
                 "store question-asked 7",
                 "write mark State(Question)",
+                "store cycle-end 7",
             ]
         );
         assert_eq!(
@@ -1856,9 +1868,21 @@ esac
             fs::write(h.dir.join("store-fail"), verb).unwrap();
             let w = world();
             let mut writer = h.writer(&FakeSite::new(&w));
-            assert!(writer.relabel(&[running()], &[attention()]));
-            writer.comment("Tehas cycle stopped.");
+            let (_, said) = after::holding(|| {
+                assert!(writer.relabel(&[running()], &[attention()]));
+                writer.comment("Tehas cycle stopped.");
+            });
             assert!(writer.unjournaled, "{verb}");
+            // Said once for the whole report, the word the store and the
+            // manual name: every later write goes with no row in silence.
+            assert_eq!(
+                said.matches(
+                    "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+                )
+                .count(),
+                1,
+                "{verb}: {said}"
+            );
             assert_eq!(
                 h.count(&format!("store {verb}")),
                 1,
@@ -1904,7 +1928,7 @@ esac
         let h = Host::new("park-unnumbered");
         let w = world();
         // The fake's own ids, "comment-3", are no number.
-        case_with(&h, &FakeSite::new(&w), "park", 5, 3, false);
+        case_with(&h, &FakeSite::new(&w), "park", 5, 3, false, false);
         assert_eq!(h.count("store question-asked"), 0);
         assert_eq!(h.count("write mark State(Question)"), 0);
         assert_eq!(h.count("write note"), 1, "{:#?}", h.calls());
@@ -2051,6 +2075,17 @@ esac
         );
         let boxes = format!("write note Text({BOXES:?})");
         assert!(h.calls().contains(&boxes), "{:#?}", h.calls());
+        // The taking off names the comment it withdraws, though the order
+        // cuts the line at its first flag.
+        let lines = h.calls();
+        let answered = lines
+            .iter()
+            .find(|c| c.starts_with("store question-answered"))
+            .unwrap();
+        assert!(
+            answered.contains("--withdraw") && answered.contains("--id 4001"),
+            "{answered}"
+        );
     }
 
     #[test]
@@ -2082,6 +2117,21 @@ esac
             Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
         park(&h, &site, 1);
         assert_eq!(h.count("write unmark"), 1);
+    }
+
+    #[test]
+    fn after_a_stop_a_write_with_no_row_is_still_one_try_and_asks_no_settle() {
+        // Stop and no row together: the journal's silence must not widen
+        // the one try a stop leaves, and a row never made asks no settle.
+        let h = Host::new("stop-no-row");
+        fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
+        let w = world();
+        let site =
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
+        park(&h, &site, 1);
+        assert_eq!(h.count("write unmark"), 1, "{:#?}", h.calls());
+        assert_eq!(h.count("store journal-record"), 1);
+        assert_eq!(h.count("store journal-settle"), 0);
     }
 
     #[test]
