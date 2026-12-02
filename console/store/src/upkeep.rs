@@ -41,6 +41,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, CYCLES};
 
+#[cfg(test)]
+mod give_back;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
     Backup {
@@ -460,7 +463,7 @@ fn unused(c: &rusqlite::Connection, file: &Path, issue: i64, before: i64) -> Res
 /// probed. False when someone holds it or it changed. A waiter that gets the
 /// lock after the removal opens the path again (`lock::take` in tehasbot
 /// cycle). A file made in the last minute is left, as one a cycle is starting on.
-pub(crate) fn remove_held(file: &Path) -> Result<bool, String> {
+fn remove_held(file: &Path) -> Result<bool, String> {
     let before = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
     if !before.file_type().is_file() {
         return Ok(false);
