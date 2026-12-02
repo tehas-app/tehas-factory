@@ -1446,7 +1446,10 @@ pub fn marks_answer(label_id: &str, label: &str) -> String {
 /// standing times.
 pub fn issue(n: u64, label: &str, state: &str) -> String {
     let names: Vec<&str> = label.split(',').filter(|l| !l.is_empty()).collect();
-    let labels: Vec<String> = names.iter().map(|l| json!({"name": l}).to_string()).collect();
+    let labels: Vec<String> = names
+        .iter()
+        .map(|l| json!({"name": l}).to_string())
+        .collect();
     let (labels, count) = if names.is_empty() {
         ("[]".to_string(), 0)
     } else {

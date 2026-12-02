@@ -536,7 +536,10 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
     let gh = w.gh();
     // The queue's list is the site's own search: open tickets carrying the
     // watched labels, the two hundred most recently moved.
-    has(&gh, "search(type: ISSUE, query: $q, first: 100, after: $cursor)");
+    has(
+        &gh,
+        "search(type: ISSUE, query: $q, first: 100, after: $cursor)",
+    );
     has(&sr(&w, ".links.completed"), "label%3Atehas%3Ashipped");
     // The closed tickets come from the tickets port, in one read of the
     // events' window that the shipped issues take their slice of.
