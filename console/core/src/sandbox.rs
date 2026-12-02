@@ -603,8 +603,13 @@ const CAPS_WAIT_SHAPE: &str = "one to four plain digits with no leading zero";
 /// that starts a probe asks here, before its first call, and stops with 78
 /// on a refusal.
 pub fn caps_wait() -> Result<u64, &'static str> {
-    let Some(v) = env::var("TEHAS_CAPS_WAIT").ok() else {
+    let Some(v) = env::var_os("TEHAS_CAPS_WAIT") else {
         return Ok(120);
+    };
+    // Present and not text is no wait either: like any other set value it
+    // is refused, never read as the unset default.
+    let Some(v) = v.to_str() else {
+        return Err(CAPS_WAIT_SHAPE);
     };
     let shaped =
         (1..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()) && !v.starts_with('0');
@@ -2203,13 +2208,16 @@ mod tests {
 
     /// The one reading of the caps wait, every row of its table: unset
     /// waits the default; one to four plain digits without a leading zero
-    /// wait that many seconds; anything else set, empty included, is
-    /// refused with the shape it accepts.
+    /// wait that many seconds; anything else set, empty and bytes that are
+    /// no text included, is refused with the shape it accepts.
     #[test]
     fn caps_wait_reads_its_one_shape() {
+        use std::os::unix::ffi::OsStringExt;
         let shape = Err(CAPS_WAIT_SHAPE);
         std::env::remove_var("TEHAS_CAPS_WAIT");
         assert_eq!(caps_wait(), Ok(120), "unset waits the default");
+        std::env::set_var("TEHAS_CAPS_WAIT", std::ffi::OsString::from_vec(vec![0xff, 0xfe]));
+        assert_eq!(caps_wait(), shape, "bytes that are no text are refused");
         for (given, want) in [
             ("1", Ok(1)),
             ("5", Ok(5)),
