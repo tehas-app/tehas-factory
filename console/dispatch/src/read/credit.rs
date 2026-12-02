@@ -217,9 +217,10 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 /// read again on its own, up to [`OWN_READS_MAX`], unless `answers` holds
 /// the whole history the snapshot already read of it, which judges instead
 /// and spends no own read. The marks are read again
-/// only when it made one of those reads: with none, the second answer
-/// could only repeat the queue's, so a poll that reads no history of its
-/// own asks once (#3821).
+/// when the judge judged one of those histories, by its own read or by
+/// the answer the page already read: with neither, the second answer
+/// could only repeat the queue's, so a poll that judges no such history
+/// asks once (#3821).
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
@@ -240,6 +241,7 @@ pub fn judge<R: Reads + ?Sized>(
 ) -> Judged {
     let mut lines = Vec::new();
     let mut own = 0;
+    let mut answered = 0;
     let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
     for (key, item) in work.items.items() {
         let (TicketKey::Number(n), Ok(item)) = (key, item) else {
@@ -250,8 +252,12 @@ pub fn judge<R: Reads + ?Sized>(
             Ok(t.history.clone())
         } else if let Some(got) = answers.get(&n.get()) {
             // The page read this history of the port already: the same
-            // answer judges, and it spends no own read of the cap.
+            // answer judges, and it spends no own read of the cap. The
+            // read was the page's, not this judge's, and it lies further
+            // in the past than an own read: the marks still ask for their
+            // second answer, so a pin moved since the page can be seen.
             let got = got.clone();
+            answered += 1;
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
@@ -282,7 +288,7 @@ pub fn judge<R: Reads + ?Sized>(
             history,
         ));
     }
-    let marks_after = if own > 0 {
+    let marks_after = if own > 0 || answered > 0 {
         reads.marks()
     } else {
         marks_before.clone()
