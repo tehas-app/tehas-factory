@@ -80,7 +80,6 @@ has() { grep -qxF "$1" <<<"$2"; }
 loader=$(loader_names | sort -u)
 body=$(body_names)
 body_count=$(printf '%s\n' "$body" | grep -c .)
-kept=$(kept_names)
 manual=$(manual_names)
 
 t_case "the loader's table is read as the loader writes it"
