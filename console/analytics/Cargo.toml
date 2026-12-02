@@ -22,4 +22,6 @@ tehas-core = { path = "../core", features = ["mask"] }
 # server's reader over the same lines, so the reader is a test dependency of
 # the writer rather than a fixture the writer imagines.
 [dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }
 tehas-mcp = { path = "../mcp" }
