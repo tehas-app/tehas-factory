@@ -446,8 +446,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // history that could not be read is the same failed answer.
     let mut answers: BTreeMap<u64, Got<Took<TicketEvent>>> = BTreeMap::new();
     for &n in &dropped {
-        let got = NonZeroU64::new(n)
-            .and_then(|no| src.tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
+        let got = NonZeroU64::new(n).and_then(|no| {
+            src.tickets
+                .as_deref_mut()
+                .map(|t| credit::whole_history(t, no))
+        });
         issues[&n.to_string()]["events"] = match &got {
             Some(Ok(took)) => github::events(&json!({github::TIMELINE: {"nodes":
                 board::event_nodes(&took.items, &src.mark_name)}})),

@@ -589,10 +589,8 @@ mod tests {
     #[test]
     fn a_ticket_answered_empty_reads_no_blueprint() {
         let world = World::new().ticket(7, |t| t.text("no notes here"));
-        let faulty = Faulty::new(FakeSite::new(&world)).on(
-            Op::Blueprints(BlueprintsOp::Comments),
-            Fault::Unreachable,
-        );
+        let faulty = Faulty::new(FakeSite::new(&world))
+            .on(Op::Blueprints(BlueprintsOp::Comments), Fault::Unreachable);
         let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
         let mut tickets = faulty.tickets(&by, caller).unwrap();
         let ns = nodes(
