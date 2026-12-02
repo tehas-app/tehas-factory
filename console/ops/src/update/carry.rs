@@ -93,18 +93,19 @@ pub(crate) fn pause_door<R>(
 }
 
 /// The lock file of the flag's name, opened for the door. It is opened,
-/// not made anew: a lock left behind by another maker — a pause run as
-/// root, whose mode it gave — must still open for the service user, who
-/// needs it only to hold, and its bytes belong to whoever put them
-/// there. Made new and private, as the flag and the marker of the carry
-/// are private, only when it is not there; one made between the reading
-/// and the making is opened like any other.
+/// not made anew: a lock left behind by another maker, a pause run as
+/// root for instance, must still open for the service user, who needs
+/// it only to hold, and its bytes belong to whoever put them there.
+/// Made new, and readable to the other makers, only when it is not
+/// there; one made between the reading and the making is opened like
+/// any other. The lock is empty and only held: it hides nothing, and
+/// holding needs no write.
 fn open_lock(lock: &str) -> Result<File, String> {
     match File::open(lock) {
         Ok(f) => Ok(f),
         Err(e) if e.kind() == ErrorKind::NotFound => match File::create_new(lock) {
             Ok(f) => {
-                fs::set_permissions(lock, fs::Permissions::from_mode(0o600))
+                fs::set_permissions(lock, fs::Permissions::from_mode(0o644))
                     .map_err(|e| format!("{lock}: {e}"))?;
                 Ok(f)
             }
