@@ -1778,6 +1778,7 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     // the channel is for the rare open that steps into a commit gap and
     // wants the writer done at once.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
+    let (held_s, held_r) = std::sync::mpsc::channel::<()>();
     let writer = std::thread::spawn({
         let file = file.clone();
         move || {
@@ -1785,6 +1786,8 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             conn.busy_timeout(std::time::Duration::from_secs(60))
                 .unwrap();
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // The open starts only once the write lock is really held.
+            held_s.send(()).unwrap();
             let start = std::time::Instant::now();
             let mut seq = 0i64;
             while stop_r.try_recv().is_err() && start.elapsed() < std::time::Duration::from_secs(3)
@@ -1803,6 +1806,11 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             conn.execute_batch("COMMIT").unwrap();
         }
     });
+    // Without the held lock the open could run unopposed and the retry
+    // would never start; a writer that dies before answering is a failure.
+    held_r
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the writer never answered with the lock held");
     let opened = db::open_inner(
         &home,
         1_792_000_000,
