@@ -1283,13 +1283,15 @@ mod tests {
         );
         tehas_core::testing::write_exe(d.join("bin/gh"), script).unwrap();
         let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/shim/gh");
-        let gh = d.join("gh");
-        let script = format!(
-            "#!/bin/sh\nTEHAS_HOME='{}' exec '{}' \"$@\"\n",
-            d.display(),
-            shim.display()
-        );
-        tehas_core::testing::write_exe(&gh, script).unwrap();
+        let gh = tehas_core::testing::stub_gh(
+            &d,
+            format!(
+                "TEHAS_HOME='{}' exec '{}' \"$@\"",
+                d.display(),
+                shim.display()
+            ),
+        )
+        .unwrap();
         let asked = || fs::read_to_string(d.join("asked")).unwrap_or_default();
         // The first token, as the start has it.
         let first = Command::new(&bot).arg("github-token").output().unwrap();
@@ -1360,8 +1362,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("work-relay-held");
         let token = d.join("token");
         tehas_core::testing::write_exe(&token, "#!/bin/sh\nsleep 6\necho ghs_late\n").unwrap();
-        let gh = d.join("gh");
-        tehas_core::testing::write_exe(&gh, "#!/bin/sh\necho posted\n").unwrap();
+        let gh = tehas_core::testing::stub_gh(&d, "echo posted").unwrap();
         let dir = d.join("relay");
         fs::create_dir(&dir).unwrap();
         let relay = start_relay(

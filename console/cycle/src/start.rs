@@ -515,11 +515,8 @@ mod tests {
         // and reads the words the person was told.
         let (bin, seen) = (h.join("bin"), h.join("comment-args"));
         fs::create_dir_all(&bin).unwrap();
-        tehas_core::testing::write_exe(
-            bin.join("gh"),
-            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >'{}'\n", seen.display()),
-        )
-        .unwrap();
+        tehas_core::testing::stub_gh(&bin, format!("printf '%s\\n' \"$*\" >'{}'", seen.display()))
+            .unwrap();
         let old = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{old}", bin.display()));
         let got = text(h.path(), &t, broken);
