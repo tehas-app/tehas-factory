@@ -135,6 +135,7 @@ files = ["console/**/*.rs"]
 allowed = ["console/**/tests/**", "console/**/tests.rs", "console/**/*_tests.rs"]
 comment = "//"
 top = 20
+why = "one owner of the busy timeout for the open tests (R1)"
 
 # R3, R8: the core. Today it is the dispatcher's decide and the modules it
 # reads: what it decides from (snapshot, settings, text, questions,
