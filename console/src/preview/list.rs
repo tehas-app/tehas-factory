@@ -644,13 +644,19 @@ pub fn print(given: &[String]) -> u8 {
     list_at(&Home::new(&home).live(Live::Previews), json)
 }
 
+/// The object of a state that carries no list, as
+/// `api/preview.schema.json` says it is for `none` and `unreadable`.
+fn state_object(state: &str) -> String {
+    json!({"api": 1, "state": state}).to_string()
+}
+
 /// The list of the file, printed: 0 shown; 1 it cannot be read or parsed;
 /// 3 the previews have not written one yet.
 fn list_at(file: &Path, json: bool) -> u8 {
     let unreadable = |file: &Path, json: bool| -> u8 {
         eprintln!("tehas preview: {} cannot be read", file.display());
         if json {
-            tehas_core::outln!("{{\"api\":1,\"state\":\"unreadable\"}}");
+            tehas_core::outln!("{}", state_object("unreadable"));
         }
         exit::FAILED
     };
@@ -658,7 +664,7 @@ fn list_at(file: &Path, json: bool) -> u8 {
         Ok(text) => text,
         Err(why) if why.kind() == io::ErrorKind::NotFound => {
             if json {
-                tehas_core::outln!("{{\"api\":1,\"state\":\"none\"}}");
+                tehas_core::outln!("{}", state_object("none"));
             } else {
                 tehas_core::outln!("the previews have not written a list yet");
             }
@@ -1193,6 +1199,15 @@ mod tests {
         assert_eq!(words(&[]), Ok(false));
         assert_eq!(words(&[JSON_FLAG.to_string()]), Ok(true));
         assert_eq!(words(&["x".to_string()]), Err(64));
+    }
+
+    #[test]
+    fn the_states_without_a_list_are_pinned() {
+        assert_eq!(state_object("none"), r#"{"api":1,"state":"none"}"#);
+        assert_eq!(
+            state_object("unreadable"),
+            r#"{"api":1,"state":"unreadable"}"#
+        );
     }
 
     #[test]
