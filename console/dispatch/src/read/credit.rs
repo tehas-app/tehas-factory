@@ -203,7 +203,8 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 /// poll does not trust whole beside those the board says it cut: each is
 /// read again on its own, up to [`OWN_READS_MAX`]. The marks are read again
 /// only when it made one of those reads: with none, the second answer
-/// could only repeat the queue's, so an idle poll asks once (#3821).
+/// could only repeat the queue's, so a poll that reads no history of its
+/// own asks once (#3821).
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
