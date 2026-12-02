@@ -6,8 +6,8 @@
 //! First the settings, the checks and the files. Reads what the options leave
 //! out from the instance's files, then asks on a terminal. Checks every value
 //! and refuses a setting that is there and differs, unless --force, before it
-//! calls anything. Then checks the endpoint and the GitHub App, makes the
-//! control issue, and writes instance.env, models.json, ~/.config/tehas/env,
+//! calls anything. Then checks the endpoint and the GitHub App, and writes
+//! instance.env, models.json, ~/.config/tehas/env,
 //! the app's key and its login. The app's token is made by src/github.rs.
 //! Nothing is written before every check passed, except what --new-app
 //! writes as soon as GitHub made the app (setup/manifest.rs): its key,
@@ -45,9 +45,7 @@ use tehas_core::settings::{
 };
 use tehas_core::{call, exit};
 
-const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--control-issue n] [--no-build] [--force]";
-
-const CONTROL_BODY: &str = "The control issue of this repository's tehas factory. The label tehas:pause here stops it starting work. Keep this issue open; it is never worked on.";
+const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--no-build] [--force]";
 
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
@@ -121,7 +119,6 @@ struct Given {
     model: String,
     key_file: String,
     provider: String,
-    control: String,
     build: bool,
     force: bool,
 }
@@ -144,6 +141,7 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
         ..Given::default()
     };
     let mut args = args.iter();
+    let mut control_said = false;
     while let Some(flag) = args.next() {
         let slot = match flag.as_str() {
             "--no-build" => {
@@ -170,7 +168,19 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             "--model" => &mut g.model,
             "--model-key-file" => &mut g.key_file,
             "--provider" => &mut g.provider,
-            "--control-issue" => &mut g.control,
+            // Kept accepted until 3.0 (api/frozen-2.x.txt): its value goes
+            // nowhere, setup makes no control issue.
+            "--control-issue" => {
+                let v = args.next().ok_or(Fail::Usage)?;
+                if !is_number(v) {
+                    return Err(Bad(format!("the control issue is a number, not: {v}")));
+                }
+                if !control_said {
+                    control_said = true;
+                    say("--control-issue is ignored: setup makes no control issue, and the flag goes in 3.0");
+                }
+                continue;
+            }
             other => {
                 if let Some(why) = retired(other) {
                     say(&format!("{other} {why}"));
@@ -715,7 +725,6 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     };
     fill(&mut g.repo, "TEHAS_REPO")?;
     fill(&mut g.labelers, "TEHAS_ALLOWED_LABELERS")?;
-    fill(&mut g.control, "TEHAS_CONTROL_ISSUE")?;
     fill(&mut g.provider, "PI_ENSEMBLE_SUBAGENT_PROVIDER")?;
     if g.provider.is_empty() {
         g.provider = "main".into();
@@ -817,12 +826,6 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             g.provider
         )));
     }
-    if !g.control.is_empty() && !is_number(&g.control) {
-        return Err(Bad(format!(
-            "the control issue is a number, not: {}",
-            g.control
-        )));
-    }
     if !g.model.is_empty() && !is_model(&g.model) {
         return Err(Bad(format!("not a model id: {}", g.model)));
     }
@@ -910,9 +913,6 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     };
     conflicts.differs(&inst, "TEHAS_REPO", &g.repo);
     conflicts.differs(&inst, "TEHAS_ALLOWED_LABELERS", &g.labelers);
-    if !g.control.is_empty() {
-        conflicts.differs(&inst, "TEHAS_CONTROL_ISSUE", &g.control);
-    }
     conflicts.differs(&inst, "PI_ENSEMBLE_SUBAGENT_PROVIDER", &g.provider);
     if !g.model.is_empty() {
         conflicts.differs(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model);
@@ -1023,38 +1023,8 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             "the app's ID and key are written; fix that and run tehas setup again".to_string(),
         ),
     };
-    let (login, bot_id, token) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+    let (login, bot_id, _) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
     drop(scratch);
-
-    if g.control.is_empty() {
-        let url = gh(
-            &token,
-            &[
-                "issue",
-                "create",
-                "--repo",
-                &g.repo,
-                "--title",
-                "tehas control",
-                "--body",
-                CONTROL_BODY,
-            ],
-        )
-        .ok_or_else(|| {
-            Die(format!(
-                "could not make the control issue in {}; nothing was written",
-                g.repo
-            ))
-        })?;
-        let n = url.rsplit('/').next().unwrap_or_default();
-        if !is_number(n) {
-            return Err(Die(format!(
-                "gh answered {url} for the new control issue; nothing was written"
-            )));
-        }
-        g.control = n.to_string();
-        say(&format!("made the control issue #{}", g.control));
-    }
 
     // The files.
     made_dir(dir)
@@ -1081,7 +1051,6 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         Ok(())
     };
     set(&inst, "TEHAS_REPO", &g.repo, false)?;
-    set(&inst, "TEHAS_CONTROL_ISSUE", &g.control, false)?;
     set(&inst, "TEHAS_ALLOWED_LABELERS", &g.labelers, true)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_PROVIDER", &g.provider, false)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model, false)?;
@@ -1829,6 +1798,28 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_rerun_keeps_a_line_it_does_not_write() {
+        // The update's carry reads TEHAS_CONTROL_ISSUE once on the host's
+        // first 2.0 run, before an update has finished. setup writes only
+        // its own keys, so the line of a kept instance survives a re-run.
+        let d = scratch("keep-control-issue");
+        let f = d.join("instance.env");
+        fs::write(
+            &f,
+            "TEHAS_REPO=a/b\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b\"\n",
+        )
+        .unwrap();
+        assert!(!put(&f, "TEHAS_REPO", "a/b", false).unwrap());
+        assert!(put(&f, "TEHAS_REPO", "c/d", false).unwrap());
+        assert!(put(&f, "TEHAS_ALLOWED_LABELERS", "a b c", true).unwrap());
+        assert!(put(&f, "TEHAS_GITHUB_APP_ID", "42", false).unwrap());
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "TEHAS_REPO=c/d\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b c\"\nTEHAS_GITHUB_APP_ID=42\n"
+        );
+    }
+
+    #[test]
     fn the_checks_take_what_the_settings_take() {
         assert!(is_repo("acme/widget") && is_repo("a.b_c/d-e"));
         assert!(!is_repo("acme widget") && !is_repo("acme/") && !is_repo("a/b/c"));
@@ -1861,6 +1852,29 @@ mod tests {
             assert!(retired(old).is_some(), "{old}");
         }
         assert!(retired("--labellers").unwrap().contains("--labelers"));
+        assert!(parse(&a(&["--repo", "a/b", "--control-issue", "3", "--no-build"])).is_ok());
+        assert!(matches!(parse(&a(&["--control-issue"])), Err(Fail::Usage)));
+        assert!(retired("--control-issue").is_none());
+    }
+
+    #[test]
+    fn a_missing_control_issue_value_is_usage_like_when_the_value_was_taken() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(matches!(
+            parse(&a(&["--repo", "a/b", "--control-issue"])),
+            Err(Fail::Usage)
+        ));
+    }
+
+    #[test]
+    fn a_control_issue_value_that_is_not_a_number_stops_with_78_like_then() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Bad is the exit 78 of main. The flag keeps the parse it had while
+        // the value was used, so --no-build after it is not eaten.
+        assert!(matches!(
+            parse(&a(&["--repo", "a/b", "--control-issue", "--no-build"])),
+            Err(Bad(_))
+        ));
     }
 
     #[test]
@@ -1948,7 +1962,6 @@ mod tests {
             "TEHAS_REPO is not valid: expected owner/name (see /i/instance.env)"
         );
         vars.set("TEHAS_REPO", "acme/widget");
-        vars.set("TEHAS_CONTROL_ISSUE", "1");
         vars.set("TEHAS_ALLOWED_LABELERS", "alice");
         vars.set("PI_ENSEMBLE_SUBAGENT_MODEL", "m");
         vars.set("PI_ENSEMBLE_SUBAGENT_PROVIDER", "p");
