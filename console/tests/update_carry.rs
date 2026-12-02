@@ -365,8 +365,8 @@ fn an_operators_pause_taken_during_the_read_survives_the_clean_answer() {
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(h.join("digest.json"), digest(false)).unwrap();
     fs::write(h.join("events.json"), "[]").unwrap();
-    let flag = flag(&h).display().to_string();
-    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true, &flag)));
+    let flag_path = flag(&h).display().to_string();
+    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true, &flag_path)));
     let r = carry(&h);
     assert_eq!(
         fs::read(flag(&h)).expect("the flag after the clean answer"),
@@ -392,8 +392,8 @@ fn an_operators_pause_taken_during_the_read_survives_a_failed_answer() {
     fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
     fs::write(flag(&h), UPDATE_HOLD).unwrap();
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
-    let flag = flag(&h).display().to_string();
-    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false, &flag)));
+    let flag_path = flag(&h).display().to_string();
+    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false, &flag_path)));
     let r = carry(&h);
     assert_eq!(r.rc, 69, "{}", r.out);
     assert_eq!(
