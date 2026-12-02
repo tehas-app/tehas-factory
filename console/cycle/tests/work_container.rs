@@ -890,9 +890,14 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
         "apiKey": "unused", "models": [{"id": "test-model"}]}}});
     w.fs("home/.pi/agent/models.json", format!("{models}\n"));
     w.stub("curl", "echo '{\"data\":[{\"id\":\"test-model\"}]}'");
+    // A first refused start is what makes the work directory tehas's own.
+    let r1 = w.work7();
+    assert_eq!(r1.rc, 78, "{}", r1.out);
+    has(&r1.out, "console: --private: Compiled regex exceeds size limit");
+    assert!(w.ws.exists(), "the refused start made no workspace: {}", r1.out);
     // What the cycle before left in the workspace, to see it come back.
-    fs::create_dir_all(&w.ws).unwrap();
     fs::write(w.ws.join("kept"), "x\n").unwrap();
+    w.fresh();
     w.clear_calls();
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
