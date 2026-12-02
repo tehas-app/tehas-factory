@@ -6,9 +6,10 @@
 //! tag-release trusts a green run on the exact commit it tags. With none, it
 //! starts one with `gh workflow run` and waits for it, up to a bound.
 //!
-//! An alpha or a beta needs no Kani proofs: its run is started with
-//! `proofs=false` and titled `release-gate <commit> without proofs`. Such a
-//! run gates only an alpha or a beta; any other release needs a run with them.
+//! A prerelease (an alpha, a beta or a release candidate) needs no Kani
+//! proofs: its run is started with `proofs=false` and titled
+//! `release-gate <commit> without proofs`. Such a run gates only a
+//! prerelease; a final release needs a run with them.
 
 use serde_json::Value;
 
