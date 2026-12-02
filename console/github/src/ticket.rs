@@ -556,7 +556,7 @@ impl GitHub {
         history: Option<Window>,
     ) -> Got<Ticket> {
         let issue = number(key)?;
-        let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
+        let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
         let mut digest = self.digest_of(key, &out)?;
         let rest: Rest = part(&out, "")?;
         let window = history.or(depth.history());
