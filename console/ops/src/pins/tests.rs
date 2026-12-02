@@ -1262,8 +1262,7 @@ fn a_range_of_npm_is_met_or_not() {
 /// that loses the field fails here, not in a scan.
 #[test]
 fn every_package_of_the_pi_lockfile_carries_a_license() {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/npm/pi/package-lock.json");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/npm/pi/package-lock.json");
     let text = fs::read_to_string(&file).unwrap();
     let lock: serde_json::Value = serde_json::from_str(&text).unwrap();
     let packages = lock["packages"].as_object().expect("packages map");
@@ -1272,7 +1271,12 @@ fn every_package_of_the_pi_lockfile_carries_a_license() {
         if path.is_empty() {
             continue;
         }
-        if entry.get("license").and_then(|l| l.as_str()).unwrap_or("") == "" {
+        if entry
+            .get("license")
+            .and_then(|l| l.as_str())
+            .unwrap_or("")
+            .is_empty()
+        {
             missing.push(path.as_str());
         }
     }
