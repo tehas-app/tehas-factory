@@ -72,11 +72,11 @@ pub fn tool() -> Value {
 /// names, so no field of the host's own reaches the answer. A file that is
 /// not there is the tool error the read says, which is the shape of a host
 /// where nobody has asked yet.
-pub(crate) fn call(dirs: &Dirs) -> Result<Map<String, Value>, ToolError> {
+pub(crate) fn call(dirs: &Dirs) -> Result<DiskOut, ToolError> {
     call_at(dirs, tools::now())
 }
 
-fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
+fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
     let answer = tools::read(&dirs.live, FILE)?;
     let refuse = |why: &str| ToolError::File {
         file: FILE.to_string(),
@@ -105,7 +105,7 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
         _ => "scratch",
     };
     let scalar = |v: &Value| serde_json::from_value::<Scalar>(v.clone()).ok();
-    let out = DiskOut {
+    Ok(DiskOut {
         time: scalar(&answer["time"]),
         filesystems: answer["filesystems"].as_array().map(|a| {
             a.iter()
@@ -207,13 +207,24 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
             .as_str()
             .and_then(tehas_core::time::from_iso)
             .is_none_or(|t| now - t > STALE_SECS),
-    };
-    // A tool refuses rather than panics. The types hold nothing that cannot
-    // serialise today, so this step cannot fail as they stand; were a field
-    // ever to make it fail, the answer is the refusal the read says.
-    match serde_json::to_value(out) {
-        Ok(Value::Object(m)) => Ok(m),
-        _ => Err(refuse("could not be served")),
+    })
+}
+
+/// The answer becomes the tool's map where the tool builds its output and
+/// nowhere earlier. A tool refuses rather than panics: the types hold nothing
+/// that cannot serialise today, so this step cannot fail as they stand, and
+/// were a field ever to make it fail the call answers a refusal.
+impl TryFrom<DiskOut> for Map<String, Value> {
+    type Error = ToolError;
+
+    fn try_from(answer: DiskOut) -> Result<Self, Self::Error> {
+        match serde_json::to_value(answer) {
+            Ok(Value::Object(m)) => Ok(m),
+            _ => Err(ToolError::File {
+                file: FILE.to_string(),
+                why: "could not be served".to_string(),
+            }),
+        }
     }
 }
 
@@ -515,11 +526,7 @@ mod tests {
     fn an_old_reading_or_one_without_a_time_is_stale() {
         let at = tehas_core::time::from_iso("2026-10-31T23:09:32Z").unwrap();
         let dir = published(ANSWER);
-        let stale = |now| {
-            call_at(&dirs(&dir), now).unwrap()["stale"]
-                .as_bool()
-                .unwrap()
-        };
+        let stale = |now| call_at(&dirs(&dir), now).unwrap().stale;
         assert!(!stale(at + 60));
         assert!(!stale(at + STALE_SECS));
         assert!(stale(at + STALE_SECS + 1));
@@ -529,7 +536,7 @@ mod tests {
         ] {
             let dir = published(text);
             let out = call_at(&dirs(&dir), at).unwrap();
-            assert!(out["stale"].as_bool().unwrap(), "{text}");
+            assert!(out.stale, "{text}");
         }
     }
 
