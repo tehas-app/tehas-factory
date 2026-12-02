@@ -40,14 +40,6 @@ body_names() {
   body | grep -oE '"TEHAS_[A-Z0-9_]+"' | tr -d '"' | sort -u
 }
 
-# The names a load keeps out of the caller's shell (KEPT in load.rs): settings
-# of the host and of the commands beside it, read from the environment with no
-# row of TABLE. A row for one is right and its absence is no failure.
-kept_names() {
-  sed -n '/^pub(super) const KEPT: &\[&str\] = &\[$/,/^\];$/p' "$load" |
-    sed -n 's/^ *"\(TEHAS_[A-Z0-9_]*\)".*/\1/p'
-}
-
 # The names the manual's Instance settings table gives: the backticked words of
 # a row's first cell, the only cell that names a setting. Two cells away the
 # Meaning cell names other settings, as the meaning of `TEHAS_CYCLE_STOP_FREE`
