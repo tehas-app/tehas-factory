@@ -1435,7 +1435,10 @@ mod tests {
         assert!(page_events(&Some(Ok(took)), mark_name).is_array());
         let mut took = Took::default();
         took.more = true;
-        assert_eq!(page_events(&Some(Ok(took)), mark_name), json!({"failed": true}));
+        assert_eq!(
+            page_events(&Some(Ok(took)), mark_name),
+            json!({"failed": true})
+        );
         assert_eq!(
             page_events(&Some(Err(Outcome::Unread(Unread::Cut))), mark_name),
             json!({"failed": true})

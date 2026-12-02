@@ -498,7 +498,11 @@ mod tests {
         // And the answer carries the credit itself, not just the silence:
         // ann's application through the answer's history credits #7, as it
         // would from an own read, while #8 waits unread.
-        assert_eq!(why(j.credits.standing(7, GrantLabel::Ready)), None, "#7 stands");
+        assert_eq!(
+            why(j.credits.standing(7, GrantLabel::Ready)),
+            None,
+            "#7 stands"
+        );
         assert_eq!(
             why(j.credits.start_credit(7)),
             None,
@@ -518,7 +522,8 @@ mod tests {
     #[test]
     fn an_answered_history_is_judged_by_the_same_rules_as_an_own_read() {
         let mallory = |what: Happened, at: i64, event: &str| {
-            let mut m = PortAccount::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Person);
+            let mut m =
+                PortAccount::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Person);
             m.id = Some(AccountId::new("666"));
             let mut e = TicketEvent::new(what);
             e.by = Some(m);
@@ -529,16 +534,33 @@ mod tests {
         };
         // ann applied, mallory took it off: the newest event is a removal.
         let mut took = Took::default();
-        took.items = vec![ready_by_ann(), mallory(Happened::Unmarked(Mark::Act(Act::Approve)), 2_000, "LE_two")];
+        took.items = vec![
+            ready_by_ann(),
+            mallory(Happened::Unmarked(Mark::Act(Act::Approve)), 2_000, "LE_two"),
+        ];
         let (j, calls) = judged_answered(1, &[1], took, held(READY_ID));
-        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), Some(Why::TakenOff));
-        assert_eq!(calls, ["marks"], "the answered history pays a marks read only");
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::TakenOff)
+        );
+        assert_eq!(
+            calls,
+            ["marks"],
+            "the answered history pays a marks read only"
+        );
         // And one account the rules do not allow applied the label: the
         // answers path refuses it as an own read would.
         let mut took = Took::default();
-        took.items = vec![mallory(Happened::Marked(Mark::Act(Act::Approve)), 2_000, "LE_two")];
+        took.items = vec![mallory(
+            Happened::Marked(Mark::Act(Act::Approve)),
+            2_000,
+            "LE_two",
+        )];
         let (j, _) = judged_answered(1, &[1], took, held(READY_ID));
-        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), Some(Why::NotAllowed));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::NotAllowed)
+        );
     }
 
     /// Judge issue 1 with the whole history `took` answered by the page,
