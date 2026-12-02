@@ -667,6 +667,13 @@ mod tests {
         vec!["-c".to_string(), script.to_string()]
     }
 
+    /// The word the tries below answer with, as a done rule of their own:
+    /// the rule of the reads kept whole by `says_not_found` is pinned by
+    /// the two tests that name it.
+    fn says_the_words(s: &str) -> bool {
+        s.contains("Not Found")
+    }
+
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {
         let began = std::time::Instant::now();
@@ -720,7 +727,7 @@ mod tests {
                 ),
             );
             let args = strings(&["sh", &script], &["api"]);
-            let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+            let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some(says_the_words));
             assert!(got.is_err(), "{signal}: {got:?}");
             assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
         }
@@ -738,11 +745,43 @@ mod tests {
             ),
         );
         let args = strings(&["sh", &script], &["api"]);
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
         assert!(got.is_ok(), "{got:?}");
         assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
         let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
         assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
+    }
+
+    /// The words inside another reason are no 404: the label may still be
+    /// on, so the removal is not done and each try is made. The one reading
+    /// of a 404, `says_not_found`, decides, not the presence of the words.
+    #[test]
+    fn a_failure_that_mentions_not_found_in_a_sentence_is_not_done() {
+        let d = TestDir::new("supervise-ask-not-found-word");
+        let calls = d.join("calls");
+        let script = stand_in(
+            &d,
+            &format!(
+                "echo x >>'{}'\necho 'gh: could not reach the api; it said Not Found' >&2\nexit 1\n",
+                calls.display()
+            ),
+        );
+        let args = strings(&["sh", &script], &["api"]);
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n");
     }
 
     /// The site of #7, open or closed, or #7 a pull request.
