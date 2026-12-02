@@ -438,6 +438,15 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **A running cycle leaves out `since` when its start cannot be read.**
+  #4035, 2026-12-02.
+  `tehas status --json` printed `running[].since` as null when the health
+  file held no start that reads as a time, which its own schema forbids.
+  It now leaves the field out, as it already leaves out `stepSince` when
+  the step's start is unknown, and the schema lists `since` as optional
+  on a running row. A reader treats `since` as optional.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: none.
 - **The status answer reaches what the dashboard shows of the queue.**
   #3897.
   `tehas status --json` now also answers from the queue's own file beside
