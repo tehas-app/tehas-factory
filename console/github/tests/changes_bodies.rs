@@ -420,3 +420,43 @@ fn the_laws_of_changes_with_bodies_hold() {
     assert_eq!(laws::lists::past_the_bound_is_unread(read, 5), Ok(()));
     assert!(ALL_MAX.get() >= 5);
 }
+
+/// `n` open pull requests, the queue's list: bodies asked, no bound.
+fn opens(n: u64) -> Vec<Pr> {
+    (1..=n)
+        .map(|no| Pr {
+            no,
+            state: "OPEN",
+            body: Some(""),
+            closes: vec![],
+        })
+        .collect()
+}
+
+/// The queue reads the open pull requests whole up to the five thousand
+/// the manual names (host/docs/tools-dispatch.md), past the ten pages the
+/// read used to stop at: 1001 needs eleven questions, five thousand needs
+/// fifty and stays whole.
+#[test]
+fn open_pull_requests_reach_the_five_thousand_the_manual_names() {
+    let (mut gh, asked) = site_of(opens(1001), 100);
+    let list = listed(gh.changes(&bodies(ChangeStates::Open), bound(u32::MAX)));
+    assert_eq!(list.len(), 1001);
+    assert_eq!(asked.lock().unwrap().len(), 11);
+    let (mut gh, asked) = site_of(opens(5000), 100);
+    let list = listed(gh.changes(&bodies(ChangeStates::Open), bound(u32::MAX)));
+    assert_eq!(list.len(), 5000);
+    assert_eq!(asked.lock().unwrap().len(), 50);
+}
+
+/// Past the manual's five thousand the read still fails closed: the page
+/// of fifty still holds a next cursor, and the list is `Cut`.
+#[test]
+fn open_pull_requests_past_the_manuals_five_thousand_are_cut() {
+    let (mut gh, asked) = site_of(opens(5001), 100);
+    assert_eq!(
+        gh.changes(&bodies(ChangeStates::Open), bound(u32::MAX)),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    assert_eq!(asked.lock().unwrap().len(), 50);
+}
