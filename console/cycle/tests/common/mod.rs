@@ -157,9 +157,6 @@ case "$1 $2" in
     case "$n" in *[!0-9]*) exit 1 ;; esac
     countdown issue-fails-times
     [ ! -e "$T/fx/issue-fails" ] || exit 1
-    # issue-404 answers the read as gh does for a number GitHub has not:
-    # its 404 words, which the ports read as NotFound.
-    [ ! -e "$T/fx/issue-404" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else sed "s/@N@/$n/g" "$T/issue.json"; fi ;;
   # Any other api call carries its question as a word starting query=: the
   # list of the bot's pull requests on a branch, which `pulls` answers, and

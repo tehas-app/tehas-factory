@@ -228,12 +228,15 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
 }
 
 #[test]
-fn a_number_answered_404_is_asked_what_it_is_and_is_taken_on_the_answer() {
-    // The read says GitHub has no #7: the number is asked what it is, as
-    // GitHub answers for it, and the answer decides. A 404 is an answer,
-    // not a failure: the read is not tried again.
-    let w = World::new("start-404");
-    w.touch("issue-404");
+fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
+    // The read says #7 is no issue, a pull request among them: the number
+    // is then asked what it is, as GitHub answers for it, and that answer
+    // decides. It is an answer, not a failure: the read is not tried again.
+    let w = World::new("start-no-issue");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
     let r = w.run7();
     assert_eq!(r.rc, 65);
     has(
@@ -254,8 +257,11 @@ fn a_number_answered_404_is_asked_what_it_is_and_is_taken_on_the_answer() {
     // When that ask answers nothing at all, the start refuses as an
     // unreadable answer: the number is not taken as a pull request on a
     // guess, and it is not taken as an issue either.
-    let w = World::new("start-404-ask");
-    w.touch("issue-404");
+    let w = World::new("start-no-issue-ask");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
     w.touch("what-is-fails");
     let r = w.run7();
     assert_eq!(r.rc, 65);
