@@ -441,9 +441,11 @@ mod tests {
     }
 
     /// A whole history the page read of the port already judges without a
-    /// second read: the answers are consulted before the own reads, and an
-    /// answer spends no slot of the cap. An issue the map does not hold is
-    /// read as before, and its failure said as before.
+    /// second read of the history: the answers are consulted before the
+    /// own reads, and an answer spends no slot of the cap. The credit
+    /// stands on it, as on an own read. An issue the map does not hold is
+    /// read as before, and its failure said as before. The marks still ask
+    /// their second answer.
     #[test]
     fn a_history_the_page_already_read_judges_without_a_second_read() {
         struct Counting {
@@ -456,7 +458,7 @@ mod tests {
             }
             fn marks(&mut self) -> Got<Whole<MarkHeld>> {
                 self.calls.push("marks".to_string());
-                Ok(Whole::new(vec![]))
+                held(READY_ID)
             }
         }
         // #7 and #8 are the issues the page cut short; the rest are whole.
@@ -493,6 +495,82 @@ mod tests {
         // One own read, for #8 alone, and the marks read after it: the
         // answer spent no slot of the cap.
         assert_eq!(reads.calls, ["history 8".to_string(), "marks".to_string()]);
+        // And the answer carries the credit itself, not just the silence:
+        // ann's application through the answer's history credits #7, as it
+        // would from an own read, while #8 waits unread.
+        assert_eq!(why(j.credits.standing(7, GrantLabel::Ready)), None, "#7 stands");
+        assert_eq!(
+            why(j.credits.start_credit(7)),
+            None,
+            "the answer's application credits a start"
+        );
+        assert_eq!(
+            why(j.credits.standing(8, GrantLabel::Ready)),
+            Some(Why::HistoryUnread),
+            "#8 waits unread"
+        );
+    }
+
+    /// The answers are judged by the same rules as an own read: who
+    /// applied and what the newest event is decide the same way through
+    /// the answers, so a sequence of two accounts is not judged more
+    /// softly for having come from the page.
+    #[test]
+    fn an_answered_history_is_judged_by_the_same_rules_as_an_own_read() {
+        let mallory = |what: Happened, at: i64, event: &str| {
+            let mut m = PortAccount::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Person);
+            m.id = Some(AccountId::new("666"));
+            let mut e = TicketEvent::new(what);
+            e.by = Some(m);
+            e.at = Some(At::new(at));
+            e.event_id = Some(EventId::new(event));
+            e.mark_id = Some(MarkId::new(READY_ID));
+            e
+        };
+        // ann applied, mallory took it off: the newest event is a removal.
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann(), mallory(Happened::Unmarked(Mark::Act(Act::Approve)), 2_000, "LE_two")];
+        let (j, calls) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), Some(Why::TakenOff));
+        assert_eq!(calls, ["marks"], "the answered history pays a marks read only");
+        // And one account the rules do not allow applied the label: the
+        // answers path refuses it as an own read would.
+        let mut took = Took::default();
+        took.items = vec![mallory(Happened::Marked(Mark::Act(Act::Approve)), 2_000, "LE_two")];
+        let (j, _) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), Some(Why::NotAllowed));
+    }
+
+    /// Judge issue 1 with the whole history `took` answered by the page,
+    /// the marks queue answering `after` once.
+    fn judged_answered(
+        n: u64,
+        cut: &[u64],
+        took: Took<TicketEvent>,
+        after: Got<Whole<MarkHeld>>,
+    ) -> (Judged, Vec<String>) {
+        let w = world(n);
+        let open = work(&w);
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![after],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &cut.iter().copied().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        (j, stub.calls)
     }
 
     fn why(c: Credit) -> Option<Why> {
