@@ -450,13 +450,18 @@ fn pause_args(rest: &[String]) -> Result<String, &'static str> {
     Ok(reason.unwrap_or_default())
 }
 
-/// The bytes of a pause flag, the one form of them: who holds, when, and
-/// why. Every writer of the flag goes through here, `tehas pause` and the
-/// update's carry alike (R1).
-pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str) -> String {
+/// The bytes of a pause flag, the one form of them: who holds, when, why,
+/// and, for a temporary hold, who owns it. A flag with no owner is a pause
+/// a person asked for. Every writer of the flag goes through here, `tehas
+/// pause` and the update's carry alike (R1).
+pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str, owner: Option<&str>) -> String {
     let held = |text: &str| Value::String(text.to_string()).to_string();
+    let owner = match owner {
+        Some(word) => format!(",\"owner\":{}", held(word)),
+        None => String::new(),
+    };
     format!(
-        "{{\"by\":{},\"at\":{},\"reason\":{}}}\n",
+        "{{\"by\":{},\"at\":{},\"reason\":{}{owner}}}\n",
         held(by),
         held(at),
         held(reason),
@@ -465,62 +470,66 @@ pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str) -> String {
 
 /// `tehas pause`: the first pause wins. A host already paused says what already
 /// is and its flag is kept as it was; a file which is no flag holds no flag to
-/// keep, so it is replaced with one which can be read.
+/// keep, so it is replaced with one which can be read. The one name the pause
+/// does not keep is the update's hold of a failed carry read: the operator's
+/// pause takes the name with a flag of their own, which no later read lifts.
+/// The reading, the keeping or taking of the name, and the writing stand
+/// under the carry's door on the lock of the flag's name, so a pause taken
+/// beside the carry's read of the issue is seen whole on both sides.
 fn pause_set(file: &Path, reason: &str) -> u8 {
-    match read_pause(file) {
-        Reading { state, fields, .. } if state == "ok" && !fields.is_empty() => {
-            // The field of the flag with its quotes off: what a reader of the
-            // object would take from it.
-            let of = |want: &str| {
-                fields
-                    .iter()
-                    .find(|(name, _)| name == want)
-                    .map(|(_, value)| value.trim_matches('"').to_string())
-                    .unwrap_or_default()
-            };
-            tehas_core::outln!("{}", pause_kept(&of("at"), &of("by"), &of("reason"), file));
-            return 0;
-        }
-        Reading { state, fields, .. } => {
-            if state != "none" && (state != "ok" || fields.is_empty()) {
+    match crate::update::carry::pause_door(file, |current, own| {
+        match current.state {
+            "ok" if !own => {
+                // A flag of anyone else is a person's flag, whatever its
+                // owner key says: the first pause wins.
+                tehas_core::outln!(
+                    "{}",
+                    pause_kept(&current.at, &current.by, &current.reason, file)
+                );
+                return Ok(0);
+            }
+            "ok" => {
+                // What stands here is the update's own hold of a failed
+                // carry read, not a pause: fall through and write the
+                // operator's own flag over it.
+            }
+            "none" => {}
+            _ => {
                 // The file in the way is named by this command, which is the
                 // one that knows its path, and says what it is not.
                 eprintln!("tehas pause: {}; writing a new one", not_a_flag(file));
             }
         }
-    }
-    if file.is_dir() {
-        eprintln!("tehas pause: {}", not_a_flag(file));
-        return 1;
-    }
-    let dir = match file.parent() {
-        Some(d) => d,
-        None => {
-            eprintln!("tehas pause: {} holds no directory", file.display());
-            return 1;
+        if file.is_dir() {
+            eprintln!("tehas pause: {}", not_a_flag(file));
+            return Ok(1);
         }
-    };
-    if let Err(e) = fs::create_dir_all(dir) {
-        eprintln!("tehas pause: could not create {}: {e}", dir.display());
-        return 1;
+        let said = oneline(reason);
+        let (by, at) = (account::name(), time::iso(now()));
+        let doc = flag_bytes(&by, &at, &said, None);
+        // The name is the one name, so a leftover of a run killed mid-write,
+        // or something planted in state/ under it, is removed first and the
+        // new file made from nothing at mode 0600: what lands is this
+        // document.
+        if let Err(e) =
+            tehas_core::file::write_atomic(file, doc.as_bytes(), 0o600, &Temp::Predictable)
+        {
+            eprintln!("tehas pause: could not write {}: {e}", file.display());
+            return Ok(1);
+        }
+        tehas_core::outln!(
+            "{}\nno new cycle starts on this host: {}",
+            pause_written(&at, &by, &said),
+            file.display()
+        );
+        Ok(0)
+    }) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("tehas pause: {e}");
+            1
+        }
     }
-    let said = oneline(reason);
-    let (by, at) = (account::name(), time::iso(now()));
-    let doc = flag_bytes(&by, &at, &said);
-    // The name is the one name, so a leftover of a run killed mid-write, or
-    // something planted in state/ under it, is removed first and the new file
-    // made from nothing at mode 0600: what lands is this document.
-    if let Err(e) = tehas_core::file::write_atomic(file, doc.as_bytes(), 0o600, &Temp::Predictable)
-    {
-        eprintln!("tehas pause: could not write {}: {e}", file.display());
-        return 1;
-    }
-    tehas_core::outln!(
-        "{}\nno new cycle starts on this host: {}",
-        pause_written(&at, &by, &said),
-        file.display()
-    );
-    0
 }
 
 /// `tehas resume`: the flag is gone. The name pause writes through goes too,

@@ -238,7 +238,9 @@ answer. A cycle already running finishes, and the poll still stops one whose iss
 is closed or whose pull request is merged or closed, and still clears an issue
 marked `tehas:running` with no cycle behind it. The flag is read without asking
 GitHub anything, so a host can be paused when GitHub cannot be reached. Pausing a
-paused host succeeds and keeps the first flag. The reason is the value of
+paused host succeeds and keeps the first flag, except over the update's hold of
+a failed carry read: there the pause writes a flag of the operator's own, which
+no later read lifts. The reason is the value of
 `--reason`, kept to 200 characters, and it reaches pages that may be public. A
 reason given without `--reason` is refused with 64 and names the flag.
 
