@@ -9,7 +9,8 @@
 //! the answer, not a call for the blueprint beside it. The one exception:
 //! when the blueprint's whole read comes back cut past the bound, the
 //! newest hundred are asked of the ticket's tail, as the base read asked
-//! them — the whole read names a bound no tail carries.
+//! them. The whole read names a bound no tail carries, so a tail that
+//! answers none after a cut fails the read closed.
 
 use serde_json::{json, Value};
 use tehas_core::time::iso;
@@ -152,7 +153,8 @@ fn one(
         (Some(no), Some(b)) => match b.comments(no, Bound::from(NEWEST)) {
             Ok(whole) => whole.into_items(),
             Err(Outcome::Unread(Unread::Cut)) => match t.notes(&key, Window::Last(NEWEST)) {
-                Ok(took) => took.items,
+                Ok(took) if !took.items.is_empty() => took.items,
+                Ok(_) => return fail(&Outcome::Unread(Unread::Cut)),
                 Err(o) => return fail(&o),
             },
             Err(o) => return fail(&o),
