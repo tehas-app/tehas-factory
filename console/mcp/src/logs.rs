@@ -1019,7 +1019,11 @@ fn scan(
     // answered more than was asked.
     let stopped_want = seen >= want;
     let mut at_end = false;
-    let mut span = 64usize;
+    // A span starts at the window's own size: a round then doubles what
+    // was already read, so a big window is reached in a few whole masks
+    // rather than in dozens of ones that each re-mask it (#4125 review,
+    // rc-reviewer2's M2).
+    let mut span = lines.len().max(64);
     while !at_end
         && raw_read < stop
         && (tail.is_some()
