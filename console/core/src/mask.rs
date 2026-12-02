@@ -111,7 +111,8 @@ pub fn mask(s: &str) -> String {
 /// the window can start inside a key, and its body lines have no shape of
 /// their own to be caught by. A leading run of the key's body lines at the
 /// window's start mutes the same way before any marker, and a plain line
-/// ends the run; leading blanks and a trailing CR do not hide a body line.
+/// ends the run; leading blanks, trailing blanks and the console line's
+/// time-and-speaker prefix do not hide a body line.
 /// A header the write-time mask hid behind stars opens a block when the
 /// stars end the line: the mask saw only its entry, and the key may go on
 /// in a later one; stars with text after them are a key the rule closed
@@ -696,7 +697,7 @@ mod tests {
     // A header written as stars is a block the whole-string rule masked at
     // write time, and the key may go on in a LATER entry whose lines the
     // write-time mask never saw: such a header opens a block, and only stars
-    // with text after them — a key the rule closed within its entry — do not.
+    // with text after them, a key the rule closed within its entry, do not.
     // #4019 review round.
 
     #[test]

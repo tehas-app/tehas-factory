@@ -143,7 +143,7 @@ fn a_key_that_spans_lines_prints_no_body() {
     // a block opened above the kept 200 lines keeps its state into them.
     // The file has 251 lines and the window keeps lines 52..251: the header
     // sits on line 6, two hundred and forty-six lines above the file's end,
-    // and the key is long — two hundred and forty-four body lines, the file
+    // and the key is long: two hundred and forty-four body lines, the file
     // stopping before its footer. A cut that masked after keeping would mute
     // the body lines by the leading-run rule and print the last line, which
     // is too short to be read as body: the block the header opened above the

@@ -63,8 +63,11 @@ fn first_footer(b: &[u8], from: usize) -> Option<usize> {
 /// has already hidden behind stars opens a block too when the stars end the
 /// line: the mask at write time saw only its entry, and the key may go on in
 /// a later one. Stars with text after them are a key the rule closed within
-/// its entry, and open nothing. The shape stays here, beside the whole-string
-/// rule of `at`. #4019.
+/// its entry, and open nothing. A key the rule closed whole inside one entry
+/// is stored as a header and stars just like a header-only entry, so it opens
+/// a block as well: the line rule cannot tell it from a key that goes on, and
+/// the extra muting is the conservative direction. The shape stays here,
+/// beside the whole-string rule of `at`. #4019.
 #[cfg(feature = "mask")]
 pub(crate) fn open_block(s: &str) -> bool {
     let b = s.as_bytes();
@@ -92,18 +95,54 @@ pub(crate) fn block_end(s: &str) -> bool {
 
 /// Whether `s` looks like a private key's body line: the base64 alphabet
 /// with its padding, nothing else, and at least sixteen of them: a body
-/// line of a key is long, an ordinary short word is not. Leading blanks
-/// and a trailing CR are trimmed first, so an indented console entry line
-/// and a CR-terminated file line still read as body. A window that starts
-/// inside a key leads with lines like these, and a log line ends the
-/// run. #4019.
+/// line of a key is long, an ordinary short word is not. Leading blanks,
+/// the console line's time-and-speaker prefix, and trailing blanks are
+/// taken off first, so an entry's own first line with its time and speaker,
+/// an indented further line, and a CR-terminated file line all read as
+/// body. A window that starts inside a key leads with lines like these,
+/// and a plain line ends the run. #4019.
 #[cfg(feature = "mask")]
 pub(crate) fn key_body_line(s: &str) -> bool {
-    let s = s.trim_start();
-    let b = s.strip_suffix('\r').unwrap_or(s).as_bytes();
+    let s = strip_console_prefix(s.trim_start());
+    let b = s.trim_end().as_bytes();
     b.len() >= 16
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+}
+
+/// `s` with the console entry line's time and speaker taken off: the line
+/// must open like the formatter writes one, two columns of digits with
+/// colons, a space, the speaker and its padding, and the prefix must reach
+/// the formatter's columns; the text is judged after it. Stripping is a
+/// question of shape, not a fixed cut, so a speaker over its column cannot
+/// leave its tail in front of the text. A line that does not open so is
+/// returned as it came: a plain log line stays plain. #4030.
+#[cfg(feature = "mask")]
+fn strip_console_prefix(s: &str) -> &str {
+    let b = s.as_bytes();
+    let time = b.len() >= 9
+        && b[..2].iter().all(u8::is_ascii_digit)
+        && b[2] == b':'
+        && b[3..5].iter().all(u8::is_ascii_digit)
+        && b[5] == b':'
+        && b[6..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b' ';
+    if !time {
+        return s;
+    }
+    let after_speaker = b[9..]
+        .iter()
+        .position(|c| *c == b' ')
+        .map_or(b.len(), |p| 9 + p);
+    let text = b[after_speaker..]
+        .iter()
+        .position(|c| *c != b' ')
+        .map_or(b.len(), |p| after_speaker + p);
+    if text >= ENTRY_PREFIX_COLUMNS {
+        &s[text..]
+    } else {
+        s
+    }
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
@@ -332,7 +371,9 @@ mod tests {
         // A plain line that merely starts like the time is still plain, and
         // a short time-and-word run below the columns is no formatter prefix.
         assert!(!key_body_line("00:00:01 agent      the cycle is running"));
-        assert!(!key_body_line("00:00:01 a MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="));
+        assert!(!key_body_line(
+            "00:00:01 a MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
         // A trailing space or tab is no shape of its own either.
         assert!(key_body_line(
             "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0= \t"

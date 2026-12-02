@@ -55,9 +55,14 @@ pub fn format(entry: &Entry, now: u32) -> String {
     let first = lines.next().unwrap_or_default();
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
     let who = shown(&entry.who);
-    let mut out = format!("{h:02}:{m:02}:{s:02} {who:<10} {first}\n");
+    let columns = tehas_core::secret::ENTRY_PREFIX_COLUMNS;
+    let mut out = format!(
+        "{:columns$} {first}\n",
+        format!("{h:02}:{m:02}:{s:02} {who}"),
+        columns = columns - 1,
+    );
     for line in lines {
-        out.push_str(&format!("{:20}{line}\n", ""));
+        out.push_str(&format!("{:columns$}{line}\n", "", columns = columns));
     }
     out
 }
@@ -259,7 +264,10 @@ mod tests {
         let e = Entry::new("  result", "one\r\ntwo", None);
         assert_eq!(
             format(&e, NOON),
-            format!("12:00:00   result   one\n{}two\n", " ".repeat(20))
+            format!(
+                "12:00:00   result   one\n{}two\n",
+                " ".repeat(tehas_core::secret::ENTRY_PREFIX_COLUMNS)
+            )
         );
     }
 
@@ -409,7 +417,10 @@ mod tests {
         let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let who = "a-speaker-longer-than-the-columns";
         let entry = format(&Entry::new(who, format!("{body}\n{body}"), Some(1)), 1);
-        assert!(entry.starts_with("00:00:01 a-speaker-longer-than-the-columns "), "{entry}");
+        assert!(
+            entry.starts_with("00:00:01 a-speaker-longer-than-the-columns "),
+            "{entry}"
+        );
         let lines: Vec<String> = entry.lines().map(str::to_string).collect();
         let out = tehas_core::mask::mask_lines(&lines);
         assert!(out.iter().all(|l| l == "***"), "{out:?}");
