@@ -330,7 +330,14 @@ elif [ "$strict" = 1 ]; then
 else
   echo "skip  the workspace's lints (clippy is not installed)"
 fi
-step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+if has cargo && cargo check --version >/dev/null 2>&1; then
+  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
+fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
 if mkdir -p "$logs" && cp "$tmp/log" "$log" 2>/dev/null; then
