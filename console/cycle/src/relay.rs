@@ -654,7 +654,9 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// (the ports spec, "How a row left unknown is settled", `OpenBlueprint`).
 /// Some(Some) is the factory's own, with its link; Some(None) is none, or only
 /// a person's copy, so it was not made; None is a read that cannot tell: a
-/// match by an account that could be ours but is not vouched for among them.
+/// match by an account that could be ours but is not vouched for among them,
+/// or a hit list with nothing in it, the index lagging a write the site may
+/// have taken.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
@@ -666,6 +668,11 @@ fn opened(
     let hits = writes
         .search(title, Within::Titles, Some(true), first)
         .ok()?;
+    // An empty list settles nothing: the index lags a write the site may
+    // have taken, so only a list that answers can say the open is not in it.
+    if hits.items.is_empty() {
+        return None;
+    }
     for hit in hits.items.iter().filter(|h| h.title == title) {
         if scope.created.contains(&hit.no.get()) {
             continue;
