@@ -215,6 +215,15 @@ pub(crate) fn load_into(vars: &mut Vars, uid: &str, bash: &str) -> Result<(), St
     load::load(vars, &mut host, uid)
 }
 
+/// The host a load runs on, its warnings kept and not written: for a load
+/// that checks settings a person has not yet written.
+pub(crate) fn quiet_host(bash: &str) -> impl Host {
+    Real {
+        bash: bash.to_string(),
+        warned: Some(Vec::new()),
+    }
+}
+
 /// [`load_into`], with the load's warnings kept in `warned` instead of
 /// written, each without its `tehas: `.
 pub(crate) fn load_keeping_warnings(

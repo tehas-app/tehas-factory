@@ -1607,6 +1607,12 @@ exits 78.
   oversubscribe the slice, and on a host with many CPUs the ceiling would
   fall below the reserve. To run more cycles side by side, raise it and the
   host's memory together: 6 on a 64 GiB host gives each container 8 GiB.
+  `tehas config set` changes it, or `TEHAS_MAX_CYCLES`, on a running
+  factory, and the next poll takes it (see
+  [tehas config](/tools-control#tehas-config)). A raise that would lower the
+  container ceiling while a cycle runs is refused with 75 and writes nothing,
+  because a running cycle sizes its next container with the count it started
+  under: run `tehas drain` first.
 - No new cycle while the whole slice stalls on memory: `full avg60` of its
   memory pressure above 10 while more than half of the slice is promised.
   Below that the pressure is one container at its own ceiling, which a new
