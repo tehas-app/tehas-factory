@@ -891,6 +891,19 @@ struct Scanned {
     stopped: bool,
 }
 
+// The mask work of one `scan`, for the test that bounds it: every mask of
+// the line and of the window pays here, on the scanning thread alone, so
+// tests of other threads do not touch it.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MASK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_a_mask() {
+    MASK_CALLS.with(|c| c.set(c.get() + 1));
+}
+
 /// The file read line by line, buffered, and masked as one whole by the rule
 /// the whole-file reader masks with - the one line rule of the core, each
 /// newline kept as it was - so a line holds what of the secrets the patterns
@@ -977,6 +990,8 @@ fn scan(
         };
         lines.push(String::from_utf8_lossy(body).into_owned());
         ends.push(had_newline);
+        #[cfg(test)]
+        count_a_mask();
         let mut text = mask(&String::from_utf8_lossy(body));
         if had_newline {
             text.push('\n');
@@ -990,6 +1005,8 @@ fn scan(
         masked_read += text.len() as u64;
     }
     // The window masked as one whole and the mask's state at its end.
+    #[cfg(test)]
+    count_a_mask();
     let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
     // The reading may go on past its stop, to the cap or the end, on two
     // accounts: an open tail, whose footer may lie just below and
@@ -1019,6 +1036,8 @@ fn scan(
             }
             left -= 1;
         }
+        #[cfg(test)]
+        count_a_mask();
         (masked, tail) = tehas_core::mask::mask_lines(&lines);
         span = span.saturating_mul(2);
     }
@@ -1775,5 +1794,79 @@ mod tests {
         assert_eq!(s.found.len(), 1);
         assert_eq!(s.read, len);
         assert_eq!(s.last_end, Some(masked(&path).unwrap().len() as u64));
+    }
+
+    #[test]
+    fn a_search_resumes_from_the_first_muted_line_at_the_cap() {
+        // The cap lands inside a run of SHA-shaped lines: the run is the
+        // open tail, it is muted, and no hit of it answers in this call.
+        // The reading on must start at the run's first line, not past it:
+        // the end of the last line before the mute, so no hit is lost for
+        // good. A git rev-list-shaped log lost one that way (#4125 review,
+        // rc-reviewer2's M1).
+        let sha = |t: char| format!("deadbeef{t}{}", "0".repeat(31));
+        let lines = [
+            "plain one".to_string(),
+            "saw deadbeef here".to_string(),
+            sha('a'),
+            sha('b'),
+            sha('c'),
+            sha('d'),
+        ];
+        let (mut offs, mut pos) = (Vec::new(), 0u64);
+        for l in lines.iter() {
+            offs.push(pos);
+            pos += l.len() as u64 + 1;
+        }
+        // The cap lands with the second SHA line of the run.
+        let cap = offs[3] + lines[3].len() as u64 + 1;
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
+        let s1 = scan(&path, 0, cap, "deadbeef", 3).unwrap();
+        assert!(s1.stopped, "the cap was reached");
+        // Only the plain hit before the run answers; the muted run does not.
+        let joined: Vec<&str> = s1.found.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(joined, ["saw deadbeef here\n"]);
+        // The reading on starts at the run's first line, not from inside
+        // the mute: nothing that was muted is skipped for good.
+        assert_eq!(s1.last_end, Some(offs[2]), "the resume starts at the first muted line");
+        // And the hits come back: the next reading answers every SHA line.
+        let s2 = scan(&path, s1.last_end.unwrap(), SEARCH_BYTES_MAX, "deadbeef", 10).unwrap();
+        let texts: Vec<&str> = s2.found.iter().map(|l| l.text.as_str()).collect();
+        let expected: Vec<String> = ['a', 'b', 'c', 'd']
+            .iter()
+            .map(|t| format!("{}\n", sha(*t)))
+            .collect();
+        let expected: Vec<&str> = expected.iter().map(|s| s.as_str()).collect();
+        assert_eq!(texts, expected, "every muted hit comes back over the resume");
+    }
+
+    #[test]
+    fn a_search_bounds_the_work_of_reading_on() {
+        // The reading on masks the whole window once per round and the
+        // rounds double: the mask work is bounded by the rounds, not by
+        // the file times the rounds. A reading on that masked line by line,
+        // or grew its spans by one, pays for it here (#4125 review,
+        // rc-reviewer2's M2, the same test rc-reviewer3's L2 asks for).
+        let mut lines: Vec<String> = vec![
+            KEY_HEAD.to_string(),
+            KEY_BODY1.to_string(),
+            KEY_FOOT.to_string(),
+        ];
+        for i in 0..8192 {
+            lines.push(format!("plain {i} filler filler filler filler"));
+        }
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
+        MASK_CALLS.with(|c| c.set(0));
+        let s = scan(&path, 0, SEARCH_BYTES_MAX, "MHcCAQEE", 1).unwrap();
+        let calls = MASK_CALLS.with(|c| c.get());
+        // The stop counted the body line on its own mask (two lines read
+        // per line), the window opened with one whole mask, and the rounds
+        // to the end of the file double from the span. A reading on that
+        // masked line by line, or grew its spans by one, pays here.
+        assert!(calls <= 12, "{calls} masks for 8192 lines: the reading on must double, not grind");
+        assert_eq!(s.found.len(), 0, "the body answers as stars, the rest holds no needle");
+        assert!(!s.stopped, "the reading met the end of the file, not the cap");
     }
 }
