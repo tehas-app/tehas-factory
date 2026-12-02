@@ -179,6 +179,8 @@ case "$1 $2" in
         sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
         exit 0 ;;
       *"issueOrPullRequest(number: "*)
+        # what-is-fails fails the ask of what a number is.
+        fails what-is-fails
         n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
         echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
         exit 0 ;;

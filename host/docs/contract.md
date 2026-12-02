@@ -438,6 +438,17 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **The status answer reaches what the dashboard shows of the queue.**
+  #3897.
+  `tehas status --json` now also answers from the queue's own file beside
+  the health file: `queued`, `awaiting`, `stopped` and `completed` with
+  their rows (`number`, `title`, `url`, `updatedAt`, and `closedAt` for a
+  closed one), the five `links`, and the `noResources` word; and `versions`
+  carries `manager` (`name`, `version`) and the name of the image the
+  sandbox runs as `rukas.image`. A host with no queue file leaves the lists
+  out, as it leaves `previews` out.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: none.
 - **`tehas answer`, a question answered for a person.**
   #2794, #2808, #2813.
   `tehas answer <issue> <choice> --by <login> [--json]`, or
@@ -1515,17 +1526,19 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 6 GitHub calls by default.** #3449.
+- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 6 GitHub calls by default,
-  7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both,
-  where 1.x made 1. `TEHAS_POLL_BUDGET` counts time and writes, not
+  place of one large page. An idle poll makes 5 GitHub calls by default,
+  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
+  where 1.x made 1. The credit judge asks the repository's labels again
+  only when it read an issue's history, so an idle poll asks them once.
+  `TEHAS_POLL_BUDGET` counts time and writes, not
   reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 6 calls for each idle poll by default, 7 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both.
+  tools plans for 5 calls for each idle poll by default, 6 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.

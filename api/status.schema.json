@@ -157,6 +157,84 @@
         }
       }
     },
+    "queued": {
+      "description": "The issues queued for a cycle, as the queue's own file beside the health file last wrote them: the dashboard's In line. A row is left out when it cannot be shown or followed. Left out entirely when there is no such file, as on a host that never polled.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "awaiting": {
+      "description": "The issues waiting for their merge, as the queue's own file last wrote them: the dashboard's Waiting for your review.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "stopped": {
+      "description": "The open issues waiting for a person, as the queue's own file last wrote them: the dashboard's Stopped.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "completed": {
+      "description": "The issues this factory closed, as the queue's own file last wrote them: the dashboard's Completed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt", "closedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "closedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "links": {
+      "description": "Where the queries behind the four lists and all open issues live on GitHub, beside the lists. Left out when the queue's file gives one of them incompletely.",
+      "type": "object",
+      "required": ["queued", "awaiting", "stopped", "completed", "all"],
+      "additionalProperties": false,
+      "properties": {
+        "queued": {"type": "string", "pattern": "^https://"},
+        "awaiting": {"type": "string", "pattern": "^https://"},
+        "stopped": {"type": "string", "pattern": "^https://"},
+        "completed": {"type": "string", "pattern": "^https://"},
+        "all": {"type": "string", "pattern": "^https://"}
+      }
+    },
+    "noResources": {
+      "description": "True when the last round of the queue found no resources for a cycle. Left out when there is no queue file to read.",
+      "type": "boolean"
+    },
     "room": {
       "description": "Free places as the last poll counted them.",
       "type": ["object", "null"],
@@ -172,7 +250,7 @@
     },
     "versions": {
       "type": "object",
-      "required": ["platform", "rukas"],
+      "required": ["platform", "rukas", "manager"],
       "additionalProperties": false,
       "properties": {
         "platform": {
@@ -188,12 +266,23 @@
         },
         "rukas": {
           "type": "object",
-          "required": ["version", "latest", "behind"],
+          "required": ["image", "version", "latest", "behind"],
           "additionalProperties": false,
           "properties": {
+            "image": {"description": "The name of the image the sandbox runs, as health read it.", "type": ["string", "null"]},
             "version": {"type": ["string", "null"]},
             "latest": {"type": ["string", "null"]},
             "behind": {"type": ["boolean", "null"]}
+          }
+        },
+        "manager": {
+          "description": "The program that manages this factory, as health read it. Each value null when it cannot be read and never left out.",
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": ["string", "null"]},
+            "version": {"type": ["string", "null"]}
           }
         }
       }

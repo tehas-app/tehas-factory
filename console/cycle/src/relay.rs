@@ -2216,17 +2216,15 @@ mod tests {
     /// A gh that writes what it was called with, its token and its standard
     /// input, and answers 0.
     fn stub_gh(d: &TestDir) -> PathBuf {
-        let gh = d.join("gh");
         let log = d.join("gh.log");
-        tehas_core::testing::write_exe(
-            &gh,
+        tehas_core::testing::stub_gh(
+            d,
             format!(
-                "#!/bin/sh\nprintf '%s|' \"$@\" >>'{l}'\nprintf 'token=%s,%s\\n' \"$GH_TOKEN\" \"$TEHAS_GH_TOKEN\" >>'{l}'\ncat >>'{l}'\necho posted\n",
+                "printf '%s|' \"$@\" >>'{l}'\nprintf 'token=%s,%s\\n' \"$GH_TOKEN\" \"$TEHAS_GH_TOKEN\" >>'{l}'\ncat >>'{l}'\necho posted",
                 l = log.display(),
             ),
         )
-        .unwrap();
-        gh
+        .unwrap()
     }
 
     #[test]
