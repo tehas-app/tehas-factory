@@ -1353,10 +1353,7 @@ mod tests {
             last: None,
         };
         let c = console(live, Some(&section), 10).expect("the console section");
-        assert_eq!(
-            c.lines,
-            ["first", "export DB_PASSWORD=***", "last line"]
-        );
+        assert_eq!(c.lines, ["first", "export DB_PASSWORD=***", "last line"]);
     }
 
     /// The tail bound keeps the last lines, and a name that is not a plain
