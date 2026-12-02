@@ -1322,6 +1322,7 @@ hold a slot for ever:
 | Step | Bound | After it |
 | --- | --- | --- |
 | GitHub's answer for the issue before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses its number and exits 65, with `GitHub could not be asked what the number is (3 tries, the last: no answer within 60s)` |
+| The answer for the issue's labels before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses the start and exits 65, with `GitHub could not be asked for its labels (3 tries, the last: no answer within 60s)` |
 | The image's `--capabilities` answer before a cycle | 120 s | `tehas work` exits 78, with `gave no --capabilities answer` |
 | The push check before a cycle | 300 s | `tehas work` exits 3, with `the push check did not end within 300s` |
 | The product's install before a cycle | 1800 s | `tehas work` exits 78, with `the install did not end within 1800s` in the `.preflight` file |
@@ -1337,6 +1338,15 @@ hold a slot for ever:
 | A planning turn | `TEHAS_PLAN_TIMEOUT`, then a quarter of an hour (`RuntimeMaxSec` of `tehas-plan-<issue>.service`) | The next poll reports the turn as cut off |
 | One child of a cycle | `TEHAS_CHILD_TIMEOUT`, given as `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` | pi-rukas ends the child and the cycle goes on without it |
 | The code index | 30 minutes for the indexer, then 40 minutes for the unit (`RuntimeMaxSec` of `tehas-index.service`) | The index stays as it was. The next poll starts the cycles |
+
+A start asks GitHub two questions before it clones: what the number is, and
+what the issue's labels are. The labels answer the marks the start decides on,
+the `needs-human-attention` hold among them: an issue a handoff left with that
+label starts again only on a person's answer. The labels read gets the same
+three tries of 60 s as the number read. A read that no answer came to refuses
+the start as the row says; an answer that came but could not be read is refused
+the same way, with `GitHub's answer for its labels could not be read
+(<the fault>)`.
 
 `tehas-cycle@.service` stops a cycle after 8 hours (`RuntimeMaxSec`), as the
 last bound for a hang that none of these reaches. The stop is a TERM, and the
