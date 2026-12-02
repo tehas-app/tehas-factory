@@ -906,7 +906,7 @@ rm -rf "$roots"
 overlap() { # "together": each file ends once two have started, or fails at 20 s
   fresh
   local hold='sleep 0.3'
-  [ "${1-}" != together ] || hold="until [ \$(grep -c ^start '$T/order') -ge 2 ]; do [ \$SECONDS -lt 20 ] || exit 1; sleep 0.1; done"
+  [ "${1-}" != together ] || hold="until [ \"\$(grep -c ^start '$T/order')\" -ge 2 ]; do [ \$SECONDS -lt 20 ] || exit 1; sleep 0.1; done"
   for n in a b c; do
     printf '#!/usr/bin/env bash\necho "start %s" >>"%s"\n%s\necho "end %s" >>"%s"\necho "%s: 1 cases, 0 failed"\n' \
       "$n" "$T/order" "$hold" "$n" "$T/order" "$n" >"$repo/test/${n}_test.sh"
