@@ -309,13 +309,21 @@ impl GitHub {
             carrying_any: filter.carrying_any.clone(),
             ..Default::default()
         };
-        let words = format!("{} sort:created-asc", crate::ticket::search_words(self, &narrow)?);
+        let words = format!(
+            "{} sort:created-asc",
+            crate::ticket::search_words(self, &narrow)?
+        );
         let query = marked_question();
         let mut all: Vec<ClosedTicket> = Vec::new();
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
         loop {
-            let out = self.search_paged("the marked closed issues", &query, &words, cursor.as_deref())?;
+            let out = self.search_paged(
+                "the marked closed issues",
+                &query,
+                &words,
+                cursor.as_deref(),
+            )?;
             let mut page: Page<ClosedNode> =
                 crate::graphql::part(&out, "/data/search", (self.now)())?;
             let info = page.page_info.take();

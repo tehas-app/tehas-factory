@@ -533,7 +533,9 @@ impl Board for Join {
         since: At,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        let closed = self.tickets.closed_since(&Filter::default(), since, bound)?;
+        let closed = self
+            .tickets
+            .closed_since(&Filter::default(), since, bound)?;
         let keys = closed
             .into_items()
             .into_iter()

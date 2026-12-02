@@ -859,7 +859,14 @@ impl GitHub {
     ) -> Got<String> {
         let q = format!("q={words}");
         let query = format!("query={question}");
-        let mut args = vec!["api".to_string(), "graphql".to_string(), "-f".to_string(), q, "-f".to_string(), query];
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".to_string(),
+            "-f".to_string(),
+            q,
+            "-f".to_string(),
+            query,
+        ];
         if let Some(c) = cursor {
             args.extend(["-f".to_string(), format!("cursor={c}")]);
         }

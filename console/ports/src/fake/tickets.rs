@@ -127,20 +127,22 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
 /// `filter` takes, in list order. A ticket's merged changes are those that
 /// close it where ticket and blueprint are one item; none in a split world.
 fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
-    listed(s, |i| !i.open && i.closed.is_some_and(&when) && takes(filter, i))
-        .into_iter()
-        .filter_map(|d| {
-            let at = s.ticket_at(&d.key)?;
-            let item = &s.items[at];
-            Some(ClosedTicket {
-                closed: item.closed?,
-                closer: item.closer.clone(),
-                part_count: item.parts.len() as u32,
-                merged: merged_closing(s, item),
-                digest: d,
-            })
+    listed(s, |i| {
+        !i.open && i.closed.is_some_and(&when) && takes(filter, i)
+    })
+    .into_iter()
+    .filter_map(|d| {
+        let at = s.ticket_at(&d.key)?;
+        let item = &s.items[at];
+        Some(ClosedTicket {
+            closed: item.closed?,
+            closer: item.closer.clone(),
+            part_count: item.parts.len() as u32,
+            merged: merged_closing(s, item),
+            digest: d,
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// The merged changes that close a ticket, where ticket and blueprint are

@@ -868,8 +868,7 @@ fn closed_read(
     controls: &[TicketKey],
     watched: &[Mark],
 ) -> (Option<Vec<ClosedTicket>>, Option<Got<Vec<ClosedTicket>>>) {
-    let window =
-        reads.closed_since(&Filter::default(), events_since, Bound::from(CLOSED_BOUND));
+    let window = reads.closed_since(&Filter::default(), events_since, Bound::from(CLOSED_BOUND));
     match window {
         Ok(whole) => {
             let whole = whole.into_items();
@@ -1117,10 +1116,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         repo,
         control: issue,
         now: at.clone(),
-        issues: open
-            .as_ref()
-            .map(|t| t.items())
-            .unwrap_or_default(),
+        issues: open.as_ref().map(|t| t.items()).unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,
         query: shipped_query,

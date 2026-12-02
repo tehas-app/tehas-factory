@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tehas_core::forge::GhRunner;
 use tehas_github::GitHub;
 use tehas_ports::{
-    laws, At, Bound, ChangeNo, ChangeState, ClosedTicket, CloseReason, Closer, CommitId, Filter,
+    laws, At, Bound, ChangeNo, ChangeState, CloseReason, ClosedTicket, Closer, CommitId, Filter,
     Got, ItemName, KeyText, Mark, Outcome, Passing, ProjectName, Refusal, Sent, State, TicketKey,
     TicketState, Tickets, Unread, WebLink,
 };
@@ -329,8 +329,18 @@ fn marked_closed_since_of_one_page_is_one_call_that_asks_the_marks_by_word() {
     let page1 = search_page(
         LAST,
         &[
-            closed_node(9, &["tehas:running"], "2026-02-02T00:00:00Z", "2026-02-03T00:00:00Z"),
-            closed_node(7, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z"),
+            closed_node(
+                9,
+                &["tehas:running"],
+                "2026-02-02T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
+            closed_node(
+                7,
+                &["tehas:running"],
+                "2026-02-01T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
         ],
     );
     let (mut gh, asked) = stub(vec![page1]);
@@ -341,7 +351,9 @@ fn marked_closed_since_of_one_page_is_one_call_that_asks_the_marks_by_word() {
     let line = asked.lock().unwrap()[0].clone();
     assert!(line.starts_with("api graphql -f q="), "{line}");
     assert!(
-        line.contains(r#"q=repo:acme/widget is:issue is:closed label:"tehas:running" sort:created-asc"#),
+        line.contains(
+            r#"q=repo:acme/widget is:issue is:closed label:"tehas:running" sort:created-asc"#
+        ),
         "{line}"
     );
     assert!(
@@ -359,11 +371,21 @@ fn keys_of(got: &[ClosedTicket]) -> Vec<TicketKey> {
 fn marked_closed_since_asks_the_next_page_from_the_cursor_it_held() {
     let page1 = search_page(
         MORE,
-        &[closed_node(7, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z")],
+        &[closed_node(
+            7,
+            &["tehas:running"],
+            "2026-02-01T00:00:00Z",
+            "2026-02-03T00:00:00Z",
+        )],
     );
     let page2 = search_page(
         LAST,
-        &[closed_node(9, &["tehas:running"], "2026-02-02T00:00:00Z", "2026-02-04T00:00:00Z")],
+        &[closed_node(
+            9,
+            &["tehas:running"],
+            "2026-02-02T00:00:00Z",
+            "2026-02-04T00:00:00Z",
+        )],
     );
     let (mut gh, asked) = stub(vec![page1, page2]);
     let got = closed_of(&mut gh, &running(), "2026-02-01T00:00:00Z", 10).unwrap();
@@ -379,8 +401,18 @@ fn marked_closed_since_holds_every_hit_to_the_marks_again() {
     let page = search_page(
         LAST,
         &[
-            closed_node(7, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z"),
-            closed_node(8, &["tehas:shipped"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z"),
+            closed_node(
+                7,
+                &["tehas:running"],
+                "2026-02-01T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
+            closed_node(
+                8,
+                &["tehas:shipped"],
+                "2026-02-01T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
         ],
     );
     let (mut gh, asked) = stub(vec![page]);
@@ -395,7 +427,12 @@ fn marked_closed_since_of_a_refused_page_is_its_outcome_never_a_short_list() {
     // the read fails by name, it does not return what the first page held.
     let page1 = search_page(
         MORE,
-        &[closed_node(7, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z")],
+        &[closed_node(
+            7,
+            &["tehas:running"],
+            "2026-02-01T00:00:00Z",
+            "2026-02-03T00:00:00Z",
+        )],
     );
     let (mut gh, asked) = stub(vec![page1, Err("HTTP 503: upstream")]);
     assert_eq!(
@@ -410,13 +447,28 @@ fn marked_closed_since_one_past_its_bound_is_cut_with_the_page_that_shows_it() {
     let page1 = search_page(
         MORE,
         &[
-            closed_node(7, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z"),
-            closed_node(8, &["tehas:running"], "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z"),
+            closed_node(
+                7,
+                &["tehas:running"],
+                "2026-02-01T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
+            closed_node(
+                8,
+                &["tehas:running"],
+                "2026-02-01T00:00:00Z",
+                "2026-02-03T00:00:00Z",
+            ),
         ],
     );
     let page2 = search_page(
         LAST,
-        &[closed_node(9, &["tehas:running"], "2026-02-02T00:00:00Z", "2026-02-04T00:00:00Z")],
+        &[closed_node(
+            9,
+            &["tehas:running"],
+            "2026-02-02T00:00:00Z",
+            "2026-02-04T00:00:00Z",
+        )],
     );
     let (mut gh, asked) = stub(vec![page1, page2]);
     assert_eq!(
