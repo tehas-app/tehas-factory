@@ -550,12 +550,6 @@ pub fn words(given: &[String]) -> Result<bool, u8> {
     })
 }
 
-/// A field of a row: its value, or null when the key is absent or holds
-/// null. The person's read prints every key, so the object is closed.
-fn field<T: Clone + Serialize>(at: &Option<Option<T>>) -> Value {
-    held(at).map(|v| json!(v)).unwrap_or(Value::Null)
-}
-
 /// The object `--json` prints of a list, `api` and `state` first. What the
 /// list does not know is left out: the object is closed, as
 /// `api/preview.schema.json` says.
@@ -565,12 +559,12 @@ fn object(list: &PreviewList) -> String {
         .iter()
         .map(|r| {
             json!({
-                "number": field(&r.row.number),
-                "name": field(&r.row.name),
-                "sha": field(&r.row.sha),
-                "state": field(&r.row.state),
-                "reason": field(&r.row.reason),
-                "time": field(&r.row.time),
+                "number": held(&r.row.number),
+                "name": held(&r.row.name),
+                "sha": held(&r.row.sha),
+                "state": held(&r.row.state),
+                "reason": held(&r.row.reason),
+                "time": held(&r.row.time),
                 "title": r.row.title.clone().unwrap_or(Value::Null),
                 "url": r.row.url.clone().unwrap_or(Value::Null),
                 "address": r.address,
@@ -580,7 +574,7 @@ fn object(list: &PreviewList) -> String {
     let last_sweep = list
         .last_sweep
         .as_ref()
-        .map(|s| json!({"time": field(&s.time), "removed": field(&s.removed)}));
+        .map(|s| json!({"time": held(&s.time), "removed": held(&s.removed)}));
     json!({
         "api": 1,
         "state": "ok",
