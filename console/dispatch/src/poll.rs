@@ -310,6 +310,12 @@ fn plan_bounds_of_env() -> Result<(u64, u64), String> {
     )
 }
 
+/// The seconds of the snapshot's caps probe, by the core's one reading; the
+/// words of a refusal name the setting and the shape it accepts.
+fn caps_wait_of_env() -> Result<u64, String> {
+    tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
+}
+
 fn writer(
     home: &Path,
     settings: &Settings,
@@ -650,6 +656,12 @@ pub fn run_poll(
     // The poll hands both bounds to the unit of a turn, so a value it cannot
     // read stops it before the lock, a write or any call.
     if let Err(why) = plan_bounds_of_env() {
+        say(&format!("ERROR: {why}"));
+        return 78;
+    }
+    // The snapshot's caps probe waits by this setting, so a value the poll
+    // cannot read stops it before the lock, a write or any call.
+    if let Err(why) = caps_wait_of_env() {
         say(&format!("ERROR: {why}"));
         return 78;
     }
@@ -1705,6 +1717,34 @@ mod tests {
         }
     }
 
+    /// The process's `TEHAS_CAPS_WAIT`, taken off and put back as it was
+    /// when the guard goes, a panic included; held under a lock, since every
+    /// poll reads it and the tests share the process's environment.
+    #[allow(dead_code)] // the lock is held, never read
+    struct CapsWait(
+        std::sync::MutexGuard<'static, ()>,
+        Option<std::ffi::OsString>,
+    );
+
+    impl CapsWait {
+        fn take() -> CapsWait {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = std::env::var_os("TEHAS_CAPS_WAIT");
+            std::env::remove_var("TEHAS_CAPS_WAIT");
+            CapsWait(held, kept)
+        }
+    }
+
+    impl Drop for CapsWait {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var("TEHAS_CAPS_WAIT", v),
+                None => std::env::remove_var("TEHAS_CAPS_WAIT"),
+            }
+        }
+    }
+
     #[test]
     fn a_login_the_first_mint_wrote_is_the_bot_and_the_millwright_of_the_poll() {
         let _env = Logins::take();
@@ -1873,6 +1913,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_finds_the_lock_held_leaves_the_ask_for_the_next_poll() {
+        let _env = CapsWait::take();
         let home = poll_home("again-held");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1897,6 +1938,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_takes_the_lock_takes_the_ask_with_it() {
+        let _env = CapsWait::take();
         let home = poll_home("again-taken");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1909,6 +1951,32 @@ mod tests {
         );
         // This poll is the one that was asked for, so the ask is gone.
         assert!(!again.exists(), "the poll that ran left the ask");
+    }
+
+    /// A caps wait the poll cannot read stops it with 78, before the lock,
+    /// a write or any call: the refused poll takes nothing of the home.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_poll_before_the_lock() {
+        let _env = CapsWait::take();
+        std::env::set_var("TEHAS_CAPS_WAIT", "1.5");
+        let home = poll_home("caps-wait-unreadable");
+        let taken = Home::new(&*home).state(State::DispatchTaken);
+        let rc = run_poll(
+            &home,
+            &Settings::parse(&json!({})),
+            false,
+            crate::events::wiring(),
+            no_wiring(),
+        );
+        assert_eq!(rc, 78, "a wait it cannot read is no wait");
+        assert!(
+            !taken.exists(),
+            "the refused poll took the dispatcher's lock"
+        );
+        assert!(
+            !home.join("logs").exists(),
+            "the refused poll wrote to the home"
+        );
     }
 
     /// The poll's lock gives the flock back by unlocking, not by the close
