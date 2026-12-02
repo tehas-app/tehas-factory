@@ -765,8 +765,8 @@ fn closed_read(
             let whole = whole.into_items();
             // shipped.rs's rule, with no number excluded: the control
             // issue is gone, so nothing is excluded.
-            let shipped = (shipped_since >= events_since)
-                .then(|| shipped::of(&whole, shipped_since, &[]));
+            let shipped =
+                (shipped_since >= events_since).then(|| shipped::of(&whole, shipped_since, &[]));
             (Some(watched_kept(whole, watched)), shipped)
         }
         Err(Outcome::Unread(tehas_ports::Unread::Cut)) => {
