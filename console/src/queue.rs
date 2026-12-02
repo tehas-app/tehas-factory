@@ -520,7 +520,7 @@ fn snapshot(f: &Facts) -> J {
         with(&|h| h.contains(&Mark::Act(Act::Plan)) || h.contains(&Mark::State(State::Planning))),
         "number",
     );
-    let mut completed = sorted(f.shipped.iter().map(slim).collect(), "closedAt");
+    let mut completed = sorted(f.shipped.iter().map(slim).collect(), CLOSED_AT);
     completed.reverse();
     let planning = J::num(planned.len() as f64);
     let mut fields = vec![
@@ -647,7 +647,7 @@ fn events(
     for issue in now_snapshot.get(COMPLETED).items() {
         let new = was.is_null() || !holds(&old_done, issue.get("number"));
         let at = issue
-            .get("closedAt")
+            .get(CLOSED_AT)
             .as_str()
             .and_then(time::from_iso_jq)
             .and_then(recent);
