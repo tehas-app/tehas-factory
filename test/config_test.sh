@@ -195,7 +195,7 @@ t_run "$load && echo \"\$TEHAS_REPO\""
 t_eq "$t_out" "acme/widget"
 
 t_case "a setting only in the environment is not used"
-t_instance TEHAS_CONTROL_ISSUE=1 TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_GITHUB_APP_ID=1
 T_ENV=(TEHAS_REPO=other/thing TEHAS_SITE_INDEXING=1 PI_ENSEMBLE_DEBUG=1)
 t_run "$load && echo \"[\${TEHAS_REPO:-}] [\$TEHAS_SITE_INDEXING] [\${PI_ENSEMBLE_DEBUG:-}]\""
 t_eq "$t_out" "[] [0] []"
@@ -266,7 +266,7 @@ t_contains "$t_out" "no instance.env in $T/home/.config/tehas"
 export TEHAS_INSTANCE_DIR=$saved
 
 t_case "tehas_require_instance_settings names an unset setting and exits 78"
-t_instance TEHAS_CONTROL_ISSUE=1 TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_GITHUB_APP_ID=1
 t_run "$load && tehas_require_instance_settings; echo not-reached"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: TEHAS_REPO is not set (see $T/instance/instance.env)"
@@ -304,7 +304,7 @@ for missing in "${required_names[@]}"; do
   t_contains "$t_out" "$missing is not set"
 done
 
-for bad in "TEHAS_REPO=widget" "TEHAS_REPO=a/b/c" "TEHAS_CONTROL_ISSUE=abc" "TEHAS_CONTROL_ISSUE=0" \
+for bad in "TEHAS_REPO=widget" "TEHAS_REPO=a/b/c" \
   "TEHAS_ALLOWED_LABELERS=alice;rm" "TEHAS_ALLOWED_LABELERS=alice  bob" "TEHAS_ALLOWED_LABELERS=alice " \
   "TEHAS_ALLOWED_LABELERS= alice" "PI_ENSEMBLE_SUBAGENT_MODEL=two words"; do
   t_case "tehas_require_instance_settings rejects $bad"

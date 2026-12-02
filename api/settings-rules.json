@@ -2,7 +2,6 @@
   "api": 1,
   "required": [
     "TEHAS_REPO",
-    "TEHAS_CONTROL_ISSUE",
     "TEHAS_ALLOWED_LABELERS",
     "PI_ENSEMBLE_SUBAGENT_MODEL",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER"
@@ -698,13 +697,6 @@
       "when": "required",
       "default": null,
       "reason": "expected owner/name"
-    },
-    {
-      "name": "TEHAS_CONTROL_ISSUE",
-      "rule": "count",
-      "when": "required",
-      "default": null,
-      "reason": "expected a positive whole number"
     },
     {
       "name": "TEHAS_ALLOWED_LABELERS",

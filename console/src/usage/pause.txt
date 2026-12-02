@@ -9,10 +9,7 @@ starts no cycle: a cycle already running finishes. The flag needs no call to
 GitHub, so a host can be paused when GitHub cannot be reached, and pausing a
 paused host changes nothing. tehas resume lifts it.
 
-The other switch is the label tehas:pause on the control issue, which works
-from away from the host. Anyone who may label may apply it; only an account in
-TEHAS_ALLOWED_LABELERS lifts it. Both switches are reported by tehas status
-and on the dashboard.
+The flag is reported by tehas status and on the dashboard.
 
 The reason is the value of --reason, kept to 200 characters on one line: a
 control character in it becomes a space, because tehas status prints one fact

@@ -95,12 +95,10 @@ use crate::account;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, OpenOptions, TryLockError};
-use std::num::NonZeroU64;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use tehas_core::events::{pause_holds_marks, UNKNOWN_ACTOR};
 use tehas_core::file::Temp;
 use tehas_core::home::{Home, Live, State};
 use tehas_core::limit::{self as limit_file, leading_number};
@@ -108,7 +106,6 @@ pub use tehas_core::limit::{oneline, REASON};
 use tehas_core::lock::{self, Probe};
 use tehas_core::time;
 use tehas_ports::events::Dispatcher;
-use tehas_ports::{Act, HappenedKind, Mark, TicketKey, Tickets, Window, ALL_MAX};
 
 /// The clock a run reads: the host's, or the whole number of seconds in
 /// `TEHAS_FLAGS_TEST_NOW` when that names one, which is how a shell test reads
@@ -453,6 +450,19 @@ fn pause_args(rest: &[String]) -> Result<String, &'static str> {
     Ok(reason.unwrap_or_default())
 }
 
+/// The bytes of a pause flag, the one form of them: who holds, when, and
+/// why. Every writer of the flag goes through here, `tehas pause` and the
+/// update's carry alike (R1).
+pub(crate) fn flag_bytes(by: &str, at: &str, reason: &str) -> String {
+    let held = |text: &str| Value::String(text.to_string()).to_string();
+    format!(
+        "{{\"by\":{},\"at\":{},\"reason\":{}}}\n",
+        held(by),
+        held(at),
+        held(reason),
+    )
+}
+
 /// `tehas pause`: the first pause wins. A host already paused says what already
 /// is and its flag is kept as it was; a file which is no flag holds no flag to
 /// keep, so it is replaced with one which can be read.
@@ -496,13 +506,7 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
     }
     let said = oneline(reason);
     let (by, at) = (account::name(), time::iso(now()));
-    let held = |text: &str| Value::String(text.to_string()).to_string();
-    let doc = format!(
-        "{{\"by\":{},\"at\":{},\"reason\":{}}}\n",
-        held(&by),
-        held(&at),
-        held(&said),
-    );
+    let doc = flag_bytes(&by, &at, &said);
     // The name is the one name, so a leftover of a run killed mid-write, or
     // something planted in state/ under it, is removed first and the new file
     // made from nothing at mode 0600: what lands is this document.
@@ -519,8 +523,8 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
     0
 }
 
-/// `tehas resume`: the flag is gone, whatever the other switch says. The name
-/// pause writes through goes too, so a leftover of it cannot outlive the flag.
+/// `tehas resume`: the flag is gone. The name pause writes through goes too,
+/// so a leftover of it cannot outlive the flag.
 /// Each of the two names is ours only when we can take it: what is left of
 /// another uid's run, or planted under one of them, is reported and keeps the
 /// command from saying the host resumed. <me> is the uid of this run, asked
@@ -569,71 +573,14 @@ pub fn resume_words(given: &[String]) -> Result<(), u8> {
     Err(64)
 }
 
-/// What the other switch, the pause mark on the control issue, says once the
-/// host's own is off: a line for standard output, one for standard error, or
-/// nothing when it holds nothing. Only an allowed account can lift it
-/// (AGENTS.md rule 5).
-pub fn other_switch(
-    tickets: &mut dyn Tickets,
-    control: u64,
-    allowed: &dyn Fn(&str) -> bool,
-) -> Option<Result<String, String>> {
-    let pause = Mark::Act(Act::Pause);
-    let key = NonZeroU64::new(control).map(TicketKey::Number);
-    let marks = key
-        .as_ref()
-        .and_then(|k| tickets.several(std::slice::from_ref(k)).pop())
-        .and_then(|(_, d)| d.ok());
-    let (Some(key), Some(digest)) = (key, marks) else {
-        return Some(Err(format!(
-            "tehas resume: the labels of issue #{control} could not be read: check tehas:pause there yourself"
-        )));
-    };
-    if digest.marks.contains(&pause) {
-        return Some(Ok(format!(
-            "the factory stays paused: tehas:pause is still on issue #{control}"
-        )));
-    }
-    let kinds = [HappenedKind::Marked, HappenedKind::Unmarked];
-    let Ok(read) = tickets.history(&key, Window::Whole(ALL_MAX), Some(&kinds)) else {
-        return Some(Err(format!(
-            "tehas resume: the label events of issue #{control} could not be read"
-        )));
-    };
-    let (lifted, by) = pause_holds_marks(&read.items, allowed)?;
-    Some(Ok(if lifted {
-        let by = if by.is_empty() { UNKNOWN_ACTOR } else { &by };
-        format!(
-            "the factory stays paused: tehas:pause was taken off #{control} by '{by}', who may not authorise work here"
-        )
-    } else {
-        format!(
-            "the factory stays paused: tehas:pause is not on issue #{control}, but its last tehas:pause event only applied it"
-        )
-    }))
-}
-
-/// `tehas resume`: the host's own switch comes off first, whatever GitHub then
-/// says, and the exit status is that of the flag alone. `tickets` reads the
-/// control issue; the console's wiring makes it.
-pub fn resume(given: &[String], tickets: &mut dyn Tickets) -> u8 {
+/// `tehas resume`: the host flag is the one switch this touches, and the exit
+/// status is that of the flag alone. It asks GitHub nothing.
+pub fn resume(given: &[String]) -> u8 {
     if let Err(rc) = resume_words(given) {
         return rc;
     }
-    let setting = |name: &str| env::var(name).unwrap_or_default();
-    let Ok(control) = setting("TEHAS_CONTROL_ISSUE").parse::<u64>() else {
-        eprintln!("tehas resume: TEHAS_CONTROL_ISSUE is no issue number");
-        return 78;
-    };
     if pause(&["clear".to_string()]) != 0 {
         return 1;
-    }
-    let list = setting("TEHAS_ALLOWED_LABELERS");
-    let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
-    match other_switch(tickets, control, &allowed) {
-        Some(Ok(line)) => tehas_core::outln!("{line}"),
-        Some(Err(line)) => eprintln!("{line}"),
-        None => {}
     }
     0
 }
@@ -721,7 +668,7 @@ fn try_until(
 
 /// The issues whose cycles hold their locks, lowest first. A lock that cannot
 /// be probed counts as held: drained is never said on a guess.
-fn cycles_running(dir: &Path) -> Vec<u64> {
+pub(crate) fn cycles_running(dir: &Path) -> Vec<u64> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

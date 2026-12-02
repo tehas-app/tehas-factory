@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "filesystems": [
+    {
+      "freeBytes": 223,
+      "mount": "overlay",
+      "paths": [
+        "home"
+      ],
+      "totalBytes": 307
+    }
+  ],
+  "full": {
+    "places": [
+      {
+        "bytes": 2048,
+        "cut": "whole",
+        "path": "logs"
+      }
+    ],
+    "stoppedContainers": 2
+  },
+  "stale": true,
+  "time": "2026-10-31T23:09:32Z"
+}

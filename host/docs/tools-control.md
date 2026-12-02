@@ -33,6 +33,94 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
+## tehas config
+
+```
+tehas config set NAME=VALUE [NAME=VALUE...]
+```
+
+```
+TEHAS_SLICE_CONTAINERS 2 -> 4: the next poll takes it
+container ceiling 12288 MiB, was 24576 MiB, for each container started from now
+```
+
+Changes `TEHAS_MAX_CYCLES` or `TEHAS_SLICE_CONTAINERS` in `instance.env`
+while the factory runs. `tehas limit` only caps below `TEHAS_MAX_CYCLES`, in
+a file of its own; this changes the settings themselves, up or down. Any
+other name is 64: change it in the file and run `tehas setup`.
+
+The command checks everything before it writes: each value by its rule, the
+file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
+`TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
+container ceiling. Each of the two names it sets must be assigned on
+exactly one plain line, or not at all: `NAME=value` from the start of the
+line, the value a number or a word of letters, digits and `_ . , : / @ % +
+= -`, quoted whole or not. A line that is indented, starts with `export`,
+shares its line with another command, or holds a redirection such as `<` or
+`>`, a `$`, an open quote or a trailing backslash is 78, and so is a name
+set on more than one line, even inside an `if` or inside the quoted value
+of another setting; you edit the file and run `tehas setup`. A file that
+holds a here-doc (a `<<` that is not `<<<`, on any line that is not a
+comment), or a line that is not a comment and ends in a backslash, is 78
+too: edit it by hand. Then the command asks bash whether the lines before
+each counted line form complete commands: it parses them with `bash -n`
+from a copy beside the file, mode 600, removed afterwards. When they do
+not, the counted line is part of a larger command, such as the tail of a
+`&&`, a pipe, an open quote or an `if` whose `fi` comes later, and the
+command is 78: edit the file by hand. A simple `if ... fi` block above or
+below the counted lines is fine.
+
+These checks read lines, not shell, except the `bash -n` parse. The
+command then runs the file's shell: it sources the file as it is, and the
+file as it will be once, from a copy beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
+both in the environment of the command and not of the units. While the copy
+is sourced, `$0` and `BASH_SOURCE` name the copy, not `instance.env`. A kill
+during the check can leave the copy behind; it holds no token and is safe
+to delete. A file bash cannot source, such as an `if` left without its
+`fi`, is 78. So is a new file that does not end up with the values asked
+for, as when a later line sets the name again, and one that gives any other
+setting another value than the old file did. The check compares what the
+two sources leave set, not the commands they run.
+
+The checks do not prove that the rewrite keeps the meaning of a file. An
+ordinary file, of assignments, comments, blank lines and simple top-level
+blocks such as an `if` that sources a private file, is rewritten as
+described. A file whose shell uses one of the two lines inside a larger
+construct is not supported. `instance.env` is the operator's own code: it
+runs as the tehas user in every command that loads the settings, so the
+checks guard against a mistake, not against a file written to pass them.
+
+An `instance.env` that is a symbolic link is 78 too: the write would replace
+the link with a file. When every check passes, it rewrites those lines,
+keeps every other line as it was, puts the file in place whole at mode 600, and
+asks for a poll. The next poll takes the counts, and `capacity` in
+`tehas status --json` shows them. Nothing is stopped: a lower count only
+holds new starts. When the instance directory is a git checkout, `git
+status` there shows `instance.env` changed after a write, until the change
+is committed.
+
+Each container's ceiling is the slice's memory over
+`TEHAS_SLICE_CONTAINERS`. A running cycle sizes its next container with the
+count it started under, so while cycles run, a change that would make the
+ceiling smaller is 75 and writes nothing; `tehas drain` waits for them. A
+change of `TEHAS_MAX_CYCLES` alone always passes. The refusal sees only
+cycles that hold their lock: it does not count planning turns or sessions,
+or a cycle that is starting. So the safe order for a raise of
+`TEHAS_SLICE_CONTAINERS` is `tehas drain --wait 3600`, then
+`tehas config set`, then `tehas limit clear`.
+
+When another writer, such as `tehas setup`, changes the file while the
+command runs, it is 75 too. That check is best effort: the two share no
+lock, so do not run them at once.
+On a machine that grows, grow it and reload the slice first
+([Resize](/resize#changing-the-counts)), then set the counts.
+
+A program that renders `instance.env` for the factory writes its own counts
+at its next push. See [the factory API](/api#tehas-config). Exit 0 written,
+or already so and nothing written;
+1 the file could not be read or written; 64 a bad argument or a name it does
+not set; 75 nothing written, try again later; 78 a setting refused it.
+
 ## tehas drain
 
 ```
@@ -175,15 +263,10 @@ through goes with it, so a leftover of an interrupted `tehas pause` cannot
 outlive the flag. A name of the flag is taken away only when it holds a regular
 file of this account, so a symlink left on one of them is reported and stays
 where it is rather than being followed.
-Removing it is the console's (`console flags pause clear`);
-what is left here is the other switch, which only `gh` can read: `tehas:pause` on
-the control issue. Only an account in
-`TEHAS_ALLOWED_LABELERS` lifts that label, so when it is gone and its most recent
-`tehas:pause` event is a removal by anyone else, or is an application no event
-took back, this says so and that the factory stays paused. It never changes a
-label.
+Removing it is the console's (`console flags pause clear`). It asks GitHub
+nothing.
 
-Exit 0 when the flag is gone, whatever the label says, 64 on any argument, 78
+Exit 0 when the flag is gone, 64 on any argument, 78
 when the instance settings are missing or malformed, 1 when a name of the flag
 could not be removed, or is not this account's to remove.
 

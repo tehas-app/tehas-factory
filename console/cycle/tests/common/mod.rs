@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN};
 
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
@@ -419,7 +419,7 @@ impl World {
         fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
-            "docker",
+            DOCKER_BIN,
             "[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
         );
         for s in ["fake-status", "fake-console", "systemctl"] {
@@ -690,6 +690,21 @@ impl World {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
         c.args(words);
         run(c)
+    }
+
+    /// `tehas-cycle after 7` with these words, as the supervisor runs it after
+    /// its cycle.
+    pub fn after(&self, words: &[&str]) -> Run {
+        let out = after(
+            self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle"))),
+            words,
+        );
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Run {
+            rc: out.status.code().unwrap_or(-1),
+            out: text.trim_end_matches('\n').to_string(),
+        }
     }
 
     /// `tehasbot cycle <words>`, as the console runs it.
@@ -987,10 +1002,25 @@ impl World {
         serde_json::from_str(&out.out).unwrap_or(Value::Null)
     }
 
+    /// The store's home, and the store clock pin when the case set one, so
+    /// the store calls of the case share the clock of `tehas-cycle`'s.
+    fn store_env<'c>(&self, c: &'c mut Command) -> &'c mut Command {
+        c.env("TEHAS_HOME", &self.home);
+        if let Some((_, at)) = self
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TEHAS_STORE_TEST_NOW")
+        {
+            c.env("TEHAS_STORE_TEST_NOW", at);
+        }
+        c
+    }
+
     /// A verb of the real store against this home.
     pub fn store(&self, args: &[&str]) -> Run {
         let mut c = Command::new(self.t.join("store-bin"));
-        c.env("TEHAS_HOME", &self.home).args(args);
+        self.store_env(&mut c).args(args);
         let out = c.output().unwrap();
         Run {
             rc: out.status.code().unwrap_or(-1),
@@ -1006,14 +1036,12 @@ impl World {
     /// The store verb run under the issue's lock, as a cycle holds it.
     pub fn store_locked(&self, args: &[&str]) {
         fs::create_dir_all(self.state()).unwrap();
-        let out = Command::new("flock")
-            .args(["-w", "5"])
+        let mut c = Command::new("flock");
+        c.args(["-w", "5"])
             .arg(self.state().join("7.lock"))
             .arg(self.t.join("store-bin"))
-            .args(args)
-            .env("TEHAS_HOME", &self.home)
-            .output()
-            .unwrap();
+            .args(args);
+        let out = self.store_env(&mut c).output().unwrap();
         assert!(out.status.success(), "store {args:?}: {out:?}");
     }
 
@@ -1196,6 +1224,24 @@ pub fn run(mut c: Command) -> Run {
         rc: status.code().unwrap_or(-1),
         out: out.trim_end_matches('\n').to_string(),
     }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `tehas-cycle after 7` as `c` runs it: the words go NUL-ended on its
+/// standard input, never on argv.
+pub fn after(mut c: Command, words: &[&str]) -> std::process::Output {
+    c.args(["after", "7"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for word in words {
+        std::io::Write::write_all(&mut stdin, word.as_bytes()).unwrap();
+        std::io::Write::write_all(&mut stdin, b"\0").unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

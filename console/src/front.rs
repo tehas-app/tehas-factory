@@ -66,7 +66,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 34] = [
+const VERBS: [&str; 35] = [
     "work",
     "index",
     "dispatch",
@@ -77,6 +77,7 @@ const VERBS: [&str; 34] = [
     "disk",
     "state",
     "limit",
+    "config",
     "order",
     "start",
     "host-message",
@@ -348,6 +349,7 @@ mod tests {
         for c in [
             "state",
             "limit",
+            "config",
             "order",
             "start",
             "answer",
