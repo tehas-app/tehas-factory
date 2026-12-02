@@ -100,7 +100,7 @@ fn rc(r: &Run, want: i32) {
 #[test]
 fn without_the_repository_nothing_is_called_exit_78() {
     let w = host("no-repo");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set");
@@ -145,11 +145,7 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
     // to run the tidy stops naming its path, which tells it from a missing
     // setting (#3694, hard rule 2). The host here never installs one.
     let w = host("no-shim");
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
-        "TEHAS_REPO=acme/widget",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "cannot be run");
@@ -908,38 +904,6 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
     lacks(&e, "fake");
     assert_eq!(count_lines(&r.out, "tidy #55"), 2);
     lacks(&r.out, "forged line");
-}
-
-#[test]
-fn the_issue_the_control_setting_named_is_tidied_like_any_other() {
-    // The minimal instance sets TEHAS_CONTROL_ISSUE=1, which tidy no longer
-    // reads: issue 1 is tidied by the same rule as 23, the label included.
-    let w = poll_host("control-issue");
-    merged(&w, 1);
-    merged(&w, 23);
-    w.fx(
-        "fx/closed.json",
-        &closed_answer(&[
-            closed_row(1, Some("CLOSED"), &[running()]),
-            closed_row(23, Some("CLOSED"), &[running()]),
-        ]),
-    );
-    let r = tidy(&w, "");
-    rc(&r, 0);
-    let edit = |n: u64| {
-        format!(
-            "{GH_ISSUE_EDIT} {n} --repo acme/widget --remove-label {RUNNING} --add-label {SHIPPED}",
-            RUNNING = running(),
-            SHIPPED = shipped()
-        )
-    };
-    assert_eq!(edits(&w), format!("{}\n{}", edit(1), edit(23)));
-    assert_eq!(count_lines(&r.out, "tidy #1"), 2);
-    assert_eq!(count_lines(&r.out, "tidy #23"), 2);
-    let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, "i1: issue(number: 1)");
-    has(&reads, "i23: issue(number: 23)");
 }
 
 #[test]
