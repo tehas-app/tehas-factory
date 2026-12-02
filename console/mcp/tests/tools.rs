@@ -650,6 +650,27 @@ fn a_console_tail_starting_inside_a_key_mutes_its_body() {
     assert!(text.ends_with("***\nafter\n"), "{text}");
 }
 
+// A key longer than the lead, or a file that ends mid-key: the window the
+// mask sees holds body lines alone, with neither marker in it. The core's
+// leading-run rule mutes them. #4030 review round.
+#[test]
+fn a_console_tail_of_only_body_lines_mutes_them() {
+    let c = copy("console-pem-body");
+    let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    std::fs::write(
+        c.join("console-7.txt"),
+        format!(
+            "x\n-----BEGIN EC PRIVATE KEY-----\n{}\n{}\n{}\n",
+            body, body, body
+        ),
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7, "bytes": 40})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(!text.contains("MHcCAQEE"), "{text}");
+    assert!(text.ends_with("***\n"), "{text}");
+}
+
 #[test]
 fn a_console_file_is_opened_only_by_its_own_name() {
     for name in [

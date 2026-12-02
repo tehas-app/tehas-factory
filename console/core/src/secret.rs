@@ -226,6 +226,25 @@ mod tests {
     }
 
     #[test]
+    fn a_first_footer_that_is_malformed_is_no_footer_at_all() {
+        // The whole-string rule reads the first footer marker; if its words
+        // are not a footer, there is no footer and the block runs to the
+        // end. The line rule must answer the same: no partial second copy.
+        let text = "-----BEGIN RSA PRIVATE KEY-----\n-----END x\n-----END RSA PRIVATE KEY-----\nMHcCAQEE";
+        assert_eq!(hide(text), "-----BEGIN RSA PRIVATE KEY-----***");
+    }
+
+    #[test]
+    fn a_key_body_line_is_base64_alone() {
+        assert!(key_body_line("MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="));
+        assert!(key_body_line("dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY="));
+        assert!(!key_body_line("the cycle is running"));
+        assert!(!key_body_line("-----END EC PRIVATE KEY-----"));
+        assert!(!key_body_line(""));
+        assert!(!key_body_line("key: MHcCAQEE"));
+    }
+
+    #[test]
     fn every_token_seen_is_hidden() {
         let text = format!(
             "a ghp_{} b sk-{} c AKIA{} d",

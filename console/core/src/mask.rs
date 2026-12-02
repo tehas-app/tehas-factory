@@ -686,6 +686,95 @@ mod tests {
         );
     }
 
+    // A footer sharing its line with a new header, as when PEM files are
+    // concatenated without a newline: the block closes and a new one opens
+    // on that line, in both states. #4030 review round.
+
+    #[test]
+    fn a_footer_with_a_new_header_on_its_line_closes_and_reopens() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----",
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "-----END EC PRIVATE KEY----------BEGIN RSA PRIVATE KEY-----",
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=",
+            "-----END RSA PRIVATE KEY-----",
+            "done",
+        ];
+        let out = mask_lines(&lines.map(String::from));
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
+        assert_eq!(out[2], "***");
+        assert_eq!(out[4], "***");
+        assert_eq!(out[5], "done");
+    }
+
+    #[test]
+    fn an_orphan_footer_with_a_new_header_on_its_line_mutes_above_and_reopens() {
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "-----END RSA PRIVATE KEY----------BEGIN EC PRIVATE KEY-----",
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=",
+            "-----END EC PRIVATE KEY-----",
+        ];
+        let out = mask_lines(&lines.map(String::from));
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
+        assert!(out.iter().all(|l| l == "***"), "{joined}");
+    }
+
+    #[test]
+    fn a_malformed_footer_after_the_header_on_its_line_leaves_the_block_open() {
+        // The whole-string rule sees no footer in "-----END x" and masks to
+        // the end; the line rule answers the same: the block stays open.
+        let lines = [
+            "key -----BEGIN RSA PRIVATE KEY----- and -----END x here".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRn".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert_eq!(out[1], "***");
+    }
+
+    #[test]
+    fn a_leading_run_of_body_lines_is_masked_until_a_plain_line() {
+        // The window can start inside a key with neither marker in it: a
+        // run of key-body-shaped lines at its start mutes, and a plain log
+        // line ends the run.
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_plain_log_line_ends_the_leading_run() {
+        // Spaces and punctuation end the run: a plain log is not masked, and
+        // a body-shaped line after it is a log too, until a header opens.
+        let lines = [
+            "the cycle started".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----BEGIN EC PRIVATE KEY-----".to_string(),
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(out[0], "the cycle started");
+        assert_eq!(out[1], "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=");
+        assert_eq!(out[2], "-----BEGIN EC PRIVATE KEY-----***");
+        assert_eq!(out[3], "***");
+    }
+
     #[test]
     fn hides_secret_values_of_the_environment_as_text() {
         let vars = vec![
