@@ -527,7 +527,7 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
-    tail(live, &issue, name, ended, lines, false)
+    tail(live, &issue, name, ended, lines, true)
 }
 
 /// The tail of one file of the live tree, by the one rule: only a plain
