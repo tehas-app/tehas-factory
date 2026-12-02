@@ -52,15 +52,18 @@
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
-//! the list of issues or the read of the issues closed in the events' window
-//! failed, the lists of work (`queueAt`, `running`, `queued`, `awaiting`,
-//! `stopped`, `planned`, `planning`) are the file's before, and
-//! when the read of what closed them failed, `completedAt`, `completed` and
-//! `completedCount` are; when neither the control issue's labels nor its
-//! events could be read, `pause.label` and `pause.lifted` are. `stale` names
-//! each part kept so: `queue`, `completed` or `pause`. A closed read that
-//! was cut or does not read keeps nothing, as it fails the same way on
-//! every run: it is a WARN line alone, and the run names no closed events.
+//! the read of the watched issues or of the issues closed in the events'
+//! window failed or was cut, the lists of work (`queueAt`, `running`,
+//! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
+//! before, and when the read of what closed them failed, `completedAt`,
+//! `completed` and `completedCount` are; when neither the control issue's
+//! labels nor its events could be read, `pause.label` and `pause.lifted`
+//! are. `stale` names each part kept so: `queue`, `completed` or `pause`.
+//! A watched list cut at its bound is named and its part is stale: the
+//! lists never quietly hold a newest-first part of the queue. A closed
+//! window cut at its bound asks once more narrowed to the watched marks,
+//! and that read names the closed events the marks hold; a cut or failure
+//! there is a WARN line naming both, and the run names no closed events.
 //!
 //! One read of the issues closed in the events' window serves both the
 //! events and the shipped issues, which take their slice of it. The
@@ -111,12 +114,13 @@ const POLL_KEEP: i64 = 600;
 const BEFORE_KEEP: i64 = 3600;
 /// The window of issue events, in seconds: an older close or merge is not one.
 const EVENT_WINDOW: i64 = 864_000;
-/// The most issues the read of the queue names: the ceiling the lists of
-/// work hold. Past it the read is still an answer: the lists hold the
-/// `QUEUE_MOST` most recently changed issues, and the rest wait for a later
-/// run. `CLOSED_MOST` is the ceiling of the closed issues the events read:
-/// past it that read is cut. It holds more than a page of shipped issues,
-/// so the shipped slice of that read sees its own cut.
+/// The bound of the read of the watched open issues: the ceiling the lists
+/// of work hold. More watched issues than this is a cut read: named with a
+/// WARN, its part stale, never a silent newest-first list of this many.
+/// `CLOSED_MOST` is the bound of the closed read: past it the window read
+/// is cut and the marks read names what the marks hold. It holds more than
+/// a page of shipped issues, so the shipped slice of that read sees its
+/// own cut.
 const QUEUE_MOST: u32 = 200;
 const CLOSED_MOST: u32 = 1_000;
 const MOST: NonZeroU32 = match NonZeroU32::new(QUEUE_MOST) {

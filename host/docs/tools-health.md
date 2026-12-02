@@ -32,17 +32,28 @@ tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
 of the fixed list, and goes on the host's record of failed GitHub calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
-with what was read: when the list of issues, or the read of the issues closed
-in the last ten days, failed, the lists of work
+with what was read: when the read of the watched open issues failed or was
+cut at its bound, or the read of the issues closed in the last ten days
+failed, the lists of work
 (`running`, `queued`, `awaiting`, `stopped`, `planned`, `planning`) and
 `queueAt`, the time they were read, are the file's of the run before; when the
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
 `WARN status: the shipped issues closed since <time> were not read: <why>`.
-A read of the issues closed in the last ten days that was cut (more than a
-thousand, or an issue with more than twenty closing pull requests) or does not
-read keeps nothing, as it would fail the same way on every run: the lists are
-this run's, the run records no closed events, and the line
+The watched read is bounded at two hundred open issues and the closed read
+at a thousand. A watched read with more watched issues than that is cut: it
+is kept the way a failed read is, with a WARN line naming the cut, and the
+lists never quietly hold a newest-first two hundred of them. A closed read
+that was cut (more than a thousand closed, or an issue with more than twenty
+closing pull requests) asks one read more, narrowed at the site to the
+watched marks: the marks are few, so that read fits its bound when the whole
+window does not; it names the closed events, and the shipped go on their own
+read. When that read is cut or refused too, the run says so in a WARN line,
+records no closed events, and keeps no short list of what the pages held; a
+refusal there goes on the record of failed calls as any refused call does.
+A closed read that does not read keeps nothing, as it would fail the same way
+on every run: the lists are this run's, the run records no closed events, and
+the line
 `WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
 goes on no record of failed calls. When the read of the control issue's
 labels failed, its events say whether `tehas:pause` is on: it is when the last
