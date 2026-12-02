@@ -191,7 +191,7 @@ fn the_ticket_search_answer_is_the_golden() {
 // else. These fixtures hold both, which none did when the review found it.
 
 #[test]
-fn readAt_says_the_cursor_when_the_ticket_names_one_too() {
+fn read_at_says_the_cursor_when_the_ticket_names_one_too() {
     let d = TestDir::new("mcp-ticket-readat-both");
     put(
         &d,
@@ -216,7 +216,7 @@ fn readAt_says_the_cursor_when_the_ticket_names_one_too() {
 }
 
 #[test]
-fn readAt_says_the_ticket_when_the_cursor_has_not_read() {
+fn read_at_says_the_ticket_when_the_cursor_has_not_read() {
     let d = TestDir::new("mcp-ticket-readat-ticket");
     put(
         &d,
