@@ -66,7 +66,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 36] = [
+const VERBS: [&str; 37] = [
     "work",
     "index",
     "dispatch",
@@ -102,6 +102,7 @@ const VERBS: [&str; 36] = [
     "blockers",
     "answer",
     "question",
+    "preview",
     "epics",
 ];
 
@@ -124,7 +125,7 @@ fn tehas(words: &[String]) -> Go {
         return Go::Text(command.to_string());
     }
     match command {
-        "status" | "disk" | "top" | "console" | "dev" => Go::Verb,
+        "status" | "disk" | "top" | "console" | "preview" | "dev" => Go::Verb,
         "github" if words[1..] == ["check"] => Go::Run,
         "github" => Go::Verb,
         "mcp" if word(1) != Some("serve") => Go::Verb,
@@ -343,6 +344,8 @@ mod tests {
             &["console", "7", JSON_FLAG],
             &["mcp", "key"],
             &["dev"],
+            &["preview"],
+            &["preview", JSON_FLAG],
         ] {
             assert_eq!(t(w), Go::Verb, "{w:?}");
         }
@@ -404,7 +407,6 @@ mod tests {
             "health",
             "energy",
             "protolab",
-            "preview",
             "improve",
             "summary",
             "cycle",
@@ -833,7 +835,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 27] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 28] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -852,6 +854,7 @@ mod tests {
         ("order", None, &["order"]),
         ("order", Some("clear"), &["order"]),
         ("order", Some("set"), &["order"]),
+        ("preview", None, &["preview"]),
         ("question", None, &["question", "questions"]),
         ("refresh", None, &["refresh"]),
         ("start", None, &["start"]),
