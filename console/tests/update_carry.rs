@@ -321,6 +321,127 @@ fn an_operators_pause_over_the_update_hold_survives_the_clean_retry() {
     assert!(marker(&h).exists());
 }
 
+/// The bytes of a fail-closed hold of the update, as an earlier run wrote
+/// them: the flag the window opens on.
+const UPDATE_HOLD: &str = r#"{"by":"tehas update","at":"2026-12-01T00:00:00Z","reason":"control issue #7 could not be read: tehas update holds the host until the carry reads it again","owner":"update"}"#;
+
+/// The bytes of a pause an operator takes while GitHub is being asked.
+const OPERATOR_PAUSE: &str = r#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"pause in the window"}"#;
+
+/// The gh stub line that answers the digest read: it first writes the
+/// operator's flag, as a person pausing in the window between the carry's
+/// first reading of the flag and its act on it, and then answers from
+/// `answer`. A false `answer` leaves the question unanswered, as the
+/// unreadable-digest case does.
+fn digest_case_with_pause(answer: bool) -> String {
+    format!(
+        "  \"api repos/acme/widget/issues/7\") mkdir -p \"$T/home/tehas/state\"; \
+         printf '%s\\n' '{OPERATOR_PAUSE}' > \"$T/home/tehas/state/pause.json\"; \
+         {}\n",
+        if answer {
+            "cat \"$T/digest.json\" ;;"
+        } else {
+            "exit 0 ;;"
+        }
+    )
+}
+
+/// The digest line of [`body`] which [`digest_case_with_pause`] replaces.
+const DIGEST_LINE: &str = "  \"api repos/acme/widget/issues/7\") cat \"$T/digest.json\" ;;\n";
+
+#[test]
+fn an_operators_pause_taken_during_the_read_survives_the_clean_answer() {
+    // The act step judges the flag the read left behind it, not the one
+    // the run started from: an operator who pauses while GitHub is asked
+    // keeps their flag. The answer that nothing pauses removes only the
+    // hold the update still owns; a person's flag is left whole, the run
+    // stops with 69, and the once is not spent.
+    let h = host("pause-in-window-clean");
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), UPDATE_HOLD).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true)));
+    let r = carry(&h);
+    assert_eq!(
+        fs::read(flag(&h)).expect("the flag after the clean answer"),
+        format!("{OPERATOR_PAUSE}\n").into_bytes(),
+        "the carry removed a pause taken during the read\nout:\n{}",
+        r.out
+    );
+    assert_ne!(r.rc, 0, "the carry spent its once over a pause: {}", r.out);
+    assert_eq!(flag_field(&h, "owner"), "");
+    assert!(!marker(&h).exists(), "the once went on over an operator's pause");
+    assert_eq!(digest_calls(&h), 1);
+}
+
+#[test]
+fn an_operators_pause_taken_during_the_read_survives_a_failed_answer() {
+    // The failed path holds the host with the update's flag, but never
+    // over a pause a person took in the window: the flag is left whole,
+    // with no owner, and the run stops with 69 without the marker.
+    let h = host("pause-in-window-failed");
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), UPDATE_HOLD).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false)));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(
+        fs::read(flag(&h)).expect("the flag after the failed answer"),
+        format!("{OPERATOR_PAUSE}\n").into_bytes(),
+        "the fail-closed hold was written over a pause taken during the read\nout:\n{}",
+        r.out
+    );
+    assert_eq!(flag_field(&h, "owner"), "", "the hold names an owner");
+    assert!(!marker(&h).exists());
+}
+
+#[test]
+fn pause_keeps_a_flag_that_is_not_the_updates_own() {
+    // The owner word is the update's to give: on its own it binds
+    // nobody. A flag which does not name the update as its writer is a
+    // person's flag, whatever its owner key says, and `tehas pause`
+    // keeps it as it was.
+    let h = host("pause-keeps-foreign-hold");
+    let held = br#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"not the update's","owner":"update"}"#;
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), held).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas pause --reason mine",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        flag_field(&h, "reason"),
+        "not the update's",
+        "pause took over a flag which is not the update's hold"
+    );
+    assert_eq!(flag_field(&h, "by"), "someone");
+}
+
+#[test]
+fn a_carried_pause_whose_marker_cannot_be_written_ends_the_carry_with_69() {
+    // The carry fails closed when the marker of the once cannot be
+    // written: the flag holds the host, the run stops with 69, and both
+    // are said. The marker's name itself is a directory here: no rename
+    // passes over a directory, under any account.
+    let h = host("carried-marker-name-blocked");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let state = Home::new(&h.home).state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir(state.join("pause-carried")).unwrap();
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "the host is held by the flag written");
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "owner"), "");
+}
+
 #[test]
 fn a_hold_from_before_the_owner_key_stands_until_resume() {
     // A host updated from before the owner key can hold an update flag
