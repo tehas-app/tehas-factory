@@ -287,8 +287,8 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   `TEHAS_HOME` is set but the instance's `shim/gh` cannot be run. It no
   longer falls back to the `gh` on `PATH`, which reached GitHub past the
   bot's token and the write log, unmeasured and exit 0 (#3694).
-- The dispatcher's decide failures say what tehas was doing instead of
-  quoting the gh command.
+- When tehas cannot work out whether to start work on an issue, the failure
+  says what it was trying to do instead of quoting a command.
 - When the status snapshot cannot read its issues from GitHub, the host's
   record of failed calls now holds the kind the answer named instead of a
   kind read back out of the logged words. Five lines can now show where
