@@ -31,8 +31,10 @@ pub(crate) use people::People;
 pub use people::{PeopleClient, Person, Trade};
 pub use site::{GitHubSite, MakeRunner};
 
-use crate::{table, GitHub};
-use tehas_ports::{Cite, Cites, Got, Mark, Outcome, Ref, Refusal, Report, Reports, TicketKey};
+use crate::{table, ForgeError, GitHub};
+use tehas_ports::{
+    Cite, Cites, Got, Mark, Outcome, Pool, Ref, Refusal, Report, Reports, TicketKey,
+};
 
 /// The answer of a method no caller asks of this adapter yet.
 pub(super) fn unsupported<T>() -> Got<T> {
@@ -64,6 +66,50 @@ pub(super) fn label_of(mark: &Mark) -> Got<String> {
     table::label(mark)
         .filter(|l| table::is_label(l))
         .ok_or(Outcome::Refused(Refusal::Invalid))
+}
+
+/// What `GhRunner::run_input`'s default answers: the runner sends nothing.
+pub(super) const NO_INPUT: &str = "this runner takes no input";
+
+/// The REST path of this adapter's repository, the one place its writes
+/// go. A name that is no `owner/name` of GitHub's characters is
+/// `Refused(Invalid)`: it would aim the request somewhere else.
+pub(super) fn project(repo: &str) -> Got<String> {
+    let (owner, name) = repo
+        .split_once('/')
+        .ok_or(Outcome::Refused(Refusal::Invalid))?;
+    let ok = |s: &str, max: usize, extra: &[u8]| {
+        !s.is_empty()
+            && s.len() <= max
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
+    };
+    if ok(owner, 39, b"") && ok(name, 100, b"._") && name != "." && name != ".." {
+        Ok(format!("repos/{owner}/{name}"))
+    } else {
+        Err(Outcome::Refused(Refusal::Invalid))
+    }
+}
+
+impl GitHub {
+    /// The named outcome of a write that failed. A 422 is GitHub refusing
+    /// the input, a spent budget is the writes' pool, and a runner that
+    /// takes no input sent nothing.
+    pub(super) fn written(&self, e: &ForgeError) -> Outcome {
+        if e.why == NO_INPUT {
+            return Outcome::Refused(Refusal::Unsupported);
+        }
+        if e.why.contains("HTTP 422") {
+            return Outcome::Refused(Refusal::Invalid);
+        }
+        match self.outcome(e) {
+            Outcome::Spent { until, .. } => Outcome::Spent {
+                pool: Pool::Writes,
+                until,
+            },
+            other => other,
+        }
+    }
 }
 
 impl Reports for GitHub {
