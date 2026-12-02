@@ -229,7 +229,11 @@ pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, Stri
         return Err(no("got no body file for --body-file"));
     }
     let input = if file { body.map(String::from) } else { text };
-    let texts = [title.as_deref(), input.as_deref()];
+    let title = title.as_deref().map(posted);
+    let body = input.as_deref().map(posted);
+    // The checks read the text as it will be posted: the mask drops
+    // characters, so the text as given is not what goes out.
+    let texts = [title.as_deref(), body.as_deref()];
     if texts.into_iter().flatten().any(has_marker) {
         return Err(MARKER.to_string());
     }
@@ -242,8 +246,6 @@ pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, Stri
     {
         return Err(no("refuses text that reads as a used approval mark"));
     }
-    let title = title.as_deref().map(posted);
-    let body = input.as_deref().map(posted);
     let issue = number
         .and_then(|n| n.parse().ok())
         .and_then(BlueprintNo::new);
