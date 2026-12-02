@@ -286,11 +286,11 @@ that mark off without a word. The queue
 and the dashboard list open issues, so a closed one that still carries a
 factory label is not counted in line or as being worked on.
 
-The control issue, the one `TEHAS_CONTROL_ISSUE` names, is no longer exempt
-from work. It is now an ordinary open issue: a `tehas:ready` on it asks for a
-start as on any other issue, a `tehas:plan` on it opens a planning turn, an
-answered `retry` on it starts again, and the poll labels it as it labels any
-other. Pause is the host flag alone (see `tehas pause` and `tehas resume`).
+An old control issue is an ordinary open issue: a `tehas:ready` on it asks
+for a start as on any other issue, a `tehas:plan` on it opens a planning
+turn, an answered `retry` on it starts again, and the poll labels it as it
+labels any other. Pause is the host flag alone (see `tehas pause` and `tehas
+resume`).
 
 ## 3. What happens next
 
@@ -2331,7 +2331,9 @@ running and no new cycle starts: fix the network or the token and run
 `tehas update` again, or let the host skip the read by making the marker
 of the carry's once by hand, an empty file at
 `$TEHAS_HOME/state/pause-carried` in mode 0600, the way the carry itself
-writes it; run `tehas status` after updating, and `tehas
+writes it. The marker skips the carry for good: before making it, look at
+the old control issue for a `tehas:pause` label and run `tehas pause` first
+if it has one. Run `tehas status` after updating, and `tehas
 resume` after checking when the host should work. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next

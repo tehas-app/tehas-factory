@@ -592,7 +592,9 @@ dispatcher's hold, before the first copy of a program, and fails closed
 when the answer cannot be had. The way out is the network or the token,
 then `tehas update` again; or skip the read by making the marker of the
 carry's once by hand: an empty `$TEHAS_HOME/state/pause-carried` in mode
-0600, as the carry writes it. Run `tehas status` after updating, and
+0600, as the carry writes it. The marker skips the carry for good: before
+making it, look at the old control issue for a `tehas:pause` label and run
+`tehas pause` first if it has one. Run `tehas status` after updating, and
 `tehas resume` after checking when the host should work.
 
 ## install.sh

@@ -88,10 +88,12 @@ GitHub documents no order for an issue's events, so the adapter sorts them:
   answers.
 
 Only `labeled` and `unlabeled` events count. A `renamed` event that names the
-label in passing is not a label on the issue. The pause is the
-one reader that breaks the tie the other way, so a pause lifted in the second
-it was applied still holds. It is no term of the adapter: its rule, in
-`console/core/src/events.rs`, reads the history itself.
+label in passing is not a label on the issue. `tehas:pause` does nothing from
+2.0: pause is the host flag alone, and the label's name goes in 3.0. The one
+reader of the label's history is the update's carry, run once per host: it
+breaks the tie the other way, so a pause lifted in the second it was applied
+still carries, and its rule, in `console/core/src/events.rs`, reads the
+history itself.
 
 ### Writes and label names
 
