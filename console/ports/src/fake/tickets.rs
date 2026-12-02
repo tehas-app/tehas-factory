@@ -581,7 +581,9 @@ impl Tickets for Handle {
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
-                let Some(d) = digest(s, item, false)? else { continue };
+                let Some(d) = digest(s, item, false)? else {
+                    continue;
+                };
                 if item.seq > after {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
