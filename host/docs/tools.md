@@ -29,6 +29,7 @@ tehas disk [--full] [--json]     # how full this host is, and what fills it
 tehas limit [set ...|clear]      # an outside cap on what this factory starts
 tehas order [set ...|clear]      # the order ready issues start in
 tehas blockers [--json]          # which issues hold which, as the last poll read them
+tehas epics [--json]             # the open epics, and what is labelled epic without links
 tehas start <issue> [--clear]    # approve an issue for a start, from the host
 tehas answer <issue> <choice> --by LOGIN  # answer a stop or a planning question, for a person
 tehas question <issue> [--json]  # the question an issue waits on, and its choices
@@ -679,7 +680,7 @@ hand)` and `## scripts/test.sh` stay here.
 | [tehas dev and tehas index](/tools-dev) | An interactive session on the host, and the code index the agents search. |
 | [tehas setup, labels, check-product and init-product](/tools-setup) | Writing this host's instance and starting the factory, and the checks of the product's contract. |
 | [The commands that hold work back](/tools-control) | An outside cap, a drain, the records of what ended, and stopping a cycle by hand. |
-| [tehas status, api, disk, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, and its runs. |
+| [tehas status, api, disk, preview, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
 | [tehasbot and tehasbot cycle](/tools-tehasbot) | The command the units run, and one cycle for one issue with its report. |
 | [The console and health](/tools-health) | The files that feed the dashboard, and what watches the host's health and its models. |
 | [The GitHub commands](/tools-github) | Asking for refreshes, the App's tokens, and the writes of the last day. |

@@ -1989,6 +1989,26 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | An argument other than `--json`; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
+### tehas preview
+
+| Status | When |
+| --- | --- |
+| 0 | Shown |
+| 1 | Neither `TEHAS_HOME` nor `HOME` is set, or `live/previews.json` cannot be read or parsed |
+| 3 | The previews have not written the list yet |
+| 64 | An argument other than `--json` |
+
+The command reads a file of the home and loads no settings, so it has no 78.
+
+### tehas epics
+
+| Status | When |
+| --- | --- |
+| 0 | The epics are printed |
+| 1 | GitHub gave no whole answer |
+| 64 | An argument other than `--json`; nothing is printed |
+| 78 | The settings are missing or malformed; nothing is printed |
+
 ### tehas work
 
 `tehas work` passes on the runner's own status when the runner ran and wrote

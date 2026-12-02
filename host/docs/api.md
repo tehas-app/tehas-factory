@@ -554,6 +554,62 @@ is also in another flow, such as planning, is not among them. Exit 0; 1 the
 record cannot be read; 3 no poll has recorded one; 64 an argument other than
 `--json`; 78 without an instance.
 
+## tehas preview
+
+```
+tehas preview [--json]
+```
+
+```json
+{"api": 1, "state": "ok", "generatedAt": "2026-11-20T10:00:00Z",
+ "disk": {"freeBytes": 12345678, "low": false, "minFreeBytes": 1048576},
+ "lastSweep": {"time": "2026-11-20T09:00:00Z", "removed": 3},
+ "previews": [
+   {"number": null, "name": "main", "sha": "abc123", "state": "serving", "reason": "", "time": "2026-11-20T09:55:00Z", "title": "Widget home", "url": "https://github.com/acme/widget", "address": "https://uat-main.example.org/"},
+   {"number": 12, "name": null, "sha": "def456", "state": "serving", "reason": "", "time": "2026-11-20T09:58:00Z", "title": "Add the thing", "url": "https://github.com/acme/widget/pull/12", "address": "https://uat-12.example.org/"},
+   {"number": 9, "name": null, "sha": "789abc", "state": "build-failed", "reason": "the recipe failed", "time": "2026-11-20T09:50:00Z", "title": null, "url": null, "address": null}
+ ]}
+```
+
+The previews of the open pull requests and of the default branch, as the
+preview supervisor last wrote them to `live/previews.json`: what state each
+is in, which commit it was built from and why, and the figures of the disk
+at that moment. It reads the one file and asks nothing of GitHub or Docker,
+and it writes nothing. See [`tehasbot preview`](/tools-clean#tehasbot-preview)
+for the supervisor that writes the list.
+
+`api/preview.schema.json` in the source says what the object holds, and
+`api/preview.sample.json` is a sample of it.
+
+| Field | Meaning |
+| --- | --- |
+| `api` | `1`, the version of the object |
+| `state` | `ok`; `none` before the previews have written a list, which exits 3; `unreadable` when the list cannot be read or parsed, which exits 1. With `none` and `unreadable` only `api` and `state` are there |
+| `generatedAt` | When the preview supervisor last wrote the list |
+| `disk` | The figures of the disk at that moment |
+| `disk.freeBytes` | Bytes free where the previews live, or null when they could not be read |
+| `disk.low` | `true` when the free space is under the minimum: the runs build nothing new |
+| `disk.minFreeBytes` | The minimum, `TEHAS_PREVIEW_MIN_FREE` |
+| `lastSweep` | The last sweep, or null when none has run |
+| `lastSweep.time` | When it ran |
+| `lastSweep.removed` | What it removed, or null when the row did not say |
+| `previews` | One row a preview: the default branch first, then the pull requests newest first |
+| `previews.number` | The pull request's number; null for the default branch, which has a `name` instead |
+| `previews.name` | `main` for the default branch; null for a pull request, which has a `number` instead |
+| `previews.sha` | The commit its preview was built from |
+| `previews.state` | An open list: `building`, `serving`, `build-failed`, `no-recipe`, `no-space`, `over-limit`. Accept a state you do not know |
+| `previews.reason` | Why it is where it is, for a person. Do not parse it |
+| `previews.time` | When this state began |
+| `previews.title` | The pull request's title as GitHub gave it, printed as read; null when the state has none |
+| `previews.url` | The pull request's address as GitHub gave it, printed as read; null when the state has none |
+| `previews.address` | Where it serves, while it serves; null otherwise |
+
+The command reads a file of the home and loads no settings, so it has no
+78. Exit 0 shown; 1 neither `TEHAS_HOME` nor `HOME` is set, or the list
+cannot be read or parsed, both of which print the `unreadable` object with
+`--json`; 3 the previews have not written a list yet; 64 an argument other
+than `--json`.
+
 ## tehas start
 
 ```
@@ -806,6 +862,99 @@ poll. A factory whose `tehas api` lists the feature `wake` has it.
 
 Exit 0 the poll is asked for; 1 the file could not be written; 64 an argument
 other than `--json`, which writes nothing; 78 without an instance.
+
+## tehas epics
+
+```
+tehas epics [--json]
+```
+
+```json
+{
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "epics": [
+    {
+      "number": 20,
+      "title": "Issue 20",
+      "url": "https://github.com/acme/widget/issues/20",
+      "total": 3,
+      "completed": 2,
+      "more": 1,
+      "subIssues": [
+        {
+          "number": 21,
+          "title": "Sub 21",
+          "url": "https://github.com/acme/widget/issues/21",
+          "state": "closed"
+        },
+        {
+          "number": 22,
+          "title": "Sub 22",
+          "url": "https://github.com/acme/widget/issues/22",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "title": "Issue 9",
+      "url": "https://github.com/acme/widget/issues/9",
+      "total": 1,
+      "completed": 1,
+      "more": 0,
+      "subIssues": [
+        {
+          "number": 10,
+          "title": "Sub 10",
+          "url": "https://github.com/acme/widget/issues/10",
+          "state": "open"
+        }
+      ]
+    }
+  ],
+  "unlinked": [13]
+}
+```
+
+Prints the repository's open epics: the open issues that hold sub-issues,
+GitHub's own links, the same ones the dispatcher reads. Text mode gives one
+line per epic, newest first, and one line for the unlinked issues when there
+are any; `--json` prints the document above instead. The same read and the
+same builder also write `live/epics.json` for the dashboard's epics panel
+([Files under live/](#files-under-live)), so the terminal and the panel say
+the same thing. The command makes no write to GitHub.
+
+- **A sub-issue of another repository**: it counts in `total` and shows up in
+  `more`, but is never named, so a sub-issue elsewhere, perhaps in a private
+  repository, is not printed.
+- **An epic with no sub-issues**: it is not an epic; it is a person's word
+  waiting for links. It appears under `unlinked`, and `tehasbot health` warns
+  about these too.
+
+`api/epics.schema.json` in the source says what the object holds, and
+`api/epics.sample.json` is the object.
+
+| Field | Meaning |
+| --- | --- |
+| `generatedAt` | When the command read GitHub, UTC |
+| `repo` | The repository, `owner/name`, as `TEHAS_REPO` gives it |
+| `epics` | The open issues that hold sub-issues, newest first |
+| `epics.number` | The issue's number |
+| `epics.title` | The issue's title, at most 300 characters |
+| `epics.url` | The issue's address on GitHub |
+| `epics.total` | All of the epic's sub-issues, GitHub's count |
+| `epics.completed` | Of those, the ones closed |
+| `epics.more` | Sub-issues of the count that are not in `subIssues`: they are elsewhere, perhaps private, and are named by no field |
+| `epics.subIssues` | The epic's sub-issues of this repository, in the order the epic gives them |
+| `epics.subIssues.number` | The sub-issue's number |
+| `epics.subIssues.title` | The sub-issue's title, at most 300 characters |
+| `epics.subIssues.url` | The sub-issue's address on GitHub |
+| `epics.subIssues.state` | `open` or `closed` |
+| `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
+
+Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
+other than `--json`, which prints nothing; 78 without an instance.
 
 ## tehas drain
 

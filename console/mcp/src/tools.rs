@@ -8,6 +8,7 @@ use crate::args::{Arg, Args};
 use crate::decisions;
 use crate::disk;
 use crate::events;
+use crate::git;
 use crate::logs::{self, LogGuard};
 use crate::outcomes;
 use crate::outcomes_schema;
@@ -15,6 +16,7 @@ use crate::park;
 use crate::sessions;
 use crate::snapshot::Scalar;
 use crate::spec::Spec;
+use crate::tickets;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -848,7 +850,8 @@ pub fn known(name: &str) -> bool {
 
 /// The served tool names, in the order the table holds them. The surface
 /// guard reads the tool lines of api/surface-2.0.txt from here, so the
-/// table has one owner.
+/// table has one owner, and adds the five names of `tickets::NAMES` and
+/// `git::NAMES`, which `rpc::listed` serves beside the table.
 pub fn called() -> &'static [&'static str] {
     &CALLED
 }
@@ -860,17 +863,25 @@ pub fn called() -> &'static [&'static str] {
 /// untyped document leaves this crate.
 #[derive(Debug)]
 pub struct ToolSurface {
-    pub name: &'static str,
+    pub name: String,
     pub args: Vec<String>,
     pub answers: Vec<String>,
 }
 
 /// The surface of every served tool, in the order the table holds them. The
 /// input and output schemas of `build_entries` are the one owner of what an
-/// argument and an answer are; this only reads them out.
+/// argument and an answer are; this only reads them out. The five ticket and
+/// git tools are listed by `rpc::listed` beside the table, so their entries
+/// are read from their own modules the same way, the checkout's with its
+/// catalog complete: they carry no output schema, the departure written down
+/// in docs/architecture.md, "Departures and floors".
 pub fn surface() -> Vec<ToolSurface> {
+    let ticket_entries = tickets::entries(Scope::Full);
+    let git_entries = git::entries_in(Scope::Full, true);
     entries()
         .iter()
+        .chain(ticket_entries.iter())
+        .chain(git_entries.iter())
         .filter_map(|t| {
             let name = t["name"].as_str()?;
             let args = t["inputSchema"]["properties"]
@@ -902,7 +913,7 @@ pub fn surface() -> Vec<ToolSurface> {
                 }
             }
             Some(ToolSurface {
-                name,
+                name: name.to_string(),
                 args,
                 answers,
             })

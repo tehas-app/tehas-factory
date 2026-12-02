@@ -20,6 +20,7 @@ dev --author --issue
 disk --cycles --full --json --publish internal=--publish
 dispatch --dry-run --soon
 drain --json --wait
+epics --json
 export --after --json
 freeze --json --reason
 github
@@ -52,6 +53,7 @@ plugin log --hook building=plugins
 plugin review --json building=plugins
 plugin run building=plugins
 plugin skills --chat --json building=plugins
+preview --json
 question --after --json
 refresh --json --pr
 resume

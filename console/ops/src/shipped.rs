@@ -32,7 +32,7 @@
 use std::num::NonZeroU32;
 
 use tehas_ports::{
-    At, Bound, ChangeDigest, ChangeState, ClosedTicket, Closer, Got, Mark, Outcome, State,
+    At, Bound, ChangeDigest, ChangeState, ClosedTicket, Closer, Filter, Got, Mark, Outcome, State,
     TicketKey, Tickets, Unread,
 };
 
@@ -80,7 +80,7 @@ pub fn since(
 ) -> Got<Vec<ClosedTicket>> {
     of(
         &tickets
-            .closed_since(since, Bound::from(BOUND))?
+            .closed_since(&Filter::default(), since, Bound::from(BOUND))?
             .into_items(),
         since,
         controls,
@@ -295,7 +295,9 @@ mod tests {
                 .tickets(&Actor::Operator, Caller::new("shipped"))
                 .unwrap();
             let bound = Bound::from(NonZeroU32::new(1_000).unwrap());
-            t.closed_since(At::new(0), bound).unwrap().into_items()
+            t.closed_since(&Filter::default(), At::new(0), bound)
+                .unwrap()
+                .into_items()
         }
 
         #[test]
