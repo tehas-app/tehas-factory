@@ -240,7 +240,10 @@ pub fn entries(scope: Scope) -> Vec<Value> {
     entries_in(scope, CHECKOUT.get().is_some())
 }
 
-fn entries_in(scope: Scope, checkout: bool) -> Vec<Value> {
+/// The entries a full key is served when the server has a checkout. The
+/// surface guard asks with `checkout` true: the public surface is the same
+/// with or without a checkout of the moment.
+pub(crate) fn entries_in(scope: Scope, checkout: bool) -> Vec<Value> {
     if !checkout || scope != Scope::Full {
         return Vec::new();
     }

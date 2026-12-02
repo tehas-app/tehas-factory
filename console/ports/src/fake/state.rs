@@ -199,6 +199,11 @@ pub(crate) struct State {
     /// Each mark's id by the name the site gives it now. An id is made at
     /// first sight and a rename keeps it, as a site's label ids do.
     pub mark_ids: Vec<(String, MarkId)>,
+    /// The ids the board's answer carries, by name: what [`World::board_id`]
+    /// seeded, nothing otherwise. A digest names its marks' ids from these
+    /// (#4020), so a test can let the board see a label the marks read has
+    /// since seen recreated.
+    pub board_ids: Vec<(String, MarkId)>,
     pub commits: Vec<CommitRec>,
     pub branches: Vec<(Branch, CommitId)>,
     pub tags: Vec<Tag>,
@@ -273,6 +278,27 @@ impl State {
         let id = MarkId::new(format!("mark-{}", self.mark_ids.len() + 1));
         self.mark_ids.push((name, id.clone()));
         Some(id)
+    }
+
+    /// Seed the id the board's read gives for a mark, as a test that
+    /// stands it beside the marks read. An empty name seeds nothing; a
+    /// second seeding of the same name replaces the id.
+    pub(crate) fn seed_board_id(&mut self, mark: &Mark, id: MarkId) {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return;
+        }
+        self.board_ids.retain(|(n, _)| !super::same_label(n, &name));
+        self.board_ids.push((name, id));
+    }
+
+    /// The id the board's answer carries for a name, None where it names
+    /// none.
+    pub(crate) fn board_id_of(&self, name: &str) -> Option<MarkId> {
+        self.board_ids
+            .iter()
+            .find(|(n, _)| super::same_label(n, name))
+            .map(|(_, id)| id.clone())
     }
 
     /// The id of the event `what` about to join the history of the item
@@ -369,6 +395,7 @@ impl State {
             prepared_marks: Vec::new(),
             project_marks: Vec::new(),
             mark_ids: Vec::new(),
+            board_ids: Vec::new(),
             commits: Vec::new(),
             branches: Vec::new(),
             tags: Vec::new(),

@@ -7,6 +7,12 @@
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
 
+/// The time-and-speaker columns of a console entry line: the width the
+/// formatter pads the first line to and indents the further lines by, and
+/// the floor of the prefix the mask strips before it judges a body line.
+/// The one owner of the layout's width, accepted by name in review. #4030.
+pub const ENTRY_PREFIX_COLUMNS: usize = 20;
+
 /// Whether a setting's name says its value is a secret. The one rule: the
 /// mask and anything else that asks use this.
 pub fn secret_name(name: &str) -> bool {
@@ -34,6 +40,119 @@ fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
     let key = b"PRIVATE KEY";
     (end - from >= key.len() && b[..end].ends_with(key) && b[end..].starts_with(b"-----"))
         .then_some(end + 5)
+}
+
+/// The end of a live private key header at `i`: its words, unless the mask
+/// has already hidden the block behind it.
+fn key_header(b: &[u8], i: usize) -> Option<usize> {
+    let keep = key_line_end(b, i + 11)?;
+    (!b[keep..].starts_with(b"***")).then_some(keep)
+}
+
+/// The end of the first footer marker at or after `from`: a marker whose
+/// words make no footer is no footer, and the block runs on. The one scan
+/// behind the whole-string rule and the line rule.
+fn first_footer(b: &[u8], from: usize) -> Option<usize> {
+    (from..b.len())
+        .find(|&j| b[j..].starts_with(b"-----END "))
+        .and_then(|j| key_line_end(b, j + 9))
+}
+
+/// Whether `s` holds a private key header whose footer is not in it: a line
+/// that opens a block continuing past itself. A header the whole-string rule
+/// has already hidden behind stars opens a block too when the stars end the
+/// line: the mask at write time saw only its entry, and the key may go on in
+/// a later one. Stars with text after them are a key the rule closed within
+/// its entry, and open nothing. A key the rule closed whole inside one entry
+/// is stored as a header and stars just like a header-only entry, so it opens
+/// a block as well: the line rule cannot tell it from a key that goes on, and
+/// the extra muting is the conservative direction. The shape stays here,
+/// beside the whole-string rule of `at`. #4019.
+#[cfg(feature = "mask")]
+pub(crate) fn open_block(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----BEGIN ")
+            && key_line_end(b, i + 11).is_some_and(|keep| match b[keep..].strip_prefix(b"***") {
+                Some(rest) => rest.iter().all(u8::is_ascii_whitespace),
+                None => first_footer(b, keep).is_none(),
+            })
+    })
+}
+
+/// Whether `s` holds the footer of a private key block. A footer with a
+/// live header before it on the line belongs to that block's own line, the
+/// whole-string rule's; only an orphan footer answers true here. #4019.
+#[cfg(feature = "mask")]
+pub(crate) fn block_end(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----END ")
+            && key_line_end(b, i + 9).is_some()
+            && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
+    })
+}
+
+/// Whether `s` looks like a private key's body line: the base64 alphabet
+/// with its padding, nothing else, and at least sixteen of them: a body
+/// line of a key is long, an ordinary short word is not. Leading blanks,
+/// the console line's time-and-speaker prefix, and trailing blanks are
+/// taken off first, so an entry's own first line with its time and speaker,
+/// an indented further line, and a CR-terminated file line all read as
+/// body. A window that starts inside a key leads with lines like these,
+/// and a plain line ends the run. #4019.
+#[cfg(feature = "mask")]
+pub(crate) fn key_body_line(s: &str) -> bool {
+    let s = strip_console_prefix(s.trim_start());
+    let b = s.trim_end().as_bytes();
+    b.len() >= 16
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+}
+
+/// `s` with the console entry line's time and speaker taken off: the line
+/// must open like the formatter writes one, two columns of digits with
+/// colons and a space. The formatter pads the time-and-speaker field with
+/// spaces to one short of its columns and writes its one space there, so
+/// the text of every speaker it writes stands at the columns and is judged
+/// from them: the indented speakers, "  result" and "  ! error", open with
+/// spaces and their first space is no separator. A non-blank at the
+/// columns is a speaker over its column, which stands past them with its
+/// text: the text is judged after the first space past the columns, so a
+/// long speaker leaves nothing in front of it. Stripping can only mute
+/// more, never less: the formatter's own body lines are always judged
+/// whole, and a time-shaped line is no body line of its own, ':' being no
+/// base64. A line that does not open so is returned as it came: a plain
+/// log line stays plain. #4030.
+#[cfg(feature = "mask")]
+fn strip_console_prefix(s: &str) -> &str {
+    let b = s.as_bytes();
+    let time = b.len() >= 9
+        && b[..2].iter().all(u8::is_ascii_digit)
+        && b[2] == b':'
+        && b[3..5].iter().all(u8::is_ascii_digit)
+        && b[5] == b':'
+        && b[6..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b' ';
+    if !time {
+        return s;
+    }
+    if b.get(ENTRY_PREFIX_COLUMNS - 1) == Some(&b' ') {
+        return &s[ENTRY_PREFIX_COLUMNS..];
+    }
+    let after_speaker = b[9..]
+        .iter()
+        .position(|c| *c == b' ')
+        .map_or(b.len(), |p| 9 + p);
+    let text = b[after_speaker..]
+        .iter()
+        .position(|c| *c != b' ')
+        .map_or(b.len(), |p| after_speaker + p);
+    if text >= ENTRY_PREFIX_COLUMNS {
+        &s[text..]
+    } else {
+        s
+    }
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
@@ -80,16 +199,10 @@ fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
     }
     if t.starts_with(b"-----BEGIN ") {
         // The block to its footer, or to the end of the text when the footer
-        // is not in it.
-        let keep = key_line_end(b, i + 11)?;
-        // A header followed by `***` is one the mask has already hidden.
-        if b[keep..].starts_with(b"***") {
-            return None;
-        }
-        let end = (keep..b.len())
-            .find(|&j| b[j..].starts_with(b"-----END "))
-            .and_then(|j| key_line_end(b, j + 9))
-            .unwrap_or(b.len());
+        // is not in it. A header followed by `***` is one the mask has
+        // already hidden.
+        let keep = key_header(b, i)?;
+        let end = first_footer(b, keep).unwrap_or(b.len());
         return Some((keep, end));
     }
     None
@@ -192,6 +305,102 @@ mod tests {
         assert_eq!(hide(block), "key -----BEGIN RSA PRIVATE KEY-----*** after");
         let cut = "-----BEGIN PRIVATE KEY-----\nMIIBOgIBAAJB\nmore";
         assert_eq!(hide(cut), "-----BEGIN PRIVATE KEY-----***");
+    }
+
+    #[test]
+    fn a_first_footer_that_is_malformed_is_no_footer_at_all() {
+        // The whole-string rule reads the first footer marker; if its words
+        // are not a footer, there is no footer and the block runs to the
+        // end. The line rule must answer the same: no partial second copy.
+        let text =
+            "-----BEGIN RSA PRIVATE KEY-----\n-----END x\n-----END RSA PRIVATE KEY-----\nMHcCAQEE";
+        assert_eq!(hide(text), "-----BEGIN RSA PRIVATE KEY-----***");
+    }
+
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_masked_header_opens_a_block_a_closed_key_does_not() {
+        // Stars at the line's end: the mask at write time saw only this
+        // entry, and the key may go on in a later one. The time-and-speaker
+        // prefix and an indent stand before the header, not after the stars.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----***"));
+        assert!(open_block(
+            "00:00:01 agent      -----BEGIN EC PRIVATE KEY-----***"
+        ));
+        assert!(open_block(
+            "                    -----BEGIN EC PRIVATE KEY-----***\r"
+        ));
+        // Stars with text after them are the whole-string rule closing a
+        // key it saw whole, footer and all, inside its entry.
+        assert!(!open_block("-----BEGIN EC PRIVATE KEY-----*** after it"));
+        // A live header and footer on one line is the whole-string rule's.
+        assert!(!open_block(
+            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"
+        ));
+        // A live header with no footer opens, as it did before.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
+    }
+
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_key_body_line_is_base64_alone() {
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY="
+        ));
+        assert!(!key_body_line("the cycle is running"));
+        assert!(!key_body_line("-----END EC PRIVATE KEY-----"));
+        assert!(!key_body_line(""));
+        assert!(!key_body_line("key: MHcCAQEE"));
+        // A short ordinary word is not a body: sixteen is the floor, and a
+        // body line of a key is far longer.
+        assert!(!key_body_line("one"));
+        assert!(!key_body_line(&"a".repeat(15)));
+        // A console file indents the further lines of an entry, and a file
+        // can end a line with a CR: neither hides a body line.
+        assert!(key_body_line(
+            "                    MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\r"
+        ));
+        assert!(!key_body_line("  the cycle is running"));
+        assert!(!key_body_line(&(" ".repeat(20) + &"a".repeat(15))));
+        // The first line of an entry carries the time and the speaker, the
+        // formatter's columns: the text is judged after them, so a body
+        // line that opens its entry still reads as body. The speaker can
+        // stand over its column, and the strip reaches past the columns.
+        assert!(key_body_line(
+            "00:00:01 agent      MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "00:00:01 a-speaker-longer-than-the-columns MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        // The transcript's indented speakers open with spaces: the text
+        // stands at the columns for them as for any speaker the formatter
+        // writes, and the strip judges it there. #4030 round 3.
+        assert!(key_body_line(
+            "00:00:09   result   MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "00:00:09   ! error  MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(!key_body_line("00:00:09   result   the cycle is running"));
+        // A plain line that merely starts like the time is still plain, and
+        // a short time-and-word run below the columns is no formatter prefix.
+        assert!(!key_body_line("00:00:01 agent      the cycle is running"));
+        assert!(!key_body_line(
+            "00:00:01 a MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        // A trailing space or tab is no shape of its own either.
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0= \t"
+        ));
+        assert!(key_body_line(
+            "00:00:01 agent      MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\t"
+        ));
     }
 
     #[test]
