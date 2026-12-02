@@ -1115,7 +1115,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         now: at.clone(),
         issues: open
             .as_ref()
-            .map(|t| t.items.as_slice())
+            .map(|t| t.items())
             .unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,

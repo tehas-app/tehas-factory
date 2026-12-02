@@ -279,13 +279,14 @@ impl GitHub {
             let out = self
                 .call("the closed issues", &args)
                 .map_err(|e| self.outcome(&e))?;
-            let page: Page<ClosedNode> =
+            let mut page: Page<ClosedNode> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
+            let info = page.page_info.take();
             all = self.closed_page(page, since, all)?;
             if all.len() > bound.get() as usize {
                 return Err(CUT);
             }
-            match pages.next(page.page_info)? {
+            match pages.next(info)? {
                 Some(next) => cursor = Some(next),
                 None => break,
             }
@@ -315,15 +316,16 @@ impl GitHub {
         let mut cursor: Option<String> = None;
         loop {
             let out = self.search_paged("the marked closed issues", &query, &words, cursor.as_deref())?;
-            let page: Page<ClosedNode> =
+            let mut page: Page<ClosedNode> =
                 crate::graphql::part(&out, "/data/search", (self.now)())?;
+            let info = page.page_info.take();
             let kept = std::mem::take(&mut all);
             all = self.closed_page(page, since, kept)?;
             all.retain(|c| filter_takes(filter, &c.digest));
             if all.len() > bound.get() as usize {
                 return Err(CUT);
             }
-            match pages.next(page.page_info)? {
+            match pages.next(info)? {
                 Some(next) => cursor = Some(next),
                 None => break,
             }

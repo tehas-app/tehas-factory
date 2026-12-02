@@ -295,7 +295,9 @@ mod tests {
                 .tickets(&Actor::Operator, Caller::new("shipped"))
                 .unwrap();
             let bound = Bound::from(NonZeroU32::new(1_000).unwrap());
-            t.closed_since(At::new(0), bound).unwrap().into_items()
+            t.closed_since(&Filter::default(), At::new(0), bound)
+                .unwrap()
+                .into_items()
         }
 
         #[test]
