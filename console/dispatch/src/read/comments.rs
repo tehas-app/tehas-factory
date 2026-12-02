@@ -257,8 +257,8 @@ mod tests {
         marker_text, BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World,
     };
     use tehas_ports::{
-        Actor, Caller, CommentId, Marker, MarkerKind, QuestionKind, Ref, Refusal, Scope, Site,
-        TicketKey,
+        Actor, Caller, CommentId, Marker, MarkerKind, Outcome, QuestionKind, Ref, Refusal, Scope,
+        Site, TicketKey, Unread,
     };
 
     fn marker(m: &Marker) -> String {
@@ -474,9 +474,10 @@ mod tests {
         // comments are only ever read whole, as a same-item world's are.
         // There a hundred stand and are judged; a hundred and one cut the
         // whole read, and the newest hundred are asked of the ticket's
-        // tail, as the old read asked them. A same-item world answers no
-        // notes at all, so its none comes back; where that tail read
-        // fails too the poll fails closed, as a refused read does.
+        // tail, as the old read asked them. A cut says at least the bound
+        // of comments are there, so an empty tail cannot be the none of a
+        // quiet same-item ticket: the read fails closed, as a failed tail
+        // read does.
         let world = |count: u64| {
             World::new().ticket(7, |t| {
                 let mut t = t.comment("alice", "note 1");
@@ -502,10 +503,15 @@ mod tests {
         )
         .pop()
         .unwrap();
-        assert!(a["failed"].is_null(), "the tail is asked, not failed: {a}");
-        assert!(
-            nodes(a).is_empty(),
-            "a same-item ticket answers no notes, so its none comes back"
+        assert_eq!(
+            a["failed"],
+            json!(true),
+            "a tail that answers none after a cut fails closed: {a}"
+        );
+        assert_eq!(
+            a["line"],
+            json!(Outcome::Unread(Unread::Cut).line()),
+            "the cut the empty tail cannot answer"
         );
         // Where the tail read fails too the read fails closed, and the
         // line is the notes read's own.
