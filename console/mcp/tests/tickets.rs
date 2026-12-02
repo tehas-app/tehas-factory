@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use mcp::tickets::{call, entries, run, serves, Call, ONE, SEARCH};
+use mcp::tickets::{call, entries, run, serves, Call, Part, ONE, SEARCH};
 use mcp::tools::Scope;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -226,4 +226,16 @@ fn read_at_says_the_ticket_when_the_cursor_has_not_read() {
     let v = ask(&d, ONE, json!({"number": 7}));
     assert_eq!(v["readAt"], "2026-11-05T00:00:00Z");
     assert!(v.get("readUpTo").is_none(), "{v}");
+    // #3995: the ticket's own field keeps its value as input, and the
+    // answer's field is still the one writer: the typed answer writes
+    // readAt once beside a part that holds its own.
+    let call = Call::read(ONE, &json!({"number": 7}).into()).expect("the arguments are read");
+    let a = run(&d, &call).expect("the call is answered");
+    if let Part::One(t) = &a.part {
+        assert_eq!(t.read_at.as_deref(), Some("2026-11-05T00:00:00Z"), "{a:?}");
+    } else {
+        panic!("the answer is not one ticket");
+    }
+    let text = serde_json::to_string(&a).expect("an answer serialises");
+    assert_eq!(text.matches("\"readAt\"").count(), 1, "{text}");
 }
