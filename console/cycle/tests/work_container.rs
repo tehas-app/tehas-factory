@@ -875,6 +875,60 @@ fn without_models_json_nothing_runs_exit_78_and_no_docker_call() {
     assert_eq!(w.calls("docker"), "");
 }
 
+/// The mask hides the names of the hosts the agents reach. One that cannot
+/// be built would post what it was told to hide, so the start refuses it
+/// before the token renewer and before it marks its start: no container
+/// runs, and what the cycle before left in the workspace stands back in
+/// place of this start's clone, no work tree left.
+#[test]
+fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
+    let w = World::new("mask-size-limit");
+    // One endpoint host so long the mask's pattern passes its size limit.
+    let long = "a".repeat(3_000_000);
+    let models = json!({"providers": {"test-provider": {
+        "baseUrl": format!("https://{long}/v1"),
+        "apiKey": "unused", "models": [{"id": "test-model"}]}}});
+    w.fs("home/.pi/agent/models.json", format!("{models}\n"));
+    w.stub("curl", "echo '{\"data\":[{\"id\":\"test-model\"}]}'");
+    // A first refused start is what makes the work directory tehas's own.
+    let r1 = w.work7();
+    assert_eq!(r1.rc, 78, "{}", r1.out);
+    has(
+        &r1.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
+    assert!(
+        w.ws.exists(),
+        "the refused start made no workspace: {}",
+        r1.out
+    );
+    // What the cycle before left in the workspace, to see it come back.
+    fs::write(w.ws.join("kept"), "x\n").unwrap();
+    w.fresh();
+    w.clear_calls();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
+    // The preflight and the capability probe may have asked docker; the
+    // cycle's own container must not have started.
+    assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
+    // A refused mask leaves no work tree: the clone is gone and the
+    // workspace of the last cycle stands again where it was.
+    assert!(
+        w.ws.join("kept").exists(),
+        "the workspace was not put back: {}",
+        w.ws.display()
+    );
+    assert!(
+        !Path::new(&format!("{}.before-retry", w.ws.display())).exists(),
+        "the workspace of the cycle before was left beside: {}",
+        w.ws.display()
+    );
+}
+
 #[test]
 fn a_role_that_pi_rukas_does_not_know_stops_the_cycle_before_docker() {
     let w = World::new("unknown-role");

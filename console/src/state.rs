@@ -892,17 +892,47 @@ fn unpack(home: &Path, rehearse: bool) -> Result<(), Fail> {
         }
     }
     let done = swap(home, &new, &scratch.dir.join("old"));
-    if let Err(e) = done {
+    if let Err(mut e) = done {
         // The target's tokens go back where they were found.
-        for t in TokenDir::ALL {
-            let _ = fs::rename(Home::new(&new).token_dir(t), Home::new(home).token_dir(t));
-        }
-        if e.1.contains("left in ") {
+        let stuck = tokens_back(home, &new);
+        if e.1.contains("left in ") || !stuck.is_empty() {
             scratch.keep = true;
+        }
+        if !stuck.is_empty() {
+            e.1 = rollback_tokens_line(&e.1, &stuck, &new);
         }
         return Err(e);
     }
     Ok(())
+}
+
+/// The failure line when a token cannot be put back: it names the tokens
+/// and the staging directory they stand in, where a person can find them.
+fn rollback_tokens_line(why: &str, stuck: &[&'static str], new: &Path) -> String {
+    format!(
+        "{why}; could not put back the tokens {} stand in {}",
+        stuck.join(" "),
+        new.display()
+    )
+}
+
+/// The target's tokens go back where they were found: each one the staging
+/// directory `new` holds moves under `home` again, as the forward loop left
+/// them. The names of the moves that failed come back: their directories
+/// stand where they are, and the failure keeps and names them, and where
+/// they stand, rather than dropping the word.
+fn tokens_back(home: &Path, new: &Path) -> Vec<&'static str> {
+    let mut stuck = Vec::new();
+    for t in TokenDir::ALL {
+        let in_new = Home::new(new).token_dir(t);
+        if fs::symlink_metadata(&in_new).is_err() {
+            continue;
+        }
+        if fs::rename(&in_new, Home::new(home).token_dir(t)).is_err() {
+            stuck.push(t.relative());
+        }
+    }
+    stuck
 }
 
 /// Each directory of the state moves out of the home and its new one moves in;
@@ -981,6 +1011,54 @@ mod tests {
         let mut got = Vec::new();
         receive(&mut sent.as_slice(), &mut got).unwrap();
         assert_eq!(got, sent);
+    }
+
+    /// The rollback's token moves answer by name: only the ones the staging
+    /// directory holds are moved back, and a move that fails is kept and
+    /// named rather than dropped.
+    #[test]
+    fn a_token_the_rollback_cannot_put_back_is_named() {
+        let d = tehas_core::testdir::TestDir::new("state-tokens-back");
+        let home = d.join("home");
+        let new = d.join("new");
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::App)).unwrap();
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&home).token_dir(TokenDir::Cycle).join("keep"),
+            "k\n",
+        )
+        .unwrap();
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&new).token_dir(TokenDir::Cycle).join("token"),
+            "t\n",
+        )
+        .unwrap();
+        // The app's token is nowhere under the staging directory: no word
+        // about it. The cycle's cannot land on the home's own full
+        // directory: it is stuck where it stands.
+        assert_eq!(tokens_back(&home, &new), [TokenDir::Cycle.relative()]);
+        assert!(Home::new(&new)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+        // A free way back puts it home and says nothing.
+        fs::remove_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        assert!(tokens_back(&home, &new).is_empty());
+        assert!(Home::new(&home)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+        // The failure line for a stuck token names where it stands: the
+        // staging directory, not only the token.
+        assert_eq!(
+            rollback_tokens_line("could not place state", &[TokenDir::Cycle.relative()], &new),
+            format!(
+                "could not place state; could not put back the tokens {} stand in {}",
+                TokenDir::Cycle.relative(),
+                new.display()
+            )
+        );
     }
 
     #[test]

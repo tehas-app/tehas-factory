@@ -61,7 +61,8 @@ impl Reading {
     }
 
     /// The order in force: only an `ok` reading has one.
-    pub fn in_force(&self) -> Option<&Order> {
+    #[cfg(test)]
+    fn in_force(&self) -> Option<&Order> {
         match self {
             Reading::Ok(o) => Some(o),
             _ => None,

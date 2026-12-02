@@ -369,6 +369,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// What a start does with a caps wait it cannot read: refuse with 78,
+/// naming the setting and the shape. The value itself belongs to the core.
+fn caps_wait_or_refuse() -> Result<u64, i32> {
+    sandbox::caps_wait().map_err(|shape| {
+        eprintln!("tehas work: TEHAS_CAPS_WAIT must be {shape}, not starting a cycle");
+        78
+    })
+}
+
 /// A wait a test may set, one to four digits and not 0, else the default.
 fn short_wait(name: &str, default: u64) -> u64 {
     let v = env(name);
@@ -812,6 +821,12 @@ fn git_email() -> String {
 
 /// One cycle of tehas work. Its exit status.
 pub fn run(home: &Path, g: &Given) -> i32 {
+    // The start's caps probe waits by the setting, so one it cannot read
+    // starts nothing, before the store, the settings and any call.
+    let caps_wait = match caps_wait_or_refuse() {
+        Ok(s) => s,
+        Err(rc) => return rc,
+    };
     let stop = Stop::default();
     for sig in [
         signal_hook::consts::SIGTERM,
@@ -868,7 +883,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The manifest of the last fetch, kept.
     let kept = Home::new(home).cycle_note(n, Note::Manifest);
     let number = |name: &str, default: u64| env(name).parse().unwrap_or(default);
-    let caps_wait = short_wait("TEHAS_CAPS_WAIT", 120);
     let text_wait = short_wait("TEHAS_TEXT_WAIT", 60);
     let stop_wait = number("TEHAS_STOP_WAIT", 60);
     let grace = env("TEHAS_WORK_GRACE")
@@ -1080,6 +1094,18 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     if stop.came() {
         return STOPPED;
     }
+    let models = format!("{}/.pi/agent/models.json", env("HOME"));
+    let email = git_email();
+    // The relay masks what it posts with the names the console masks. A
+    // mask that cannot be built would post what it was told to hide: the
+    // cycle does not start, before the renewer is born and before its start
+    // is marked, so the workspace the start moved aside comes back and
+    // nothing runs on without the mask.
+    if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
+    {
+        eprintln!("{line}");
+        return 78;
+    }
     // The container is given the cycle token; the app's token, which the host
     // side acts with after the run, is kept fresh by the renewer, which ends
     // with the container, or with the watch.
@@ -1095,10 +1121,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The runner is the container's command, so a docker stop reaches it: it
     // ends the cycle as interrupted and still writes its result.
     let relay_dir = PathBuf::from(format!("{work_dir}-{n}.state/relay"));
-    let models = format!("{}/.pi/agent/models.json", env("HOME"));
-    let email = git_email();
-    // The relay masks what it posts with the names the console masks.
-    let _ = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email));
     let relay = start_relay(
         &relay_dir,
         &env("TEHAS_REPO"),
@@ -1418,5 +1440,18 @@ mod tests {
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 7);
         std::env::remove_var("TEHAS_TEST_SHORT_WAIT");
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 60);
+    }
+
+    /// A caps wait the start cannot read stops it with 78, before the
+    /// store, the settings and any call: a valid value gives its seconds,
+    /// an unset one the default.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_start_before_any_call() {
+        std::env::set_var("TEHAS_CAPS_WAIT", "0");
+        assert_eq!(caps_wait_or_refuse(), Err(78), "zero is no wait");
+        std::env::set_var("TEHAS_CAPS_WAIT", "5");
+        assert_eq!(caps_wait_or_refuse(), Ok(5));
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
     }
 }
