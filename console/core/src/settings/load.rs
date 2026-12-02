@@ -125,17 +125,20 @@ const PROTOLAB: &str = "the Protolab was removed in 2.0";
 
 /// The names of features 2.0 took out, each with why. Unlike `RETIRED`, a
 /// line of one loads: a 1.4.x instance must never fail to load (the owner,
-/// 2026-11-22). The load warns once and drops the name, so nothing reads it.
+/// 2026-11-22). The load warns once and drops the name, so no command reads
+/// it: the update's carry reads the value of the one kept name once, which
+/// is why that line stays.
 /// The closing clause of the load's warning for a name gone for good: the
 /// instance may drop the line at once.
 const REMOVED: &str = "remove it from the instance";
 
 /// The one name whose line must stay a little longer: the update's carry of
-/// a live pause reads it once, on the host's first 2.0 run. Deleting the
-/// line before that run carries nothing and lets a host paused only by the
-/// label start cycles again.
+/// a live pause reads it once, on the first update that finishes without
+/// error (it writes `state/pause-carried`). Deleting the line before that
+/// run carries nothing and lets a host paused only by the label start cycles
+/// again.
 const KEEP_UNTIL_FIRST_UPDATE: &str =
-    "keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it";
+    "keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it";
 
 pub(super) const IGNORED: &[(&str, &str, &str)] = &[
     (
@@ -255,6 +258,22 @@ pub fn ignored_why(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(n, _, _)| *n == name)
         .map(|(_, why, _)| *why)
+}
+
+/// The reason of the config-check's `dropped` line for a name: its why, and
+/// for a name whose line must stay, the keep clause too. A name gone for
+/// good carries no closing: the instance may drop its line at once.
+pub fn dropped_reason(name: &str) -> Option<String> {
+    IGNORED
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, why, closing)| {
+            if *closing == REMOVED {
+                (*why).to_string()
+            } else {
+                format!("{why}; {closing}")
+            }
+        })
 }
 
 /// The names of `IGNORED`, for a check that every one is covered.
@@ -2719,7 +2738,7 @@ mod tests {
             assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
             assert_eq!(
                 host.warned,
-                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it"],
+                ["TEHAS_CONTROL_ISSUE is no longer read: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it"],
                 "{value}"
             );
             assert!(!vars.is_set("TEHAS_CONTROL_ISSUE"), "{value}");
@@ -2727,9 +2746,9 @@ mod tests {
     }
 
     /// The danger the words hold off: a host that deletes the line before
-    /// its first 2.0 run carries no pause the label made, and cycles start
-    /// again. The warning must tell the operator to keep it, not to drop it
-    /// at once.
+    /// the update that writes the carry's marker carries no pause the label
+    /// made, and cycles start again. The warning must tell the operator to
+    /// keep it, not to drop it at once.
     #[test]
     fn the_control_issue_warning_tells_the_operator_to_keep_the_line_a_while() {
         let mut vars = start(&[]);
@@ -2737,7 +2756,7 @@ mod tests {
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
         let line = host.warned.first().expect("the load warned once");
         assert!(
-            line.contains("keep the line until the first 2.0 update has run"),
+            line.contains("keep the line until an update has finished without error"),
             "{line}"
         );
         assert!(line.contains("then remove it"), "{line}");
