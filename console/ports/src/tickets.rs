@@ -57,6 +57,13 @@ pub struct TicketDigest {
     /// empty.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The marks it carries now, each with the id the board read saw, as
+    /// `Tickets::marks` answers them: the credit judge checks the pin
+    /// against these too (#4020). Empty where the read gave no ids, which
+    /// enforces nothing. A decision input unlike `labels`, and a second
+    /// look at the same labels: the board's own view, not a new read.
+    #[serde(default)]
+    pub marks_held: Vec<MarkHeld>,
     /// The target, with its title as the site names it now.
     pub target: Option<TargetName>,
     /// Who filed it; None where the site names nobody.
@@ -93,6 +100,7 @@ new!(
     priority,
     marks,
     labels,
+    marks_held,
     target,
     author,
     parent
