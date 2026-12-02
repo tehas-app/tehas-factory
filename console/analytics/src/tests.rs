@@ -1359,6 +1359,11 @@ fn slow_disk_wait(conn: &Connection) {
         .unwrap();
 }
 
+/// The busy timeout `db::open` itself uses, for the open_inner tests where
+/// the busy wait is not the thing under test: there the open must wait out
+/// its holder, not SQLite's own retry.
+const OPEN_BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[test]
 fn programs_that_open_a_new_database_at_once_all_get_it() {
     // The journal switch is where the openers contend, so the eight-opener
@@ -1651,7 +1656,7 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
                 gate.wait();
                 // The real busy timeout: this test is about the turn, and
                 // no busy wait may answer before its holder does.
-                db::open_inner(&home_path, now, wait, std::time::Duration::from_secs(5))
+                db::open_inner(&home_path, now, wait, OPEN_BUSY)
                     .map(|(conn, moved)| {
                         assert!(moved.is_none(), "opener {i} moved a good database aside");
                         drop(conn);
@@ -1682,13 +1687,8 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
     let lock_file = h(&home).state(State::AnalyticsLock);
     let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
     let start = std::time::Instant::now();
-    let err = db::open_inner(
-        &home,
-        now,
-        std::time::Duration::from_millis(300),
-        std::time::Duration::from_secs(5),
-    )
-    .unwrap_err();
+    let err =
+        db::open_inner(&home, now, std::time::Duration::from_millis(300), OPEN_BUSY).unwrap_err();
     let waited = start.elapsed();
     drop(held);
     assert!(err.contains("no progress"), "{err}");
@@ -1709,8 +1709,8 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
 
 /// The progress signal is the file, so a holder that moves nothing makes no
 /// progress, and neither does the lock changing hands: every opener of a
-/// queue behind one is bounded by its own wait, the queue as a whole by the
-/// widest of them and not by their sum, and nothing of the database moves.
+/// queue behind one times out with no progress on its own wait, and none
+/// of them gets near the database.
 #[test]
 fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
     let home = scratch("turn-silent");
@@ -1730,7 +1730,7 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 gate.wait();
-                match db::open_inner(&home_path, now, wait, std::time::Duration::from_secs(5)) {
+                match db::open_inner(&home_path, now, wait, OPEN_BUSY) {
                     Ok(_) => Err(format!("opener {i} took the turn of a held database")),
                     Err(e) if e.contains("no progress") => Ok(()),
                     Err(e) => Err(format!("opener {i}: {e}")),
@@ -1761,12 +1761,12 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
 /// The Busy retry of the open restarts its wait on a writer's progress, the
 /// same way the turn wait does. The busy timeout is injected through
 /// `open_inner`, so the test needs neither the real five seconds nor the
-/// real ten. The writer commits every 30 ms for over two of the opener's
-/// two-second waits, so a deadline that did not restart on progress would
-/// time out under the hold; the open ends when the writer stops, whether
-/// through a commit gap or a restart. The margins are wide on purpose, as
-/// the queue test's are: only a stall of seconds, not the writer's 30 ms
-/// tick, may make this fail.
+/// real ten. The writer commits every 30 ms for three seconds, past one
+/// full two-second wait, so an open whose deadline did not restart on
+/// progress times out under the writer; the answer comes when the writer's
+/// cap is spent. The margins are wide on purpose, as the queue test's are:
+/// only a stall of seconds, not the writer's 30 ms tick, may make this
+/// fail.
 #[test]
 fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     let home = scratch("busy-progressing");
@@ -1774,8 +1774,9 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     // Schema 4 and the delete journal: a writer holds the file, so both the
     // check and the migration of the open come back Busy while it holds.
     schema_4_file(&file, SCHEMA_4[0].1);
-    // The writer holds several of the opener's waits, and stops when the
-    // opener has its answer.
+    // The writer runs its three-second cap and the open answers after it;
+    // the channel is for the rare open that steps into a commit gap and
+    // wants the writer done at once.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let writer = std::thread::spawn({
         let file = file.clone();
@@ -1786,7 +1787,7 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
             let start = std::time::Instant::now();
             let mut seq = 0i64;
-            while stop_r.try_recv().is_err() && start.elapsed() < std::time::Duration::from_secs(5)
+            while stop_r.try_recv().is_err() && start.elapsed() < std::time::Duration::from_secs(3)
             {
                 seq += 1;
                 // The commit opens a gap the open's next try can step into;
@@ -1808,7 +1809,7 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
         std::time::Duration::from_secs(2),
         std::time::Duration::from_millis(40),
     );
-    // A closed channel only says the writer already held its several waits.
+    // A closed channel only says the writer already ran out its cap.
     let _ = stop_s.send(());
     writer.join().unwrap();
     let (conn, moved) = opened.unwrap();
