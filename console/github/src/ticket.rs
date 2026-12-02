@@ -1279,10 +1279,10 @@ impl GitHub {
     }
 
     /// A ticket's digest from a node of the board's open-work answer.
-    /// The board check reads ids from this answer alone, so a label the
-    /// board answers without one is refused, as the repository's marks
-    /// read refuses it: the check cannot switch itself off in silence
-    /// (#4049).
+    /// The board's consumers read ids from this answer alone, so a label
+    /// the board answers without one is refused, as the repository's
+    /// marks read refuses it: the check cannot switch itself off in
+    /// silence (#4049).
     pub(crate) fn digest_from_board(&mut self, n: Node) -> Got<TicketDigest> {
         self.digest_of_node(n, true)
     }
@@ -1463,8 +1463,22 @@ mod tests {
         }
     }
 
+    /// A label node of an answer: the name always, the id only where the
+    /// read carries one.
+    struct Label {
+        name: &'static str,
+        id: Option<&'static str>,
+    }
+
     /// A board node carrying the labels given, as the question answers it.
-    fn node_with(labels: Vec<serde_json::Value>) -> serde_json::Value {
+    fn answer_with(labels: &[Label]) -> String {
+        let nodes: Vec<serde_json::Value> = labels
+            .iter()
+            .map(|l| match l.id {
+                Some(id) => serde_json::json!({ "id": id, "name": l.name }),
+                None => serde_json::json!({ "name": l.name }),
+            })
+            .collect();
         serde_json::json!({
             "number": 7,
             "title": "t",
@@ -1478,21 +1492,22 @@ mod tests {
             "issueType": null,
             "milestone": null,
             "labels": {
-                "totalCount": labels.len(),
+                "totalCount": nodes.len(),
                 "pageInfo": null,
-                "nodes": labels,
+                "nodes": nodes,
             },
             "parent": null,
         })
+        .to_string()
     }
 
-    fn digest_of(labels: Vec<serde_json::Value>) -> Got<TicketDigest> {
-        let n: Node = serde_json::from_value(node_with(labels)).expect("a node");
+    fn digest_of(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
         GitHub::new("acme/widget", Box::new(NoAsk)).digest_from_board(n)
     }
 
-    fn digest_of_other_read(labels: Vec<serde_json::Value>) -> Got<TicketDigest> {
-        let n: Node = serde_json::from_value(node_with(labels)).expect("a node");
+    fn digest_of_other_read(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
         GitHub::new("acme/widget", Box::new(NoAsk)).digest_from(n)
     }
 
@@ -1513,9 +1528,10 @@ mod tests {
     /// what the pin's board check reads (#4049).
     #[test]
     fn the_board_answer_carries_the_label_ids_into_the_digest() {
-        let d = digest_of(vec![
-            serde_json::json!({"id": "LA_ready", "name": "tehas:ready"}),
-        ])
+        let d = digest_of(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: Some("LA_ready"),
+        }])
         .expect("the answer parses");
         let names: Vec<tehas_ports::Mark> = d.marks_held.iter().map(|h| h.mark.clone()).collect();
         assert_eq!(d.marks, names);
@@ -1528,10 +1544,16 @@ mod tests {
     #[test]
     fn a_label_the_board_answers_without_an_id_is_refused() {
         for label in [
-            serde_json::json!({"name": "tehas:ready"}),
-            serde_json::json!({"id": "", "name": "tehas:ready"}),
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: None,
+            },
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: Some(""),
+            },
         ] {
-            let got = digest_of(vec![label]);
+            let got = digest_of(&[label]);
             assert!(
                 matches!(&got, Err(o) if o.line() == MALFORMED.line()),
                 "{got:?}"
@@ -1544,9 +1566,12 @@ mod tests {
     /// refused for one (#4049).
     #[test]
     fn a_label_without_an_id_reads_on_the_other_reads() {
-        let d = digest_of_other_read(vec![serde_json::json!({"name": "tehas:ready"})])
-            .expect("the answer parses");
-        assert_eq!(d.labels, ["tehas:ready"]);
+        let d = digest_of_other_read(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: None,
+        }])
+        .expect("the answer parses");
+        assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
         assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
     }
 }
