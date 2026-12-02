@@ -896,7 +896,7 @@ struct Scanned {
 // tests of other threads do not touch it.
 #[cfg(test)]
 thread_local! {
-    pub(crate) static MASK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MASK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
