@@ -43,7 +43,9 @@ it started, `completed`, `completedCount` and `completedAt` are, with a line
 The watched read is bounded at two hundred open issues and the closed read
 at a thousand. A watched read with more watched issues than that is cut: it
 is kept the way a failed read is, with a WARN line naming the cut, and the
-lists never quietly hold a newest-first two hundred of them. A closed read
+lists never quietly hold a newest-first two hundred of them. Past that bound
+the lists of work stay stale and every poll adds a line to the record of
+failed GitHub calls, until the watched set falls under the bound again. A closed read
 that was cut (more than a thousand closed, or an issue with more than twenty
 closing pull requests) asks one read more, narrowed at the site to the
 watched marks: the marks are few, so that read fits its bound when the whole
