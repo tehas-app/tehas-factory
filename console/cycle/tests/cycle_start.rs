@@ -238,7 +238,10 @@ fn editor_asks(w: &World, before: usize) -> usize {
 /// The line of the first call asking the body editor of #7, in the calls
 /// made before tehas work ran. None when none asks.
 fn editor_ask_line(w: &World, before: usize) -> Option<usize> {
-    w.gh().lines().take(before).position(|l| l.contains("lastEditedAt"))
+    w.gh()
+        .lines()
+        .take(before)
+        .position(|l| l.contains("lastEditedAt"))
 }
 
 /// The line of the first beside question, in the calls made before tehas
@@ -278,7 +281,10 @@ fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() 
             // questions and all, follows it.
             let asked = editor_ask_line(&w, before).expect("the touched issue is asked");
             let beside = beside_ask_line(&w, before).expect("the labels are read");
-            assert!(asked < beside, "{name}: the editor ask is not before the labels read");
+            assert!(
+                asked < beside,
+                "{name}: the editor ask is not before the labels read"
+            );
         }
         // The report asks the body editor no second time, touched or not:
         // only the adapter's blueprint read asks it, of an issue changed
