@@ -14,6 +14,8 @@
 #
 # Lines are only added, at the end, in the release that brings the name.
 # From v2.0.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
 # console/tests/surface.rs fails when the surface loses a
 # name of this file, and when it has one this file does not list yet.
 

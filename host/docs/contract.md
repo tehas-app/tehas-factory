@@ -113,7 +113,9 @@ The surface list in `api/` names the frozen surface in one place: each
 public command, subcommand and flag, setting, role, label, `--json` field,
 and MCP `tool`, its `arg` names and the `answer` fields of its output schema,
 read from the files in the table above. Within 2.x lines are only
-added. `console/tests/surface.rs` fails when one of its names goes, and when
+added. A name the host stops honouring keeps its line until 3.0 takes it
+out: `api/frozen-2.x.txt` holds those names, each with its why and when.
+`console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
 adds is not in it.
 
