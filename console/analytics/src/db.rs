@@ -683,3 +683,24 @@ pub fn copy_summary(copy: &Path) -> Result<String, String> {
     line.push_str(&format!(",\"runs\":{runs}}}"));
     Ok(line)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wait_text;
+    use std::time::Duration;
+
+    /// The whole, the part of a second, and never the nothing that a
+    /// rounded fraction would give.
+    #[test]
+    fn a_wait_reads_its_seconds_whole_and_in_fractions() {
+        for (wait, text) in [
+            (Duration::ZERO, "0 s"),
+            (Duration::from_nanos(1), "0.000000001 s"),
+            (Duration::from_secs(1), "1 s"),
+            (Duration::from_millis(1500), "1.5 s"),
+            (Duration::from_secs(10), "10 s"),
+        ] {
+            assert_eq!(wait_text(wait), text, "{wait:?} read wrong");
+        }
+    }
+}
