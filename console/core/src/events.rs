@@ -805,6 +805,36 @@ mod plan_tests {
 }
 
 #[cfg(test)]
+mod label_state_tests {
+    use super::{label_state, Event, LabelState};
+
+    fn event(event: &str, label: &str, actor: &str, at: Option<&str>) -> Event {
+        Event {
+            event: event.into(),
+            label: label.into(),
+            actor: actor.into(),
+            at: at.map(str::to_string),
+        }
+    }
+
+    // The rule label_state's trust callers settle on at a one-second
+    // boundary: of two events sharing a stamp the removal comes last, in
+    // either input order.
+    #[test]
+    fn a_removal_in_an_application_s_own_second_reads_as_removed() {
+        let one = "2026-10-01T00:00:00Z";
+        let on = || event("labeled", "tehas:ready", "alice", Some(one));
+        let off = || event("unlabeled", "tehas:ready", "bob", Some(one));
+        let gone = || LabelState::Unlabeled {
+            actor: "bob".into(),
+            at: one.into(),
+        };
+        assert_eq!(label_state(&[on(), off()], "tehas:ready"), gone());
+        assert_eq!(label_state(&[off(), on()], "tehas:ready"), gone());
+    }
+}
+
+#[cfg(test)]
 mod edit_tests {
     use super::{edit_history_unread, edit_holds, UNKNOWN_ACTOR};
     use serde_json::json;
