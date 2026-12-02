@@ -44,7 +44,9 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
             thread::spawn(move || {
                 // spawn, not status: no waiting, so forks come thick. The
                 // list keeps the zombies bounded, waiting an old one that
-                // has long since run its `true`.
+                // has long since run its `true`, and the children left on
+                // it at stop are waited too: dropping a `Child` leaves the
+                // zombie until the test binary exits.
                 let mut kids: Vec<Child> = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
                     if let Ok(kid) = std::process::Command::new("true").spawn() {
@@ -53,6 +55,9 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
                             let _ = kids.remove(0).wait();
                         }
                     }
+                }
+                for mut kid in kids {
+                    let _ = kid.wait();
                 }
             })
         })
