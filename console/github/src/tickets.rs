@@ -63,7 +63,7 @@ impl GitHub {
     /// yet asked.
     fn rest_digest(&mut self, key: &TicketKey) -> Got<TicketDigest> {
         let issue = number(key)?;
-        let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
+        let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
         self.digest_of(key, &out)
     }
 
@@ -110,7 +110,7 @@ impl GitHub {
         issue: u64,
         only: &[HappenedKind],
     ) -> Got<Vec<TicketEvent>> {
-        let out = self.event_pages(issue).map_err(|e| self.outcome(&e))?;
+        let out = self.event_pages(issue).map_err(|e| self.visible_or(&e))?;
         let mut read =
             gh::parse_with_facts(&out).map_err(|_| Outcome::Unread(Unread::Malformed))?;
         read.retain(|r| r.event.event == "labeled" || r.event.event == "unlabeled");
@@ -208,6 +208,42 @@ impl GitHub {
     /// retries no refusal.
     pub(crate) fn outcome_queue_read(&self, e: &ForgeError) -> Outcome {
         outcome_queue_read(e, (self.now)())
+    }
+
+    /// The outcome of a read that failed, judged for absence: GitHub
+    /// answers 404 to a token that cannot see the repository, and that
+    /// refusal is no answer that the issue is gone. Only a repository
+    /// the token can read makes a NotFound the issue's own (#4083).
+    pub(crate) fn visible_or(&mut self, e: &ForgeError) -> Outcome {
+        let why = self.outcome(e);
+        if why != Outcome::NotFound {
+            return why;
+        }
+        self.repository_seen()
+    }
+
+    /// Whether the token sees the repository: its own read answering
+    /// makes a 404 the issue's own (`NotFound`); the repository being
+    /// absent to the token is a refused read, not an answer
+    /// (`Forbidden`); a read that could not be had passes its own
+    /// failure through. A conclusive verdict is kept, so a page of
+    /// absent tickets asks once.
+    fn repository_seen(&mut self) -> Outcome {
+        if let Some(seen) = &self.seen {
+            return seen.clone();
+        }
+        let path = format!("repos/{}", self.repo);
+        let seen = match self.call("the repository", &["api", &path]) {
+            Ok(_) => Outcome::NotFound,
+            Err(e) => match self.outcome(&e) {
+                Outcome::NotFound => Outcome::Forbidden,
+                why => why,
+            },
+        };
+        if matches!(seen, Outcome::NotFound | Outcome::Forbidden) {
+            self.seen = Some(seen.clone());
+        }
+        seen
     }
 }
 

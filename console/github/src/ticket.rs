@@ -627,7 +627,7 @@ impl GitHub {
         if events(only, window).is_empty() {
             // GitHub keeps no event of these kinds: the issue's read alone
             // says whether it is there.
-            let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
+            let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
             if gh::is_pull(&out) {
                 return Err(Outcome::NotFound);
             }
@@ -941,7 +941,7 @@ impl GitHub {
                 }
                 Err(match self.issue_answer(issue) {
                     Ok(out) if gh::is_pull(&out) => Outcome::NotFound,
-                    Err(e) if self.outcome(&e) == Outcome::NotFound => Outcome::NotFound,
+                    Err(e) if self.outcome(&e) == Outcome::NotFound => self.visible_or(&e),
                     _ => was,
                 })
             }
