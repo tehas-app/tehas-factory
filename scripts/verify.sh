@@ -330,7 +330,7 @@ elif [ "$strict" = 1 ]; then
 else
   echo "skip  the workspace's lints (clippy is not installed)"
 fi
-if has cargo && cargo check --version >/dev/null 2>&1; then
+if has cargo; then
   step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
 elif [ "$strict" = 1 ]; then
   echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
