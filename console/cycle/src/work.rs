@@ -955,7 +955,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         log: log.clone(),
         wait: text_wait,
     };
-    let answer = match start::text(home, &text, g.handles) {
+    let answer = match start::text(home, &text, g.handles, None) {
         Ok(Some(f)) => {
             left.0.push(f.clone());
             let read = fs::read(&f).unwrap_or_default();
