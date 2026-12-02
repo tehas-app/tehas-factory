@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::Home;
+use tehas_core::testing::DOCKER_BIN;
 use work::{
     body_sha256, commit, count_of, epoch, git_out, git_rc, has, lacks, root, security_doc_rows,
     security_line, security_of, unknown_options, Run, World, RUNNER, SECURITY_OPTS, WANT,
@@ -297,7 +298,7 @@ fn a_stack_file_only_in_the_checkouts_worktree_is_no_stack_the_cycle_parks() {
 
 /// The first line of the docker calls that holds `what`, numbered from 1.
 fn docker_line(w: &World, what: &str) -> Option<usize> {
-    w.calls("docker")
+    w.calls(DOCKER_BIN)
         .lines()
         .position(|l| l.contains(what))
         .map(|i| i + 1)
@@ -1168,7 +1169,10 @@ fn without_pis_settings_json_nothing_runs_no_docker_call_the_workspace_and_the_k
             w.t().display()
         ),
     );
-    assert_eq!(format!("{}{}", w.calls("docker"), w.calls("systemctl")), "");
+    assert_eq!(
+        format!("{}{}", w.calls(DOCKER_BIN), w.calls("systemctl")),
+        ""
+    );
     assert_eq!(docker_runs(&w), 0);
     assert_eq!(w.sh(&snapshot).out, before);
     assert_eq!(

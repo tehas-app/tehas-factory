@@ -273,11 +273,7 @@ fn resume_without_the_labellers_stops_at_78_and_keeps_the_flag() {
     // The settings gate of the command list, not a use of the settings.
     let w = host("nolabellers");
     pause(&w, &["--reason", "x"]);
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_REPO=acme/widget",
-        "TEHAS_CONTROL_ISSUE=1",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_ALLOWED_LABELERS is not set");

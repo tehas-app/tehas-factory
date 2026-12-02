@@ -487,7 +487,6 @@ struct Poll<'a> {
     credits: &'a Credits,
     dry: bool,
     d: Decision,
-    control_skipped: bool,
     work_refused: Vec<u64>,
     starts: Vec<(u64, Start)>,
     /// image_ok's answer, asked once a poll: the hold, empty for none.
@@ -527,7 +526,6 @@ pub fn decide(s: &Snapshot, c: &Settings, credits: &Credits, dry: bool) -> Decis
         credits,
         dry,
         d: Decision::default(),
-        control_skipped: false,
         work_refused: Vec::new(),
         starts: Vec::new(),
         image_hold: None,
@@ -981,7 +979,7 @@ impl<'a> Poll<'a> {
         let mut counted: Vec<u64> = Vec::new();
         for i in list.iter().filter(|i| !has(&i.labels, "tehas:running")) {
             let Some(n) = i.number else { continue };
-            if n == self.c.control || self.running(n) {
+            if self.running(n) {
                 continue;
             }
             let planning = self.plan_open(n);
@@ -1082,8 +1080,7 @@ impl<'a> Poll<'a> {
                 continue;
             };
             let labels = &i.labels;
-            if n == self.c.control
-                || self.plan_open(n)
+            if self.plan_open(n)
                 || self.running(n)
                 || has(labels, "tehas:running")
                 || has(labels, "tehas:awaiting-merge")
@@ -1116,7 +1113,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || seen.contains(&n)
@@ -1158,7 +1154,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || self.d.picked.contains(&n)
@@ -3098,7 +3093,7 @@ impl<'a> Poll<'a> {
             }
             if kind == 'x' && only {
                 self.cand_seen.push(n);
-                if !self.running(n) && n != self.c.control {
+                if !self.running(n) {
                     self.log(format!("wait #{n}: not in the start order (--only)"));
                 }
                 continue;
@@ -3116,15 +3111,6 @@ impl<'a> Poll<'a> {
                 self.log(format!(
                     "skip #{n}: a planning session is open on it; end it first"
                 ));
-                continue;
-            }
-            if n == self.c.control {
-                if !self.control_skipped {
-                    self.log(format!(
-                        "skip #{n}: the control issue is never worked on (`tehas:ready`)"
-                    ));
-                    self.control_skipped = true;
-                }
                 continue;
             }
             if self.running(n) {

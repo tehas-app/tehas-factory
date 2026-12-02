@@ -54,7 +54,6 @@ stub_gh() {
   "api repos/acme/widget/assignees/alice --silent") exit 0 ;;
   # The ids install.sh records of the allowed accounts, as t_stub gives them.
   "api users/"*" --jq .id") ;;
-  "issue create --repo acme/widget"*) echo "https://github.com/acme/widget/issues/7" ;;
   "repo clone acme/widget "*) mkdir -p "${4}/.git" ;;
   *) exit 1 ;;
 esac
@@ -130,7 +129,6 @@ fresh
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
 t_eq "$(grep -v -e '^#' -e '^$' "$cfg/instance.env")" 'TEHAS_REPO=acme/widget
-TEHAS_CONTROL_ISSUE=7
 TEHAS_ALLOWED_LABELERS="alice bob"
 PI_ENSEMBLE_SUBAGENT_PROVIDER=main
 PI_ENSEMBLE_SUBAGENT_MODEL=m1
@@ -436,12 +434,13 @@ t_lacks "$(t_calls steps)" "check-product"
 rm -rf "$T/src" "$T/origin"
 rm -f "$plat/bin/tehas"
 
-t_case "a given control issue is used and none is made"
+t_case "--control-issue is accepted and ignored: still no issue is made"
 fresh
 run_setup "${args[@]}" --control-issue 3 --no-build
 t_eq "$t_rc" 0
-t_eq "$(grep '^TEHAS_CONTROL_ISSUE=' "$cfg/instance.env")" "TEHAS_CONTROL_ISSUE=3"
+t_contains "$t_out" "--control-issue is ignored: setup makes no control issue"
 t_lacks "$(t_calls gh)" "issue create"
+t_lacks "$(cat "$cfg/instance.env")" "TEHAS_CONTROL_ISSUE"
 
 app_args=("${args[@]}")
 

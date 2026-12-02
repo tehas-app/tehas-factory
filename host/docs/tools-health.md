@@ -47,8 +47,7 @@ this run's, the run records no closed events, and the line
 goes on no record of failed calls. `stale` names each part kept so, `queue` or
 `completed`, and is absent when every read answered. A part the file before
 did not hold is left out. The pause object is always this run's: `paused`
-follows the host's pause flag alone, and `pause.label` and `pause.lifted` are
-kept and false until the 2.0 contract drops them. `planned` lists the open issues labelled `tehas:plan` or
+follows the host's pause flag alone. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts
 them. `completed` lists the shipped issues, newest closed first, at most a hundred:
 an issue is shipped when a merged pull request of this repository closed it
@@ -210,10 +209,9 @@ exits 78 when no console stands beside it.
 `console health report`
 builds the report alone from answers given as arguments, and writes nothing.
 
-`checks.pause` names the switch: `{flag: {at, reason}, label, lifted}`, with
+`checks.pause` names the switch: `{flag: {at, reason}}`, with
 `flag` null when no flag is set. The host's pause flag alone is what holds the
-factory paused; `label` and `lifted` are kept and false until the 2.0 contract
-drops them. It carries no `by`: the account that wrote the flag stays on the
+factory paused. It carries no `by`: the account that wrote the flag stays on the
 host, because this file is served.
 
 `checks.epics` is `{time, unlinked}` from `live/epics.json`: the open issues

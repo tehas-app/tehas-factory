@@ -47,9 +47,8 @@ pub fn marker(n: u64) -> String {
     format!("<!-- tehas:millwright issue={n} action=finish -->")
 }
 
-/// The issues of the snapshot that carry the label, by number, the control
-/// issue left out.
-pub fn asked(snap: &Value, control: u64) -> Vec<u64> {
+/// The issues of the snapshot that carry the label, by number.
+pub fn asked(snap: &Value) -> Vec<u64> {
     let mut out: Vec<u64> = snap
         .get("issues")
         .and_then(Value::as_object)
@@ -61,7 +60,6 @@ pub fn asked(snap: &Value, control: u64) -> Vec<u64> {
                 .is_some_and(|l| l.iter().any(|x| x["name"] == LABEL))
         })
         .filter_map(|(n, _)| n.parse().ok())
-        .filter(|n| *n != control)
         .collect();
     out.sort_unstable();
     out
@@ -114,10 +112,10 @@ fn asker(
 /// An ask is ignored on its label events before the poll's cap, so the label
 /// of an account not allowed takes no turn of an allowed one. An ask whose
 /// events cannot be read is kept: it waits.
-pub fn counted(credits: &Credits, snap: &Value, control: u64) -> (Vec<u64>, Vec<String>) {
+pub fn counted(credits: &Credits, snap: &Value) -> (Vec<u64>, Vec<String>) {
     let mut asks = Vec::new();
     let mut ignored = Vec::new();
-    for n in asked(snap, control) {
+    for n in asked(snap) {
         if let Events::Read(ev) = Events::parse(&snap["issues"][n.to_string()]["events"]) {
             if let Err(line) = asker(credits, n, &ev) {
                 ignored.push(line);

@@ -395,11 +395,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The open issues the poll labels `epic`. Whether a person took the
     // label off is read of their events: a page whose timeline holds no
     // event of the label may have cut a removal off, so it is read whole.
-    let epic_titled: Vec<&github::Open> = q
-        .open
-        .iter()
-        .filter(|o| o.number != c.control && github::epic_titled(o))
-        .collect();
+    let epic_titled: Vec<&github::Open> =
+        q.open.iter().filter(|o| github::epic_titled(o)).collect();
     s["epic_titled"] = epic_titled.iter().map(|o| json!(o.number)).collect();
     let dropped: Vec<u64> = q
         .open

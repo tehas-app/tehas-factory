@@ -1735,13 +1735,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let messages_unreadable = host_messages.is_none();
 
     let flag = pause_flag(home);
-    let pause = obj(vec![
-        ("flag", flag.clone()),
-        // The names are kept for the 2.0 readers and go when the
-        // contract drops them; nothing reads them now.
-        ("label", J::Bool(false)),
-        ("lifted", J::Bool(false)),
-    ]);
+    let pause = obj(vec![("flag", flag.clone())]);
 
     // systemd did not answer: no list, and no warning raised from one.
     let units = g.units.as_deref().map(units);
@@ -2572,7 +2566,7 @@ mod tests {
         assert_eq!(said(&r), ("warn".into(), "The factory is paused.".into()));
         assert_eq!(
             r.at(&["checks", "pause"]).dump(),
-            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"},"label":false,"lifted":false}"#
+            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"}}"#
         );
         h.write(State::Pause, "not a flag");
         let r = h.report(&Given::default());
@@ -2582,17 +2576,14 @@ mod tests {
         );
         fs::remove_file(h.at().state(State::Pause)).unwrap();
         // An old snapshot still holding a true label or lifted is not a
-        // pause: the names are written false and read nowhere.
+        // pause: nothing reads those names.
         h.write(
             Live::Status,
             r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[],"paused":true,"pause":{"flag":null,"label":true,"lifted":true}}"#,
         );
         let r = h.report(&Given::default());
         assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
-        assert_eq!(
-            r.at(&["checks", "pause"]).dump(),
-            r#"{"flag":null,"label":false,"lifted":false}"#
-        );
+        assert_eq!(r.at(&["checks", "pause"]).dump(), r#"{"flag":null}"#);
     }
 
     /// The fault of a sandbox that cannot push, read straight off

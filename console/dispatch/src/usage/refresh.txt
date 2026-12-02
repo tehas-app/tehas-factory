@@ -7,9 +7,9 @@ refreshed.
 
 It reads pull request N of TEHAS_REPO now. It keeps it when it is open and
 the bot's, closes exactly one open issue carrying tehas:awaiting-merge or,
-after a handoff, needs-human-attention, and not tehas:running, not the
-control issue, and is the only open pull request that closes it; and its
-branch is in the repository. A draft is kept too
+after a handoff, needs-human-attention, and not tehas:running, and is the
+only open pull request that closes it; and its branch is in the repository.
+A draft is kept too
 (console/dispatch/src/decide/retry.rs). A kept one that GitHub says is
 CONFLICTING or UNKNOWN gets a request,
 $TEHAS_HOME/state/refresh/<issue>.json:

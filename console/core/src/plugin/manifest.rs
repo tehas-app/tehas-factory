@@ -1391,7 +1391,7 @@ mod tests {
                 "{field}: {out:?}"
             );
         }
-        // The seven tehas-a4's differential named: the derive's Option
+        // The seven that the beta boss's differential named: the derive's Option
         // had made each null read as missing, which the byte reader has
         // never done.
         let v = with(|m| {

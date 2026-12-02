@@ -21,12 +21,10 @@
 //! finishes, or dies with the group the signal went to, and nothing new starts.
 //!
 //! The snapshot says whether the factory is paused, from the host's own
-//! flag: `paused: true` when it is set, and `pause: {flag, label, lifted}`,
-//! where `flag` is {at, reason} written by tehas pause or null. The flag is
-//! read from this host, so pausing needs no answer from GitHub. `label` and
-//! `lifted` are written false: the name is kept for the 2.0 readers and goes
-//! when the contract drops it. `by`, the account that set the flag, stays out
-//! of the file: the page that reads it can be public.
+//! flag: `paused: true` when it is set, and `pause: {flag}`, where `flag` is
+//! {at, reason} written by tehas pause or null. The flag is read from this
+//! host, so pausing needs no answer from GitHub. `by`, the account that set
+//! the flag, stays out of the file: the page that reads it can be public.
 //!
 //! `planned` lists the open issues with tehas:plan or tehas:planning; `planning`
 //! counts them.
@@ -466,16 +464,7 @@ fn snapshot(f: &Facts) -> J {
         ("completedAt", J::str(f.now.as_str())),
         ("repo", J::str(f.repo)),
         ("paused", J::Bool(f.flag_paused)),
-        (
-            "pause",
-            obj(vec![
-                ("flag", f.flag.clone()),
-                // The names are kept for the 2.0 readers and go when the
-                // contract drops them; nothing reads them now.
-                ("label", J::Bool(false)),
-                ("lifted", J::Bool(false)),
-            ]),
-        ),
+        ("pause", obj(vec![("flag", f.flag.clone())])),
         ("noResources", J::Bool(f.no_resources)),
         (RUNNING, J::Arr(with(&|h| h.contains(&running)))),
         (
@@ -1300,7 +1289,6 @@ mod tests {
         let given = [
             ("TEHAS_HOME", "/h"),
             ("TEHAS_REPO", "a/b"),
-            ("TEHAS_CONTROL_ISSUE", "1"),
             ("TEHAS_ALLOWED_LABELERS", "boss"),
         ];
         let read = |left_out: &'static str, value: Option<&'static str>| {
@@ -1451,9 +1439,8 @@ mod tests {
         // No number is left out of the lists: issue 1 is ordinary work.
         assert_eq!(nums("queued"), ["1", "3", "4"]);
         assert_eq!(nums("running"), ["7"]);
-        // The 2.0 readers keep these two names; the snapshot writes false.
-        assert_eq!(s.at(&["pause", "label"]), &J::Bool(false));
-        assert_eq!(s.at(&["pause", "lifted"]), &J::Bool(false));
+        assert!(s.at(&["pause", "label"]).is_null());
+        assert!(s.at(&["pause", "lifted"]).is_null());
         assert_eq!(nums("stopped"), ["8"]);
         assert_eq!(nums("planned"), ["6"]);
         assert_eq!(s.get("planning").dump(), "1");
