@@ -983,6 +983,44 @@ mod tests {
         assert_eq!(got, sent);
     }
 
+    /// The rollback's token moves answer by name: only the ones the staging
+    /// directory holds are moved back, and a move that fails is kept and
+    /// named rather than dropped.
+    #[test]
+    fn a_token_the_rollback_cannot_put_back_is_named() {
+        let d = tehas_core::testdir::TestDir::new("state-tokens-back");
+        let home = d.join("home");
+        let new = d.join("new");
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::App)).unwrap();
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&home).token_dir(TokenDir::Cycle).join("keep"),
+            "k\n",
+        )
+        .unwrap();
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&new).token_dir(TokenDir::Cycle).join("token"),
+            "t\n",
+        )
+        .unwrap();
+        // The app's token is nowhere under the staging directory: no word
+        // about it. The cycle's cannot land on the home's own full
+        // directory: it is stuck where it stands.
+        assert_eq!(tokens_back(&home, &new), ["state/github-cycle"]);
+        assert!(Home::new(&new)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+        // A free way back puts it home and says nothing.
+        fs::remove_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        assert!(tokens_back(&home, &new).is_empty());
+        assert!(Home::new(&home)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+    }
+
     #[test]
     fn a_link_inside_its_directory_is_kept() {
         for (place, target) in [
