@@ -1622,7 +1622,7 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
     // The holder commits dozens of times under one wait and stays on the
     // file for about four waits: an opener that did not restart its deadline
     // on progress would time out while the queue is still held. The wait is
-    // long enough that a loaded runner cannot starve the holder past it.
+    // long enough that a loaded runner is unlikely to starve the holder past it.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let holder_file = db::path(&home);
     let holder = std::thread::spawn(move || {
@@ -1649,7 +1649,7 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 gate.wait();
-                db::open_inner(&home_path, now, wait)
+                db::open_inner(&home_path, now, wait, db::BUSY_TIMEOUT)
                     .map(|(conn, moved)| {
                         assert!(moved.is_none(), "opener {i} moved a good database aside");
                         drop(conn);
@@ -1680,7 +1680,13 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
     let lock_file = h(&home).state(State::AnalyticsLock);
     let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
     let start = std::time::Instant::now();
-    let err = db::open_inner(&home, now, std::time::Duration::from_millis(300)).unwrap_err();
+    let err = db::open_inner(
+        &home,
+        now,
+        std::time::Duration::from_millis(300),
+        db::BUSY_TIMEOUT,
+    )
+    .unwrap_err();
     let waited = start.elapsed();
     drop(held);
     assert!(err.contains("no progress"), "{err}");
@@ -1694,6 +1700,148 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
     );
     assert_eq!(
         fs::read(db::path(&home)).unwrap(),
+        before,
+        "a timed-out open wrote to the file"
+    );
+}
+
+/// The progress signal is the file, so a holder that moves nothing makes no
+/// progress, and neither does the lock changing hands: every opener of a
+/// queue behind one is bounded by its own wait, the queue as a whole by the
+/// widest of them and not by their sum, and nothing of the database moves.
+#[test]
+fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
+    let home = scratch("turn-silent");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let before = fs::read(db::path(&home)).unwrap();
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    // Held for the whole test. The holder writes nothing, so the file moves
+    // for none of the openers and the deadline restarts for none of them.
+    let held = tehas_core::lock::try_lock(&lock_file).unwrap().unwrap();
+    let wait = std::time::Duration::from_millis(300);
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let openers: Vec<_> = (0..4)
+        .map(|i| {
+            let home_path = home.path().to_path_buf();
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                match db::open_inner(&home_path, now, wait, db::BUSY_TIMEOUT) {
+                    Ok(_) => Err(format!("opener {i} took the turn of a held database")),
+                    Err(e) if e.contains("no progress") => Ok(()),
+                    Err(e) => Err(format!("opener {i}: {e}")),
+                }
+            })
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for o in openers {
+        o.join().unwrap().unwrap();
+    }
+    let all = start.elapsed();
+    drop(held);
+    // Four waits of 300 ms taken together are a fraction of this: the bound
+    // only catches a queue that waits one behind the other, or for ever.
+    assert!(
+        all < std::time::Duration::from_secs(8),
+        "the queue of four took {all:?}"
+    );
+    assert_eq!(
+        fs::read(db::path(&home)).unwrap(),
+        before,
+        "openers that never took the turn wrote to the file"
+    );
+}
+
+/// The Busy retry of the open restarts its wait on a writer's progress, the
+/// same way the turn wait does. The busy timeout is injected through
+/// `open_inner`, so the test needs neither the real five seconds nor the
+/// real ten: a writer that commits again and again moves the file under an
+/// opener whose wait is a third of the writer's hold.
+#[test]
+fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
+    let home = scratch("busy-progressing");
+    let file = db::path(&home);
+    // Schema 4 and the delete journal: a writer holds the file, so both the
+    // check and the migration of the open come back Busy while it holds.
+    schema_4_file(&file, SCHEMA_4[0].1);
+    let writer = std::thread::spawn({
+        let file = file.clone();
+        move || {
+            let conn = Connection::open(&file).unwrap();
+            conn.busy_timeout(std::time::Duration::from_secs(60))
+                .unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let start = std::time::Instant::now();
+            let mut seq = 0i64;
+            while start.elapsed() < std::time::Duration::from_millis(1600) {
+                seq += 1;
+                // The commit opens a gap the open's next try can step into;
+                // either way the file moves every 30 ms or so.
+                conn.execute_batch("COMMIT; BEGIN IMMEDIATE;").unwrap();
+                conn.execute(
+                    "UPDATE meta SET value = ?1 WHERE key = 'created'",
+                    rusqlite::params![seq],
+                )
+                .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+    });
+    let (conn, moved) = db::open_inner(
+        &home,
+        1_792_000_000,
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_millis(40),
+    )
+    .unwrap();
+    writer.join().unwrap();
+    assert!(moved.is_none(), "a good database was moved aside");
+    drop(conn);
+    let read = Connection::open(&file).unwrap();
+    assert_eq!(one::<i64>(&read, "PRAGMA user_version"), db::SCHEMA_VERSION);
+}
+
+/// A writer that hangs holding the write lock moves no file, so the Busy
+/// retry times out on the open's wait, not on the busy timeout, and the
+/// error names the whole wait in its seconds, a fraction of one included.
+#[test]
+fn an_open_behind_a_writer_that_hangs_reports_the_wait_it_was_given() {
+    let home = scratch("busy-stuck");
+    let file = db::path(&home);
+    schema_4_file(&file, SCHEMA_4[0].1);
+    let before = fs::read(&file).unwrap();
+    let holder = Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    let err = db::open_inner(
+        &home,
+        1_792_000_000,
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(40),
+    )
+    .unwrap_err();
+    let waited = start.elapsed();
+    drop(holder);
+    assert!(err.contains("no progress"), "{err}");
+    assert!(err.contains("0.25 s"), "the error hides its seconds: {err}");
+    assert!(
+        !err.contains("about 0 s"),
+        "the error rounded the wait down: {err}"
+    );
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "timed out after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(8),
+        "kept waiting after its deadline: {waited:?}"
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
         before,
         "a timed-out open wrote to the file"
     );
