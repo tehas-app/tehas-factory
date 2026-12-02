@@ -899,18 +899,28 @@ fn unpack(home: &Path, rehearse: bool) -> Result<(), Fail> {
             scratch.keep = true;
         }
         if !stuck.is_empty() {
-            e.1 = format!("{}; could not put back the tokens {}", e.1, stuck.join(" "));
+            e.1 = rollback_tokens_line(&e.1, &stuck, &new);
         }
         return Err(e);
     }
     Ok(())
 }
 
+/// The failure line when a token cannot be put back: it names the tokens
+/// and the staging directory they stand in, where a person can find them.
+fn rollback_tokens_line(why: &str, stuck: &[&'static str], new: &Path) -> String {
+    format!(
+        "{why}; could not put back the tokens {} stand in {}",
+        stuck.join(" "),
+        new.display()
+    )
+}
+
 /// The target's tokens go back where they were found: each one the staging
 /// directory `new` holds moves under `home` again, as the forward loop left
 /// them. The names of the moves that failed come back: their directories
-/// stand where they are, and the failure keeps and names them rather than
-/// dropping the word.
+/// stand where they are, and the failure keeps and names them, and where
+/// they stand, rather than dropping the word.
 fn tokens_back(home: &Path, new: &Path) -> Vec<&'static str> {
     let mut stuck = Vec::new();
     for t in TokenDir::ALL {
