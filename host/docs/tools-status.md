@@ -271,6 +271,28 @@ a `fail` or a stale health file is shown here, not returned - that is what
 Exit 64 on an unknown argument, or on a `--every` that is not a whole number
 from 1 to 64.
 
+## tehas console
+
+```
+tehas console 7              # the tail of issue 7's console file
+tehas console 7 --json       # the same tail as one object
+```
+
+The tail of the console file of one issue: the same file the screen above
+shows one tail of, and by the same rule. The cycle rows of
+`~/tehas/live/running.json` name the file of the issue; with no row of its
+own the issue falls back to `console-<issue>.txt`. The bytes are sanitized
+and the last 200 non-empty lines are kept. Without `--json` the lines print
+one per line. The object, its fields and the samples stand in
+[`api/console.schema.json`](/api#tehas-console) and
+[api.md](/api#tehas-console); the command loads no settings, as `tehas top`
+does not. No GitHub call, no model call, no Docker call, and nothing is
+written.
+
+Exit 0 when the lines printed; 1 when there is no console file of that
+issue; 64 on a bad argument, or when neither `TEHAS_HOME` nor `HOME` is
+set.
+
 ## tehas analytics
 
 ```
