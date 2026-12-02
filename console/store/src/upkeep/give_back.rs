@@ -25,11 +25,12 @@ fn aged(p: &Path, at: i64) {
 /// taken holds its copy of the fd until its exec, and close-only code
 /// leaves that gone lock held until then. The removal holds the lock for
 /// microseconds and one fork of this process costs a millisecond, so a
-/// round catches a fork inside that window about one time in thirteen.
+/// round catches a fork inside that window about one time in twelve.
 /// The rounds are many so a run on the code before the `Held` misses
-/// them all at no realistic probability: measured over 220 to 250 of the
-/// 3000 rounds. The spawners start children without waiting for them, so
-/// forks come as thick as this process can fork them.
+/// them all at no realistic probability: runs measure two to three
+/// hundred refusals of the 3000 rounds. The spawners start children
+/// without waiting for them, so forks come as thick as this process can
+/// fork them.
 #[test]
 fn a_removed_lock_gives_the_flock_back_by_unlocking() {
     let home = home("sweep-unlock");
