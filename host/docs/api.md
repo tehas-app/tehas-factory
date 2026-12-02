@@ -263,7 +263,7 @@ tehas status --json
 | `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since. Treat it as an open list |
 | `held.text` | The reason for a person. Do not parse it |
 | `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment |
-| `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when there is no such file, as on a host that never polled. A row is left out when it cannot be shown or followed |
+| `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled. A row is left out when it cannot be shown or followed |
 | `queued.number` | The issue number |
 | `queued.title` | The issue's title, as GitHub holds it |
 | `queued.url` | Where the issue is on GitHub |
@@ -284,13 +284,13 @@ tehas status --json
 | `completed.url` | Where the issue is on GitHub |
 | `completed.updatedAt` | When it last moved there |
 | `completed.closedAt` | When GitHub closed it |
-| `links` | Where the queries behind the four lists and all open issues live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
+| `links` | Where the queries behind the four lists and all issues of the repository live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
 | `links.queued` | The queued issues on GitHub |
 | `links.awaiting` | The issues waiting for their merge on GitHub |
 | `links.stopped` | The stopped issues on GitHub |
 | `links.completed` | The closed issues on GitHub |
 | `links.all` | All issues of the repository on GitHub |
-| `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when there is no queue file to read |
+| `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when the queue's file is not there, cannot be read, or is not valid JSON |
 | `room.cycles` | Free slots under `TEHAS_MAX_CYCLES`. Below 0 when more cycles run than it allows, as after it was lowered |
 | `room.refreshes` | Free slots of the refresh lane, `TEHAS_REFRESH_SLOTS`; left out when no lane is kept: `TEHAS_REFRESH_SLOTS=0`, or no refresh request waiting and no refresh running |
 | `room.maxAwaiting` | Room under `TEHAS_MAX_AWAITING`, the cycles running and pull requests waiting for review together. Below 0 when more wait than it allows. Left out when the last poll did not need to read it |
