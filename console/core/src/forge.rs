@@ -140,6 +140,7 @@ impl GhRunner for Counted {
     }
 }
 
+#[cfg(feature = "mask")]
 impl GhRunner for Bounded {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
         self.call(args, None).map_err(|f| f.why)
@@ -161,12 +162,14 @@ impl GhRunner for Bounded {
 /// twice of its own: `tehas tidy` and `tehasbot status` read the tickets
 /// port through it. A write is never tried again: only `run` and
 /// `run_answer` of a read go through the rule.
+#[cfg(feature = "mask")]
 pub struct Retried<R> {
     pub inner: R,
     pub budget: crate::retry::Budget,
     pub sleep: fn(u64),
 }
 
+#[cfg(feature = "mask")]
 impl<R: GhRunner> GhRunner for Retried<R> {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
         self.run_answer(args).map_err(|f| f.why)
@@ -221,10 +224,12 @@ impl<R: GhRunner> GhRunner for Retried<R> {
 }
 
 /// The clock the retry of a read measures its waits against.
+#[cfg(feature = "mask")]
 fn retried_now() -> Option<u64> {
     u64::try_from(crate::time::now()).ok()
 }
 
+#[cfg(feature = "mask")]
 impl Bounded {
     fn call(&mut self, args: &[&str], input: Option<&str>) -> Result<String, Failed> {
         let failed = |why: String| Failed { why, answer: None };
@@ -296,6 +301,7 @@ impl Bounded {
 }
 
 /// How a call ended.
+#[cfg(feature = "mask")]
 enum Ended {
     /// The child's own exit status.
     Exit(i32),
@@ -308,6 +314,7 @@ enum Ended {
 
 /// How the child ended. It leads a group of its own, so the signals go to it
 /// and to what it started, as `timeout -k` sends them.
+#[cfg(feature = "mask")]
 fn wait(
     child: &mut std::process::Child,
     bound: std::time::Duration,
@@ -349,6 +356,7 @@ fn wait(
 }
 
 /// One signal to the group, in a call that can neither print nor block.
+#[cfg(feature = "mask")]
 fn signal(which: &str, group: &str) {
     use std::process::Stdio;
 
