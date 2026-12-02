@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use mcp::tickets::{call, entries, serves, ONE, SEARCH};
+use mcp::tickets::{call, entries, run, serves, Call, ONE, SEARCH};
 use mcp::tools::Scope;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -184,4 +184,48 @@ fn the_ticket_search_answer_is_the_golden() {
     let d = fixture("mcp-ticket-golden-search");
     let v = ask(&d, SEARCH, json!({"grep": "cache"}));
     common::pin("tickets-search", &v);
+}
+
+// #3826: the ticket and the read cursor both named a time under readAt. The
+// answer says it once: the cursor's read when it has one, the ticket's own
+// else. These fixtures hold both, which none did when the review found it.
+
+#[test]
+fn readAt_says_the_cursor_when_the_ticket_names_one_too() {
+    let d = TestDir::new("mcp-ticket-readat-both");
+    put(
+        &d,
+        5,
+        json!({"api": 1, "kind": "issue", "number": 5, "title": "Both times",
+        "updatedAt": "2026-11-02T00:00:00Z", "readAt": "2026-11-05T00:00:00Z",
+        "body": "", "comments": []}),
+    );
+    std::fs::write(
+        d.join("tickets/.cursor.json"),
+        r#"{"since":"2026-11-04T00:00:00Z","read":"2026-11-21T12:00:00Z"}"#,
+    )
+    .unwrap();
+    let v = ask(&d, ONE, json!({"number": 5}));
+    assert_eq!(v["readAt"], "2026-11-21T12:00:00Z");
+    // The typed answer writes the key once, so a direct to_string says what
+    // the server's document says: no second readAt hides under the map.
+    let call = Call::read(ONE, &json!({"number": 5}).into()).expect("the arguments are read");
+    let a = run(&d, &call).expect("the call is answered");
+    let text = serde_json::to_string(&a).expect("an answer serialises");
+    assert_eq!(text.matches("\"readAt\"").count(), 1, "{text}");
+}
+
+#[test]
+fn readAt_says_the_ticket_when_the_cursor_has_not_read() {
+    let d = TestDir::new("mcp-ticket-readat-ticket");
+    put(
+        &d,
+        7,
+        json!({"api": 1, "kind": "issue", "number": 7, "title": "Its own time",
+        "updatedAt": "2026-11-02T00:00:00Z", "readAt": "2026-11-05T00:00:00Z",
+        "body": "", "comments": []}),
+    );
+    let v = ask(&d, ONE, json!({"number": 7}));
+    assert_eq!(v["readAt"], "2026-11-05T00:00:00Z");
+    assert!(v.get("readUpTo").is_none(), "{v}");
 }
