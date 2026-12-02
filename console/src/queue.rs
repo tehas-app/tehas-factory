@@ -95,7 +95,9 @@ use tehas_core::events::pause_holds_marks;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::github_fails;
 use tehas_core::home::{Home, State as HomeState};
-use tehas_core::queue_lists::{AWAITING, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED};
+use tehas_core::queue_lists::{
+    listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
+};
 use tehas_core::time;
 use tehas_ports::{
     Act, At, Bound, ClosedTicket, Filter, Got, HappenedKind, Mark, Outcome, State, TicketDigest,
@@ -241,7 +243,7 @@ fn completed_of(shipped: &[tehas_ports::ClosedTicket], previous: &J) -> Vec<J> {
         _ => Vec::new(),
     };
     list.extend(kept);
-    let closed = LISTED[5];
+    let closed = CLOSED_AT;
     list.sort_by(|a, b| b.get(closed).cmp(a.get(closed)));
     list.truncate(COMPLETED_MOST);
     list
@@ -449,26 +451,6 @@ fn uri(text: &str) -> String {
     out
 }
 
-/// The fields of an issue in the snapshot's lists, in their order.
-const LISTED: [&str; 6] = [
-    "number",
-    "title",
-    "url",
-    "createdAt",
-    "updatedAt",
-    "closedAt",
-];
-
-/// An issue of the snapshot's lists, its fields of [`LISTED`] in order.
-fn listed(values: [J; 6]) -> J {
-    obj(LISTED.into_iter().zip(values).collect())
-}
-
-/// `{number, title, url, createdAt, updatedAt, closedAt}` of `issue`.
-fn slim(issue: &J) -> J {
-    listed(LISTED.map(|k| issue.get(k).clone()))
-}
-
 /// `{number, title, url, createdAt, updatedAt, closedAt}` of an open
 /// ticket: no close time, which `completed` items alone carry. None for
 /// a ticket no number names.
@@ -538,7 +520,7 @@ fn snapshot(f: &Facts) -> J {
         with(&|h| h.contains(&Mark::Act(Act::Plan)) || h.contains(&Mark::State(State::Planning))),
         "number",
     );
-    let mut completed = sorted(f.shipped.iter().map(slim).collect(), "closedAt");
+    let mut completed = sorted(f.shipped.iter().map(slim).collect(), CLOSED_AT);
     completed.reverse();
     let planning = J::num(planned.len() as f64);
     let mut fields = vec![
@@ -665,7 +647,7 @@ fn events(
     for issue in now_snapshot.get(COMPLETED).items() {
         let new = was.is_null() || !holds(&old_done, issue.get("number"));
         let at = issue
-            .get("closedAt")
+            .get(CLOSED_AT)
             .as_str()
             .and_then(time::from_iso_jq)
             .and_then(recent);
