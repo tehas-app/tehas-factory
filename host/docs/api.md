@@ -902,7 +902,8 @@ the same thing. The command makes no write to GitHub.
 | `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
 
 Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
-other than `--json`, which prints nothing; 78 without an instance.
+other than `--json`, which prints nothing, or a repository setting that is
+not `owner/name`; 78 without a repository setting.
 
 ## tehas drain
 
