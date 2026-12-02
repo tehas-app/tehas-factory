@@ -16,4 +16,4 @@ which write nothing; 1 when a name of the flag could not be removed, or is
 not this account's to remove.
 
 Instance settings (lib/config.sh): TEHAS_REPO and TEHAS_ALLOWED_LABELERS,
-which this reads the control issue with.
+the settings this command loads.
