@@ -133,6 +133,7 @@ feature's own settings.
 | Setting                         | Default                                  | Meaning                                                         |
 | ------------------------------- | ---------------------------------------- | --------------------------------------------------------------- |
 | `TEHAS_REPO`                    | required                                 | `owner/name` of the repository whose issues are the queue       |
+| `TEHAS_CONTROL_ISSUE`           | ignored                                  | It named the issue that carries `tehas:pause`. Ignored from 2.0: keep the line until the first 2.0 update has run, for its carry of a live pause reads it once, then remove it. Goes in 3.0 |
 | `TEHAS_ALLOWED_LABELERS`        | required                                 | Logins whose labels count, space separated: `tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`, `tehas:blocked`, `tehas:lean` and `tehas:classic`, for the dispatcher. Each counts only with the GitHub user id `install.sh` and `tehas update` recorded for it, see [Accounts by user id](/tools-update#accounts-by-user-id) |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`    | required                                 | Model for every subagent role without one of its own            |
 | `PI_ENSEMBLE_SUBAGENT_PROVIDER` | required                                 | Its provider, as named in `models.json`                         |

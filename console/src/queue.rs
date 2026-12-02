@@ -21,12 +21,10 @@
 //! finishes, or dies with the group the signal went to, and nothing new starts.
 //!
 //! The snapshot says whether the factory is paused, from the host's own
-//! flag: `paused: true` when it is set, and `pause: {flag, label, lifted}`,
-//! where `flag` is {at, reason} written by tehas pause or null. The flag is
-//! read from this host, so pausing needs no answer from GitHub. `label` and
-//! `lifted` are written false: the name is kept for the 2.0 readers and goes
-//! when the contract drops it. `by`, the account that set the flag, stays out
-//! of the file: the page that reads it can be public.
+//! flag: `paused: true` when it is set, and `pause: {flag}`, where `flag` is
+//! {at, reason} written by tehas pause or null. The flag is read from this
+//! host, so pausing needs no answer from GitHub. `by`, the account that set
+//! the flag, stays out of the file: the page that reads it can be public.
 //!
 //! `planned` lists the open issues with tehas:plan or tehas:planning; `planning`
 //! counts them.
@@ -466,16 +464,7 @@ fn snapshot(f: &Facts) -> J {
         ("completedAt", J::str(f.now.as_str())),
         ("repo", J::str(f.repo)),
         ("paused", J::Bool(f.flag_paused)),
-        (
-            "pause",
-            obj(vec![
-                ("flag", f.flag.clone()),
-                // The names are kept for the 2.0 readers and go when the
-                // contract drops them; nothing reads them now.
-                ("label", J::Bool(false)),
-                ("lifted", J::Bool(false)),
-            ]),
-        ),
+        ("pause", obj(vec![("flag", f.flag.clone())])),
         ("noResources", J::Bool(f.no_resources)),
         (RUNNING, J::Arr(with(&|h| h.contains(&running)))),
         (
@@ -658,6 +647,18 @@ impl<'de> serde::de::Deserialize<'de> for StartRecord {
 /// is no way in.
 fn start_records<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<Vec<StartRecord>, D::Error> {
     <Vec<StartRecord> as serde::de::Deserialize>::deserialize(d)
+}
+
+/// The starts a read-only instance lists. Err is the line to log when the
+/// start records cannot be read: the status then lists none, and says why.
+fn read_only_starts(home: &Path, work: &str) -> Result<Vec<StartRecord>, String> {
+    let results = tehas_core::read_only::results(home, work).map_err(|e| {
+        format!(
+            "WARN {} cannot be read: {e}. The read-only starts are not listed",
+            HomeState::ReadOnly.relative()
+        )
+    })?;
+    Ok(start_records(serde_json::Value::Array(results)).unwrap_or_default())
 }
 
 /// A read-only instance (TEHAS_READ_ONLY=1, #608) says so in the snapshot,
@@ -934,10 +935,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = carried(snapshot, &previous, &stale);
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
-        start_records(serde_json::Value::Array(tehas_core::read_only::results(
-            home, &work,
-        )))
-        .unwrap_or_default()
+        read_only_starts(home, &work).unwrap_or_else(|line| {
+            log(&line);
+            Vec::new()
+        })
     });
     let snapshot = with_read_only(snapshot, starts);
     let written = put(live, &snapshot).map(|()| snapshot);
@@ -1164,6 +1165,28 @@ mod tests {
         assert!(start_records(serde_json::json!([good.clone(), serde_json::json!("[]")])).is_err());
         assert!(start_records(serde_json::json!([[1, 2]])).is_err());
         assert!(start_records(serde_json::json!([])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn start_records_that_cannot_be_read_are_said_not_listed_as_none() {
+        let d = temp("ro-unread");
+        assert!(read_only_starts(d.path(), "").unwrap().is_empty());
+        let records = tehas_core::read_only::records(d.path());
+        fs::create_dir_all(records.parent().unwrap()).unwrap();
+        fs::write(&records, "").unwrap();
+        let line = read_only_starts(d.path(), "").err().unwrap();
+        assert!(line.starts_with("WARN "), "{line}");
+        assert!(
+            line.contains(&format!(
+                "{} cannot be read",
+                HomeState::ReadOnly.relative()
+            )),
+            "{line}"
+        );
+        assert!(
+            !line.contains(&d.path().to_string_lossy().into_owned()),
+            "{line}"
+        );
     }
 
     const NOW: i64 = 1_790_000_000;
@@ -1416,9 +1439,8 @@ mod tests {
         // No number is left out of the lists: issue 1 is ordinary work.
         assert_eq!(nums("queued"), ["1", "3", "4"]);
         assert_eq!(nums("running"), ["7"]);
-        // The 2.0 readers keep these two names; the snapshot writes false.
-        assert_eq!(s.at(&["pause", "label"]), &J::Bool(false));
-        assert_eq!(s.at(&["pause", "lifted"]), &J::Bool(false));
+        assert!(s.at(&["pause", "label"]).is_null());
+        assert!(s.at(&["pause", "lifted"]).is_null());
         assert_eq!(nums("stopped"), ["8"]);
         assert_eq!(nums("planned"), ["6"]);
         assert_eq!(s.get("planning").dump(), "1");

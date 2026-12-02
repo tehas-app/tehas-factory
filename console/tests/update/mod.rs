@@ -27,6 +27,10 @@ pub use tehas_core::testing::SYSTEMCTL_BIN;
 /// Owned by `tehas_core::testing`; a case says `GIT_BIN`.
 pub use tehas_core::testing::GIT_BIN;
 
+/// The name of the docker program the tests stub and read the calls of.
+/// Owned by `tehas_core::testing`; a case says `DOCKER_BIN`.
+pub use tehas_core::testing::DOCKER_BIN;
+
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
@@ -427,14 +431,14 @@ impl Host {
 
     /// docker of a host whose containers run.
     pub fn docker_up(&self) {
-        self.stub("docker", DOCKER_UP);
+        self.stub(DOCKER_BIN, DOCKER_UP);
     }
 
     /// docker that answers ps for the docs project only: `docker ps --quiet
     /// --filter label=com.docker.compose.project=<name>` has the label fourth.
     pub fn docker_up_docs(&self) {
         self.stub(
-            "docker",
+            DOCKER_BIN,
             r#"if [ "$1" = ps ]; then case "$4" in *tehas-docs) printf "c1\n" ;; esac; fi"#,
         );
     }
@@ -442,7 +446,7 @@ impl Host {
     /// docker that cannot answer: no daemon, or no compose plugin.
     pub fn docker_no_answer(&self) {
         self.stub(
-            "docker",
+            DOCKER_BIN,
             r#"if [ "$1" = ps ]; then echo "could not connect to the Docker daemon" >&2; exit 125; fi"#,
         );
     }
@@ -636,6 +640,15 @@ impl Host {
         self.push_up(&up, "pushed", "main");
     }
 
+    /// `line` appended to `rel` of the remote, and pushed: a file the
+    /// copy of a program must bring in, so a copy that ran out of order
+    /// shows in the installed tree.
+    pub fn push_file(&self, rel: &str, line: &str) {
+        let up = self.upstream();
+        append(&up.join(rel), &format!("{line}\n"));
+        self.push_up(&up, &format!("changed {rel}"), "main");
+    }
+
     /// New install.sh on the remote, running `body`.
     pub fn push_install(&self, body: &str) {
         let up = self.upstream();
@@ -733,7 +746,7 @@ tehas_require_instance_settings() {
             fs::write(fx.join("label"), format!("{label}\n")).unwrap();
         }
         self.stub(
-            "docker",
+            DOCKER_BIN,
             &format!(
                 r#"{DOCKER_UP}
 if [ "$1" = image ]; then case "$*" in

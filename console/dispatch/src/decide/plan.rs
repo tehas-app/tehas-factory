@@ -380,9 +380,6 @@ impl Poll<'_> {
             if self.unread(n) {
                 continue;
             }
-            if self.control_ask(n, &format!("`{label}`")) {
-                continue;
-            }
             if self.read_only_ran(n) {
                 continue;
             }
@@ -608,140 +605,132 @@ impl Poll<'_> {
                 continue;
             };
             let mut why = String::new();
-            if self.control_ask(
-                n,
-                &format!("a cycle that parked as `{reason}` asked to be refined"),
-            ) {
-                why = "it is the control issue".into();
-            } else {
-                let view = match self.owed_view(n) {
+            let view = match self.owed_view(n) {
+                None => {
+                    self.log(format!(
+                        "skip #{n}: its refine waits: its issue could not be read this poll"
+                    ));
+                    continue;
+                }
+                Some(View::Failed) => {
+                    return Err(
+                        self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)
+                    );
+                }
+                Some(View::Read(v)) => v,
+            };
+            let have = &view.labels;
+            let raw = view.raw.text();
+            for l in [
+                "tehas:ready",
+                "tehas:running",
+                "tehas:blocked",
+                "tehas:plan",
+                "tehas:refine",
+                "tehas:refined",
+                "tehas:replaced",
+            ] {
+                if has(have, l) {
+                    why = format!("it carries {l}");
+                }
+            }
+            if !(has(have, "needs-human-attention") && has(have, "tehas:question")) {
+                why = "it is no longer parked".into();
+            }
+            if qid == "-" {
+                why = "its park question was answered".into();
+            }
+            let line = raw.unwrap_or("").split('\n').next().unwrap_or("");
+            // rtrimstr("\r"): one carriage return.
+            let first = line.strip_suffix('\r').unwrap_or(line).to_string();
+            let replaces = first
+                .strip_prefix("Replaces #")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+            if replaces {
+                why = "a planning session filed it".into();
+            }
+            if !self.c.allowed(&by) {
+                why = format!("its cycle was not started by an account that may label ({by})");
+            }
+            // As in `park_holds`: the fallback holds only while the body
+            // was never edited since the approval. A refine row written
+            // before the site held its own text records the rendered
+            // text, so it holds on that; a body changed since, by tehas's
+            // own marker included, needs one fresh approval.
+            let old = sum != "-"
+                && !matches!(self.text(n).last_edited, tehas_core::events::Stamp::At(_))
+                && text::body_sum(view.body.as_deref().unwrap_or("")) == sum;
+            if raw.is_some_and(|r| sum != "-" && sum != text::body_sum(r) && !old) {
+                why = "its text changed since its cycle began".into();
+            }
+            // Last: a closed issue is not in the page, so nothing else of
+            // it is known.
+            if view.state.as_deref() != Some("OPEN") {
+                why = "it is closed".into();
+            }
+            // With no reason that needs no text, what happens rests on
+            // the text: the refine waits for it.
+            if raw.is_none() && why.is_empty() {
+                self.text_waits(n, None);
+                continue;
+            }
+            // The refine rests on the root approval the parked cycle
+            // started from: its row must hold proof and its account must
+            // stand on the list now, and nothing may have changed since
+            // the root. A row of no proof is no base: the refine stops
+            // for a person, said once.
+            let mut root_at = iso(started);
+            let mut approver = by.clone();
+            if why.is_empty() {
+                let record = match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
                     None => {
+                        self.need("approval");
+                        return Ok(());
+                    }
+                    Some(Err(())) => {
                         self.log(format!(
-                            "skip #{n}: its refine waits: its issue could not be read this poll"
+                            "skip #{n}: its refine waits: its approval could not be read this poll"
                         ));
                         continue;
                     }
-                    Some(View::Failed) => {
-                        return Err(
-                            self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)
-                        );
+                    Some(Ok(None)) => {
+                        why = "its cycle rests on no approval on record".into();
+                        None
                     }
-                    Some(View::Read(v)) => v,
+                    Some(Ok(Some(r))) => Some(r),
                 };
-                let have = &view.labels;
-                let raw = view.raw.text();
-                for l in [
-                    "tehas:ready",
-                    "tehas:running",
-                    "tehas:blocked",
-                    "tehas:plan",
-                    "tehas:refine",
-                    "tehas:refined",
-                    "tehas:replaced",
-                ] {
-                    if has(have, l) {
-                        why = format!("it carries {l}");
+                if let Some(record) = record {
+                    if record.used_by != p.attempt {
+                        self.log(format!(
+                            "skip #{n}: its refine waits: its approval names a different cycle than its park"
+                        ));
+                        continue;
                     }
-                }
-                if !(has(have, "needs-human-attention") && has(have, "tehas:question")) {
-                    why = "it is no longer parked".into();
-                }
-                if qid == "-" {
-                    why = "its park question was answered".into();
-                }
-                let line = raw.unwrap_or("").split('\n').next().unwrap_or("");
-                // rtrimstr("\r"): one carriage return.
-                let first = line.strip_suffix('\r').unwrap_or(line).to_string();
-                let replaces = first
-                    .strip_prefix("Replaces #")
-                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-                if replaces {
-                    why = "a planning session filed it".into();
-                }
-                if !self.c.allowed(&by) {
-                    why = format!("its cycle was not started by an account that may label ({by})");
-                }
-                // As in `park_holds`: the fallback holds only while the body
-                // was never edited since the approval. A refine row written
-                // before the site held its own text records the rendered
-                // text, so it holds on that; a body changed since, by tehas's
-                // own marker included, needs one fresh approval.
-                let old = sum != "-"
-                    && !matches!(self.text(n).last_edited, tehas_core::events::Stamp::At(_))
-                    && text::body_sum(view.body.as_deref().unwrap_or("")) == sum;
-                if raw.is_some_and(|r| sum != "-" && sum != text::body_sum(r) && !old) {
-                    why = "its text changed since its cycle began".into();
-                }
-                // Last: a closed issue is not in the page, so nothing else of
-                // it is known.
-                if view.state.as_deref() != Some("OPEN") {
-                    why = "it is closed".into();
-                }
-                // With no reason that needs no text, what happens rests on
-                // the text: the refine waits for it.
-                if raw.is_none() && why.is_empty() {
-                    self.text_waits(n, None);
-                    continue;
-                }
-                // The refine rests on the root approval the parked cycle
-                // started from: its row must hold proof and its account must
-                // stand on the list now, and nothing may have changed since
-                // the root. A row of no proof is no base: the refine stops
-                // for a person, said once.
-                let mut root_at = iso(started);
-                let mut approver = by.clone();
-                if why.is_empty() {
-                    let record = match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
+                    match record
+                        .base(self.c.comment_approval)
+                        .filter(|b| self.c.allowed(&b.by))
+                    {
+                        Some(b) => {
+                            root_at = b.at.clone();
+                            approver = b.approver().to_string();
+                        }
                         None => {
-                            self.need("approval");
-                            return Ok(());
-                        }
-                        Some(Err(())) => {
-                            self.log(format!(
-                                "skip #{n}: its refine waits: its approval could not be read this poll"
-                            ));
-                            continue;
-                        }
-                        Some(Ok(None)) => {
-                            why = "its cycle rests on no approval on record".into();
-                            None
-                        }
-                        Some(Ok(Some(r))) => Some(r),
-                    };
-                    if let Some(record) = record {
-                        if record.used_by != p.attempt {
-                            self.log(format!(
-                                "skip #{n}: its refine waits: its approval names a different cycle than its park"
-                            ));
-                            continue;
-                        }
-                        match record
-                            .base(self.c.comment_approval)
-                            .filter(|b| self.c.allowed(&b.by))
-                        {
-                            Some(b) => {
-                                root_at = b.at.clone();
-                                approver = b.approver().to_string();
-                            }
-                            None => {
-                                why =
-                                    "its cycle rests on no approval of a person the list names now"
-                                        .into();
-                            }
+                            why = "its cycle rests on no approval of a person the list names now"
+                                .into();
                         }
                     }
                 }
-                if why.is_empty()
-                    && !self.unchanged_since(
-                        n,
-                        &root_at,
-                        &approver,
-                        "its last cycle began",
-                        "apply tehas:refine",
-                    )?
-                {
-                    why = "its text changed since its cycle began".into();
-                }
+            }
+            if why.is_empty()
+                && !self.unchanged_since(
+                    n,
+                    &root_at,
+                    &approver,
+                    "its last cycle began",
+                    "apply tehas:refine",
+                )?
+            {
+                why = "its text changed since its cycle began".into();
             }
             if !why.is_empty() {
                 self.log(format!("skip #{n}: not refined: {why}"));

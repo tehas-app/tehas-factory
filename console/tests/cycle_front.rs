@@ -82,7 +82,7 @@ fn nothing_ran(w: &World) {
 #[test]
 fn an_invalid_instance_runs_nothing_and_is_78() {
     let w = host("invalid-instance");
-    w.instance(&["TEHAS_REPO=bad"]);
+    w.instance(&[]);
     let r = front(&w);
     rc(&r, 78);
     nothing_ran(&w);

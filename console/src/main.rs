@@ -417,12 +417,18 @@ mod wiring {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
-    /// The handle `tehas update` carries a live pause from the old control
-    /// issue with: the instance's own repository, asked through the host's
-    /// gh, each call bounded like a poll's read. None when the instance
-    /// names no repository to ask.
+    /// The handle `console update carry` reads the live pause of the old
+    /// control issue with, for install.sh: the instance's own repository,
+    /// asked through the host's gh, each call bounded like a poll's read.
+    /// None when the instance names no repository to ask. The read gets
+    /// the credential the rest of the install uses: the one mint owner
+    /// gives this process the app's token when the person gave none, so
+    /// an app-only host's first install reads the issue like everything
+    /// else. No token to make is no stop: a gh that logs in by itself
+    /// works, and a read that cannot be had fails closed.
     pub(crate) fn carry_tickets() -> Option<Box<dyn tehas_ports::Tickets>> {
         let repo = tehas_ops::forge::repo()?;
+        let _ = tehas_ops::github::give_gh_the_app();
         let runner = Box::new(Bounded::new(host_gh(), tehas_ops::forge::CALL_BOUND));
         Some(Box::new(tehas_github::GitHub::new(&repo, runner)))
     }

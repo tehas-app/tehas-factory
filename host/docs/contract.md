@@ -22,7 +22,9 @@ Public:
 - the settings of `api/settings-rules.json`, by the [knob rule](#settings-and-the-knob-rule);
 - the labels of `host/labels.tsv`, and what the dispatcher does with each;
 - the `--json` objects that have a schema in `api/` (`api/<name>.schema.json`),
-  and `tehas api --json`;
+  and `tehas api --json`. One carries a name past its use: `tehas status
+  --json` writes `paused.label` always false from 2.0 on, kept for the 2.x
+  promise and removed in 3.0; read `paused.local`;
 - the tools of [the MCP server](/mcp-server#the-tools), their arguments and
   their answers;
 - the files `~/.config/tehas/env` and the instance directory's layout;
@@ -2054,6 +2056,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 1 | The update failed: another update holds the lock, the checkout or the release cannot be moved, a step or `install.sh` failed or timed out, systemd did not reload the units, the image could not be moved; or `--check` found something an update does not fix (the host's tools, the slice, root's copy of the command, the tests), or the sandbox build's own check failed |
 | 3 | `--check` found something to update and nothing an update does not fix: a checkout behind, a release to switch to, files that differ, steps left over, or a pi-rukas commit the image is not on |
 | 64 | A bad argument or a combination it refuses |
+| 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
 
 ### tehas labels

@@ -3,7 +3,8 @@
 //! keeps, and each marker's text. The rest of the adapter names a word or a
 //! marker, never its text. The labels are `host/labels.tsv`, read when the
 //! adapter is built, and a test of the adapter holds the words here to that
-//! file. The markers are `host/markers.tsv`, compiled in the same way:
+//! file, bar the one word the 2.0 port freeze keeps though its label is made
+//! no more. The markers are `host/markers.tsv`, compiled in the same way:
 //! `markers.rs` reads a text by these rows and writes none of their words.
 
 use tehas_ports::{
@@ -41,6 +42,9 @@ const WORDS: [(&str, Mark); 20] = [
     ("tehas:running", Mark::State(State::Running)),
     ("tehas:awaiting-merge", Mark::State(State::AwaitingMerge)),
     ("tehas:shipped", Mark::State(State::Shipped)),
+    // Kept for the 2.0 port freeze, unused by core: `tehas labels` makes the
+    // label no more, and a person's leftover one reads as a mark nobody acts
+    // on.
     ("tehas:pause", Mark::Act(Act::Pause)),
     ("needs-human-attention", Mark::State(State::NeedsPerson)),
     ("tehas:question", Mark::State(State::Question)),

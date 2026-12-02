@@ -1414,7 +1414,7 @@ pub struct Snapshot {
     pub images: Option<Images>,
     pub issues: BTreeMap<u64, Issue>,
     /// The open issues whose title starts with the epic marker and that do not
-    /// carry `epic`, the control issue left out.
+    /// carry `epic`.
     pub epic_titled: Vec<u64>,
     /// The poll's clock, in seconds, and this host's name.
     pub now: Option<u64>,

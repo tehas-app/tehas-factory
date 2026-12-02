@@ -25,8 +25,8 @@ requests the tickets port reads, so the two commands cannot disagree on what a
 merge closed. `tehasbot status` reads from the same answer which shipped
 issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
-`console tidy run` is the one that logs the read, and its read leaves the
-control issue unlabelled. Each read goes under the same 60 seconds as the count
+`console tidy run` is the one that logs the read. Each read goes under the same
+60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
 failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
@@ -47,8 +47,7 @@ this run's, the run records no closed events, and the line
 goes on no record of failed calls. `stale` names each part kept so, `queue` or
 `completed`, and is absent when every read answered. A part the file before
 did not hold is left out. The pause object is always this run's: `paused`
-follows the host's pause flag alone, and `pause.label` and `pause.lifted` are
-kept and false until the 2.0 contract drops them. `planned` lists the open issues labelled `tehas:plan` or
+follows the host's pause flag alone. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts
 them. `completed` lists the shipped issues, newest closed first, at most a hundred:
 an issue is shipped when a merged pull request of this repository closed it
@@ -68,6 +67,11 @@ out of the snapshot. The key is absent whenever the search gave no such number, 
 absence is not zero: a reader cannot tell a factory that shipped nothing from
 one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists.
+On a read-only instance the snapshot lists the starts the dispatcher kept in
+`state/read-only/` as `readOnly.starts`. When `state/read-only` is there but
+cannot be read, `tehasbot status` logs
+`WARN state/read-only cannot be read: <why>. The read-only starts are not listed`
+and writes `readOnly.starts` empty.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
 the dashboard: every open issue with sub-issues, GitHub's own links, newest
@@ -205,10 +209,9 @@ exits 78 when no console stands beside it.
 `console health report`
 builds the report alone from answers given as arguments, and writes nothing.
 
-`checks.pause` names the switch: `{flag: {at, reason}, label, lifted}`, with
+`checks.pause` names the switch: `{flag: {at, reason}}`, with
 `flag` null when no flag is set. The host's pause flag alone is what holds the
-factory paused; `label` and `lifted` are kept and false until the 2.0 contract
-drops them. It carries no `by`: the account that wrote the flag stays on the
+factory paused. It carries no `by`: the account that wrote the flag stays on the
 host, because this file is served.
 
 `checks.epics` is `{time, unlinked}` from `live/epics.json`: the open issues

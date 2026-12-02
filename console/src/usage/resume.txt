@@ -15,5 +15,5 @@ command takes none; 78 missing or malformed settings, or no console to run,
 which write nothing; 1 when a name of the flag could not be removed, or is
 not this account's to remove.
 
-Instance settings (lib/config.sh): TEHAS_REPO, TEHAS_CONTROL_ISSUE and
-TEHAS_ALLOWED_LABELERS, which this stops without.
+Instance settings (lib/config.sh): TEHAS_REPO and TEHAS_ALLOWED_LABELERS,
+which this reads the control issue with.
