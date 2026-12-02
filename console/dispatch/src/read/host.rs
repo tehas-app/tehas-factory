@@ -661,6 +661,31 @@ mod tests {
         assert!(warn.is_empty());
     }
 
+    /// A refresh directory that cannot be listed is said, not read as
+    /// empty: the poll would decide as though no request waited. Only its
+    /// absence is quiet.
+    #[test]
+    fn a_refresh_directory_that_cannot_be_listed_is_warned() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = home("requests-listing");
+        let dir = Home::new(&*h).state(State::Refreshes);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("7.json"), "{}").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let (got, warn) = requests(&h);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        assert!(
+            warn[0].starts_with(&format!("WARN: {} could not be listed: ", dir.display())),
+            "{warn:?}"
+        );
+        // No directory at all is no requests and no word.
+        fs::remove_dir_all(&dir).unwrap();
+        let (got, warn) = requests(&h);
+        assert!(got.is_empty() && warn.is_empty(), "{got:?} {warn:?}");
+    }
+
     // The parser is core's; the row that matters here is one this reader used
     // to take: a second 60 read as a time rather than as none.
     #[test]
