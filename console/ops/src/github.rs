@@ -660,34 +660,65 @@ const PER_PAGE: usize = 100;
 /// Pages read before giving up: 10,000 repositories.
 const MAX_PAGES: usize = 100;
 
-/// What one page of the installation's repositories says: `Some(true)` when it
-/// names `repo`, `Some(false)` when it does not and no page follows, `None`
-/// when the next page has to be read.
-fn reaches(answer: &[u8], repo: &str) -> Option<bool> {
-    let answer: Value = serde_json::from_slice(answer).unwrap_or_default();
-    let all = answer["repositories"].as_array();
-    if all.is_some_and(|all| all.iter().any(|r| r["full_name"] == repo)) {
-        return Some(true);
+/// What one page of the installation's repositories says about `repo`. An
+/// unreadable body is its own kind: read as an empty page it would settle a
+/// repository the token reaches as one it does not, and stop the pages.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    /// The page names the repository.
+    Found,
+    /// The page does not name it and no page follows.
+    NotHere,
+    /// The page is full and does not name it: the next page has to be read.
+    NextPage,
+    /// The body cannot be read: no answer, in either direction.
+    Unreadable,
+}
+
+/// What one page of the installation's repositories says about `repo`.
+fn reaches(answer: &[u8], repo: &str) -> Answer {
+    let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
+        return Answer::Unreadable;
+    };
+    let Some(all) = answer["repositories"].as_array() else {
+        return Answer::Unreadable;
+    };
+    if all.iter().any(|r| r["full_name"] == repo) {
+        return Answer::Found;
     }
-    match all {
-        Some(all) if all.len() >= PER_PAGE => None,
-        _ => Some(false),
+    if all.len() < PER_PAGE {
+        return Answer::NotHere;
     }
+    Answer::NextPage
+}
+
+/// What the pages of one read answer together: the first page that speaks
+/// wins, `Some(true)` on Found and `Some(false)` on NotHere; None when a
+/// page is unreadable, when its call failed, or when no page answers and
+/// the limit passes. Pure: the pages come as already read.
+fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
+    for page in pages {
+        match page? {
+            Answer::Found => return Some(true),
+            Answer::NotHere => return Some(false),
+            Answer::NextPage => {}
+            Answer::Unreadable => return None,
+        }
+    }
+    None
 }
 
 /// Whether the token's installation reaches `repo`, read page by page; None
-/// when a page cannot be read.
+/// when a page cannot be read, its call fails, or the page limit is passed
+/// without an answer.
 fn reaches_any(token: &str, repo: &str) -> Option<bool> {
-    for page in 1..=MAX_PAGES {
+    settles((1..=MAX_PAGES).map(|page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
             api()
         );
-        if let Some(said) = reaches(&curl(token, &[], &url)?, repo) {
-            return Some(said);
-        }
-    }
-    Some(false)
+        curl(token, &[], &url).map(|body| reaches(&body, repo))
+    }))
 }
 
 fn check(app: &App, dir: &Path, lookup: &Path, token: &str) -> u8 {
@@ -1042,13 +1073,30 @@ mod tests {
     #[test]
     fn the_repository_is_found_by_its_whole_name() {
         let answer = br#"{"repositories":[{"full_name":"acme/widget"}]}"#;
-        assert_eq!(reaches(answer, "acme/widget"), Some(true));
-        assert_eq!(reaches(answer, "acme/other"), Some(false));
+        assert_eq!(reaches(answer, "acme/widget"), Answer::Found);
+        assert_eq!(reaches(answer, "acme/other"), Answer::NotHere);
         assert_eq!(
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
-            Some(false)
+            Answer::NotHere
         );
-        assert_eq!(reaches(b"not json", "acme/widget"), Some(false));
+    }
+
+    /// A body that cannot be read says nothing: read as an empty page it
+    /// would call a token that reaches the repository one that does not.
+    #[test]
+    fn a_page_that_cannot_be_read_says_nothing() {
+        assert_eq!(reaches(b"not json", "acme/widget"), Answer::Unreadable);
+        assert_eq!(
+            reaches(b"{\"repositories\":[", "acme/widget"),
+            Answer::Unreadable
+        );
+        assert_eq!(
+            reaches(
+                br#"{"message":"Server Error","documentation_url":"https://docs.github.com"}"#,
+                "acme/widget"
+            ),
+            Answer::Unreadable
+        );
     }
 
     #[test]
@@ -1057,8 +1105,33 @@ mod tests {
             .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}") }))
             .collect();
         let page = serde_json::to_vec(&serde_json::json!({ "repositories": names })).unwrap();
-        assert_eq!(reaches(&page, "acme/widget"), None);
-        assert_eq!(reaches(&page, "acme/r42"), Some(true));
+        assert_eq!(reaches(&page, "acme/widget"), Answer::NextPage);
+        assert_eq!(reaches(&page, "acme/r42"), Answer::Found);
+    }
+
+    /// The pages of one read settle on their own, without a network: the
+    /// page that answers ends the read; an unreadable page says nothing even
+    /// when a later page would answer, and so do a page the call cannot
+    /// make and a full limit of next pages.
+    #[test]
+    fn the_pages_settle_on_their_answer() {
+        assert_eq!(
+            settles(vec![Some(Answer::Unreadable), Some(Answer::NotHere)].into_iter()),
+            None
+        );
+        assert_eq!(
+            settles(vec![Some(Answer::NextPage), Some(Answer::Found)].into_iter()),
+            Some(true)
+        );
+        assert_eq!(
+            settles(vec![Some(Answer::NotHere)].into_iter()),
+            Some(false)
+        );
+        assert_eq!(settles(vec![None].into_iter()), None);
+        assert_eq!(
+            settles((0..MAX_PAGES).map(|_| Some(Answer::NextPage))),
+            None
+        );
     }
 
     #[test]
