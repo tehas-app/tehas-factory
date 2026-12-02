@@ -902,7 +902,9 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "console: --private: Compiled regex exceeds size limit");
-    assert_eq!(w.calls("docker"), "");
+    // The preflight and the capability probe may have asked docker; the
+    // cycle's own container must not have started.
+    assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
     // A refused mask leaves no work tree: the clone is gone and the
     // workspace of the last cycle stands again where it was.
     assert!(
