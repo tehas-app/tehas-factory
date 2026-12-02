@@ -78,18 +78,19 @@ const DRIVER: &str = "lean";
 /// written: a start without it may not take the label off.
 pub const ATTENTION: &str = "attention";
 
-/// The how of an approval `tehas start` records on the host (#1967): no GitHub
-/// login gave it, and its row says `host` for the account too.
-pub const HOST: &str = "host";
+/// The how of an approval `tehas start` records on the host (#1967). The
+/// words are `tehas_core::grammar`'s, the one owner: the store names them
+/// here because its rows and verbs read and write them.
+pub const HOST: &str = tehas_core::grammar::HOST;
 
 /// The how of a retry an answer of `tehas answer` asked for (#2782): the
 /// account the answer was given for, and the question's comment.
-pub const ANSWER: &str = "answer";
+pub const ANSWER: &str = tehas_core::grammar::ANSWER;
 /// The how of a retry a person's reply on the issue asked for (#2782).
-pub const REPLY: &str = "reply";
+pub const REPLY: &str = tehas_core::grammar::REPLY;
 /// The how of a start an allowed account's label approved (`label` before
 /// schema 30).
-pub const APPROVED: &str = "approved";
+pub const APPROVED: &str = tehas_core::grammar::APPROVED;
 
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
 /// The host's approval is one of them. `outage-retry` is not: a retry row is no
@@ -97,16 +98,22 @@ pub const APPROVED: &str = "approved";
 const BASES: &str = "('approved', 'host', 'answer', 'reply')";
 
 /// The hows of this release: what `approval-record` takes, in the order a
-/// refusal prints them (the case in `verbs_tests.rs` pins that string).
-const CURRENT_HOWS: [(&str, &str); 7] = [
-    (MILLWRIGHT, MILLWRIGHT),
-    (APPROVED, APPROVED),
-    ("refresh", "refresh"),
-    ("outage-retry", "outage-retry"),
-    (HOST, HOST),
-    (ANSWER, ANSWER),
-    (REPLY, REPLY),
-];
+/// refusal prints them (the case in `verbs_tests.rs` pins that string). The
+/// words are `tehas_core::grammar::APPROVAL_HOWS`, the one owner, and each
+/// pair holds the word twice: no old spelling stands beside it.
+const CURRENT_HOWS: [(&str, &str); tehas_core::grammar::APPROVAL_HOWS.len()] =
+    how_pairs(tehas_core::grammar::APPROVAL_HOWS);
+
+/// The `Args::word` pairs of a set of words, each holding the word twice.
+const fn how_pairs<const N: usize>(words: [&'static str; N]) -> [(&'static str, &'static str); N] {
+    let mut pairs = [("", ""); N];
+    let mut i = 0;
+    while i < N {
+        pairs[i] = (words[i], words[i]);
+        i += 1;
+    }
+    pairs
+}
 
 /// Whether `how` names the millwright's start.
 pub fn is_millwright(how: &str) -> bool {
@@ -1119,4 +1126,23 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
         p.push(("proof", c["proof"].to_string()));
     }
     Ok(obj(&p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hows `approval-record` takes are the set core's `grammar` owns,
+    /// each pair holding the word twice, in the order a refusal prints them.
+    #[test]
+    fn the_current_hows_are_the_words_of_the_one_owner() {
+        let words: Vec<&str> = CURRENT_HOWS
+            .iter()
+            .map(|(word, alias)| {
+                assert_eq!(word, alias);
+                *word
+            })
+            .collect();
+        assert_eq!(words, tehas_core::grammar::APPROVAL_HOWS.to_vec());
+    }
 }
