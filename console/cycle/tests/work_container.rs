@@ -893,15 +893,25 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
     // A first refused start is what makes the work directory tehas's own.
     let r1 = w.work7();
     assert_eq!(r1.rc, 78, "{}", r1.out);
-    has(&r1.out, "console: --private: Compiled regex exceeds size limit");
-    assert!(w.ws.exists(), "the refused start made no workspace: {}", r1.out);
+    has(
+        &r1.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
+    assert!(
+        w.ws.exists(),
+        "the refused start made no workspace: {}",
+        r1.out
+    );
     // What the cycle before left in the workspace, to see it come back.
     fs::write(w.ws.join("kept"), "x\n").unwrap();
     w.fresh();
     w.clear_calls();
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "console: --private: Compiled regex exceeds size limit");
+    has(
+        &r.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
     // The preflight and the capability probe may have asked docker; the
     // cycle's own container must not have started.
     assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
