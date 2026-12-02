@@ -166,9 +166,16 @@ case "$1 $2" in
   "api "*)
     case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
     # The question a ticket read asks beside the issue's: nothing beside it.
+    # ticket-fails fails it at once, as GitHub refusing the ask; and
+    # ticket-answer.json is the case's own answer to it, however broken.
     # What a number names that is no issue: a pull request.
     case "$*" in
       *"subIssues(first: 100"*)
+        fails ticket-fails
+        if [ -e "$T/fx/ticket-answer.json" ]; then
+          cat "$T/fx/ticket-answer.json"
+          exit 0
+        fi
         sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
         exit 0 ;;
       *"issueOrPullRequest(number: "*)
@@ -176,6 +183,11 @@ case "$1 $2" in
         [ ! -e "$T/fx/what-is-fails" ] || exit 1
         n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
         echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        exit 0 ;;
+      # Who last edited the body of an issue touched since it was opened:
+      # nobody, it was never edited.
+      *"issue(number: \$number) { lastEditedAt"*)
+        echo '{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}'
         exit 0 ;;
     esac
     for a in "$@"; do
