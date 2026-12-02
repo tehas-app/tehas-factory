@@ -164,6 +164,29 @@ mod tests {
     }
 
     #[test]
+    fn the_approval_how_words_have_one_owner() {
+        // The seven words of an approval record's how, in the order the
+        // store's approval-record prints them in a refusal. The readers in
+        // core, attach and the store each pin that their check is this set.
+        assert_eq!(
+            APPROVAL_HOWS,
+            [
+                "millwright",
+                "approved",
+                "refresh",
+                "outage-retry",
+                "host",
+                "answer",
+                "reply"
+            ]
+        );
+        assert_eq!(APPROVED, "approved");
+        assert_eq!(HOST, "host");
+        assert_eq!(ANSWER, "answer");
+        assert_eq!(REPLY, "reply");
+    }
+
+    #[test]
     fn the_words_that_are_not_an_end_map_to_unknown() {
         // The set the store's writer and health's reader both name: the word of
         // a cycle still at work, and the empty word of one that never reported.
