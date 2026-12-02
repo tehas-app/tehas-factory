@@ -863,6 +863,64 @@ mod tests {
         );
     }
 
+    /// The writer's wait is the same class of wait: a holder outside the
+    /// group that keeps stdin's read end open and unread fills the pipe's
+    /// buffer with an input larger than it, the writer never finishes, and
+    /// the wait before the signals would wait on it forever. The call then
+    /// answers a failed read in its own time; the holder, outside the group,
+    /// is ended by the only hand left, the test's, by pid.
+    #[test]
+    fn a_stdin_holder_that_left_the_group_is_answered_as_a_failed_read() {
+        let d = crate::testdir::TestDir::new("forge-run-escaped-stdin-holder");
+        let program = d.join("runner");
+        // The read end is handed over through a saved duplicate: a plain
+        // `&` gets its input from /dev/null, and <&0 is overridden with it.
+        crate::testing::write_exe(
+            &program,
+            format!(
+                "#!/bin/sh\nexec 3<&0\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' <&3 &\nexit 0\n",
+                d.join("hold.pid").display()
+            ),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        // Over the pipe's 64 KiB buffer, so the write cannot finish while
+        // the holder keeps the read end unread.
+        let input = "x".repeat(128 * 1024);
+        let began = Instant::now();
+        let got = runner.run_input(&["api", "x"], &input);
+        // The holder is outside the group, so the test ends it by pid, and
+        // before the asserts: a failed one leaks nothing.
+        let holder = d.join("hold.pid");
+        for _ in 0..100 {
+            if holder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(text) = std::fs::read_to_string(&holder) {
+            let pid = text.trim();
+            if !pid.is_empty() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", pid])
+                    .stdin(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let why = got.expect_err("a stdin held open from outside the group is no answer");
+        assert!(why.ends_with("'s answer could not be read"), "{why}");
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
     #[test]
     fn a_failed_call_hands_back_gh_s_answer_and_keeps_its_reason_to_fixed_words() {
         let d = crate::testdir::TestDir::new("forge-run-answer");
