@@ -1272,8 +1272,23 @@ impl GitHub {
 
     /// A ticket's digest from a node of a question (the list's, the
     /// closed reads'), as the issue's REST read gives it for
-    /// `Tickets::several`.
+    /// `Tickets::several`. A label node without an id parses on too:
+    /// none of these reads' digests feeds a check that reads the ids.
     pub(crate) fn digest_from(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, false)
+    }
+
+    /// A ticket's digest from a node of the board's open-work answer.
+    /// The board check reads ids from this answer alone, so a label the
+    /// board answers without one is refused, as the repository's marks
+    /// read refuses it: the check cannot switch itself off in silence
+    /// (#4049).
+    pub(crate) fn digest_from_board(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, true)
+    }
+
+    /// The digest both reads share; `need_ids` is the board's refusal.
+    fn digest_of_node(&mut self, n: Node, need_ids: bool) -> Got<TicketDigest> {
         let no = n
             .number
             .and_then(std::num::NonZeroU64::new)
@@ -1287,20 +1302,23 @@ impl GitHub {
             .into_iter()
             .map(|l| {
                 let l = l.ok_or(INCONSISTENT)?;
-                // A label the board answers without an id would switch the
-                // pin's board check off in silence, so it is refused, as
-                // the repository's marks read refuses it (#4049).
-                let id = l.id.filter(|i| !i.is_empty()).ok_or(MALFORMED)?;
+                let id = l.id.filter(|i| !i.is_empty());
+                if need_ids && id.is_none() {
+                    return Err(MALFORMED);
+                }
                 Ok((l.name, id))
             })
-            .collect::<Got<Vec<(String, String)>>>()?;
+            .collect::<Got<Vec<(String, Option<String>)>>>()?;
         let names: Vec<String> = labels.iter().map(|(n, _)| n.clone()).collect();
         let marks = self.read_marks(&names);
         let marks_held: Vec<MarkHeld> = labels
             .iter()
             .zip(&marks)
             .filter_map(|((_, id), m)| {
-                Some(MarkHeld::new(m.as_ref()?.clone(), MarkId::new(id.clone())))
+                Some(MarkHeld::new(
+                    m.as_ref()?.clone(),
+                    MarkId::new(id.as_ref()?.clone()),
+                ))
             })
             .collect();
         let marks = marks.into_iter().flatten().collect();
@@ -1440,10 +1458,7 @@ mod tests {
         fn run(&mut self, _: &[&str]) -> Result<String, String> {
             unreachable!()
         }
-        fn run_answer(
-            &mut self,
-            _: &[&str],
-        ) -> Result<String, tehas_core::forge::Failed> {
+        fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
             unreachable!()
         }
     }
@@ -1473,6 +1488,11 @@ mod tests {
 
     fn digest_of(labels: Vec<serde_json::Value>) -> Got<TicketDigest> {
         let n: Node = serde_json::from_value(node_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from_board(n)
+    }
+
+    fn digest_of_other_read(labels: Vec<serde_json::Value>) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_value(node_with(labels)).expect("a node");
         GitHub::new("acme/widget", Box::new(NoAsk)).digest_from(n)
     }
 
@@ -1493,10 +1513,11 @@ mod tests {
     /// what the pin's board check reads (#4049).
     #[test]
     fn the_board_answer_carries_the_label_ids_into_the_digest() {
-        let d = digest_of(vec![serde_json::json!({"id": "LA_ready", "name": "tehas:ready"})])
-            .expect("the answer parses");
-        let names: Vec<tehas_ports::Mark> =
-            d.marks_held.iter().map(|h| h.mark.clone()).collect();
+        let d = digest_of(vec![
+            serde_json::json!({"id": "LA_ready", "name": "tehas:ready"}),
+        ])
+        .expect("the answer parses");
+        let names: Vec<tehas_ports::Mark> = d.marks_held.iter().map(|h| h.mark.clone()).collect();
         assert_eq!(d.marks, names);
         assert_eq!(d.marks_held[0].id.as_str(), "LA_ready");
     }
@@ -1516,5 +1537,16 @@ mod tests {
                 "{got:?}"
             );
         }
+    }
+
+    /// The other digest reads keep the id optional: their digests feed
+    /// no check that reads the ids, so only the board's answer is
+    /// refused for one (#4049).
+    #[test]
+    fn a_label_without_an_id_reads_on_the_other_reads() {
+        let d = digest_of_other_read(vec![serde_json::json!({"name": "tehas:ready"})])
+            .expect("the answer parses");
+        assert_eq!(d.labels, ["tehas:ready"]);
+        assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
     }
 }
