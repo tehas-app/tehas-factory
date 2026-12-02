@@ -2216,7 +2216,10 @@ mod tests {
         let shape = Err(CAPS_WAIT_SHAPE);
         std::env::remove_var("TEHAS_CAPS_WAIT");
         assert_eq!(caps_wait(), Ok(120), "unset waits the default");
-        std::env::set_var("TEHAS_CAPS_WAIT", std::ffi::OsString::from_vec(vec![0xff, 0xfe]));
+        std::env::set_var(
+            "TEHAS_CAPS_WAIT",
+            std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
+        );
         assert_eq!(caps_wait(), shape, "bytes that are no text are refused");
         for (given, want) in [
             ("1", Ok(1)),
