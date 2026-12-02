@@ -8,6 +8,9 @@ use crate::verbs::{self, j, line, obj, refuse, row_json, stub, Args, Fail, Kind,
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+// The remaining how words are `tehas_core::grammar`'s, the one owner, read
+// here as what the verbs take and the rows carry.
+use tehas_core::grammar::{APPROVED, HOST};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
@@ -77,20 +80,6 @@ const DRIVER: &str = "lean";
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
 pub const ATTENTION: &str = "attention";
-
-/// The how of an approval `tehas start` records on the host (#1967). The
-/// words are `tehas_core::grammar`'s, the one owner: the store names them
-/// here because its rows and verbs read and write them.
-pub const HOST: &str = tehas_core::grammar::HOST;
-
-/// The how of a retry an answer of `tehas answer` asked for (#2782): the
-/// account the answer was given for, and the question's comment.
-pub const ANSWER: &str = tehas_core::grammar::ANSWER;
-/// The how of a retry a person's reply on the issue asked for (#2782).
-pub const REPLY: &str = tehas_core::grammar::REPLY;
-/// The how of a start an allowed account's label approved (`label` before
-/// schema 30).
-pub const APPROVED: &str = tehas_core::grammar::APPROVED;
 
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
 /// The host's approval is one of them. `outage-retry` is not: a retry row is no
