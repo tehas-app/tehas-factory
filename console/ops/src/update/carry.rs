@@ -38,6 +38,7 @@
 use super::{say, tell};
 use std::env;
 use std::fs;
+use std::fs::File;
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -53,8 +54,42 @@ const BY: &str = "tehas update";
 
 /// The owner the hold of a failed read writes on its flag: only a flag the
 /// update still owns may be lifted by a later clean read. A flag with no
-/// owner is a pause a person asked for, whatever its `by` says.
-pub(crate) const OWNER_UPDATE: &str = "update";
+/// owner is a pause a person asked for, whatever its `by` says. The word
+/// is the carry's to give and to read, and nobody else's to name.
+const OWNER_UPDATE: &str = "update";
+
+/// Whether the flag is the update's own hold: the update's word for
+/// itself binds only together with its `by` and a flag that reads. A
+/// flag of anybody else is a person's flag, whatever its owner key says.
+fn is_update_hold(current: &Pause) -> bool {
+    current.state == "ok" && current.by == BY && current.owner == OWNER_UPDATE
+}
+
+/// The door of the flag: the one place that acts on it. The lock of the
+/// flag's name is taken, the flag is read again behind it, and `act` is
+/// asked with the fresh reading and whether it is the update's own hold,
+/// so re-read, compare and act stand together under one flock which
+/// `tehas pause` shares: a pause taken while GitHub is being asked
+/// cannot be lost under the reading that predates it. The reads of the
+/// issue stay outside, which need no more than to be read before this.
+/// `act` is given the flag as it stands: only a flag the update still
+/// owns and which has not changed under it may be removed or written
+/// over; a person's flag is left whole.
+pub(crate) fn pause_door<R>(
+    file: &Path,
+    act: impl FnOnce(&Pause, bool) -> Result<R, String>,
+) -> Result<R, String> {
+    if let Some(dir) = file.parent() {
+        if let Err(e) = fs::create_dir_all(dir) {
+            return Err(format!("could not create {}: {e}", dir.display()));
+        }
+    }
+    let lock = format!("{}.lock", file.display());
+    let f = File::create(&lock).map_err(|e| format!("{lock}: {e}"))?;
+    let _held = tehas_core::lock::Held::take(f).map_err(|e| format!("{lock}: {e}"))?;
+    let current = read_flag(file);
+    act(&current, is_update_hold(&current))
+}
 
 /// Why the carry holds, from the reads of the control issue.
 #[derive(Debug, PartialEq, Eq)]
@@ -151,7 +186,7 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
     // flag stands, whatever its by says: an operator's pause, a carried
     // pause, a hold of an older update which named no owner, and a file
     // which is no flag to read.
-    let update_hold = held.state == "ok" && held.by == BY && held.owner == OWNER_UPDATE;
+    let update_hold = is_update_hold(&held);
     if held.state != "none" && !update_hold {
         // The person's own flag holds every start. The once goes on with
         // it, so a resume cannot be undone by a stale label of a later
@@ -170,7 +205,7 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
     };
     let Some(mut tickets) = tickets else {
         // No handle to ask with: no answer could be had.
-        return fail_closed(&file, &name);
+        return fail_closed(&file, &name, &held);
     };
     let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
     let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
@@ -181,7 +216,7 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
             lift_fail_flag(&file, &held)?;
             return write_marker(&marker);
         }
-        Some(Why::Unreadable) => return fail_closed(&file, &name),
+        Some(Why::Unreadable) => return fail_closed(&file, &name, &held),
         Some(Why::On) => format!(
             "update: the pause mark is on issue #{name}, which no longer pauses: the pause is carried to the host flag; tehas resume lifts it"
         ),
@@ -189,7 +224,7 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
             "update: the last pause event on issue #{name} leaves it paused: the pause is carried to the host flag; tehas resume lifts it"
         ),
     };
-    write_flag(&file, &marker, &name, line)
+    write_flag(&file, &marker, &name, line, &held)
 }
 
 /// The fail-closed hold of a read which could not be had: the flag of
@@ -197,38 +232,62 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
 /// programs stand and the next run retries, and with no marker the next
 /// run reads again. Err is the words for the caller: the run stops with
 /// them, before any program was copied.
-fn fail_closed(file: &Path, name: &str) -> Result<(), String> {
-    let at = iso(now());
-    let reason = format!(
-        "control issue #{name} could not be read: tehas update holds the host until the carry reads it again"
-    );
-    let doc = crate::holds::flag_bytes(BY, &at, &reason, Some(OWNER_UPDATE));
-    write_flag_doc(file, doc.as_bytes())?;
-    Err(format!(
-        "issue #{name} could not be read: the host is held by the pause flag written; tehas resume lifts it, and the next run reads again"
-    ))
+fn fail_closed(file: &Path, name: &str, decided_from: &Pause) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if !(current.state == "none" || (own && current == decided_from)) {
+            // A pause was taken while the issue was read. The person's
+            // flag is never written over, and it holds the host already:
+            // the run stops, the once is not spent, and the next run
+            // reads again.
+            return Err(format!(
+                "issue #{name} could not be read and the host is already held by a pause flag: tehas resume lifts it, and the next run reads again"
+            ));
+        }
+        let at = iso(now());
+        let reason = format!(
+            "control issue #{name} could not be read: tehas update holds the host until the carry reads it again"
+        );
+        let doc = crate::holds::flag_bytes(BY, &at, &reason, Some(OWNER_UPDATE));
+        write_flag_doc(file, doc.as_bytes())?;
+        Err(format!(
+            "issue #{name} could not be read: the host is held by the pause flag written; tehas resume lifts it, and the next run reads again"
+        ))
+    })
 }
 
 /// A fail-closed flag of an earlier failed read comes off when the read
-/// is had at last and answers that nothing pauses. Only a flag the update
-/// still owns comes off: an operator's pause over the hold wrote a flag
-/// with no owner, and a lift by the update never removes a pause a person
-/// asked for. The person's flag and a carried pause never come here: the
-/// caller reads the flag before the ask and returns on both.
-fn lift_fail_flag(file: &Path, held: &Pause) -> Result<(), String> {
-    if held.state != "ok" || held.by != BY || held.owner != OWNER_UPDATE {
-        return Ok(());
-    }
-    if let Err(e) = fs::remove_file(file) {
-        if e.kind() == ErrorKind::NotFound {
+/// is had at last and answers that nothing pauses. The door re-reads the
+/// flag under the lock and removes only what the update still owns and
+/// what has not changed since the run decided from it: a pause taken
+/// while GitHub was asked leaves a different flag behind, and it is held
+/// by that flag now, not lifted by a stale answer. The person's flag and
+/// a carried pause normally never come here: the caller reads the flag
+/// before the ask and returns on both.
+fn lift_fail_flag(file: &Path, decided_from: &Pause) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if current.state == "none" {
             return Ok(());
         }
-        return Err(format!(
-            "could not remove {}: {e}; the host stays held, tehas resume lifts it",
-            file.display()
-        ));
-    }
-    Ok(())
+        if !(own && current == decided_from) {
+            // What stands here is not the hold this run decided from: a
+            // pause taken while the issue was read, or a flag the update
+            // no longer owns. It is left whole and the host stays held:
+            // the once is not spent and the next run reads again.
+            return Err(String::from(
+                "the pause flag changed while the control issue was read: the flag that stands is not the update's hold; tehas resume lifts it",
+            ));
+        }
+        if let Err(e) = fs::remove_file(file) {
+            if e.kind() == ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(format!(
+                "could not remove {}: {e}; the host stays held, tehas resume lifts it",
+                file.display()
+            ));
+        }
+        Ok(())
+    })
 }
 
 /// `console update carry`: the one call install.sh makes under the
@@ -290,29 +349,49 @@ fn judge(raw: &str) -> (String, Option<u64>) {
 /// once; then the words which say the flag is there. Err is the words of
 /// the failure for the caller: the flag and the marker are written before
 /// anything is said, so what is said is what is true.
-fn write_flag(file: &Path, marker: &Path, name: &str, line: String) -> Result<(), String> {
-    let at = iso(now());
-    // The word of the label belongs to the adapter's table (R1): the
-    // reason of the ruling quotes it, so this builds it from its halves.
-    let reason = format!("carried from tehas:{} on control issue #{name}", "pause");
-    // The carried pause is the person's own: it names no owner, so no
-    // later read lifts it and only `tehas resume` takes it off.
-    let doc = crate::holds::flag_bytes(BY, &at, &reason, None);
-    write_flag_doc(file, doc.as_bytes())?;
-    if let Err(e) = tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable) {
-        // The flag holds the host already; a lost marker would let a later
-        // update carry again, which is the lesser harm and is said too.
-        return Err(format!(
-            "could not write {}: {e}; the host is held by the flag written, tehas resume lifts it",
-            marker.display()
+fn write_flag(
+    file: &Path,
+    marker: &Path,
+    name: &str,
+    line: String,
+    decided_from: &Pause,
+) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if !(current.state == "none" || (own && current == decided_from)) {
+            // The operator paused while the issue was read: their flag
+            // stands whole and holds the host. The read was had, so the
+            // once goes on with it and no later run carries a stale
+            // label under their pause.
+            say(&format!(
+                "update: the pause mark is on issue #{name}, but the host is already held by a pause flag: tehas resume lifts it"
+            ));
+            return write_marker(marker);
+        }
+        let at = iso(now());
+        // The word of the label belongs to the adapter's table (R1): the
+        // reason of the ruling quotes it, so this builds it from its
+        // halves.
+        let reason = format!("carried from tehas:{} on control issue #{name}", "pause");
+        // The carried pause is the person's own: it names no owner, so
+        // no later read lifts it and only `tehas resume` takes it off.
+        let doc = crate::holds::flag_bytes(BY, &at, &reason, None);
+        write_flag_doc(file, doc.as_bytes())?;
+        if let Err(e) = tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable) {
+            // The flag holds the host already; a lost marker would let a
+            // later update carry again, which is the lesser harm and is
+            // said too.
+            return Err(format!(
+                "could not write {}: {e}; the host is held by the flag written, tehas resume lifts it",
+                marker.display()
+            ));
+        }
+        say(&line);
+        say(&format!(
+            "no new cycle starts on this host: {}",
+            file.display()
         ));
-    }
-    say(&line);
-    say(&format!(
-        "no new cycle starts on this host: {}",
-        file.display()
-    ));
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The flag's bytes at the file's name: the directory made, the write
