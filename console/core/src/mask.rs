@@ -929,6 +929,56 @@ mod tests {
         assert_eq!(out[3], "***");
     }
 
+    // The tail probe answers two questions about the window's end: whether
+    // it ends inside a run no footer has met (or inside a block), for a
+    // reader that can read on, and where the runs of the segment stand for a
+    // reader that cannot, which mutes them and answers the rest as it always
+    // did. A plain log with a blank line and a commit SHA closes its runs at
+    // the stop: the probe sees it closed. #4125 review.
+
+    #[test]
+    fn the_tail_probe_sees_a_plain_log_with_a_blank_and_a_sha_line_closed() {
+        let lines = [
+            "needle one".to_string(),
+            String::new(),
+            "needle two".to_string(),
+            "3f789abcdef0123456789abcdef0123456789ab".to_string(),
+            "needle three".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, None);
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, None);
+    }
+
+    #[test]
+    fn the_tail_probe_opens_at_the_run_that_reaches_the_window_end() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            "saw one".to_string(),
+            "saw two".to_string(),
+            body.to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, Some(2));
+        let lines = [
+            "saw one".to_string(),
+            body.to_string(),
+            String::new(),
+        ];
+        assert_eq!(mask_lines(&lines).1, Some(1));
+    }
+
+    #[test]
+    fn the_tail_probe_of_an_open_block_names_where_the_block_opened() {
+        let lines = [
+            "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, Some(1));
+    }
+
     #[test]
     fn hides_secret_values_of_the_environment_as_text() {
         let vars = vec![

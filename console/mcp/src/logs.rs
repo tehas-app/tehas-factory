@@ -1499,7 +1499,7 @@ mod tests {
         // The body line is the third match, so the reading stops on it and
         // the footer below it was never read. The prose matches hold a
         // piece of the body too; the whole body string must not appear.
-        let (joined, _s) = scan_found_text(
+        let (joined, s) = scan_found_text(
             &[
                 "saw MHcCAQEE in prose",
                 "again MHcCAQEE here",
@@ -1511,16 +1511,20 @@ mod tests {
             3,
             SEARCH_BYTES_MAX,
         );
-        assert!(!joined.contains(KEY_BODY1), "{joined}");
-        assert!(!joined.contains("-----END"), "{joined}");
+        // The footer reaches its whole segment back: nothing of the window
+        // above it is answered, and the reading still stops on its own
+        // terms, not on the cap.
+        assert!(joined.is_empty(), "{joined}");
+        assert!(!s.stopped);
     }
 
     #[test]
     fn a_search_never_answers_a_key_body_whose_footer_lies_past_the_cap() {
         // One boundary later: the footer sits past the byte cap, so reading
-        // on cannot reach it. An open tail is muted, not answered: the cap
-        // is no place for a key to answer in the clear.
-        let (joined, _s) = scan_found_text(
+        // on cannot reach it. The runs no footer has met are muted, never
+        // answered: the cap is no place for a key to answer in the clear.
+        // What is not a run answers as the plain reading always answered it.
+        let (joined, s) = scan_found_text(
             &[
                 "saw MHcCAQEE in prose",
                 KEY_BODY1,
@@ -1534,6 +1538,8 @@ mod tests {
             96,
         );
         assert!(!joined.contains(KEY_BODY1), "{joined}");
+        assert_eq!(joined, "saw MHcCAQEE in prose\n");
+        assert!(s.stopped, "the cap was reached");
     }
 
     #[test]
@@ -1555,6 +1561,82 @@ mod tests {
         assert_eq!(joined, "needle one\n|needle two\n");
         assert!(!s.stopped);
         assert!(s.read < 200, "read {} of a small file", s.read);
+    }
+
+    // The plain log carrying the shapes that close nothing: a blank line and
+    // a line of forty hex digits, a commit SHA, which is key-body shaped to
+    // the mask. They close a segment, not open one: the reading stops on the
+    // third match as it always did, and a cap that lands there answers the
+    // same three lines. #4125 review.
+
+    #[test]
+    fn a_plain_log_with_a_blank_and_a_sha_line_stops_at_enough_as_it_did() {
+        let (joined, s) = scan_found_text(
+            &[
+                "needle one",
+                "",
+                "needle two",
+                "3f789abcdef0123456789abcdef0123456789ab",
+                "needle three",
+                "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ],
+            "needle",
+            3,
+            SEARCH_BYTES_MAX,
+        );
+        assert_eq!(joined, "needle one\n|needle two\n|needle three\n");
+        assert!(!s.stopped);
+        assert!(s.read < 100, "read {} past the third match", s.read);
+        assert_eq!(s.last_end, Some(s.found[2].end));
+    }
+
+    #[test]
+    fn a_plain_log_with_a_blank_and_a_sha_line_keeps_its_answers_at_the_cap() {
+        // The forty hex digits and the blank stand between the matches, and
+        // the cap lands with the third one: the answer is the three needle
+        // lines. A closed run mutes at the cap, a closed segment does not.
+        let (joined, s) = scan_found_text(
+            &[
+                "needle one",
+                "",
+                "needle two",
+                "3f789abcdef0123456789abcdef0123456789ab",
+                "needle three",
+                "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ],
+            "needle",
+            3,
+            77,
+        );
+        assert_eq!(joined, "needle one\n|needle two\n|needle three\n");
+        assert!(s.stopped, "the cap was reached");
+    }
+
+    #[test]
+    fn a_search_answers_the_rest_when_its_stop_counted_a_muted_line() {
+        // The stop counted the lines on their own masks: the key's body line
+        // holds the needle, the whole mask mutes it, and it was no match to
+        // stop on. The reading was off by one match and never read the lines
+        // below it: it goes on until the whole mask itself answers what was
+        // wanted, and the rest of the log is not lost.
+        let (joined, s) = scan_found_text(
+            &[
+                KEY_HEAD,
+                KEY_BODY1,
+                KEY_FOOT,
+                "saw MHcCAQEE one",
+                "saw MHcCAQEE two",
+                "saw MHcCAQEE three",
+            ],
+            "MHcCAQEE",
+            2,
+            SEARCH_BYTES_MAX,
+        );
+        assert_eq!(joined, "saw MHcCAQEE one\n|saw MHcCAQEE two\n");
+        assert!(!joined.contains(KEY_BODY1), "{joined}");
+        assert!(!s.stopped);
     }
 
     #[test]
