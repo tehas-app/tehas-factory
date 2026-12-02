@@ -202,7 +202,9 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 /// Judge the open work. `cut` names the issues whose board history the
 /// poll does not trust whole beside those the board says it cut: each is
 /// read again on its own, up to [`OWN_READS_MAX`]. The marks are read again
-/// after those reads. `consumed` is the store's mark of how far a start
+/// only when it made one of those reads: with none, the second answer
+/// could only repeat the queue's, so an idle poll asks once (#3821).
+/// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
 /// comment approval, for the issues it read them for; None when the
@@ -247,7 +249,11 @@ pub fn judge<R: Reads + ?Sized>(
         };
         items.push((n.get(), t.digest.marks.as_slice(), history));
     }
-    let marks_after = reads.marks();
+    let marks_after = if own > 0 {
+        reads.marks()
+    } else {
+        marks_before.clone()
+    };
     let issues: Vec<IssueRead> = items
         .iter()
         .map(|(n, carried, history)| IssueRead {
@@ -418,18 +424,34 @@ mod tests {
     fn the_board_history_credits_a_whole_read() {
         let (j, calls) = judged(1, &[], held(READY_ID));
         assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), None);
-        assert_eq!(calls, ["marks"]);
+        assert!(calls.is_empty());
         assert!(j.lines.is_empty());
     }
 
+    /// An idle judge makes no read of its own: with no history read between
+    /// them, a second marks answer could only repeat the queue's, so the
+    /// poll does not ask twice (#3821). The verdict stands on the queue's
+    /// read: the marks the stub would have given second are never taken.
+    #[test]
+    fn an_idle_judge_reads_the_marks_no_second_time() {
+        let (j, calls) = judged(2, &[], held("LA_made_again"));
+        assert_eq!(calls, Vec::<String>::new());
+        for n in 1..=2 {
+            assert_eq!(why(j.credits.standing(n, GrantLabel::Ready)), None, "#{n}");
+        }
+    }
+
+    /// The two reads differ only where the judge reads history of its own:
+    /// beside a cut issue, a second answer that moved the pin grants
+    /// nothing, and one that could not be read says so.
     #[test]
     fn marks_that_differ_between_the_two_reads_grant_nothing() {
-        let (j, _) = judged(1, &[], held("LA_made_again"));
+        let (j, _) = judged(1, &[1], held("LA_made_again"));
         assert_eq!(
             why(j.credits.standing(1, GrantLabel::Ready)),
             Some(Why::PinChangedBetweenReads)
         );
-        let (j, _) = judged(1, &[], Err(Outcome::Unread(Unread::Cut)));
+        let (j, _) = judged(1, &[1], Err(Outcome::Unread(Unread::Cut)));
         assert_eq!(
             why(j.credits.standing(1, GrantLabel::Ready)),
             Some(Why::MarksUnread)
