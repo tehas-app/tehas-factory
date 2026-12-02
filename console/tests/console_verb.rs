@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 
 const CONSOLE: &str = env!("CARGO_BIN_EXE_console");
@@ -43,7 +44,7 @@ fn front(dir: &TestDir, home: Option<&Path>, words: &[&str]) -> (i32, String, St
 fn the_plain_answer_prints_the_masked_lines() {
     let d = TestDir::new("console-verb-plain");
     let home = d.path().join("tehas");
-    let live = home.join("live");
+    let live = Home::new(&home).live_dir();
     fs::create_dir_all(&live).unwrap();
     fs::write(
         live.join("console-7.txt"),
@@ -61,7 +62,7 @@ fn the_plain_answer_prints_the_masked_lines() {
 fn no_console_file_of_the_issue_is_one() {
     let d = TestDir::new("console-verb-missing");
     let home = d.path().join("tehas");
-    fs::create_dir_all(home.join("live")).unwrap();
+    fs::create_dir_all(Home::new(&home).live_dir()).unwrap();
     let (rc, out, err) = front(&d, Some(&home), &["4"]);
     assert_eq!(rc, 1, "out: {out}");
     assert!(err.contains("no console file of issue 4"), "stderr: {err}");
@@ -84,8 +85,9 @@ fn no_home_is_64() {
 fn a_signed_number_is_a_usage_error() {
     let d = TestDir::new("console-verb-signed");
     let home = d.path().join("tehas");
-    fs::create_dir_all(home.join("live")).unwrap();
-    fs::write(home.join("live/console-7.txt"), "seven\n").unwrap();
+    let live = Home::new(&home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("console-7.txt"), "seven\n").unwrap();
     let (rc, out, err) = front(&d, Some(&home), &["+7"]);
     assert_eq!(rc, 64, "out: {out}");
     assert!(err.contains("usage"), "stderr: {err}");
