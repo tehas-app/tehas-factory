@@ -662,21 +662,20 @@ const MAX_PAGES: usize = 100;
 
 /// What one page of the installation's repositories says: `Some(true)` when it
 /// names `repo`, `Some(false)` when it does not and no page follows, `None`
-/// when the next page has to be read.
+/// when the next page has to be read or the body cannot be read. A body that
+/// cannot be read is no answer: read as an empty list it would settle a
+/// repository the token reaches as one it does not.
 fn reaches(answer: &[u8], repo: &str) -> Option<bool> {
-    let answer: Value = serde_json::from_slice(answer).unwrap_or_default();
-    let all = answer["repositories"].as_array();
-    if all.is_some_and(|all| all.iter().any(|r| r["full_name"] == repo)) {
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let all = answer["repositories"].as_array()?;
+    if all.iter().any(|r| r["full_name"] == repo) {
         return Some(true);
     }
-    match all {
-        Some(all) if all.len() >= PER_PAGE => None,
-        _ => Some(false),
-    }
+    (all.len() < PER_PAGE).then_some(false)
 }
 
 /// Whether the token's installation reaches `repo`, read page by page; None
-/// when a page cannot be read.
+/// when a page cannot be read or the page limit is passed without an answer.
 fn reaches_any(token: &str, repo: &str) -> Option<bool> {
     for page in 1..=MAX_PAGES {
         let url = format!(
@@ -687,7 +686,7 @@ fn reaches_any(token: &str, repo: &str) -> Option<bool> {
             return Some(said);
         }
     }
-    Some(false)
+    None
 }
 
 fn check(app: &App, dir: &Path, lookup: &Path, token: &str) -> u8 {
