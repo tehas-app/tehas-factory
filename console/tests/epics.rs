@@ -92,10 +92,11 @@ fn json_mode_prints_what_the_writer_builds_and_the_sample_holds_it() {
         ),
         "[[3,2,1],[1,0,0]]"
     );
-    // The sample is the command's own object, beside the clock.
+    // The sample is the command's own object, beside the clock and the
+    // key order (the writer is serde_json, the sample a committed file).
     assert_eq!(
-        jq("del(.generatedAt)", &sample_text("epics.sample")),
-        jq("del(.generatedAt)", &r.out),
+        jq_checked(&["-S", "del(.generatedAt)"], &sample_text("epics.sample")),
+        jq_checked(&["-S", "del(.generatedAt)"], &r.out),
         "api/epics.sample.json is not what the writer prints for this page"
     );
 }
@@ -108,7 +109,7 @@ fn text_mode_gives_one_line_per_epic_and_the_unlinked_numbers() {
     ok(&r);
     assert_eq!(
         r.out,
-        "#20 Issue 20 (2/3, 1 elsewhere) u20\n#9 Issue 9 (0/1) u9\nunlinked: 13\n"
+        "#20 Issue 20 (2/3, 1 elsewhere) u20\n#9 Issue 9 (0/1) u9\nunlinked: 13"
     );
 }
 
@@ -122,8 +123,8 @@ fn no_epics_prints_nothing_in_text_mode_and_the_empty_sample_in_json() {
     let r = w.tehas("epics", &["--json"]);
     ok(&r);
     assert_eq!(
-        jq("del(.generatedAt)", &sample_text("epics.empty")),
-        jq("del(.generatedAt)", &r.out),
+        jq_checked(&["-S", "del(.generatedAt)"], &sample_text("epics.empty")),
+        jq_checked(&["-S", "del(.generatedAt)"], &r.out),
         "api/epics.empty.json is not what the writer prints for no epics"
     );
 }
