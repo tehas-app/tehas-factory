@@ -657,10 +657,11 @@ fn a_console_tail_starting_inside_a_key_mutes_its_body() {
 fn a_console_tail_of_only_body_lines_mutes_them() {
     let c = copy("console-pem-body");
     let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let filler = body.repeat(100);
     std::fs::write(
         c.join("console-7.txt"),
         format!(
-            "x\n-----BEGIN EC PRIVATE KEY-----\n{}\n{}\n{}\n",
+            "-----BEGIN EC PRIVATE KEY-----\n{filler}\n{}\n{}\n{}\n",
             body, body, body
         ),
     )

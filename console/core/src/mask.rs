@@ -109,30 +109,51 @@ pub fn mask(s: &str) -> String {
 /// `***`. A footer met with no open block mutes from the segment's start, the
 /// window's first line or just after the last closed block, through itself:
 /// the window can start inside a key, and its body lines have no shape of
-/// their own to be caught by. A block the window never ends mutes to the
+/// their own to be caught by. A leading run of the key's body lines at the
+/// window's start mutes the same way before any marker, and a plain line
+/// ends the run. A footer sharing its line with a new header closes the
+/// block and opens the new one. A block the window never ends mutes to the
 /// window's end. The state is one flag and a start index, so the buffer is
 /// the caller's window, which both tail readers bound. #4019.
 pub fn mask_lines(lines: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
     let mut seg_start = 0;
+    let mut leading = true;
     for (i, line) in lines.iter().enumerate() {
         if in_block {
             out.push("***".to_string());
             if crate::secret::block_end(line) {
-                in_block = false;
-                seg_start = i + 1;
+                // A new header on the closing line opens the next block.
+                in_block = crate::secret::open_block(line);
+                if !in_block {
+                    seg_start = i + 1;
+                }
             }
-        } else if crate::secret::open_block(line) {
-            in_block = true;
-            out.push(mask(line));
         } else if crate::secret::block_end(line) {
             for muted in &mut out[seg_start..] {
                 *muted = "***".to_string();
             }
             out.push("***".to_string());
-            seg_start = i + 1;
+            in_block = crate::secret::open_block(line);
+            if !in_block {
+                seg_start = i + 1;
+            }
+            leading = false;
+        } else if crate::secret::open_block(line) {
+            in_block = true;
+            leading = false;
+            out.push(mask(line));
+        } else if leading && (line.is_empty() || crate::secret::key_body_line(line)) {
+            // The window starts inside a key: its body lines and blank lines
+            // mute until a plain line or a marker ends the run.
+            out.push(if line.is_empty() {
+                String::new()
+            } else {
+                "***".to_string()
+            });
         } else {
+            leading = false;
             out.push(mask(line));
         }
     }
@@ -770,7 +791,10 @@ mod tests {
         ];
         let out = mask_lines(&lines);
         assert_eq!(out[0], "the cycle started");
-        assert_eq!(out[1], "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=");
+        assert_eq!(
+            out[1],
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        );
         assert_eq!(out[2], "-----BEGIN EC PRIVATE KEY-----***");
         assert_eq!(out[3], "***");
     }

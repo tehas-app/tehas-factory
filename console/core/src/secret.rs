@@ -43,21 +43,31 @@ fn key_header(b: &[u8], i: usize) -> Option<usize> {
     (!b[keep..].starts_with(b"***")).then_some(keep)
 }
 
+/// The end of the first footer marker at or after `from`: a marker whose
+/// words make no footer is no footer, and the block runs on. The one scan
+/// behind the whole-string rule and the line rule.
+fn first_footer(b: &[u8], from: usize) -> Option<usize> {
+    (from..b.len())
+        .find(|&j| b[j..].starts_with(b"-----END "))
+        .and_then(|j| key_line_end(b, j + 9))
+}
+
 /// Whether `s` holds a private key header whose footer is not in it: a line
 /// that opens a block continuing past itself. The shape stays here, beside
-/// the whole-string rule of `at`.
+/// the whole-string rule of `at`. #4019.
+#[cfg(feature = "mask")]
 pub(crate) fn open_block(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----BEGIN ")
-            && key_header(b, i)
-                .is_some_and(|keep| !(keep..b.len()).any(|j| b[j..].starts_with(b"-----END ")))
+            && key_header(b, i).is_some_and(|keep| first_footer(b, keep).is_none())
     })
 }
 
 /// Whether `s` holds the footer of a private key block. A footer with a
 /// live header before it on the line belongs to that block's own line, the
-/// whole-string rule's; only an orphan footer answers true here.
+/// whole-string rule's; only an orphan footer answers true here. #4019.
+#[cfg(feature = "mask")]
 pub(crate) fn block_end(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
@@ -65,6 +75,19 @@ pub(crate) fn block_end(s: &str) -> bool {
             && key_line_end(b, i + 9).is_some()
             && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
     })
+}
+
+/// Whether `s` looks like a private key's body line: the base64 alphabet
+/// with its padding, nothing else, and at least sixteen of them: a body
+/// line of a key is long, an ordinary short word is not. A window that
+/// starts inside a key leads with lines like these, and a log line ends
+/// the run. #4019.
+#[cfg(feature = "mask")]
+pub(crate) fn key_body_line(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 16
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
@@ -111,16 +134,10 @@ fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
     }
     if t.starts_with(b"-----BEGIN ") {
         // The block to its footer, or to the end of the text when the footer
-        // is not in it.
-        let keep = key_line_end(b, i + 11)?;
-        // A header followed by `***` is one the mask has already hidden.
-        if b[keep..].starts_with(b"***") {
-            return None;
-        }
-        let end = (keep..b.len())
-            .find(|&j| b[j..].starts_with(b"-----END "))
-            .and_then(|j| key_line_end(b, j + 9))
-            .unwrap_or(b.len());
+        // is not in it. A header followed by `***` is one the mask has
+        // already hidden.
+        let keep = key_header(b, i)?;
+        let end = first_footer(b, keep).unwrap_or(b.len());
         return Some((keep, end));
     }
     None
@@ -230,18 +247,28 @@ mod tests {
         // The whole-string rule reads the first footer marker; if its words
         // are not a footer, there is no footer and the block runs to the
         // end. The line rule must answer the same: no partial second copy.
-        let text = "-----BEGIN RSA PRIVATE KEY-----\n-----END x\n-----END RSA PRIVATE KEY-----\nMHcCAQEE";
+        let text =
+            "-----BEGIN RSA PRIVATE KEY-----\n-----END x\n-----END RSA PRIVATE KEY-----\nMHcCAQEE";
         assert_eq!(hide(text), "-----BEGIN RSA PRIVATE KEY-----***");
     }
 
+    #[cfg(feature = "mask")]
     #[test]
     fn a_key_body_line_is_base64_alone() {
-        assert!(key_body_line("MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="));
-        assert!(key_body_line("dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY="));
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY="
+        ));
         assert!(!key_body_line("the cycle is running"));
         assert!(!key_body_line("-----END EC PRIVATE KEY-----"));
         assert!(!key_body_line(""));
         assert!(!key_body_line("key: MHcCAQEE"));
+        // A short ordinary word is not a body: sixteen is the floor, and a
+        // body line of a key is far longer.
+        assert!(!key_body_line("one"));
+        assert!(!key_body_line(&"a".repeat(15)));
     }
 
     #[test]
