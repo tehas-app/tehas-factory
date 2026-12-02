@@ -1414,8 +1414,12 @@ fn two_absent_tickets_ask_the_repository_once() {
         ]
     );
     let asked = asked.lock().unwrap();
+    // The probe sits beside the first settling 404, and the kept verdict
+    // answers the second ticket: no second repository call.
     assert_eq!(asked.len(), 3);
-    assert_eq!(asked[2], REPO);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+    assert_eq!(asked[2], "api repos/acme/widget/issues/8");
 }
 
 #[test]
