@@ -17,6 +17,43 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
+## v2.0.0-rc.2 (2026-12-02)
+
+The second release candidate of tehas 2.0: fixes to comment approval, to the read of an issue's comments and to the read of open pull requests. A release candidate is for a last test on a factory you can watch.
+
+### Changes
+
+- Comment approval: an edit made in the same second as the comment is caught, and the comment approves nothing. The relay refuses a cycle's title or body that reads as the factory's used-approval mark.
+- A dry dispatch poll no longer posts the comment-approval reply (#4022).
+- An issue whose comment count on GitHub disagrees with its list of comments is no longer held on every poll. The poll reads the comments until the list ends (#4026).
+- The open pull request read reaches the 5000 the manual names. Before, more than 1000 ended every poll with a failed read. A started cycle's finish no longer refuses at it.
+
+### Known issues
+
+- A `tehas pause` run after an update's failed carry is lost on the next clean carry (#3931).
+- A token that cannot see the old control issue reads as no pause, so the update's carry can pass over a live pause (#4083).
+- A live poll can post the comment-approval reply again on a later poll (#4022, still open).
+- A multi-line private key can show in the MCP log read and search, which mask line by line (#4019, #4031, #4093).
+- `tehas state unpack` can lose this host's token when moving a later token fails (#4102).
+- A factory near 5000 open pull requests makes up to 50 page calls a poll, and the read has no time limit (#4072).
+- A run's analytics events can be lost for good when storing them fails after the status file is written (#4082).
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
+- An idle poll reads the repository's labels twice (#3821).
+
+#3931 and #4083 block the final release. An rc.3 is to fix them.
+
+### Adopter action
+
+Coming from rc.1: none. Update and check that `tehas status` shows the host as you left it.
+
+Coming from beta.4, read the rc.1 notes first: take `tehas:ready` and `tehas:plan` off the old control issue before updating, keep the `TEHAS_CONTROL_ISSUE` line until `state/pause-carried` exists, and run `bootstrap.sh user`.
+
+Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: 1.4.x gets security fixes for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
+
+The full list is in Unreleased in CHANGELOG.md.
+
 ## v2.0.0-rc.1 (2026-12-02)
 
 The first release candidate of tehas 2.0: pause is the host flag alone and the control issue is gone. A release candidate is for a last test on a factory you can watch.
@@ -685,6 +722,11 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
   2.0.0 and not for production, in place of a beta.
 - `tehas setup` makes no control issue: no issue is created on the repository, and `--control-issue <n>` changes nothing: it is parsed, warned of once and ignored. The flag goes in 3.0 (#3872, #3911).
 - install.sh reads the old control issue under the dispatcher's hold, before it copies any program of the new release, and carries a live pause to the host pause flag, saying so; `tehas resume` lifts a carried pause. The read has its once per host: the marker of the read stands whether or not a pause was found, so a second install reads nothing. An issue that is not there, and a setting that names no issue, can hold no mark: they are marked and passed over, so a deleted issue never blocks updates. A read that fails stops install.sh with 69 and writes the host pause flag first (fail closed): nothing is copied, so the old programs and the old dispatcher, which still honours the labels, stay in place and no new cycle starts; the next run reads again.
+- A dry dispatch poll no longer posts the comment-approval reply on an issue: a dry run writes nothing to GitHub, as it never did for the poll's other writes (#4022).
+- An issue whose comment count on GitHub disagrees with its list of comments is no longer held on every poll. The poll reads the comments until the list ends, instead of trusting the count (#4026).
+- The open pull request read reaches the 5000 open pull requests the manual names. Before, a repository with more than 1000 of them ended every poll with a failed read; the poll and the cycle's finish now read the same list whole, so a started cycle does not refuse at it, and a longer list still ends the poll as the manual says.
+- Comment approval: a comment that names an approval is always checked for an edit, so an edit made in the same second the comment was written is caught and the comment approves nothing.
+- The relay refuses a title or body from a cycle that reads as the factory's used-approval mark.
 
 ### Adopter action
 
