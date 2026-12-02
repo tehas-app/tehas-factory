@@ -256,6 +256,21 @@ fn the_manual_names_every_field_of_the_schema() {
 }
 
 #[test]
+fn the_manual_names_every_word_a_start_how_carries() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|l| l.starts_with("| `starts` |"))
+        .expect("api.md has a starts row");
+    for how in tehas_core::read_only::HOWS {
+        assert!(
+            row.contains(&format!("`{how}`")),
+            "the starts row omits {how}"
+        );
+    }
+}
+
+#[test]
 fn the_check_finds_a_field_missing_a_field_of_the_wrong_type_and_a_field_it_does_not_know() {
     let out = check(&bad(
         "busy",

@@ -158,6 +158,14 @@ pub const PR_FILE: &str = "tehas-read-only-pr.md";
 /// The most of a pull request's body the status carries.
 pub const BODY_MAX: usize = 4000;
 
+/// The word of `how` each kind of start records, and every one of them.
+/// The manual's list of the starts' words is pinned to this array.
+pub const HOW_CYCLE: &str = "cycle";
+pub const HOW_REFRESH: &str = "refresh";
+pub const HOW_PLAN: &str = "plan";
+pub const HOW_REFINE: &str = "refine";
+pub const HOWS: [&str; 4] = [HOW_CYCLE, HOW_REFRESH, HOW_PLAN, HOW_REFINE];
+
 /// What a read-only start left, for the status: each record, with the name
 /// of the workspace its cycle got, `<name of work_dir>-<issue>`, and with
 /// the title, branch and body of the change its cycle would have opened
