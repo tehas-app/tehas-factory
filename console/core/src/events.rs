@@ -807,6 +807,9 @@ mod plan_tests {
 #[cfg(test)]
 mod label_state_tests {
     use super::{label_state, Event, LabelState};
+    use crate::label_pins::GRANTING;
+
+    const READY: &str = GRANTING[0];
 
     fn event(event: &str, label: &str, actor: &str, at: Option<&str>) -> Event {
         Event {
@@ -823,14 +826,14 @@ mod label_state_tests {
     #[test]
     fn a_removal_in_an_application_s_own_second_reads_as_removed() {
         let one = "2026-10-01T00:00:00Z";
-        let on = || event("labeled", "tehas:ready", "alice", Some(one));
-        let off = || event("unlabeled", "tehas:ready", "bob", Some(one));
+        let on = || event("labeled", READY, "alice", Some(one));
+        let off = || event("unlabeled", READY, "bob", Some(one));
         let gone = || LabelState::Unlabeled {
             actor: "bob".into(),
             at: one.into(),
         };
-        assert_eq!(label_state(&[on(), off()], "tehas:ready"), gone());
-        assert_eq!(label_state(&[off(), on()], "tehas:ready"), gone());
+        assert_eq!(label_state(&[on(), off()], READY), gone());
+        assert_eq!(label_state(&[off(), on()], READY), gone());
     }
 }
 
