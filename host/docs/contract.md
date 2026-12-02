@@ -87,6 +87,10 @@ the poll takes it off, as it does an outsider's.
 
 ## What is frozen and how
 
+The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
+they take no new features, and their removal is planned for 3.0. The
+surfaces stay as they are through 2.x and no name is removed.
+
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
 | Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `console/tests/settings_rules.rs` |
