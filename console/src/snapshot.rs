@@ -527,6 +527,19 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
+    tail(live, &issue, name, ended, lines)
+}
+
+/// The tail of one file of the live tree, by the one rule: only a plain
+/// name is opened, the bytes are sanitized, and the last `lines` non-empty
+/// lines are kept.
+fn tail(
+    live: &Path,
+    issue: &str,
+    name: String,
+    ended: bool,
+    lines: usize,
+) -> Option<ConsoleSection> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains("..")
@@ -543,18 +556,58 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
         return None;
     }
     let text = sanitized(&bytes);
-    let all: Vec<&str> = text.split_inclusive('\n').collect();
-    let tail: Vec<String> = all[all.len().saturating_sub(lines)..]
-        .iter()
+    let kept: Vec<String> = text
+        .split_inclusive('\n')
         .map(|l| l.trim_end_matches('\n').to_string())
         .filter(|l| !l.is_empty())
+        .rev()
+        .take(lines)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
     Some(ConsoleSection {
         ended,
-        issue,
-        lines: tail,
+        issue: issue.to_string(),
+        lines: kept,
         name,
     })
+}
+
+/// The console of one issue, as `tehas console` answers it: the file the
+/// cycle's row names, or `console-<issue>.txt` when no running row carries
+/// it, read by the same tail rule `tehas top` takes its section from. Each
+/// kept line is masked as a log is, with the one mask of the core that the
+/// MCP's factory_console uses too. The object as the command prints it,
+/// without the leading `api` field, which the command puts first. None when
+/// no file of that name can be read.
+pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
+    let section = cycle(&live.join("running.json"));
+    let running = section
+        .as_ref()
+        .and_then(|s| s.cycles.iter().rev().find(|b| b.issue.as_text() == issue));
+    let last = running.is_none().then(|| {
+        section
+            .as_ref()
+            .and_then(|s| s.last.as_ref())
+            .filter(|b| b.issue.as_text() == issue)
+    });
+    let (row, ended) = match (running, last) {
+        (Some(row), _) => (Some(row), false),
+        (None, Some(Some(row))) => (Some(row), true),
+        // No row of the issue: the fallback file answers, ended, whether
+        // the last row named another issue or there was no last at all.
+        (None, _) => (None, true),
+    };
+    let name = match row {
+        Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
+        _ => format!("console-{issue}.txt"),
+    };
+    let mut section = tail(live, issue, name, ended, lines)?;
+    for line in &mut section.lines {
+        *line = tehas_core::mask::mask(line);
+    }
+    Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 
 /// The seconds one `systemctl --user` of the units section is given. A bus
@@ -1187,6 +1240,104 @@ mod tests {
         assert!(
             began.elapsed() < std::time::Duration::from_secs(4),
             "the call ended at its bound, not when the sleep did"
+        );
+    }
+
+    /// The answer of `tehas console`: the row of the issue named, the last
+    /// one, or the fallback file, by the one tail rule of the screen. The
+    /// object prints without `api`, which the command puts first.
+    #[test]
+    fn console_of_answers_the_row_the_last_or_the_fallback() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of");
+        let live = d.path();
+        fs::write(live.join("running.json"), r#"{"cycles":[{"issue":7,"running":true,"console":"the-log.txt"}],"last":{"issue":9,"running":false}}"#)
+            .expect("write running.json");
+        fs::write(live.join("the-log.txt"), "one\ntwo\n").expect("write");
+        fs::write(live.join("console-9.txt"), "nine\n").expect("write");
+        fs::write(live.join("console-5.txt"), "five one\nfive two\n").expect("write");
+        // A running row: the name it carries, ended false.
+        assert_eq!(
+            console_of(live, "7", 10),
+            Some(
+                r#"{"ended":false,"issue":"7","lines":["one","two"],"name":"the-log.txt"}"#
+                    .to_string()
+            )
+        );
+        // No row of its own, the last one: ended true, the fallback name.
+        assert_eq!(
+            console_of(live, "9", 10),
+            Some(
+                r#"{"ended":true,"issue":"9","lines":["nine"],"name":"console-9.txt"}"#.to_string()
+            )
+        );
+        // No row at all: the fallback file, ended true. The last row of 9
+        // has no file of its name, so only the fallback of 5 answers.
+        assert_eq!(
+            console_of(live, "5", 10),
+            Some(
+                r#"{"ended":true,"issue":"5","lines":["five one","five two"],"name":"console-5.txt"}"#
+                    .to_string()
+            )
+        );
+        // No file of any name: no answer.
+        assert_eq!(console_of(live, "3", 10), None);
+    }
+
+    /// The tail bound keeps the last lines, and a name that is not a plain
+    /// file name is no answer, whatever the row says.
+    #[test]
+    fn console_of_keeps_the_last_lines_and_refuses_a_tricky_name() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-bounds");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\nb\nc\nd\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["c","d"],"name":"console-7.txt"}"#
+        );
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"../escape"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name that climbs");
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"sub/dir.txt"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name with a path");
+    }
+
+    /// The kept lines are masked as a log is, with the one mask of the core:
+    /// a name that marks a secret masks the value beside it.
+    #[test]
+    fn console_of_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let body = console_of(live, "7", 10).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["first","export DB_PASSWORD=***","last line"],"name":"console-7.txt"}"#
+        );
+    }
+
+    /// The bound counts non-empty lines: blanks between and after them
+    /// take no room of the last 200.
+    #[test]
+    fn console_of_keeps_the_last_non_empty_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-blanks");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\n\nb\n\n\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["a","b"],"name":"console-7.txt"}"#
         );
     }
 }

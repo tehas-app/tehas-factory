@@ -1791,6 +1791,14 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 1 | There is no live directory at all |
 | 64 | An unknown argument, or a `--every` that is not a number from 1 to 64 |
 
+### tehas console
+
+| Status | When |
+| --- | --- |
+| 0 | The lines of the issue's console file printed |
+| 1 | There is no console file of that issue |
+| 64 | A bad argument, or neither `TEHAS_HOME` nor `HOME` is set. It loads no settings, so there is no 78 |
+
 ### tehas history
 
 | Status | When |

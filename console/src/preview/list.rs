@@ -542,16 +542,13 @@ fn home() -> Option<PathBuf> {
 
 const USAGE: &str = "usage: tehas preview [--json]";
 
-/// Whether the arguments ask for `--json`, or 64 with the usage.
+/// Whether the arguments ask for the flag, or 64 with the usage. The flag
+/// word has its owner in [`crate::commands`]; the usage line is ours.
 pub fn words(given: &[String]) -> Result<bool, u8> {
-    match given {
-        [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
-        _ => {
-            eprintln!("{USAGE}");
-            Err(64)
-        }
-    }
+    crate::commands::json_only(given).map_err(|code| {
+        eprintln!("{USAGE}");
+        code
+    })
 }
 
 /// A field of a row: its value, or null when the key is absent or holds
@@ -1199,8 +1196,9 @@ mod tests {
 
     #[test]
     fn it_takes_json_alone() {
+        use crate::commands::JSON_FLAG;
         assert_eq!(words(&[]), Ok(false));
-        assert_eq!(words(&["--json".to_string()]), Ok(true));
+        assert_eq!(words(&[JSON_FLAG.to_string()]), Ok(true));
         assert_eq!(words(&["x".to_string()]), Err(64));
     }
 

@@ -29,9 +29,9 @@ pub trait Ask {
     /// Whether the issue carries needs-human-attention now; None when its
     /// labels could not be read.
     fn attention(&mut self) -> Option<bool>;
-    /// The issue's text as the site holds it, under "body" (null for
-    /// none); None when it could not be read.
-    fn issue(&mut self) -> Option<Value>;
+    /// The issue's body as the site holds it; None when it could not be
+    /// read.
+    fn issue(&mut self) -> Option<last_attempt::IssueBody>;
 }
 
 /// GitHub's answers as facts hold them under "github": "prs", the list (null
@@ -70,8 +70,13 @@ impl Ask for Given {
         }
     }
 
-    fn issue(&mut self) -> Option<Value> {
-        self.0.get("issue").filter(|v| !v.is_null()).cloned()
+    fn issue(&mut self) -> Option<last_attempt::IssueBody> {
+        self.0.get("issue").filter(|v| !v.is_null()).map(|v| {
+            serde_json::from_value::<Node<last_attempt::IssueBody>>(v.clone())
+                .ok()
+                .and_then(Node::into_object)
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -333,10 +338,6 @@ impl Park {
             return;
         };
         let result = f.file("result.json").text();
-        let issue = serde_json::from_value::<Node<last_attempt::IssueBody>>(issue)
-            .ok()
-            .and_then(Node::into_object)
-            .unwrap_or_default();
         match last_attempt::of_issue(f.issue, &issue, result, f.work_state.as_ref()) {
             Some(last_attempt::Action::Repeat) => {
                 self.no_retry = true;
