@@ -724,11 +724,13 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     let timeout = field("timeout").and_then(|v| seconds(v, "timeout", TIMEOUT, &mut out));
     // The table gives timeout "with a driver" and driver "with a driver":
     // each names the other, so one without the other is a manifest that
-    // means something it cannot say.
-    match (&driver, timeout) {
-        (Some(_), None) => out.say("timeout is missing: a driver runs, and a run has seconds"),
-        (None, Some(_)) => out.say("driver is missing: only a run has seconds to give"),
-        _ => {}
+    // means something it cannot say. Only an absent key is missing: a key
+    // that is there and refused has been said by its own rule already, and
+    // calling it missing too misleads the author.
+    if driver.is_some() && !m.contains_key("timeout") {
+        out.say("timeout is missing: a driver runs, and a run has seconds");
+    } else if timeout.is_some() && !m.contains_key("driver") {
+        out.say("driver is missing: only a run has seconds to give");
     }
 
     let actions = field("actions")
@@ -2027,6 +2029,31 @@ mod tests {
         assert_eq!(
             (m.driver.as_deref(), m.timeout),
             (Some("dist/driver/main.js"), Some(60))
+        );
+    }
+
+    /// A key of the pair given `null` is said once, by its own rule: the
+    /// key is there, so the pair rule stays silent. An absent key is
+    /// still said as missing.
+    #[test]
+    fn a_null_of_the_pair_is_said_once_and_an_absent_one_is_missing() {
+        let out = refuses(
+            &set(&full(), "timeout", json!(null)),
+            "timeout null: out of the table's bounds, 1 to 600 whole seconds",
+        );
+        assert!(!out.iter().any(|r| r.contains("is missing")), "{out:?}");
+        let out = refuses(
+            &set(&full(), "driver", json!(null)),
+            "driver: expected a path",
+        );
+        assert!(!out.iter().any(|r| r.contains("is missing")), "{out:?}");
+        refuses(
+            &without(&full(), "timeout"),
+            "timeout is missing: a driver runs, and a run has seconds",
+        );
+        refuses(
+            &without(&full(), "driver"),
+            "driver is missing: only a run has seconds to give",
         );
     }
 
