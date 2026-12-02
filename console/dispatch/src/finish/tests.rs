@@ -9,7 +9,6 @@ fn settings() -> Settings {
     Settings::parse(&json!({
         "TEHAS_ALLOWED_LABELERS": "alice bob",
         "TEHAS_MILLWRIGHT_LOGIN": "acme-millwright[bot]",
-        "TEHAS_CONTROL_ISSUE": "1",
     }))
 }
 
@@ -202,7 +201,6 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         "TEHAS_ALLOWED_LABELERS": "alice",
         "TEHAS_BOT_LOGIN": "factory-bot[bot]",
         "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
-        "TEHAS_CONTROL_ISSUE": "1",
     }));
     let d = tehas_core::testdir::TestDir::new("finish-lookalike-default");
     let file = d.path().join(tehas_core::accounts::FILE);

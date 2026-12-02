@@ -110,16 +110,18 @@ t_eq "$t_rc" 0
 t_eq "$([ -e "$planted_fixture/lib/paths.sh" ] && echo there)" ""
 
 # The carry of a live pause, run by install.sh's main path before any unit
-# starts: the two cases say the control issue is paused through $T/gh-issue.
+# starts: the two cases say the control issue is paused through $T/gh-issue,
+# and each names the old setting itself: the carry reads the raw line, and
+# the minimal instance no longer holds it.
 printf '%s' '{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[{"name":"tehas:pause"}]}' >"$T/gh-issue"
 t_case "install carries a live pause of the old control issue to the host flag"
-fresh; instance
+fresh; instance TEHAS_CONTROL_ISSUE=1
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$(cat "$th/state/pause.json")" "carried from tehas:pause on control issue #1"
 t_eq "$([ -e "$th/state/pause-carried" ] && echo there)" "there"
 t_case "a pause that cannot be carried stops install.sh with 69 before a unit starts"
-fresh; instance
+fresh; instance TEHAS_CONTROL_ISSUE=1
 mkdir -p "$th/state/pause.json.new"
 t_run "$install"
 t_eq "$t_rc" 69
