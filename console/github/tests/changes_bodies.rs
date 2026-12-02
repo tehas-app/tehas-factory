@@ -71,7 +71,16 @@ fn sha(no: u64) -> String {
 }
 
 fn at(minutes: u64) -> String {
-    format!("2026-11-20T10:{minutes:02}:00Z")
+    // Ten of the morning, running on over days: a list of thousands gets a
+    // real time for every entry, and every small number keeps its ten-hour
+    // value.
+    let total = 600 + minutes;
+    format!(
+        "2026-11-{:02}T{:02}:{:02}:00Z",
+        20 + total / 1440,
+        (total % 1440) / 60,
+        total % 60
+    )
 }
 
 /// What GitHub records the pull request closes, as GraphQL answers it.
