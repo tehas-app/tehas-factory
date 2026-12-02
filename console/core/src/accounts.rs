@@ -40,6 +40,9 @@ pub const FILE: &str = crate::home::State::AccountIds.relative();
 /// The bound of the file: a list of logins, nothing near it.
 const BOUND: u64 = 64 * 1024;
 
+/// The bot's login file, named in what a fault of it says.
+const LOGIN_FILE: &str = crate::home::State::BotLogin.relative();
+
 /// A login as GraphQL gives it: one account is gh's `app/<slug>`, REST's
 /// `<slug>[bot]` and GraphQL's `<slug>`. A login that is only one of the two
 /// marks - `""`, `"[bot]"` or `"app/"` - names nobody and is kept whole, so it
@@ -122,6 +125,9 @@ pub struct Unreadable {
     pub line: Option<usize>,
     pub what: String,
     repair: Repair,
+    /// When the fault is of a file other than the one the reader names: its
+    /// path, which `says` puts in the reader's place.
+    other: Option<&'static str>,
 }
 
 /// How an unreadable file is repaired.
@@ -137,6 +143,8 @@ enum Repair {
     Again,
     /// Record the ids again: `console ids record`.
     Record,
+    /// Make it a plain file holding the bot's login, or remove it.
+    Write,
 }
 
 impl Unreadable {
@@ -145,6 +153,7 @@ impl Unreadable {
             line: Some(line),
             what: what.into(),
             repair: Repair::Line,
+            other: None,
         }
     }
 
@@ -153,11 +162,24 @@ impl Unreadable {
             line: None,
             what: what.into(),
             repair,
+            other: None,
+        }
+    }
+
+    /// The fault of the bot's login file, which `says` names itself: a
+    /// reader of the ids file is not the one whose file is at fault.
+    fn login(what: impl Into<String>, repair: Repair) -> Unreadable {
+        Unreadable {
+            line: None,
+            what: what.into(),
+            repair,
+            other: Some(LOGIN_FILE),
         }
     }
 
     /// The line that names `file`, what is wrong and how to repair it.
     pub fn says(&self, file: &str) -> String {
+        let file = self.other.unwrap_or(file);
         let what = &self.what;
         match (self.line, &self.repair) {
             (Some(n), _) => format!(
@@ -171,6 +193,9 @@ impl Unreadable {
             ),
             (None, Repair::Record) => format!(
                 "tehas: {file} cannot be read: {what}. Run console ids record (tehas update runs it)"
+            ),
+            (None, Repair::Write) => format!(
+                "tehas: {file} cannot be read: {what}. Make it a plain file holding the bot's login, or remove it, then run tehas update"
             ),
             (None, _) => format!(
                 "tehas: {file} cannot be read: {what}. Make it a regular file of `<realm> <login> <id>` lines, or remove it, then run tehas update"
@@ -344,18 +369,52 @@ pub fn bot(home: &Path) -> (String, Option<u64>) {
 
 /// The bot's login as the home keeps it, trimmed; empty when it keeps none.
 fn bot_login(home: &Path) -> String {
+    read_bot_login(home).ok().flatten().unwrap_or_default()
+}
+
+/// The bot's login as the home keeps it, trimmed: None when the file is
+/// absent, and the fault when it is there and cannot be read. A reader that
+/// asks a guard of the login must answer the fault, never as no bot.
+fn read_bot_login(home: &Path) -> Result<Option<String>, Unreadable> {
     use crate::home::{Home, State};
-    std::fs::read_to_string(Home::new(home).state(State::BotLogin))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    match crate::file::read_regular(&Home::new(home).state(State::BotLogin), BOUND) {
+        Ok((bytes, _)) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Some(text.trim().to_string())),
+            Err(_) => Err(Unreadable::login("it is not UTF-8", Repair::Write)),
+        },
+        Err(crate::file::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(login_unreadable(e)),
+    }
+}
+
+/// What a failed read of the bot's login says, in the file's own words, as
+/// the ids file's `unreadable` says its own.
+fn login_unreadable(e: crate::file::ReadError) -> Unreadable {
+    use crate::file::ReadError;
+    use std::io::ErrorKind;
+    match e {
+        ReadError::Io(e) if e.kind() == ErrorKind::PermissionDenied => {
+            Unreadable::login("it cannot be read by this user", Repair::Access)
+        }
+        ReadError::Io(_) => Unreadable::login("it could not be read", Repair::Access),
+        ReadError::NotRegular => Unreadable::login("it is not a regular file", Repair::Write),
+        ReadError::Replaced => {
+            Unreadable::login("it was replaced while it was read", Repair::Again)
+        }
+        ReadError::TooLarge => Unreadable::login(
+            format!("it is larger than {} KiB", BOUND / 1024),
+            Repair::Write,
+        ),
+    }
 }
 
 /// The bots this process knows of `home`: the factory's, the millwright and
-/// the listed logins spelled as bots.
-fn known_bots(home: &Path) -> Vec<String> {
+/// the listed logins spelled as bots. The factory's is the fault of its
+/// login file: a guard judged of these bots must not be judged of a list
+/// that silently lacks the factory's.
+fn known_bots(home: &Path) -> Result<Vec<String>, Unreadable> {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
-    let factory = Some(bot_login(home))
+    let factory = read_bot_login(home)?
         .filter(|l| !account(l).is_empty())
         .map(|l| bot_key(&l));
     let listed = format!(
@@ -363,10 +422,10 @@ fn known_bots(home: &Path) -> Vec<String> {
         var("TEHAS_ALLOWED_LABELERS"),
         var("TEHAS_MILLWRIGHT_LOGIN")
     );
-    factory
+    Ok(factory
         .into_iter()
         .chain(listed.split_whitespace().map(key).filter(|k| is_bot(k)))
-        .collect()
+        .collect())
 }
 
 /// The first of `bots` whose pair `ids` keeps only under its bare slug: a
@@ -381,10 +440,12 @@ pub fn ambiguous<'a>(ids: &BTreeMap<String, u64>, bots: &'a [String]) -> Option<
 
 /// The pairs of `home` as a reader takes them: `load`, and unreadable while a
 /// known bot is recorded only under its bare slug, until `console ids record`
-/// settles it.
+/// settles it. A bot login that cannot be read is unreadable too: the guard
+/// would be judged of a list that lacks the factory's bot.
 pub fn settled(home: &Path) -> Result<Pairs, Unreadable> {
     let pairs = load(home)?;
-    match ambiguous(&pairs.ids, &known_bots(home)) {
+    let bots = known_bots(home)?;
+    match ambiguous(&pairs.ids, &bots) {
         Some(bot) => Err(Unreadable::whole(
             format!(
                 "it keeps {} under the bare name, which may be the bot {bot} or another account of that name",
@@ -397,8 +458,8 @@ pub fn settled(home: &Path) -> Result<Pairs, Unreadable> {
 }
 
 /// The line that stops a reader of `home` whose file keeps a known bot only
-/// under its bare slug, or None. Another fault of the file is the readers'
-/// own to say.
+/// under its bare slug, or whose bot login cannot be read, or None. Another
+/// fault of the file is the readers' own to say.
 pub fn unsettled(home: &Path) -> Option<String> {
     match (load(home), settled(home)) {
         (Ok(_), Err(u)) => Some(u.says(FILE)),
@@ -1477,10 +1538,12 @@ mod tests {
 
 #[cfg(test)]
 mod bot_tests {
-    use super::{bot, unsettled};
+    use super::{bot, settled, unsettled};
     use crate::home::{Home, State};
     use crate::testdir::TestDir;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     fn home_with(login: Option<&str>, ids: Option<&str>) -> TestDir {
         let d = TestDir::new("accounts-bot");
@@ -1550,5 +1613,56 @@ mod bot_tests {
         assert_eq!(bot(unreadable.path()).1, None);
         let no_login = home_with(None, Some("tehas-bot 7\n"));
         assert_eq!(bot(no_login.path()), (String::new(), None));
+    }
+
+    fn write_login(home: &Path, bytes: &[u8]) {
+        let p = Home::new(home).state(State::BotLogin);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, bytes).unwrap();
+    }
+
+    /// A bot login that cannot be read is not the answer of no bot: the
+    /// guard of the bare slug would be judged of nothing, so the file is
+    /// not settled and the readers refuse. An absent file keeps today's
+    /// answer: it records no bot, and the guard's refusal to guess stands.
+    #[test]
+    fn an_unreadable_bot_login_leaves_the_file_unsettled() {
+        let ids = "alice 42\ntehas-bot 7\n";
+        // A link in its place: not a regular file, and not no bot either.
+        let d = home_with(Some("tehas-bot[bot]"), Some(ids));
+        let p = Home::new(d.path()).state(State::BotLogin);
+        fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(d.path().join("elsewhere"), &p).unwrap();
+        assert!(settled(d.path()).is_err());
+        let line = unsettled(d.path()).unwrap();
+        assert!(line.contains(State::BotLogin.relative()), "{line}");
+        assert!(!line.contains(super::FILE), "{line}");
+        // No permission for this reader: unreadable, as the ids file says.
+        let p = home_with(Some("tehas-bot[bot]"), Some(ids));
+        fs::set_permissions(
+            Home::new(p.path()).state(State::BotLogin),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        assert!(settled(p.path()).is_err());
+        let line = unsettled(p.path()).unwrap();
+        assert!(line.contains("by this user"), "{line}");
+        // Bytes no login can be: unreadable too, not the empty answer.
+        let p = home_with(None, Some(ids));
+        write_login(p.path(), &[0xff_u8, 0xfe]);
+        assert!(settled(p.path()).is_err());
+        // Not even a bare slug in the ids: an unreadable login is still a
+        // login this reader cannot trust to have asked the guard about.
+        let whole = home_with(None, Some("alice 42\ntehas-bot[bot] 7\n"));
+        write_login(whole.path(), &[0xff_u8, 0xfe]);
+        assert!(settled(whole.path()).is_err());
+        // Absent keeps today's answer.
+        let absent = home_with(None, Some(ids));
+        assert!(settled(absent.path()).is_ok());
+        assert_eq!(unsettled(absent.path()), None);
+        // And the guard stands as it did: whole keys answer, the bare one refuses.
+        let side = home_with(Some("tehas-bot[bot]"), Some(ids));
+        assert!(settled(side.path()).is_err());
+        assert!(unsettled(side.path()).is_some());
     }
 }

@@ -309,15 +309,6 @@ fn no_cycle_body(why: &str) -> String {
     )
 }
 
-/// The gh program of a comment: the one the run was given, else the name of
-/// PATH. The same resolution as the relay's Via, so one switch names the stub
-/// for the whole of a cycle (TEHAS_GH_BIN in tests).
-fn gh_word() -> PathBuf {
-    std::env::var_os("TEHAS_GH_BIN")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("gh"), PathBuf::from)
-}
-
 /// A comment that says why no cycle started, made by the program `gh`. Its
 /// path stays on the host.
 fn comment(issue: u64, repo: &str, wait: u64, why: &str, gh: &Path) {
@@ -338,7 +329,7 @@ fn comment(issue: u64, repo: &str, wait: u64, why: &str, gh: &Path) {
 
 /// A comment that says why no cycle started. Its path stays on the host.
 pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
-    comment(issue, repo, wait, why, &gh_word());
+    comment(issue, repo, wait, why, &crate::relay::gh_word());
 }
 
 /// The `text` step: the private file of what the attach program is given of
@@ -358,7 +349,7 @@ pub fn text(
             why.to_string()
         };
         eprintln!("tehas work: {shown}, not starting a cycle");
-        let made = gh.map(PathBuf::from).unwrap_or_else(gh_word);
+        let made = gh.map(PathBuf::from).unwrap_or_else(crate::relay::gh_word);
         comment(t.issue, &t.repo, t.wait, why, &made);
         Err(i32::from(tehas_core::exit::work::NOT_STARTED))
     };

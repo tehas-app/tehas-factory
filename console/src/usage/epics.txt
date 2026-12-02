@@ -1,0 +1,18 @@
+tehas epics: the open epics of the repository, on the terminal.
+
+An epic is an open issue with sub-issues, GitHub's own links: the ones the
+dispatcher reads and the dashboard's epics panel shows. The command reads
+the open issues a page at a time and prints the epics, newest first, one
+line each with its counts, then the open issues labelled epic that hold no
+sub-issue, which tehasbot health also warns about. A sub-issue of another
+repository is counted and never named, so nothing private is printed. The
+command makes no write to GitHub.
+
+Usage: tehas epics [--json], which prints one object instead of lines, the
+document api/epics.schema.json says, the same the dashboard's live file
+holds: {"generatedAt": "2026-11-05T09:00:00Z", "repo": "owner/name",
+"epics": [], "unlinked": []}.
+
+Exit: 0 the epics are printed; 1 GitHub gave no whole answer; 64 an
+argument other than --json, which prints nothing; 78 the instance settings
+are missing or malformed.

@@ -57,6 +57,9 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
     + [range(7) as $i | select(any($lists[$i][]; (.number | tonumber?) == $n))
        | ["tehas:ready", "tehas:blocked", "tehas:question", "tehas:plan", "tehas:refine",
           "tehas:awaiting-merge", "tehas:running"][$i]] | unique;
+  # The id tehas labels pins a label to: the same the seed of the host
+  # pins and the label events give.
+  def label_id($n): "LA_" + ($n | ltrimstr("tehas:"));
   # An event of the timeline, as GitHub answers the question of the page.
   # A label event the case gave no time is stamped a second apart in list
   # order before any it gave one, as the old rules ordered it; an explicit
@@ -70,7 +73,7 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
       else "2020-01-01T" + two($k / 3600 | floor) + ":" + two($k % 3600 / 60 | floor) + ":" + two($k % 60) + "Z" end),
     actor: actor($e.actor)}
     + (if $mark then {id: "LE_\($n)_\($k)"} else {} end)
-    + (if $e.label then {label: ({id: ("LA_" + ($e.label.name // "" | ltrimstr("tehas:")))} + $e.label)} else {} end)
+    + (if $e.label then {label: ({id: label_id($e.label.name // "")} + $e.label)} else {} end)
     # A rename answers its titles: the adapter reads an event that names
     # none as no answer at all.
     + (if $e.event == "renamed" then {previousTitle: ($e.previous_title // "an old title"),
@@ -127,7 +130,10 @@ jq -n --argjson lists "$lists" --argjson items "$items" --argjson control "$(rea
           createdAt: (.w.created_at // "2026-01-01T00:00:00Z"),
           updatedAt: (.w.updated_at // "2026-01-01T00:00:00Z"),
           author: null, issueType: null, milestone: null,
-          labels: {totalCount: ($names | length), nodes: ($names | map({name: .}))},
+          # A real GitHub label node carries its id, and the board read
+          # refuses an answer whose labels lack one (#4049).
+          labels: {totalCount: ($names | length),
+            nodes: ($names | map({id: label_id(.), name: .}))},
           parent: null,
           lastEditedAt: .e.lastEditedAt, editor: .e.editor,
           comments: {totalCount: 0},

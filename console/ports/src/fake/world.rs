@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
-    Mark, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret, SignInCode,
-    Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    Mark, MarkId, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret,
+    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
 };
 
 /// The login of the factory's own account in a `World`.
@@ -710,6 +710,16 @@ impl World {
     /// its id, and every ticket and event that named it names `to`.
     pub fn rename_mark(&self, from: &Mark, to: &Mark) {
         self.lock().rename_mark(from, to);
+    }
+
+    /// Say what id the board's read carries for a mark, as a site's
+    /// label id: the digest of a ticket carrying the mark names it in
+    /// `marks_held` (#4020). It seeds the board's answer alone: the
+    /// repository's marks read goes on making ids at first sight, so the
+    /// two can differ where a test plays a label recreated between the
+    /// reads.
+    pub fn board_id(&self, mark: &Mark, id: &str) {
+        self.lock().seed_board_id(mark, MarkId::new(id));
     }
 
     /// Put a label on a ticket by the site's own name, one no mark need
