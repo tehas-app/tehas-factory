@@ -902,9 +902,10 @@ struct Scanned {
 /// ends inside a run no footer has met, and a footer below it retro-mutes
 /// the segment above; or the stop was counted on the lines' own masks and
 /// the whole mask mutes a line that was counted, and the real matches lie
-/// below. At the cap the runs no footer has met are muted, never answered,
-/// for the cap is no place for a key to answer in the clear. A log whose
-/// runs all close before the stop is not touched by any of this.
+/// below. At the cap only the tail the window ends inside is muted, never
+/// answered, for the cap is no place for a key to answer in the clear. A log
+/// whose
+/// tail closes before the stop is not touched by any of this.
 /// `from` is one of those offsets: a line that begins before it is read and
 /// masked, but not looked at, because the search reads on from where a `Resume`
 /// left off and a line is one unit of it - the line that holds a `from` in the
@@ -988,64 +989,62 @@ fn scan(
         }
         masked_read += text.len() as u64;
     }
-    // The window masked as one whole, the mask's state at its end, and the
-    // runs of its open segment.
-    let (mut masked, mut tail, mut runs) = tehas_core::mask::mask_lines(&lines);
+    // The window masked as one whole and the mask's state at its end.
+    let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
     // The reading may go on past its stop, to the cap or the end, on two
     // accounts: an open tail, whose footer may lie just below and
-    // retro-mutes the segment above it, read in spans that grow; and a
-    // short answer, whose stop counted a line the whole mask mutes, read
-    // one line at a time so the answer ends on the match that completes
-    // it. Each round masks the whole window once more.
+    // retro-mutes the segment above it; and a short answer, whose stop
+    // counted a line the whole mask mutes, whose real matches lie below.
+    // Both read on in one loop, in spans that grow, and each round masks
+    // the whole window once: no line is paid for by the mask of all the
+    // lines above it. The answer is held to `want` below, so a round that
+    // read past the match that completes the answer is not a reading that
+    // answered more than was asked.
     let stopped_want = seen >= want;
     let mut at_end = false;
-    if tail.is_some() && raw_read < stop {
-        let mut span = 64usize;
-        while raw_read < stop {
-            if raw_read > LOG_MAX {
-                return Err(err("is over 16 MiB and is not served"));
-            }
-            let mut left = span;
-            while left > 0 && raw_read < stop {
-                if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
-                    at_end = true;
-                    break;
-                }
-                left -= 1;
-            }
-            (masked, tail, runs) = tehas_core::mask::mask_lines(&lines);
-            if at_end || tail.is_none() || raw_read >= stop {
-                break;
-            }
-            span = span.saturating_mul(2);
-        }
-    }
-    while stopped_want && !at_end && raw_read < stop {
-        if answers(&masked, &ends, from, needle).0.len() >= want {
-            break;
-        }
+    let mut span = 64usize;
+    while !at_end
+        && raw_read < stop
+        && (tail.is_some()
+            || (stopped_want && answers(&masked, &ends, from, needle).0.len() < want))
+    {
         if raw_read > LOG_MAX {
             return Err(err("is over 16 MiB and is not served"));
         }
-        if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
-            break;
+        let mut left = span;
+        while left > 0 && raw_read < stop {
+            if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
+                at_end = true;
+                break;
+            }
+            left -= 1;
         }
-        (masked, _, runs) = tehas_core::mask::mask_lines(&lines);
+        (masked, tail) = tehas_core::mask::mask_lines(&lines);
+        span = span.saturating_mul(2);
     }
-    // At the cap the runs no footer has met are muted, never answered, as
-    // that footer would have muted them: the cap is no place for a key to
-    // answer in the clear. What is not a run answers as the plain reading
-    // always answered it.
+    // At the cap only the tail the window ends inside is muted, never
+    // answered, as the footer it never met would have muted it: the cap is
+    // no place for a key to answer in the clear. What the window closed
+    // answers as the plain reading always answered it, at the offsets of
+    // the whole masked file.
     if raw_read >= stop {
-        for (start, end) in runs {
-            for m in &mut masked[start..end] {
+        if let Some(open) = tail {
+            for m in &mut masked[open..] {
                 *m = "***".to_string();
             }
         }
     }
     // The answers over the final whole-masked window. The test is on the
-    // uncut line, as the answer has always made it.
-    let (found, last_end) = answers(&masked, &ends, from, needle);
+    // uncut line, as the answer has always made it. A round that read past
+    // the match that completes the answer keeps its lines out of the
+    // answer: the rest of the log is the next reading's, from the line
+    // after the last one answered, so no line is ever answered twice.
+    let (mut found, last_end) = answers(&masked, &ends, from, needle);
+    found.truncate(want);
+    let last_end = match found.last() {
+        Some(last) if found.len() == want => Some(last.end),
+        _ => last_end,
+    };
     Ok(Scanned {
         found,
         last_end,
@@ -1620,10 +1619,15 @@ mod tests {
     fn a_search_keeps_its_sha_shaped_matches_at_the_cap() {
         // The commit-SHA lines hold the needle, and the cap lands with a
         // plain line closing the window: the closed runs answer as the
-        // plain reading answered them, all three hits, at the offsets the
-        // whole masked file gives. #4125 review.
+        // plain reading answered them, all three hits, at the offsets of
+        // the whole masked file, which here are their uncut offsets. The
+        // line rule's own case of a first line that is body-shaped stays
+        // with the whole mask, which mutes it: the rule's window answers
+        // what the whole mask answers, as the reviewer's p4 probe, which
+        // opens plain. #4125 review.
         let sha = |t: char| format!("3f789{t}{}", "0".repeat(35));
         let lines = [
+            "filler 000000000000000000000000000000000000".to_string(),
             sha('a'),
             "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             sha('b'),
@@ -1634,7 +1638,7 @@ mod tests {
         let (mut offs, mut pos) = (Vec::new(), 0u64);
         let mut total = 0u64;
         for (i, l) in lines.iter().enumerate() {
-            if i % 2 == 0 {
+            if i % 2 == 1 {
                 offs.push(pos);
             }
             let n = l.len() as u64 + 1;
@@ -1647,7 +1651,7 @@ mod tests {
         assert_eq!(s.found[0].start, offs[0]);
         assert_eq!(s.found[1].start, offs[1]);
         assert_eq!(s.found[2].start, offs[2]);
-        assert_eq!(s.last_end, Some(offs[2] + lines[4].len() as u64 + 1));
+        assert_eq!(s.last_end, Some(offs[2] + lines[5].len() as u64 + 1));
         assert!(s.stopped, "the cap was reached");
     }
 

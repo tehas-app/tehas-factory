@@ -117,21 +117,19 @@ pub fn mask(s: &str) -> String {
 /// in a later one; stars with text after them are a key the rule closed
 /// within its entry, and open nothing. A footer sharing its line with a new
 /// header closes the block and opens the new one. A block the window never
-/// ends mutes to the window's end. The state is one flag, a start index and
-/// the runs of the open segment, so the buffer is the caller's window, which
-/// both tail readers bound. #4019.
+/// ends mutes to the window's end. The state is one flag and a start index,
+/// so the buffer is the caller's window, which both tail readers bound.
+/// #4019.
 ///
 /// The second value is that state at the window's end, for a reader that
 /// stopped short of it: `Some(i)` says the window ends inside a run of
 /// blank and body lines that no footer has met, or inside a block from
 /// where it opened; `None` says every run closed before the end. A reader
-/// that can read on reads on and asks again. The third value is the runs
-/// themselves, each a start and an end into the lines, of the open segment
-/// since the last closed block: a reader that cannot read on mutes each of
-/// them and answers the rest as it always did, as a footer below would
-/// have muted the runs and no more. A closed run is muted at the cap and
-/// is never a reason to read on, and a plain log keeps its answers. #4031.
-pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>, Vec<(usize, usize)>) {
+/// that can read on reads on and asks again. A reader that cannot, as a
+/// search at its byte cap cannot, mutes from there and answers the rest as
+/// it always did: a run a plain line closed is closed at the cap too, and
+/// a plain log keeps its answers. #4031.
+pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
     let mut seg_start = 0;
@@ -179,38 +177,28 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>, Vec<(usize, 
             out.push(mask(line));
         }
     }
-    // The tail probe, on the runs of the open segment. A run no footer has
-    // met that reaches the window's end could still be a key: that is the
-    // one reading on asks about. Every run of the segment stands mute at the
-    // cap, as a footer there would have muted it; a run closed by a plain
-    // line is closed at the cap too, and a plain line at the window's end
-    // reads as the plain log it is.
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut k = seg_start;
-    while k < lines.len() {
-        if lines[k].is_empty() || crate::secret::key_body_line(&lines[k]) {
-            let start = k;
-            while k < lines.len()
-                && (lines[k].is_empty() || crate::secret::key_body_line(&lines[k]))
-            {
-                k += 1;
-            }
-            runs.push((start, k));
-        } else {
-            k += 1;
-        }
-    }
+    // The tail probe. An open block is open from where it opened. A run of
+    // blank and body lines that reaches the window's end could still be a
+    // key: that is the one reading on asks about, and the one a reader at
+    // its cap mutes. A run a plain line closed is closed, and a plain line
+    // at the window's end reads as the plain log it is.
     let tail = if in_block {
         Some(open_from)
     } else if lines
         .last()
         .is_some_and(|l| l.is_empty() || crate::secret::key_body_line(l))
     {
-        runs.last().map(|r| r.0)
+        let mut start = lines.len() - 1;
+        while start > seg_start
+            && (lines[start - 1].is_empty() || crate::secret::key_body_line(&lines[start - 1]))
+        {
+            start -= 1;
+        }
+        Some(start)
     } else {
         None
     };
-    (out, tail, runs)
+    (out, tail)
 }
 
 // The literal values the mask hides: the values this program was started with
@@ -952,12 +940,11 @@ mod tests {
         assert_eq!(out[3], "***");
     }
 
-    // The tail probe answers two questions about the window's end: whether
-    // it ends inside a run no footer has met (or inside a block), for a
-    // reader that can read on, and where the runs of the segment stand for a
-    // reader that cannot, which mutes them and answers the rest as it always
-    // did. A plain log with a blank line and a commit SHA closes its runs at
-    // the stop: the probe sees it closed. #4125 review.
+    // The tail probe answers one question about the window's end: whether
+    // it stands open, for the reader that can read on and for the one that
+    // cannot, which mutes from where the tail opens. A plain log with a
+    // blank line and a commit SHA closes its runs at the stop: the probe
+    // sees it closed. #4125 review.
 
     #[test]
     fn the_tail_probe_sees_a_plain_log_with_a_blank_and_a_sha_line_closed() {
