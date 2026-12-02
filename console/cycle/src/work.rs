@@ -1080,6 +1080,18 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     if stop.came() {
         return STOPPED;
     }
+    let models = format!("{}/.pi/agent/models.json", env("HOME"));
+    let email = git_email();
+    // The relay masks what it posts with the names the console masks. A
+    // mask that cannot be built would post what it was told to hide: the
+    // cycle does not start, before the renewer is born and before its start
+    // is marked, so the workspace the start moved aside comes back and
+    // nothing runs on without the mask.
+    if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
+    {
+        eprintln!("{line}");
+        return 78;
+    }
     // The container is given the cycle token; the app's token, which the host
     // side acts with after the run, is kept fresh by the renewer, which ends
     // with the container, or with the watch.
@@ -1095,18 +1107,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The runner is the container's command, so a docker stop reaches it: it
     // ends the cycle as interrupted and still writes its result.
     let relay_dir = PathBuf::from(format!("{work_dir}-{n}.state/relay"));
-    let models = format!("{}/.pi/agent/models.json", env("HOME"));
-    let email = git_email();
-    // The relay masks what it posts with the names the console masks. A
-    // mask that cannot be built would post what it was told to hide: the
-    // cycle does not start, the renewer ends with it, and nothing runs on
-    // without the mask.
-    if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
-    {
-        eprintln!("{line}");
-        reap(renew);
-        return 78;
-    }
     let relay = start_relay(
         &relay_dir,
         &env("TEHAS_REPO"),
