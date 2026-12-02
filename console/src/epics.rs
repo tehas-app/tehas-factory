@@ -83,9 +83,8 @@ const USAGE: &str = "usage: tehas epics [--json]";
 
 /// Whether the arguments ask for `--json`, or 64 with the usage.
 pub fn words(given: &[String]) -> Result<bool, u8> {
-    crate::commands::json_only(given).map_err(|status| {
+    crate::commands::json_only(given).inspect_err(|_| {
         eprintln!("{USAGE}");
-        status
     })
 }
 
