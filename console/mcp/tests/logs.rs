@@ -999,6 +999,37 @@ fn a_secret_the_mask_removes_is_not_found() {
 }
 
 #[test]
+fn a_key_across_lines_is_not_found_by_a_search() {
+    let _t = turn();
+    // A body line holds no shape the patterns know, and the write-time mask
+    // missed the block: the search masks its window as one whole, so the
+    // footer's retro-mute reaches the body and no body line answers. The
+    // lines behind the key still answer, at offsets that read back through
+    // the log reader.
+    let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let foot = "-----END OPENSSH PRIVATE KEY-----";
+    let log = format!("before hit\n{body}\nprose {body} here\n{foot}\nafter hit\n");
+    let s = record("work", 7, &[("transcript", &transcript(7))]);
+    let id = id_of(&s);
+    let env = Search::new("key-search", &[s], &[(&transcript(7), log.as_bytes())]);
+    let r = env.records();
+    let out = env.found(&r, "hit", None, MATCHES_MAX, SEARCH_BYTES_MAX);
+    let t = text_of(&out);
+    assert!(!t.contains(body), "{body} answered in {out}");
+    assert!(!t.contains("-----END"), "{out}");
+    // The match behind the key stands, and its offset is one to give the
+    // log reader: the masked text it reads back starts at that line.
+    let ms = out["matches"].as_array().unwrap();
+    assert_eq!(ms.len(), 1, "{out}");
+    assert_eq!(ms[0]["line"], "after hit\n");
+    let piece = env.plain(
+        &id,
+        json!({"file": "transcript", "offset": ms[0]["offset"].as_u64().unwrap()}),
+    );
+    assert_eq!(piece["text"], "after hit\n", "{piece}");
+}
+
+#[test]
 fn the_byte_cap_stops_with_next_and_the_rest_follows() {
     let _t = turn();
     // Four lines of nine bytes each, all of them a match: the cap of eighteen

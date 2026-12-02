@@ -1143,6 +1143,29 @@ fn a_served_log_masks_the_private_names_given() {
 // starts on key-shaped lines may start inside a key, and muting fails
 // closed. Alone in the middle of the file it stays raw without sums: only
 // the sums hide a value with no shape of its own.
+// A private key across lines served through the tool: its header and footer
+// are plain text of their own and its body lines are plain base64 of their
+// own, so the line-by-line rule of the old reader saw none of them. The
+// window is masked as one whole, as the tail mutes the same key at write
+// time. #4093's read-back pair.
+#[test]
+fn a_served_log_masks_a_key_across_its_lines() {
+    let head = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+    let foot = "-----END OPENSSH PRIVATE KEY-----";
+    let out = served_text(
+        "key-lines",
+        &format!("before\n{head}\n{body1}\n{body2}\n{foot}\nafter\n"),
+        &[],
+        None,
+    );
+    assert_eq!(
+        out,
+        "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n***\n***\nafter\n"
+    );
+}
+
 #[test]
 fn a_served_log_masks_the_values_given_as_sums() {
     let value = "Hq7vNc3Xs9Jd2Wr5TbLp".to_string();

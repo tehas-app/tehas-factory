@@ -566,7 +566,7 @@ fn tail(
         .map(|l| l.trim_end_matches('\n').to_string())
         .collect();
     if mask {
-        all = tehas_core::mask::mask_lines(&all);
+        all = tehas_core::mask::mask_lines(&all).0;
     }
     let kept: Vec<String> = all
         .into_iter()

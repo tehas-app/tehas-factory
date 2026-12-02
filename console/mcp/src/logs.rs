@@ -318,7 +318,7 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> 
             }
         }
     }
-    let masked = tehas_core::mask::mask_lines(&lines);
+    let masked = tehas_core::mask::mask_lines(&lines).0;
     let mut out = String::with_capacity(len.min(upto.saturating_add(1)) as usize);
     for (i, line) in masked.iter().enumerate() {
         out.push_str(line);
@@ -891,12 +891,19 @@ struct Scanned {
     stopped: bool,
 }
 
-/// The file read line by line and masked as the whole-file reader masks - the
-/// mask of the line, and its newline kept as it was - so a line holds what of
-/// the secrets the patterns know and nothing more, and a match's offset is one
-/// to give `factory_log`. Only a line that holds `needle` is kept, cut, and the
-/// reading stops once `want` are found: the answer holds at most a few hundred
-/// cut lines, and the rest of what was read is not held while the rest is read.
+/// The file read line by line, buffered, and masked as one whole by the rule
+/// the whole-file reader masks with - the one line rule of the core, each
+/// newline kept as it was - so a line holds what of the secrets the patterns
+/// know and nothing more, and a match's offset is one to give `factory_log`.
+/// Only a line that holds `needle` is kept, cut, and the reading stops once
+/// `want` are found: the answer holds at most a few hundred cut lines, and the
+/// rest of what was read is not held while the rest is read. The stop asks
+/// the mask's own state at the window's end: a tail that could still be a
+/// key makes the reading go on to the cap or the end and the mask run once
+/// more, for a footer below the stop retro-mutes the segment above it; a tail
+/// still open at the cap is muted, never answered, for the cap is no place
+/// for a key to answer in the clear. A log whose segment holds no blank and
+/// no body line is not touched by any of this.
 /// `from` is one of those offsets: a line that begins before it is read and
 /// masked, but not looked at, because the search reads on from where a `Resume`
 /// left off and a line is one unit of it - the line that holds a `from` in the
@@ -937,10 +944,13 @@ fn scan(
         return Err(err("is not a plain file"));
     }
     let mut r = BufReader::new(f);
-    let mut found = Vec::new();
-    let mut last_end = None;
+    // The lines as the file holds them, the newline kept apart: the one
+    // line rule of the core masks the window as one whole, and the reading
+    // itself stops where it always did.
+    let (mut lines, mut ends) = (Vec::new(), Vec::new());
     let (mut raw_read, mut masked_read) = (0u64, 0u64);
-    while found.len() < want {
+    let mut seen = 0usize;
+    while seen < want {
         // Over `LOG_MAX` is not served, whoever asks for the lines.
         if raw_read > LOG_MAX {
             return Err(err("is over 16 MiB and is not served"));
@@ -963,17 +973,78 @@ fn scan(
             Some(body) => (true, body),
             None => (false, &raw[..]),
         };
+        lines.push(String::from_utf8_lossy(body).into_owned());
+        ends.push(had_newline);
         let mut text = mask(&String::from_utf8_lossy(body));
         if had_newline {
             text.push('\n');
         }
-        // The newline belongs to the masked text as the whole-file reader keeps
-        // it, so the offset of the next line counts it too.
+        // The stop decision, as the reading always made it: the mask of the
+        // line, and the match counted at its uncut line. What is answered is
+        // what the whole mask answers, decided below over the whole window.
+        if masked_read >= from && text.contains(needle) {
+            seen += 1;
+        }
+        masked_read += text.len() as u64;
+    }
+    // The window masked as one whole, and the mask's own state at its end.
+    let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
+    // A tail that could still be a key and a budget not spent: the footer
+    // may close it just past the stop, and a footer retro-mutes its whole
+    // segment, so the reading goes on to the cap or the end and the mask
+    // runs once more over the whole of it.
+    if tail.is_some() && raw_read < stop {
+        loop {
+            if raw_read > LOG_MAX {
+                return Err(err("is over 16 MiB and is not served"));
+            }
+            if raw_read >= stop {
+                break;
+            }
+            let mut raw = Vec::new();
+            let n = r
+                .read_until(b'\n', &mut raw)
+                .map_err(|_| err("could not be read"))?;
+            if n == 0 {
+                break;
+            }
+            raw_read += n as u64;
+            let end = raw.strip_suffix(b"\n");
+            let (had_newline, body) = match end {
+                Some(body) => (true, body),
+                None => (false, &raw[..]),
+            };
+            lines.push(String::from_utf8_lossy(body).into_owned());
+            ends.push(had_newline);
+        }
+        (masked, tail) = tehas_core::mask::mask_lines(&lines);
+    }
+    // Still open at the cap: the open tail is muted, never answered, as
+    // that footer would have muted it. The cap is no place for a key to
+    // answer in the clear.
+    if raw_read >= stop {
+        if let Some(i) = tail {
+            for m in &mut masked[i..] {
+                *m = "***".to_string();
+            }
+        }
+    }
+    // The answers over the final whole-masked window: its offsets are
+    // masked bytes of that text, so they agree with `masked_upto` over the
+    // same lines. The newline belongs to the masked text as the whole-file
+    // reader keeps it, so the offset of the next line counts it too. The
+    // line is looked at when it begins at `from` or later; the one that
+    // holds a `from` in the middle of it is read and masked for nothing.
+    // The test is on the uncut line, as the answer has always made it.
+    let mut found = Vec::new();
+    let mut last_end = None;
+    let mut masked_read = 0u64;
+    for (line, had_newline) in masked.iter().zip(&ends) {
+        let mut text = line.clone();
+        if *had_newline {
+            text.push('\n');
+        }
         let masked_end = masked_read + text.len() as u64;
-        // The line is looked at when it begins at `from` or later; the one
-        // that holds a `from` in the middle of it is read and masked for
-        // nothing. The test is on the uncut line, as the answer has always
-        // made it.
         if masked_read >= from {
             last_end = Some(masked_end);
             if text.contains(needle) {
@@ -1034,7 +1105,7 @@ pub struct Found<'a> {
 /// pattern, and where the reading got to. Each session is one snapshot row;
 /// nothing here opens a file a row's `logs` list does not name.
 ///
-/// A log is masked line by line as `factory_log` masks a file, so a search
+/// A log is masked as one whole as `factory_log` masks a file, so a search
 /// cannot find what the mask takes out. It stops when `limit` matches are found
 /// or `byte_cap` raw bytes have been read, whichever comes first, and says so
 /// with the `Resume` of where it got to - the record, the word of its log and
@@ -1376,13 +1447,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_key_cut_inside_its_body_is_still_masked() {
+        // A head cut between the body lines, not at the footer's line: the
+        // mask answered the window whole before the cut kept its lines, so
+        // a body line kept in full at the cut answers stars, and no body
+        // line of the key stands in a head that stops inside the key.
+        let (_dir, path) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!(
+                "before\n{KEY_HEAD}\n{KEY_BODY1}\n{KEY_BODY2}\n{KEY_FOOT}\nafter\n{}",
+                (0..50).map(|i| format!("tail {i}\n")).collect::<String>()
+            ),
+        );
+        let whole = masked(&path).unwrap();
+        // The head stops past the first body line: that line passes the
+        // asked count and is kept in full, as the line rule keeps it.
+        let (head, to_end) = masked_upto(&path, 48).unwrap();
+        assert!(!to_end);
+        assert_eq!(
+            head,
+            "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n"
+        );
+        assert!(!head.contains(KEY_BODY1), "{head}");
+        assert!(!head.contains(KEY_BODY2), "{head}");
+        assert!(whole.starts_with(&head));
+    }
+
     /// The three cases of the search mask: a footer below the `want` stop,
     /// a footer past the cap, and a plain log that must not change.
     fn scan_found_text(lines: &[&str], needle: &str, want: usize, stop: u64) -> (String, Scanned) {
-        let text = lines
-            .iter()
-            .map(|l| format!("{l}\n"))
-            .collect::<String>();
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
         let s = scan(&path, 0, stop, needle, want).unwrap();
         let joined = s

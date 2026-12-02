@@ -120,10 +120,19 @@ pub fn mask(s: &str) -> String {
 /// header closes the block and opens the new one. A block the window never
 /// ends mutes to the window's end. The state is one flag and a start index, so the buffer is
 /// the caller's window, which both tail readers bound. #4019.
-pub fn mask_lines(lines: &[String]) -> Vec<String> {
+///
+/// The second value is that state at the window's end, for a reader that
+/// stopped short of it: `Some(i)` says the window's tail from `i` could
+/// still be a key, because the window ended inside a block or because the
+/// segment since the last closed block holds a blank or a body line whose
+/// footer was never met; `None` says the tail is closed. A reader that can
+/// read on reads on and asks again; one that cannot mutes the tail from `i`
+/// itself, as an unmet footer would have. #4031.
+pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
     let mut seg_start = 0;
+    let mut open_from = 0;
     let mut leading = true;
     for (i, line) in lines.iter().enumerate() {
         if in_block {
@@ -131,7 +140,9 @@ pub fn mask_lines(lines: &[String]) -> Vec<String> {
             if crate::secret::block_end(line) {
                 // A new header on the closing line opens the next block.
                 in_block = crate::secret::open_block(line);
-                if !in_block {
+                if in_block {
+                    open_from = i + 1;
+                } else {
                     seg_start = i + 1;
                 }
             }
@@ -141,12 +152,15 @@ pub fn mask_lines(lines: &[String]) -> Vec<String> {
             }
             out.push("***".to_string());
             in_block = crate::secret::open_block(line);
-            if !in_block {
+            if in_block {
+                open_from = i + 1;
+            } else {
                 seg_start = i + 1;
             }
             leading = false;
         } else if crate::secret::open_block(line) {
             in_block = true;
+            open_from = i + 1;
             leading = false;
             out.push(mask(line));
         } else if leading && (line.is_empty() || crate::secret::key_body_line(line)) {
@@ -162,7 +176,19 @@ pub fn mask_lines(lines: &[String]) -> Vec<String> {
             out.push(mask(line));
         }
     }
-    out
+    // The tail probe, on the shapes the window's start is judged by. A
+    // closed segment with no blank or body line left in it holds nothing a
+    // footer below the window could still retro-mute.
+    let tail = if in_block {
+        Some(open_from)
+    } else if (seg_start..lines.len())
+        .any(|k| lines[k].is_empty() || crate::secret::key_body_line(&lines[k]))
+    {
+        Some(seg_start)
+    } else {
+        None
+    };
+    (out, tail)
 }
 
 // The literal values the mask hides: the values this program was started with
@@ -623,7 +649,7 @@ mod tests {
             "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=",
             "-----END EC PRIVATE KEY-----",
         ];
-        let out = mask_lines(&lines.map(String::from));
+        let out = mask_lines(&lines.map(String::from)).0;
         assert_eq!(
             out,
             vec![
@@ -648,7 +674,7 @@ mod tests {
             "the cycle is running".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "***".to_string(),
                 "***".to_string(),
@@ -665,7 +691,7 @@ mod tests {
             "and the file stops mid-key".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "key -----BEGIN PRIVATE KEY-----***".to_string(),
                 "***".to_string(),
@@ -685,7 +711,7 @@ mod tests {
             "done".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "the cycle started".to_string(),
                 "-----BEGIN RSA PRIVATE KEY-----***".to_string(),
@@ -709,7 +735,7 @@ mod tests {
             format!("key is {key} ok"),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "-----BEGIN EC PRIVATE KEY-----***".to_string(),
                 "***".to_string(),
@@ -727,7 +753,7 @@ mod tests {
             "the cycle is running".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "-----BEGIN EC PRIVATE KEY-----***".to_string(),
                 "***".to_string(),
@@ -745,7 +771,7 @@ mod tests {
             "                    -----BEGIN EC PRIVATE KEY-----***".to_string(),
             "the cycle is running".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert_eq!(out[1], "***");
     }
 
@@ -758,7 +784,7 @@ mod tests {
             "-----BEGIN RSA PRIVATE KEY-----*** the key was shown here".to_string(),
             "the cycle is running".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert_eq!(out[0], lines[0]);
         assert_eq!(out[1], "the cycle is running");
     }
@@ -777,7 +803,7 @@ mod tests {
             format!("{}{body}", " ".repeat(crate::secret::ENTRY_PREFIX_COLUMNS)),
             format!("00:00:02 agent      {body}"),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert!(out.iter().all(|l| l == "***"), "{out:?}");
     }
 
@@ -789,7 +815,7 @@ mod tests {
             format!("{body}\t"),
             "plain log line here".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert_eq!(out[0], "***");
         assert_eq!(out[1], "***");
         assert_eq!(out[2], "plain log line here");
@@ -809,7 +835,7 @@ mod tests {
             "-----END RSA PRIVATE KEY-----",
             "done",
         ];
-        let out = mask_lines(&lines.map(String::from));
+        let out = mask_lines(&lines.map(String::from)).0;
         let joined = out.join("\n");
         assert!(!joined.contains("MHcCAQEE"), "{joined}");
         assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
@@ -826,7 +852,7 @@ mod tests {
             "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=",
             "-----END EC PRIVATE KEY-----",
         ];
-        let out = mask_lines(&lines.map(String::from));
+        let out = mask_lines(&lines.map(String::from)).0;
         let joined = out.join("\n");
         assert!(!joined.contains("MHcCAQEE"), "{joined}");
         assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
@@ -841,7 +867,7 @@ mod tests {
             "key -----BEGIN RSA PRIVATE KEY----- and -----END x here".to_string(),
             "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRn".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         let joined = out.join("\n");
         assert!(!joined.contains("MHcCAQEE"), "{joined}");
         assert_eq!(out[1], "***");
@@ -858,7 +884,7 @@ mod tests {
             "the cycle is running".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "***".to_string(),
                 "***".to_string(),
@@ -877,7 +903,7 @@ mod tests {
             "the cycle is running".to_string(),
         ];
         assert_eq!(
-            mask_lines(&lines),
+            mask_lines(&lines).0,
             vec![
                 "***".to_string(),
                 "***".to_string(),
@@ -895,7 +921,7 @@ mod tests {
             "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
             "abc".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert_eq!(out[0], "-----BEGIN EC PRIVATE KEY-----***");
         assert_eq!(out[1], "***");
         assert_eq!(out[2], "***");
@@ -911,7 +937,7 @@ mod tests {
             "-----BEGIN EC PRIVATE KEY-----".to_string(),
             "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=".to_string(),
         ];
-        let out = mask_lines(&lines);
+        let out = mask_lines(&lines).0;
         assert_eq!(out[0], "the cycle started");
         assert_eq!(
             out[1],
