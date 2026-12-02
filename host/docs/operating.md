@@ -1451,7 +1451,9 @@ One switch stops the factory: this host's flag.
 `~/tehas/state/pause.json`, holding who set it, when and why, in a file only the
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
-first flag. **`tehas resume`** removes it, and the name the flag is written
+first flag, except over the update's hold of a failed carry read: there it
+writes a flag of the operator's own, which no later read lifts.
+**`tehas resume`** removes the flag, and the name the flag is written
 through with it. It asks GitHub nothing.
 
 While the flag is set the poll starts nothing: no cycle, no planning turn,
@@ -2332,8 +2334,13 @@ whether or not a pause was found, and `tehas resume` lifts a carried pause.
 An issue that is not there, and a setting that names no issue, can hold no
 mark: the read is marked and the update goes on. A read that fails stops
 install.sh with 69 before any program is copied and writes the host pause
-flag first (fail closed), so the old programs and the old dispatcher keep
-running and no new cycle starts: fix the network or the token and run
+flag first, owned by the update, as its hold (fail closed), so the old
+programs and the old dispatcher keep running and no new cycle starts: a
+later clean read takes off only that hold, never a pause an operator asked
+for, and a `tehas pause` taken over the hold writes a flag of the
+operator's own. A hold written by an update from before the flag carried
+an owner names nobody: it stands until `tehas resume`. Fix the network or
+the token and run
 `tehas update` again, or let the host skip the read by making the marker
 of the carry's once by hand, an empty file at
 `$TEHAS_HOME/state/pause-carried` in mode 0600, the way the carry itself
