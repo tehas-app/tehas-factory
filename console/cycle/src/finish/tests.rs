@@ -945,7 +945,7 @@ fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
     let got = finish(&w.plan(), &mut h, &mut ports);
     assert_eq!(
         got.why,
-        "the open pull requests could not be read: more than 10 pages of them"
+        "the open pull requests could not be read: more than 50 pages of them"
     );
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");
