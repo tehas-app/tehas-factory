@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tehas_core::settings::load::{ignored_list, ignored_why};
+use tehas_core::settings::load::{dropped_reason, ignored_list, ignored_why};
 use tehas_core::testdir::TestDir;
 
 fn repo() -> PathBuf {
@@ -108,10 +108,24 @@ fn every_ignored_setting_is_dropped_with_the_loads_reason_and_the_instance_passe
     assert_eq!(r.rc, 0, "{}{}", r.out, r.err);
     let mut want: Vec<String> = names
         .iter()
-        .map(|n| format!("dropped {n}: {}", ignored_why(n).unwrap()))
+        .map(|n| format!("dropped {n}: {}", dropped_reason(n).unwrap()))
         .collect();
     want.push("pass".into());
     assert_eq!(lines(&r), want);
+}
+
+#[test]
+fn the_dropped_control_issue_line_carries_the_keep_clause() {
+    let dir = instance("keep-control-issue", &["TEHAS_CONTROL_ISSUE=7".into()]);
+    let r = check(&["--settings", &dir.to_string_lossy()]);
+    assert_eq!(r.rc, 0, "{}{}", r.out, r.err);
+    assert_eq!(
+        lines(&r),
+        [
+            "dropped TEHAS_CONTROL_ISSUE: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it".into(),
+            "pass".into()
+        ]
+    );
 }
 
 #[test]
