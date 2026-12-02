@@ -1569,11 +1569,36 @@ mod tests {
     }
 
     #[test]
-    fn a_search_never_answers_a_key_body_whose_footer_lies_past_the_cap() {
-        // One boundary later: the footer sits past the byte cap, so reading
-        // on cannot reach it. The runs no footer has met are muted, never
-        // answered: the cap is no place for a key to answer in the clear.
-        // What is not a run answers as the plain reading always answered it.
+    fn a_search_mutes_an_open_block_at_the_cap() {
+        // The footer sits past the byte cap, so reading on cannot reach it.
+        // What stands open at the cap is muted, never answered: the cap is
+        // no place for a key to answer in the clear. A block open over the
+        // window's end is open: its body lines stand mute.
+        let (joined, s) = scan_found_text(
+            &[
+                "saw MHcCAQEE in prose",
+                KEY_HEAD,
+                KEY_BODY1,
+                "padding aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "padding bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                KEY_FOOT,
+            ],
+            "MHcCAQEE",
+            50,
+            96,
+        );
+        assert!(!joined.contains(KEY_BODY1), "{joined}");
+        assert_eq!(joined, "saw MHcCAQEE in prose\n");
+        assert!(s.stopped, "the cap was reached");
+    }
+
+    #[test]
+    fn a_search_answers_a_headerless_body_at_the_cap_as_the_base_did() {
+        // The disclosed residual: a body line with no header above it and a
+        // plain line beside it is answered by the whole mask as the plain
+        // reading answered it, above the cap too. It is what the base
+        // answers, and the rule's reading of the open tail: only a tail the
+        // window ends inside is open. #4125.
         let (joined, s) = scan_found_text(
             &[
                 "saw MHcCAQEE in prose",
@@ -1587,8 +1612,42 @@ mod tests {
             50,
             96,
         );
-        assert!(!joined.contains(KEY_BODY1), "{joined}");
-        assert_eq!(joined, "saw MHcCAQEE in prose\n");
+        assert_eq!(joined, format!("saw MHcCAQEE in prose\n|{KEY_BODY1}\n"));
+        assert!(s.stopped, "the cap was reached");
+    }
+
+    #[test]
+    fn a_search_keeps_its_sha_shaped_matches_at_the_cap() {
+        // The commit-SHA lines hold the needle, and the cap lands with a
+        // plain line closing the window: the closed runs answer as the
+        // plain reading answered them, all three hits, at the offsets the
+        // whole masked file gives. #4125 review.
+        let sha = |t: char| format!("3f789{t}{}", "0".repeat(35));
+        let lines = [
+            sha('a'),
+            "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            sha('b'),
+            "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+            sha('c'),
+            "filler cccccccccccccccccccccccccccccccccccccccc".to_string(),
+        ];
+        let (mut offs, mut pos) = (Vec::new(), 0u64);
+        let mut total = 0u64;
+        for (i, l) in lines.iter().enumerate() {
+            if i % 2 == 0 {
+                offs.push(pos);
+            }
+            let n = l.len() as u64 + 1;
+            pos += n;
+            total += n;
+        }
+        let refs: Vec<&str> = lines.iter().map(|l| l.as_str()).collect();
+        let (joined, s) = scan_found_text(&refs, "3f789", 3, total - 1);
+        assert_eq!(s.found.len(), 3, "{joined}");
+        assert_eq!(s.found[0].start, offs[0]);
+        assert_eq!(s.found[1].start, offs[1]);
+        assert_eq!(s.found[2].start, offs[2]);
+        assert_eq!(s.last_end, Some(offs[2] + lines[4].len() as u64 + 1));
         assert!(s.stopped, "the cap was reached");
     }
 
@@ -1646,22 +1705,30 @@ mod tests {
         // The forty hex digits and the blank stand between the matches, and
         // the cap lands with the third one: the answer is the three needle
         // lines. A closed run mutes at the cap, a closed segment does not.
-        let (joined, s) = scan_found_text(
-            &[
-                "needle one",
-                "",
-                "needle two",
-                "3f789abcdef0123456789abcdef0123456789ab",
-                "needle three",
-                "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            ],
-            "needle",
-            3,
-            76,
-        );
+        let lines = [
+            "needle one",
+            "",
+            "needle two",
+            "3f789abcdef0123456789abcdef0123456789ab",
+            "needle three",
+            "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ];
+        let (mut offs, mut pos) = (Vec::new(), 0u64);
+        for l in lines.iter() {
+            offs.push(pos);
+            pos += l.len() as u64 + 1;
+        }
+        let (joined, s) = scan_found_text(&lines, "needle", 3, 76);
         assert_eq!(joined, "needle one\n|needle two\n|needle three\n");
         assert!(s.stopped, "the cap was reached");
+        // The blank and the SHA-shaped line keep their bytes at the cap:
+        // the offsets are the whole masked file's, so a Resume reads on
+        // from last_end without answering a line twice.
+        assert_eq!(s.found[0].start, offs[0]);
+        assert_eq!(s.found[1].start, offs[2]);
+        assert_eq!(s.found[2].start, offs[4]);
+        assert_eq!(s.last_end, Some(offs[4] + 13));
     }
 
     #[test]
