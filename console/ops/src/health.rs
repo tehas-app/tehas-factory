@@ -2233,6 +2233,12 @@ mod tests {
         h
     }
 
+    /// A fixture beside the status tests' fixtures, as the bytes it holds.
+    fn fixture(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/status-json");
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
+    }
+
     /// A file of the layout a test writes: a name of `state/` or `live/`, or
     /// a path Home gave.
     trait Place {
@@ -2449,10 +2455,7 @@ mod tests {
     #[test]
     fn a_published_cycle_keeps_its_words_and_the_checks_name_the_last_start() {
         let h = home("last-words");
-        h.write(
-            Live::Running,
-            r#"{"cycles":[{"issue":8,"running":true,"status":"running","step":"ci","statusText":"Testing.","console":"console-8.txt","startedAt":300,"updatedAt":360,"attempt":2,"how":"approved","by":"alice"}],"last":{"issue":7,"running":false,"status":"merged","step":"end","statusText":"Merged.","console":"console-7.txt","startedAt":100,"updatedAt":200}}"#,
-        );
+        h.write(Live::Running, &fixture("last-words.running.json"));
         let r = h.report(&Given::default());
         let c = r.at(&["checks", "cycles"]).items();
         assert_eq!(c[0].get("statusText").text(), "Testing.");

@@ -1184,6 +1184,13 @@ mod tests {
         J::parse(text).unwrap()
     }
 
+    /// A pinned answer row, as the bytes of its fixture beside the status
+    /// tests' fixtures.
+    fn answer(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/status-json");
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
+    }
+
     /// A row of the queue's file, its fields of the list owner's order given
     /// by position: number, title, address, creation time, move time, close
     /// time.
@@ -1714,14 +1721,10 @@ mod tests {
             }}"#,
         );
         let said = status_json(&health, NOW, false);
-        assert_eq!(
-            said.get("running").dump(),
-            r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T11:20:00Z","how":"approved","by":"alice","status":"running","statusText":"Reviewing.","console":"console-12.txt","updatedAt":"2026-10-17T13:58:00Z","attempt":3,"progress":{"step":"review"}},{"issue":15,"since":"2026-10-17T13:59:00Z","how":"hand"}]"#
-        );
-        assert_eq!(
-            said.get("last").dump(),
-            r#"{"issue":11,"cycle":"11-2","since":"2026-10-17T09:05:00Z","how":"approved","by":"alice","status":"merged","statusText":"Merged.","console":"console-11.txt","updatedAt":"2026-10-17T11:15:00Z","attempt":2,"progress":{"step":"end"}}"#
-        );
+        let running = answer("running-answer.json");
+        assert_eq!(said.get("running").dump(), running.trim_end());
+        let last = answer("last-answer.json");
+        assert_eq!(said.get("last").dump(), last.trim_end());
         // A health file that names no last leaves the key out, as before.
         let other = h(r#"{"status":"pass","time":"2026-10-17T14:00:00Z","checks":{"cycles":[]}}"#);
         assert!(status_json(&other, NOW, false).get("last").is_null());
