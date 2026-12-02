@@ -717,7 +717,7 @@ fn reaches_any(token: &str, repo: &str) -> Option<bool> {
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
             api()
         );
-        curl(token, &[], &url).ok().map(|body| reaches(&body, repo))
+        curl(token, &[], &url).map(|body| reaches(&body, repo))
     }))
 }
 
