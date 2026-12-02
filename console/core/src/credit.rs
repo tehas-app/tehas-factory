@@ -253,6 +253,10 @@ struct Issue {
     consumed: Consumed,
     /// What the comment read says, when the poll gave one.
     approve: Option<Approval>,
+    /// The marks the board read saw the issue carry, each with the id the
+    /// board named, as [`IssueRead::board`]. None when the read gave no
+    /// ids, which enforces nothing.
+    board: Option<BTreeMap<String, String>>,
 }
 
 /// What the comment read says of an issue, as [`judge`] weighed it against
@@ -410,6 +414,13 @@ pub struct IssueRead<'a> {
     /// only when the setting is on. A comment credits a start when no
     /// label event does.
     pub approve: Option<&'a Approves>,
+    /// The marks it carries with the ids the board read saw, as the board's
+    /// own answer gives them: the pin must be the id the board named, when
+    /// the board names the label at all (#4020). None where the read gave
+    /// no ids, which enforces nothing. A second look at the same labels
+    /// from the board's read, not a new read: the poll makes no further
+    /// call for it.
+    pub board: Option<&'a [MarkHeld]>,
 }
 
 /// What the poll read of the issue's comments for the approval they may
@@ -518,6 +529,10 @@ pub enum Why {
     LabelNotPinned,
     /// The two reads of the marks differ for the label.
     PinChangedBetweenReads,
+    /// The board read saw the label under another id than the pin: the
+    /// label was recreated out from under the pins while the board still
+    /// saw the old one (#4020).
+    PinChangedAtBoard,
     HistoryUnread,
     HistoryCut,
     /// The history has no event of the label.
@@ -638,6 +653,12 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
         before: marks(read.marks_before),
         after: marks(read.marks_after),
     };
+    let board = |b: &[MarkHeld]| {
+        b.iter()
+            .map(|h| (name(&h.mark), h.id.as_str().to_string()))
+            .filter(|(n, _)| !n.is_empty())
+            .collect()
+    };
     let issues: Vec<Issue> = read
         .issues
         .iter()
@@ -660,6 +681,7 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
             transfer: Transfer::NoneSeen,
             consumed: i.consumed,
             approve: i.approve.map(|a| approval_of(a, i.number, read.approvers)),
+            board: i.board.map(board),
         })
         .collect();
     judge_issues(read.pins, &marks, read.approvers, &issues)
@@ -724,7 +746,7 @@ fn judged(pins: &PinState, marks: &MarksRead, issue: &Issue) -> Judged {
         labels: GrantLabel::ALL
             .into_iter()
             .map(|l| {
-                let pin = pinned(pins, marks, l);
+                let pin = pinned(pins, marks, issue.board.as_ref(), l);
                 let events = match &pin {
                     Ok(p) => events(issue, l, p),
                     Err(w) => Err(*w),
@@ -772,7 +794,15 @@ fn same_name(a: &str, b: &str) -> bool {
 }
 
 /// The label's pin, when the pins and both reads of the marks agree on it.
-fn pinned(pins: &PinState, marks: &MarksRead, label: GrantLabel) -> Result<String, Why> {
+/// The label's pin, when the pins, both reads of the marks and the board's
+/// own ids agree on it. `board` names the marks the board read saw with the
+/// ids the board named, None where the board read gave no ids.
+fn pinned(
+    pins: &PinState,
+    marks: &MarksRead,
+    board: Option<&BTreeMap<String, String>>,
+    label: GrantLabel,
+) -> Result<String, Why> {
     let name = label.name();
     let pin = match &pins.0 {
         Pins::NoFile => return Err(Why::NoPin),
@@ -790,6 +820,14 @@ fn pinned(pins: &PinState, marks: &MarksRead, label: GrantLabel) -> Result<Strin
         (b, a) if b != a => return Err(Why::PinChangedBetweenReads),
         (id, _) if id != Some(pin) => return Err(Why::LabelNotPinned),
         _ => {}
+    }
+    // The board's own look at the same labels: when it names the label,
+    // the id it saw must be the pin too, or the label was recreated
+    // between the board's read and the pins (#4020).
+    if let Some(id) = board.and_then(|b| b.get(name)) {
+        if id != pin {
+            return Err(Why::PinChangedAtBoard);
+        }
     }
     Ok(pin.clone())
 }
@@ -1259,6 +1297,7 @@ mod tests {
             transfer: Transfer::NoneSeen,
             consumed: Consumed::Never,
             approve: None,
+            board: None,
         }
     }
 
@@ -1312,30 +1351,65 @@ mod tests {
         assert_eq!(c.label_id(), pin(Ready));
     }
 
-    #[test]
-    fn the_judge_today_credits_a_recreated_label_whose_board_id_no_one_checks() {
-        // The hole of #4020: the label was deleted, recreated and re-pinned
-        // between the board read and the marks read. The pins, both mark
-        // reads and the newest application sit on the new id, so the judge
-        // credits it while the board still saw the old label object. The
-        // fix makes the pin check the ids the board read saw as well; this
-        // says today's answer plainly.
+    /// The #4020 fixture judged with the board's own ids `board`: the
+    /// label was deleted, recreated and re-pinned between the board read
+    /// and the marks read, so the pins, both marks reads and the newest
+    /// application sit on the new id while the board may still have seen
+    /// the old label object on the issue.
+    fn recreated_with_board(board: Option<BTreeMap<String, String>>) -> Credit {
         let mut p = pinned();
         p.insert(Ready.name().to_string(), "LA_new".to_string());
         let mut e = on(Ready, "E1", "ann", 100);
         e.label_id = Some("LA_new".to_string());
-        let c = judge_issues(
+        let mut i = issue(&[Ready], vec![e]);
+        i.board = board;
+        judge_issues(
             &PinState(Pins::Read(p.clone())),
             &MarksRead {
                 before: MarkRead::Whole(p.clone()),
                 after: MarkRead::Whole(p),
             },
             &approvers(),
-            &[issue(&[Ready], vec![e])],
+            &[i],
+        )
+        .standing(7, Ready)
+    }
+
+    fn board_at(name: &str, id: &str) -> BTreeMap<String, String> {
+        [(name.to_string(), id.to_string())].into_iter().collect()
+    }
+
+    #[test]
+    fn the_judge_refuses_a_recreated_label_the_board_saw_under_another_id() {
+        // The board read named the label with the old id: the credit of
+        // the recreated one waits for the next poll, whose board read saw
+        // the new one. A delete and recreate after the board's read is
+        // caught only there, by the carried-name check.
+        assert_eq!(
+            why(recreated_with_board(Some(board_at(Ready.name(), "LA_old")))),
+            Some(Why::PinChangedAtBoard)
         );
-        let st = c.standing(7, Ready);
-        let c = st.credited().expect("today's answer");
+    }
+
+    #[test]
+    fn the_judge_credits_a_recreated_label_whose_board_id_is_the_pin() {
+        let c = recreated_with_board(Some(board_at(Ready.name(), "LA_new")));
+        let c = c.credited().expect("the board saw the pinned label");
         assert_eq!(c.label_id(), "LA_new");
+    }
+
+    #[test]
+    fn the_judge_credits_when_the_board_names_no_ids() {
+        let c = recreated_with_board(Some(BTreeMap::new()));
+        assert!(c.credited().is_some(), "no ids enforce nothing");
+    }
+
+    #[test]
+    fn the_board_check_leaves_a_label_it_does_not_name_to_the_other_reads() {
+        // The board names another label only: absent from the board, the
+        // credit stands on the pins and the marks reads as before.
+        let c = recreated_with_board(Some(board_at("tehas:blocked", "LA_b")));
+        assert!(c.credited().is_some());
     }
 
     #[test]
@@ -2101,6 +2175,7 @@ mod tests {
                     history,
                     consumed: Consumed::Never,
                     approve,
+                    board: None,
                 }],
             })
         }
@@ -2152,6 +2227,7 @@ mod tests {
                 history: &one,
                 consumed: Consumed::Never,
                 approve: None,
+                board: None,
             }],
         });
         assert_eq!(why(c.standing(7, Ready)), Some(Why::NoPin));
@@ -2541,6 +2617,7 @@ mod tests {
                     history: &h,
                     consumed,
                     approve: None,
+                    board: None,
                 }],
             })
             .start_credit(7)

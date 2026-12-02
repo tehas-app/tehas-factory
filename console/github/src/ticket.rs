@@ -17,9 +17,9 @@ use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part,
-    ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent,
-    TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkHeld, MarkId, Outcome,
+    Part, ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest,
+    TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -1285,9 +1285,25 @@ impl GitHub {
             .labels
             .nodes
             .into_iter()
-            .map(|l| l.map(|l| l.name).ok_or(INCONSISTENT))
-            .collect::<Got<Vec<String>>>()?;
-        let marks = self.read_marks(&labels).into_iter().flatten().collect();
+            .map(|l| {
+                l.map(|l| (l.name, l.id.filter(|i| !i.is_empty())))
+                    .ok_or(INCONSISTENT)
+            })
+            .collect::<Got<Vec<(String, Option<String>)>>>()?;
+        let names: Vec<String> = labels.iter().map(|(n, _)| n.clone()).collect();
+        let marks = self.read_marks(&names);
+        let marks_held: Vec<MarkHeld> = labels
+            .iter()
+            .zip(&marks)
+            .filter_map(|((_, id), m)| {
+                Some(MarkHeld::new(
+                    m.as_ref()?.clone(),
+                    MarkId::new(id.as_ref()?.clone()),
+                ))
+            })
+            .collect();
+        let marks = marks.into_iter().flatten().collect();
+        let labels = names;
         let state = match n.state.as_str() {
             "OPEN" => TicketState::Open,
             "CLOSED" => TicketState::Closed(reason(n.state_reason.as_deref())),
@@ -1311,6 +1327,7 @@ impl GitHub {
         digest.kind = n.issue_type.map(|t| tehas_ports::Kind::named(&t.name));
         digest.marks = marks;
         digest.labels = labels;
+        digest.marks_held = marks_held;
         digest.target = n
             .milestone
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
