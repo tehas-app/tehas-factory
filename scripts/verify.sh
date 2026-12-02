@@ -7,8 +7,9 @@
 #                              of test/, shellcheck,
 #                              every shell test, the tests of the cargo
 #                              workspace, its format and lints (rustfmt,
-#                              clippy) and, where node is installed, the
-#                              tests of the front page
+#                              clippy), the build of tehas-core without the
+#                              mask feature and, where node is installed,
+#                              the tests of the front page
 #   scripts/verify.sh --full   the above, and the front page's tests even
 #                              where node is missing
 #   scripts/verify.sh --changed  only what the change since the merge base with
