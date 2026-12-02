@@ -23,10 +23,11 @@ The first release candidate of tehas 2.0: pause is the host flag alone and the c
 
 ### Changes
 
-- Pause is the host flag alone: `tehas pause` and `tehas resume`. `tehas:pause` pauses nothing and `tehas labels` no longer makes it. A `TEHAS_CONTROL_ISSUE` line is no longer read and only warns. `tehas setup` makes no control issue and ignores `--control-issue`.
-- The old control issue is an ordinary issue: `tehas:ready` on it starts a cycle, `tehas:plan` a planning turn, and an answered retry starts again.
+- Pause is the host flag alone: `tehas pause` and `tehas resume`. `tehas:pause` pauses nothing and `tehas labels` no longer makes it. `TEHAS_CONTROL_ISSUE` only warns. `tehas setup` makes no control issue and ignores `--control-issue`.
+- The old control issue is an ordinary issue: a label or an answered retry on it starts work.
 - The update carries a live pause on the old control issue to the host flag, once. A failed read pauses the host and stops `install.sh` with 69.
 - `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory. `tehas status` shows them.
+- `tehas setup` refuses an `instance.env` or env file that is not UTF-8 and leaves it as it was.
 - When `state/account-ids` cannot be read, a start with an approval exits 78 before GitHub is asked.
 - The plugin gate and the MCP server answer 431 to a request head over 8 KB.
 - The pinned Pi npm tree takes minimatch 11.0.8 and ws 8.23.1, past four published advisories.
@@ -45,12 +46,14 @@ The first release candidate of tehas 2.0: pause is the host flag alone and the c
 Coming from beta.4:
 
 - Before updating, take `tehas:ready` and `tehas:plan` off the old control issue and see that no answered retry waits on it. Leave it open until the update has read it.
-- Keep the `TEHAS_CONTROL_ISSUE` line until an update has finished without error (`state/pause-carried` exists), then take it out. Drop `--control-issue` from setup's command lines.
+- Keep the `TEHAS_CONTROL_ISSUE` line until an update has finished without error (`state/pause-carried` exists). Then take it out and close the old control issue. Drop `--control-issue` from setup's command lines.
 - After updating, check `tehas status` for a carried pause. If the update stopped with 69, fix the network or the token and update again.
+- To skip the carry for good, run `tehas pause` if the old issue has `tehas:pause`, then create an empty `state/pause-carried`, mode 0600.
+- A leftover `tehas:pause` label does nothing: `gh label delete tehas:pause --repo <owner>/<name>` removes it.
 - Run `bootstrap.sh user`: the pi lockfile moved.
 - A program that renders `instance.env` writes both counts, or its next push undoes `tehas config set`.
 
-Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x, plan the move: 1.4.x gets security fixes only for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
+Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: it gets security fixes for only 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
 
 ## v2.0.0-beta.4 (2026-12-01)
 
@@ -375,7 +378,7 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
 - The README calls tehas 2.0 a beta, for testing before 2.0.0 and not for production, in place of an alpha.
 - The contract prints the two merge rules it had never printed (a merged
   change may have no merge commit; shipped is what a merged pull request of
-  this repository closed), says the store's schema as 33, and the tool
+  this repository closed), says the store's schema as 35, and the tool
   names of the read-only MCP server, their argument names and the answer
   fields of their output schemas are pinned on the public surface, read from
   the server's own tool table.
