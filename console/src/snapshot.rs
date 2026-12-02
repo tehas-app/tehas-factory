@@ -527,6 +527,19 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
+    tail(live, &issue, name, ended, lines)
+}
+
+/// The tail of one file of the live tree, by the one rule: only a plain
+/// name is opened, the bytes are sanitized, and the last `lines` non-empty
+/// lines are kept.
+fn tail(
+    live: &Path,
+    issue: &str,
+    name: String,
+    ended: bool,
+    lines: usize,
+) -> Option<ConsoleSection> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains("..")
@@ -544,17 +557,46 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     }
     let text = sanitized(&bytes);
     let all: Vec<&str> = text.split_inclusive('\n').collect();
-    let tail: Vec<String> = all[all.len().saturating_sub(lines)..]
+    let kept: Vec<String> = all[all.len().saturating_sub(lines)..]
         .iter()
         .map(|l| l.trim_end_matches('\n').to_string())
         .filter(|l| !l.is_empty())
         .collect();
     Some(ConsoleSection {
         ended,
-        issue,
-        lines: tail,
+        issue: issue.to_string(),
+        lines: kept,
         name,
     })
+}
+
+/// The console of one issue, as `tehas console` answers it: the file the
+/// cycle's row names, or `console-<issue>.txt` when no running row carries
+/// it, read by the same tail rule `tehas top` takes its section from. The
+/// object as the command prints it, without the leading `api` field, which
+/// the command puts first. None when no file of that name can be read.
+pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
+    let section = cycle(&live.join("running.json"));
+    let running = section
+        .as_ref()
+        .and_then(|s| s.cycles.iter().rev().find(|b| b.issue.as_text() == issue));
+    let last = running.is_none().then(|| {
+        section
+            .as_ref()
+            .and_then(|s| s.last.as_ref())
+            .filter(|b| b.issue.as_text() == issue)
+    });
+    let (row, ended) = match (running, last) {
+        (Some(row), _) => (Some(row), false),
+        (None, Some(Some(row))) => (Some(row), true),
+        (None, None) => (None, true),
+    };
+    let name = match row {
+        Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
+        _ => format!("console-{issue}.txt"),
+    };
+    let section = tail(live, issue, name, ended, lines)?;
+    Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 
 /// The seconds one `systemctl --user` of the units section is given. A bus
