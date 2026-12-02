@@ -1322,6 +1322,31 @@ mod tests {
             ),
             refused
         );
+        // A character the posted text drops gets no mark past the check.
+        for hidden in [
+            format!("\u{200b}{mark}"),
+            mark.replacen("used", "us\u{200b}ed", 1),
+            mark.replacen("approval", "appr\u{2060}oval", 1),
+        ] {
+            assert_eq!(
+                plan(
+                    &args(&["issue", "comment", "3", "--body", &hidden]),
+                    None,
+                    REPO
+                ),
+                refused,
+                "{hidden:?}"
+            );
+            assert_eq!(
+                plan(
+                    &args(&["issue", "create", "--title", &hidden, "--body", "b"]),
+                    None,
+                    REPO
+                ),
+                refused,
+                "{hidden:?}"
+            );
+        }
         // The words inside other text are no mark, and go through.
         let quoted = format!("Note: {mark}");
         assert!(plan(
@@ -1330,6 +1355,35 @@ mod tests {
             REPO
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_marker_with_a_character_the_posted_text_drops_is_refused() {
+        let marker = MARKER.to_string();
+        for body in [
+            "<!--\u{200b} tehas:millwright issue=3 action=change -->",
+            "<!-- te\u{2060}has:millwright issue=3 action=change -->",
+            "\u{feff}<!-- tehas:millwright issue=3 action=change -->",
+        ] {
+            assert_eq!(
+                plan(
+                    &args(&["issue", "comment", "3", "--body", body]),
+                    None,
+                    REPO
+                ),
+                Err(marker.clone()),
+                "{body:?}"
+            );
+            assert_eq!(
+                plan(
+                    &args(&["issue", "create", "--title", body, "--body", "b"]),
+                    None,
+                    REPO
+                ),
+                Err(marker.clone()),
+                "{body:?}"
+            );
+        }
     }
 
     #[test]
