@@ -608,11 +608,12 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
             "has a name in the snapshot that is not a log's",
         ));
     }
-    // A plain read masks the log only as far as its piece ends, and a few bytes
-    // more: `piece` moves the start and the end on by at most a character, and
-    // a text that holds a byte past the piece is one with a `next`. The work of
-    // a read is then its offset and its bytes, not the size of the log; only
-    // gzip, the whole file, masks the whole file.
+    // A plain read answers only its piece, and a few bytes more: `piece`
+    // moves the start and the end on by at most a character, and a text
+    // that holds a byte past the piece is one with a `next`. The reading
+    // itself is the whole bounded file: it reads and masks all of it, so
+    // on a 16 MiB log the mask covers all 16 MiB and LOG_MAX is what
+    // bounds the work; the answer stays the piece.
     let upto = if gzip {
         u64::MAX
     } else {
@@ -1373,6 +1374,92 @@ mod tests {
                 mask(&format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after"))
             )
         );
+    }
+
+    /// The three cases of the search mask: a footer below the `want` stop,
+    /// a footer past the cap, and a plain log that must not change.
+    fn scan_found_text(lines: &[&str], needle: &str, want: usize, stop: u64) -> (String, Scanned) {
+        let text = lines
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect::<String>();
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
+        let s = scan(&path, 0, stop, needle, want).unwrap();
+        let joined = s
+            .found
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        (joined, s)
+    }
+
+    #[test]
+    fn a_search_never_answers_a_key_body_when_the_footer_lies_past_the_want_stop() {
+        // The line-by-line mask answered the body: it holds no shape of its
+        // own, and the footer that says the segment was a key lies past the
+        // line the reading stopped on. The reading goes on past its stop to
+        // the footer, the retro-mute reaches the body, and no body line is
+        // answered.
+        // The body line is the third match, so the reading stops on it and
+        // the footer below it was never read. The prose matches hold a
+        // piece of the body too; the whole body string must not appear.
+        let (joined, _s) = scan_found_text(
+            &[
+                "saw MHcCAQEE in prose",
+                "again MHcCAQEE here",
+                KEY_BODY1,
+                KEY_FOOT,
+                "after",
+            ],
+            "MHcCAQEE",
+            3,
+            SEARCH_BYTES_MAX,
+        );
+        assert!(!joined.contains(KEY_BODY1), "{joined}");
+        assert!(!joined.contains("-----END"), "{joined}");
+    }
+
+    #[test]
+    fn a_search_never_answers_a_key_body_whose_footer_lies_past_the_cap() {
+        // One boundary later: the footer sits past the byte cap, so reading
+        // on cannot reach it. An open tail is muted, not answered: the cap
+        // is no place for a key to answer in the clear.
+        let (joined, _s) = scan_found_text(
+            &[
+                "saw MHcCAQEE in prose",
+                KEY_BODY1,
+                "padding aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "padding bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "padding cccccccccccccccccccccccccccccccccccccccc",
+                KEY_FOOT,
+            ],
+            "MHcCAQEE",
+            50,
+            96,
+        );
+        assert!(!joined.contains(KEY_BODY1), "{joined}");
+    }
+
+    #[test]
+    fn a_search_of_a_plain_log_stops_at_enough_as_it_did() {
+        // No key in the file, no mute: the reading stops when `want` are
+        // found, the offsets and the byte count are what they were.
+        let (joined, s) = scan_found_text(
+            &[
+                "needle one",
+                "needle two",
+                "filler aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "filler bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "filler ccccccccccccccccccccccccccccccccccccccccc",
+            ],
+            "needle",
+            2,
+            SEARCH_BYTES_MAX,
+        );
+        assert_eq!(joined, "needle one\n|needle two\n");
+        assert!(!s.stopped);
+        assert!(s.read < 200, "read {} of a small file", s.read);
     }
 
     #[test]
