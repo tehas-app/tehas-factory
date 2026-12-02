@@ -158,10 +158,11 @@ pub const PR_FILE: &str = "tehas-read-only-pr.md";
 /// The most of a pull request's body the status carries.
 pub const BODY_MAX: usize = 4000;
 
-/// What a read-only start left, for the status: each record, with the title,
-/// branch and body of the change its cycle would have opened when the
-/// workspace `<work_dir>-<issue>` holds one, under `change`. The branch
-/// itself is in that workspace.
+/// What a read-only start left, for the status: each record, with the name
+/// of the workspace its cycle got, `<name of work_dir>-<issue>`, and with
+/// the title, branch and body of the change its cycle would have opened
+/// when that workspace holds one, under `change`. The branch itself is in
+/// it. The status names the workspace and does not give out the host path.
 pub fn results(home: &Path, work_dir: &str) -> Vec<serde_json::Value> {
     read_records(home)
         .into_iter()
@@ -172,7 +173,8 @@ pub fn results(home: &Path, work_dir: &str) -> Vec<serde_json::Value> {
                 .unwrap_or(0);
             if !work_dir.is_empty() {
                 let tree = format!("{work_dir}-{n}");
-                r["workspace"] = serde_json::json!(tree);
+                let name = tree.rsplit('/').next().unwrap_or(tree.as_str());
+                r["workspace"] = serde_json::json!(name);
                 if let Some(text) = pr_file(Path::new(&tree)) {
                     let (title, branch, body) = pr_text(&text);
                     r["change"] =
@@ -303,7 +305,7 @@ mod tests {
         assert_eq!(r[0]["change"]["title"], "Fix the thing");
         assert_eq!(r[0]["change"]["branch"], "feature/issue-7");
         assert_eq!(r[0]["change"]["body"], "The body.\nTwo lines.");
-        assert_eq!(r[0]["workspace"], format!("{}-7", work.display()));
+        assert_eq!(r[0]["workspace"], "widget-7");
         assert!(r[1].get("change").is_none());
         let _ = fs::remove_dir_all(&h);
     }
