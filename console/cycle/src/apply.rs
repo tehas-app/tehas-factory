@@ -11,6 +11,7 @@ use crate::end_failed::Failure;
 use crate::facts::Facts;
 use crate::host::{self, Start};
 use crate::last_attempt;
+use crate::loose::Field;
 use crate::report::{report, Action, Ask, Park, Report};
 use serde_json::Value;
 use std::fs;
@@ -187,12 +188,14 @@ impl Ask for Tried<'_> {
         None
     }
 
-    /// The issue's text as the site holds it, one read.
-    fn issue(&mut self) -> Option<Value> {
+    /// The issue's body as the site holds it, one read.
+    fn issue(&mut self) -> Option<last_attempt::IssueBody> {
         let no = tehas_ports::BlueprintNo::new(self.issue)?;
         let b = self.blueprints.as_deref_mut()?;
         let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
-        Some(serde_json::json!({ "body": read.raw }))
+        Some(last_attempt::IssueBody {
+            body: read.raw.map_or(Field::Null, Field::Str),
+        })
     }
 }
 
@@ -1263,6 +1266,8 @@ mod tests {
     #[test]
     fn the_issue_is_read_through_the_ports_for_its_marks_and_its_text() {
         use super::{Gh, Tried};
+        use crate::last_attempt::IssueBody;
+        use crate::loose::Field;
         use crate::report::Ask;
         use std::time::Duration;
         use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
@@ -1273,7 +1278,7 @@ mod tests {
             bound: Duration::from_secs(5),
             grace: Duration::ZERO,
         };
-        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<serde_json::Value>) {
+        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<IssueBody>) {
             let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
             let mut t = site.tickets(&by, c).unwrap();
             let mut b = site.blueprints(&by, c).unwrap();
@@ -1290,9 +1295,11 @@ mod tests {
             t.text("Fix it.").mark(Mark::State(State::NeedsPerson))
         });
         let site = FakeSite::new(&held);
+        let (marks, body) = of(&site, gh);
+        assert_eq!(marks, Some(true));
         assert_eq!(
-            of(&site, gh),
-            (Some(true), Some(json!({"body": "Fix it."})))
+            body.map(|i| i.body),
+            Some(Field::Str("Fix it.".to_string()))
         );
         let plain = World::new().ticket(7, |t| t.text("Fix it."));
         assert_eq!(of(&FakeSite::new(&plain), gh).0, Some(false));

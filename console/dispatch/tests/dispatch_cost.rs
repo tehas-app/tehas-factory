@@ -132,9 +132,11 @@ fn a_branch_check_costs_an_idle_poll_one_call() {
     assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
 }
 
-/// An idle poll makes six gh calls (was 8). The control issue is on the
-/// open issues' page, and its labels and events are read from there: the
-/// control ticket is not read again whole, by REST or by GraphQL.
+/// An idle poll makes five gh calls (was 6: the judge asked the labels a
+/// second time although it read no history, #3821). The control issue is on
+/// the open issues' page, and its labels and events are read from there:
+/// the control ticket is not read again whole, by REST or by GraphQL. The
+/// repository's labels are read once, by the queue alone.
 #[test]
 fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
     let w = World::new("cost");
@@ -148,7 +150,16 @@ fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
         "{gh}"
     );
     lacks(&gh, "-F number=1 ");
-    assert_eq!(gh_calls(&w), 6, "{gh}");
+    assert_eq!(gh_calls(&w), 5, "{gh}");
+    // The repository's own labels question, not the `labels` fields the
+    // issue queries carry.
+    assert_eq!(
+        gh.lines()
+            .filter(|l| l.contains("labels(first: 100, after: $cursor, orderBy"))
+            .count(),
+        1,
+        "{gh}"
+    );
 }
 
 #[test]

@@ -1172,3 +1172,10 @@ field status.versions.manager
 field status.versions.manager.name
 field status.versions.manager.version
 field status.versions.rukas.image
+command console
+field console.api
+field console.ended
+field console.issue
+field console.lines
+field console.name
+flag console --json

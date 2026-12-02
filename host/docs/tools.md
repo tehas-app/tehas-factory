@@ -343,7 +343,7 @@ from the root of a clone of the product. For the example product:
 ```
 scripts/verify.sh --changed  # developer's: the lint, then shellcheck and the tests of what the change touched
 scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, the front page's tests where node is
-scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
+scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy) and the build of tehas-core without the mask feature; a missing node fails
 ```
 
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a

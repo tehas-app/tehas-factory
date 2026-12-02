@@ -309,11 +309,23 @@ fn no_cycle_body(why: &str) -> String {
     )
 }
 
-/// A comment that says why no cycle started. Its path stays on the host.
-pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
+/// The gh program of a comment: the one the run was given, else the name of
+/// PATH. The same resolution as the relay's Via, so one switch names the stub
+/// for the whole of a cycle (TEHAS_GH_BIN in tests).
+fn gh_word() -> PathBuf {
+    std::env::var_os("TEHAS_GH_BIN")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("gh"), PathBuf::from)
+}
+
+/// A comment that says why no cycle started, made by the program `gh`. Its
+/// path stays on the host.
+fn comment(issue: u64, repo: &str, wait: u64, why: &str, gh: &Path) {
     let body = no_cycle_body(why);
     let done = Command::new("timeout")
-        .args(["-k", "10", &wait.to_string(), "gh", "issue", "comment"])
+        .args(["-k", "10", &wait.to_string()])
+        .arg(gh)
+        .args(["issue", "comment"])
         .args([&issue.to_string(), "--repo", repo, "--body", &body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -324,10 +336,21 @@ pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
     }
 }
 
+/// A comment that says why no cycle started. Its path stays on the host.
+pub fn tell(issue: u64, repo: &str, wait: u64, why: &str) {
+    comment(issue, repo, wait, why, &gh_word());
+}
+
 /// The `text` step: the private file of what the attach program is given of
 /// the issue, none for a run by hand; or the exit status. The issue is read
-/// once, through the handles `handles` makes.
-pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>, i32> {
+/// once, through the handles `handles` makes. `gh` names the program of the
+/// no-cycle comment, as a test's stub of it; none takes the run's own.
+pub fn text(
+    home: &Path,
+    t: &Text,
+    handles: HandlesOf,
+    gh: Option<&Path>,
+) -> Result<Option<PathBuf>, i32> {
     let stop = |why: &str, path: bool| {
         let shown = if path {
             format!("{why} ({})", t.record)
@@ -335,7 +358,8 @@ pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>
             why.to_string()
         };
         eprintln!("tehas work: {shown}, not starting a cycle");
-        tell(t.issue, &t.repo, t.wait, why);
+        let made = gh.map(PathBuf::from).unwrap_or_else(gh_word);
+        comment(t.issue, &t.repo, t.wait, why, &made);
         Err(i32::from(tehas_core::exit::work::NOT_STARTED))
     };
     if !t.why.is_empty() {
@@ -497,6 +521,48 @@ mod tests {
         let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
         assert!(kept.contains("timed out before sending"), "{kept}");
         assert!(kept.contains("the answer does not read"), "{kept}");
+    }
+
+    /// The wiring's handles, refusing before any read is made.
+    fn broken(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        })
+    }
+
+    #[test]
+    fn handles_that_refuse_keep_their_outcome_beside_the_log_and_stop_the_start() {
+        let h = home("handles-refused");
+        let t = text_in(&h, "Words.", "");
+        // The no-cycle comment goes through gh: the case answers it at home
+        // and reads the words the person was told. The stub reaches the
+        // comment through the call, as the run's own gh would, and not
+        // through the process's PATH, which other tests share.
+        let (bin, seen) = (h.join("bin"), h.join("comment-args"));
+        fs::create_dir_all(&bin).unwrap();
+        let gh = tehas_core::testing::stub_gh(
+            &bin,
+            format!("printf '%s\\n' \"$*\" >'{}'", seen.display()),
+        )
+        .unwrap();
+        let got = text(h.path(), &t, broken, Some(&gh));
+        assert_eq!(
+            got.err(),
+            Some(i32::from(tehas_core::exit::work::NOT_STARTED))
+        );
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert_eq!(
+            kept,
+            "tehas work: the read of the issue: the site could not be reached\n"
+        );
+        let told = fs::read_to_string(&seen).unwrap();
+        assert!(
+            told.contains(
+                "Tehas started no cycle: the issue could not be read for its text: GitHub refused the read."
+            ),
+            "{told}"
+        );
     }
 
     #[test]

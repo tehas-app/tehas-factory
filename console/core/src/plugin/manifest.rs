@@ -724,11 +724,13 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     let timeout = field("timeout").and_then(|v| seconds(v, "timeout", TIMEOUT, &mut out));
     // The table gives timeout "with a driver" and driver "with a driver":
     // each names the other, so one without the other is a manifest that
-    // means something it cannot say.
-    match (&driver, timeout) {
-        (Some(_), None) => out.say("timeout is missing: a driver runs, and a run has seconds"),
-        (None, Some(_)) => out.say("driver is missing: only a run has seconds to give"),
-        _ => {}
+    // means something it cannot say. Only an absent key is missing: a key
+    // that is there and refused has been said by its own rule already, and
+    // calling it missing too misleads the author.
+    if driver.is_some() && !m.contains_key("timeout") {
+        out.say("timeout is missing: a driver runs, and a run has seconds");
+    } else if timeout.is_some() && !m.contains_key("driver") {
+        out.say("driver is missing: only a run has seconds to give");
     }
 
     let actions = field("actions")
@@ -2030,6 +2032,31 @@ mod tests {
         );
     }
 
+    /// A key of the pair given `null` is said once, by its own rule: the
+    /// key is there, so the pair rule stays silent. An absent key is
+    /// still said as missing.
+    #[test]
+    fn a_null_of_the_pair_is_said_once_and_an_absent_one_is_missing() {
+        let out = refuses(
+            &set(&full(), "timeout", json!(null)),
+            "timeout null: out of the table's bounds, 1 to 600 whole seconds",
+        );
+        assert!(!out.iter().any(|r| r.contains("is missing")), "{out:?}");
+        let out = refuses(
+            &set(&full(), "driver", json!(null)),
+            "driver: expected a path",
+        );
+        assert!(!out.iter().any(|r| r.contains("is missing")), "{out:?}");
+        refuses(
+            &without(&full(), "timeout"),
+            "timeout is missing: a driver runs, and a run has seconds",
+        );
+        refuses(
+            &without(&full(), "driver"),
+            "driver is missing: only a run has seconds to give",
+        );
+    }
+
     /// The seconds of a run, within the table's bounds both ways.
     #[test]
     fn the_seconds_are_within_the_tables_bounds() {
@@ -2552,6 +2579,23 @@ mod tests {
             vec!["the manifest is not a JSON object"]
         );
         assert!(read(b"nope", "demo").err().unwrap()[0].starts_with("the manifest is not JSON"));
+        // Trailing data is a parse failure, said with the parser's own
+        // reason after the fixed words.
+        assert!(
+            read(b"{} {}", "demo").err().unwrap()[0].starts_with("the manifest is not JSON"),
+            "{:?}",
+            read(b"{} {}", "demo")
+        );
+        // A top that parses but is no object: a number and a string are
+        // the other words, the same as the array above.
+        assert_eq!(
+            read(b"42", "demo").err().unwrap(),
+            vec!["the manifest is not a JSON object"]
+        );
+        assert_eq!(
+            read(b"\"demo\"", "demo").err().unwrap(),
+            vec!["the manifest is not a JSON object"]
+        );
     }
 
     /// A field given `null` is a field of the wrong shape, never a
@@ -2628,6 +2672,36 @@ mod tests {
         assert!(
             !out.iter().any(|r| r.ends_with(": required and missing")),
             "{out:?}"
+        );
+        // Several optional fields given `null` together: each still
+        // fails its own rule, in the order the reader says them.
+        let mut m: Map<String, Value> = serde_json::from_str(&full()).unwrap();
+        for field in ["timeout", "skills", "hooks", "solid"] {
+            m.insert(field.into(), Value::Null);
+        }
+        let out = value(&Value::Object(m)).unwrap_err();
+        assert_eq!(
+            out,
+            [
+                "timeout null: out of the table's bounds, 1 to 600 whole seconds",
+                "skills: expected a list of paths under skills/",
+                "hooks: expected a list",
+                "solid: expected a string",
+            ]
+        );
+        // Unknown keys are said in the order the map walks them: the
+        // sorted order of a serde_json Map, no preserve_order feature,
+        // so insertion order does not steer it.
+        let mut m: Map<String, Value> = serde_json::from_str(&bare()).unwrap();
+        m.insert("zeta".into(), json!(1));
+        m.insert("alpha".into(), json!(2));
+        let out = value(&Value::Object(m)).unwrap_err();
+        assert_eq!(
+            out,
+            [
+                "alpha: no field of manifest version 2",
+                "zeta: no field of manifest version 2",
+            ]
         );
     }
 
@@ -2718,6 +2792,27 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(out, ["foo: no field of manifest version 2"]);
+        // The same three semantics inside a closed object, the view
+        // block: a known key given twice with one value reads, a pair
+        // is judged by its last value, and a repeated unknown key is
+        // said once.
+        let ok = read(
+            br#"{"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product","view:map"],"views":[{"id":"map","entry":"dist/view/map/index.html","open":"dock","open":"dock"}]}"#,
+            "demo",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let out = read(
+            br#"{"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product","view:map"],"views":[{"id":"map","entry":"dist/view/map/index.html","open":"dock","open":"nope"}]}"#,
+            "demo",
+        )
+        .unwrap_err();
+        assert_eq!(out, ["views[0].open: expected dock, page or full"]);
+        let out = read(
+            br#"{"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":["product","view:map"],"views":[{"id":"map","entry":"dist/view/map/index.html","open":"dock","zeta":1,"zeta":2}]}"#,
+            "demo",
+        )
+        .unwrap_err();
+        assert_eq!(out, ["views[0].zeta: no field of manifest version 2"]);
     }
 
     /// The manifest is the settings' plugin: its name must be the one
