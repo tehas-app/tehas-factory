@@ -42,7 +42,12 @@ pub fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent
         HappenedKind::Unmarked,
         HappenedKind::Retitled,
     ];
-    Tickets::history(t, &TicketKey::Number(n), Window::Whole(ALL_MAX), Some(&kinds))
+    Tickets::history(
+        t,
+        &TicketKey::Number(n),
+        Window::Whole(ALL_MAX),
+        Some(&kinds),
+    )
 }
 
 impl Reads for dyn Tickets + '_ {
@@ -421,6 +426,61 @@ mod tests {
             None,
         );
         (j, stub.calls)
+    }
+
+    /// A whole history the page read of the port already judges without a
+    /// second read: the answers are consulted before the own reads, and an
+    /// answer spends no slot of the cap. An issue the map does not hold is
+    /// read as before, and its failure said as before.
+    #[test]
+    fn a_history_the_page_already_read_judges_without_a_second_read() {
+        struct Counting {
+            calls: Vec<String>,
+        }
+        impl Reads for Counting {
+            fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+                self.calls.push(format!("history {n}"));
+                Err(Outcome::Unread(Unread::Cut))
+            }
+            fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+                self.calls.push("marks".to_string());
+                Ok(Whole::new(vec![]))
+            }
+        }
+        // #7 and #8 are the issues the page cut short; the rest are whole.
+        let w = world(8);
+        let open = work(&w);
+        let cut: BTreeSet<u64> = [7u64, 8].into_iter().collect();
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(7u64, Ok(took))].into_iter().collect();
+        let mut reads = Counting { calls: Vec::new() };
+        let j = judge(
+            &mut reads,
+            &open,
+            &cut,
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert!(
+            !j.lines.iter().any(|l| l.contains("#7 waits")),
+            "the answer judges without a line: {:?}",
+            j.lines
+        );
+        assert!(
+            j.lines.iter().any(|l| l.contains("#8 waits")),
+            "the unread issue says it waits: {:?}",
+            j.lines
+        );
+        // One own read, for #8 alone, and the marks read after it: the
+        // answer spent no slot of the cap.
+        assert_eq!(reads.calls, ["history 8".to_string(), "marks".to_string()]);
     }
 
     fn why(c: Credit) -> Option<Why> {
