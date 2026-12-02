@@ -26,7 +26,7 @@ The first release candidate of tehas 2.0: pause is the host flag alone and the c
 - Pause is the host flag alone: `tehas pause` and `tehas resume`. The old control issue is an ordinary issue: `tehas:pause` on it pauses nothing, and a label or an answered retry on it starts work. `TEHAS_CONTROL_ISSUE` only warns; `tehas setup` ignores `--control-issue`.
 - The update carries a live pause on the old control issue to the host flag, once. A failed read pauses the host and stops `install.sh` with 69.
 - `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory.
-- When `state/account-ids` cannot be read, a start with an approval exits 78 before GitHub is asked.
+- When `state/account-ids` is there but cannot be read, a start with an approval exits 78 before GitHub is asked.
 - The pinned Pi npm tree takes minimatch 11.0.8 and ws 8.23.1, past four published advisories.
 
 ### Known issues
