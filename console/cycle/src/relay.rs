@@ -334,13 +334,21 @@ pub struct Via {
     pub writes: Writes,
 }
 
+/// The gh program of a run: the one the run was given, else the name of
+/// PATH, so one switch names the stub for the whole of a cycle
+/// (TEHAS_GH_BIN in tests). One owner: the relay's Via and the start's
+/// no-cycle comment both take it.
+pub(crate) fn gh_word() -> PathBuf {
+    std::env::var_os("TEHAS_GH_BIN")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("gh"), PathBuf::from)
+}
+
 impl Via {
     /// gh from PATH (TEHAS_GH_BIN in tests) and `<home>/bin/tehasbot
     /// github-token`, the command the renewer asks too.
     pub fn from_env(home: &Path, writes: Writes) -> Via {
-        let gh = std::env::var_os("TEHAS_GH_BIN")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| PathBuf::from("gh"), PathBuf::from);
+        let gh = gh_word();
         Via {
             gh,
             token: home.join("bin/tehasbot"),
