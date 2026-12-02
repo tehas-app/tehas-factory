@@ -27,14 +27,15 @@ pub const LISTS: [&str; 6] = [RUNNING, QUEUED, AWAITING, STOPPED, PLANNED, COMPL
 pub const NUMBER: &str = "number";
 pub const TITLE: &str = "title";
 pub const URL: &str = "url";
-pub const CREATED_AT: &str = "createdAt";
+pub(crate) const CREATED_AT: &str = "createdAt";
 pub const UPDATED_AT: &str = "updatedAt";
 pub const CLOSED_AT: &str = "closedAt";
 
-/// The fields of an issue in the snapshot's lists, in their order.
-pub const LISTED: [&str; 6] = [NUMBER, TITLE, URL, CREATED_AT, UPDATED_AT, CLOSED_AT];
+/// The fields of an issue in the snapshot's lists, in their order. The
+/// row builders are the outside readers of these names.
+pub(crate) const LISTED: [&str; 6] = [NUMBER, TITLE, URL, CREATED_AT, UPDATED_AT, CLOSED_AT];
 
-/// An issue of the snapshot's lists, its fields of [`LISTED`] in order,
+/// An issue of the snapshot's lists, its fields of `LISTED` in order,
 /// given by position.
 pub fn listed(values: [J; 6]) -> J {
     obj(LISTED.into_iter().zip(values).collect())
