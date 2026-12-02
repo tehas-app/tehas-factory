@@ -2235,7 +2235,10 @@ mod tests {
 
     /// A fixture beside the status tests' fixtures, as the bytes it holds.
     fn fixture(name: &str) -> String {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/status-json");
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
         fs::read_to_string(format!("{dir}/{name}")).expect(name)
     }
 
