@@ -371,7 +371,7 @@ fn env(name: &str) -> String {
 
 /// What a start does with a caps wait it cannot read: refuse with 78,
 /// naming the setting and the shape. The value itself belongs to the core.
-fn caps_wait_or_refuse() -> Result<u64, u8> {
+fn caps_wait_or_refuse() -> Result<u64, i32> {
     sandbox::caps_wait().map_err(|shape| {
         eprintln!("tehas work: TEHAS_CAPS_WAIT must be {shape}, not starting a cycle");
         78
