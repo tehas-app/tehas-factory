@@ -34,11 +34,12 @@ const DAY: i64 = 86_400;
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 // Past the busy timeout, or a second try never starts.
 const OPEN_RETRY: Duration = Duration::from_millis(50);
-/// How long SQLite itself waits on its locks inside one try of the open.
-/// The open's wait bounds one holder's turn; this bounds one try of it, so
-/// the waiter sees the file between tries and restarts on progress. Tests
-/// inject their own through [`open_inner`].
-pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long SQLite itself waits on its locks in one statement that meets
+/// them. A try of the open can overshoot the wait by a busy timeout or so,
+/// since each such statement waits it, which is why the errors of a timeout
+/// say "about". The open's wait bounds one holder's turn; tests inject
+/// their own waits and busy timeouts through [`open_inner`].
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const EVENTS: [&str; 7] = [
     "ready", "started", "ended", "awaiting", "merged", "closed", "stopped",
@@ -223,18 +224,17 @@ fn wait_with_progress<T, E>(
     }
 }
 
-/// A wait as its errors name it: whole seconds as they are, a part of a
-/// second as that part, never rounded down to nothing.
+/// A wait as its errors name it: whole seconds as they are; a part of a
+/// second as that part, digits kept to the last one that moves, so no
+/// positive wait reads as no time.
 fn wait_text(wait: Duration) -> String {
-    let secs = if wait.subsec_nanos() == 0 {
-        wait.as_secs().to_string()
-    } else {
-        format!("{:.3}", wait.as_secs_f64())
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string()
-    };
-    format!("{secs} s")
+    if wait.subsec_nanos() == 0 {
+        return format!("{} s", wait.as_secs());
+    }
+    let fraction = format!("{:09}", wait.subsec_nanos())
+        .trim_end_matches('0')
+        .to_string();
+    format!("{}.{} s", wait.as_secs(), fraction)
 }
 
 /// The turn of the database: the flock of its lock file, waited for up to

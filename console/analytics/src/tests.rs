@@ -1649,7 +1649,9 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 gate.wait();
-                db::open_inner(&home_path, now, wait, db::BUSY_TIMEOUT)
+                // The real busy timeout: this test is about the turn, and
+                // no busy wait may answer before its holder does.
+                db::open_inner(&home_path, now, wait, std::time::Duration::from_secs(5))
                     .map(|(conn, moved)| {
                         assert!(moved.is_none(), "opener {i} moved a good database aside");
                         drop(conn);
@@ -1684,7 +1686,7 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
         &home,
         now,
         std::time::Duration::from_millis(300),
-        db::BUSY_TIMEOUT,
+        std::time::Duration::from_secs(5),
     )
     .unwrap_err();
     let waited = start.elapsed();
@@ -1728,7 +1730,7 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 gate.wait();
-                match db::open_inner(&home_path, now, wait, db::BUSY_TIMEOUT) {
+                match db::open_inner(&home_path, now, wait, std::time::Duration::from_secs(5)) {
                     Ok(_) => Err(format!("opener {i} took the turn of a held database")),
                     Err(e) if e.contains("no progress") => Ok(()),
                     Err(e) => Err(format!("opener {i}: {e}")),
@@ -1742,8 +1744,9 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
     }
     let all = start.elapsed();
     drop(held);
-    // Four waits of 300 ms taken together are a fraction of this: the bound
-    // only catches a queue that waits one behind the other, or for ever.
+    // Each opener waits its own 300 ms at once. Even four taken one
+    // behind the other stay under this bound: what it catches is a queue
+    // that hangs for ever rather than each of its openers timing out.
     assert!(
         all < std::time::Duration::from_secs(8),
         "the queue of four took {all:?}"
@@ -1758,8 +1761,12 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
 /// The Busy retry of the open restarts its wait on a writer's progress, the
 /// same way the turn wait does. The busy timeout is injected through
 /// `open_inner`, so the test needs neither the real five seconds nor the
-/// real ten: a writer that commits again and again moves the file under an
-/// opener whose wait is a third of the writer's hold.
+/// real ten. The writer commits every 30 ms for over two of the opener's
+/// two-second waits, so a deadline that did not restart on progress would
+/// time out under the hold; the open ends when the writer stops, whether
+/// through a commit gap or a restart. The margins are wide on purpose, as
+/// the queue test's are: only a stall of seconds, not the writer's 30 ms
+/// tick, may make this fail.
 #[test]
 fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     let home = scratch("busy-progressing");
@@ -1767,6 +1774,9 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     // Schema 4 and the delete journal: a writer holds the file, so both the
     // check and the migration of the open come back Busy while it holds.
     schema_4_file(&file, SCHEMA_4[0].1);
+    // The writer holds several of the opener's waits, and stops when the
+    // opener has its answer.
+    let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let writer = std::thread::spawn({
         let file = file.clone();
         move || {
@@ -1776,7 +1786,8 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
             let start = std::time::Instant::now();
             let mut seq = 0i64;
-            while start.elapsed() < std::time::Duration::from_millis(1600) {
+            while stop_r.try_recv().is_err() && start.elapsed() < std::time::Duration::from_secs(5)
+            {
                 seq += 1;
                 // The commit opens a gap the open's next try can step into;
                 // either way the file moves every 30 ms or so.
@@ -1791,14 +1802,16 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             conn.execute_batch("COMMIT").unwrap();
         }
     });
-    let (conn, moved) = db::open_inner(
+    let opened = db::open_inner(
         &home,
         1_792_000_000,
-        std::time::Duration::from_millis(300),
+        std::time::Duration::from_secs(2),
         std::time::Duration::from_millis(40),
-    )
-    .unwrap();
+    );
+    // A closed channel only says the writer already held its several waits.
+    let _ = stop_s.send(());
     writer.join().unwrap();
+    let (conn, moved) = opened.unwrap();
     assert!(moved.is_none(), "a good database was moved aside");
     drop(conn);
     let read = Connection::open(&file).unwrap();
