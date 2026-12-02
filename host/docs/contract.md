@@ -707,7 +707,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   and the flag goes in 3.0. The poll
   no longer reads the control issue, which saves two GitHub calls each
   poll, and the issue is no longer exempt from work: a `tehas:ready` on
-  it starts it as any issue, `tehas tidy` no longer leaves it out, and a
+  it starts it as any issue, tidy no longer leaves it out, and a
   pull request that closes it refreshes as any pull. `tehas status
   --json` keeps `paused.label` false through 2.x (read `paused.local`; the
   name goes in 3.0), the `pause` object of `live/status.json` is the flag
