@@ -447,17 +447,18 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     });
     match q.open.iter().find(|o| o.number == c.control) {
         Some(o) => {
-            // The guard here asks about every label the control issue
-            // carries, so the mark's exemption cannot reach it: the page's
-            // timeline is kept only when the guard vouches for it, and one
-            // cut short of the last `tehas:pause` event is read again rather
-            // than decide the pause. A page that left the control issue's
-            // events out entirely is already in `dropped` and holds its REST
-            // read. The guard runs again here, with nothing exempt, and its
-            // answer for the queue is kept beside the issue: the two differ
-            // only for an issue whose labels are the mark alone, and reading
-            // the timeline once and sharing it would give the control issue
-            // the queue's exemption.
+            // The poll's ask names no control ticket, so the board's
+            // stand-aside has already left the mark the ask reads no events
+            // of out of this page's labels, the control issue like any
+            // other. The guard here keeps the timeline question: it asks
+            // about every label the page leaves the issue with, and the
+            // page's timeline is kept only when the guard vouches for it,
+            // and one cut short of the last `tehas:pause` event is read
+            // again rather than decide the pause. A page that left the
+            // control issue's events out entirely is already in `dropped`
+            // and holds its REST read. The guard runs again here, with
+            // nothing exempt: the queue's answer is not shared with it, as
+            // that would give the control issue the queue's exemption.
             let events = if github::dropped_events(o, &[]) {
                 issues
                     .get(&o.number.to_string())

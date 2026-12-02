@@ -30,5 +30,7 @@ tehas-cycle = { path = "../cycle" }
 tehas-ports = { path = "../ports" }
 
 [dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }
 # The dispatcher's read of the limit, which a test holds to the console's.
 tehas-dispatch = { path = "../dispatch" }

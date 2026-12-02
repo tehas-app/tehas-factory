@@ -809,6 +809,99 @@ poll. A factory whose `tehas api` lists the feature `wake` has it.
 Exit 0 the poll is asked for; 1 the file could not be written; 64 an argument
 other than `--json`, which writes nothing; 78 without an instance.
 
+## tehas epics
+
+```
+tehas epics [--json]
+```
+
+```json
+{
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "epics": [
+    {
+      "number": 20,
+      "title": "Issue 20",
+      "url": "https://github.com/acme/widget/issues/20",
+      "total": 3,
+      "completed": 2,
+      "more": 1,
+      "subIssues": [
+        {
+          "number": 21,
+          "title": "Sub 21",
+          "url": "https://github.com/acme/widget/issues/21",
+          "state": "closed"
+        },
+        {
+          "number": 22,
+          "title": "Sub 22",
+          "url": "https://github.com/acme/widget/issues/22",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "title": "Issue 9",
+      "url": "https://github.com/acme/widget/issues/9",
+      "total": 1,
+      "completed": 1,
+      "more": 0,
+      "subIssues": [
+        {
+          "number": 10,
+          "title": "Sub 10",
+          "url": "https://github.com/acme/widget/issues/10",
+          "state": "open"
+        }
+      ]
+    }
+  ],
+  "unlinked": [13]
+}
+```
+
+Prints the repository's open epics: the open issues that hold sub-issues,
+GitHub's own links, the same ones the dispatcher reads. Text mode gives one
+line per epic, newest first, and one line for the unlinked issues when there
+are any; `--json` prints the document above instead. The same read and the
+same builder also write `live/epics.json` for the dashboard's epics panel
+([Files under live/](#files-under-live)), so the terminal and the panel say
+the same thing. The command makes no write to GitHub.
+
+- **A sub-issue of another repository**: it counts in `total` and shows up in
+  `more`, but is never named, so a sub-issue elsewhere, perhaps in a private
+  repository, is not printed.
+- **An epic with no sub-issues**: it is not an epic; it is a person's word
+  waiting for links. It appears under `unlinked`, and `tehasbot health` warns
+  about these too.
+
+`api/epics.schema.json` in the source says what the object holds, and
+`api/epics.sample.json` is the object.
+
+| Field | Meaning |
+| --- | --- |
+| `generatedAt` | When the command read GitHub, UTC |
+| `repo` | The repository, `owner/name`, as `TEHAS_REPO` gives it |
+| `epics` | The open issues that hold sub-issues, newest first |
+| `epics.number` | The issue's number |
+| `epics.title` | The issue's title, at most 300 characters |
+| `epics.url` | The issue's address on GitHub |
+| `epics.total` | All of the epic's sub-issues, GitHub's count |
+| `epics.completed` | Of those, the ones closed |
+| `epics.more` | Sub-issues of the count that are not in `subIssues`: they are elsewhere, perhaps private, and are named by no field |
+| `epics.subIssues` | The epic's sub-issues of this repository, in the order the epic gives them |
+| `epics.subIssues.number` | The sub-issue's number |
+| `epics.subIssues.title` | The sub-issue's title, at most 300 characters |
+| `epics.subIssues.url` | The sub-issue's address on GitHub |
+| `epics.subIssues.state` | `open` or `closed` |
+| `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
+
+Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
+other than `--json`, which prints nothing; 78 without an instance.
+
 ## tehas drain
 
 ```
