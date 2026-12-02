@@ -6,7 +6,10 @@
 //! blueprint's: its key names the same item, the ticket answers no notes
 //! there, so the blueprint answers and the ticket is never asked. The ticket
 //! is asked only where its notes are its own to answer, and none there is
-//! the answer, not a call for the blueprint beside it.
+//! the answer, not a call for the blueprint beside it. The one exception:
+//! when the blueprint's whole read comes back cut past the bound, the
+//! newest hundred are asked of the ticket's tail, as the base read asked
+//! them — the whole read names a bound no tail carries.
 
 use serde_json::{json, Value};
 use tehas_core::time::iso;
@@ -139,10 +142,19 @@ fn one(
     // same-item ticket answers no notes, so asking it would pay two reads of
     // the one item for the issue that has no comments at all. A site whose
     // ticket refuses notes as unsupported is answered from the blueprint
-    // here too, as the port's word on the one item's comments asks.
+    // here too, as the port's word on the one item's comments asks. Only a
+    // read cut past the bound asks the ticket beside it: a hundred and one
+    // comments are no answer the whole read can give, but the newest
+    // hundred stand in any ticket's tail, and the base read judged them.
+    // A cut says at least the bound of comments are there, so the tail
+    // cannot be the same-item emptiness standing for none.
     let comments = match (key.same_item(), blueprints) {
         (Some(no), Some(b)) => match b.comments(no, Bound::from(NEWEST)) {
             Ok(whole) => whole.into_items(),
+            Err(Outcome::Unread(Unread::Cut)) => match t.notes(&key, Window::Last(NEWEST)) {
+                Ok(took) => took.items,
+                Err(o) => return fail(&o),
+            },
             Err(o) => return fail(&o),
         },
         _ => match t.notes(&key, Window::Last(NEWEST)) {
@@ -460,9 +472,11 @@ mod tests {
         // carries the notes (the adapter's `notes` tests pin the newest
         // alone, oldest first) and as the same bound where a site's
         // comments are only ever read whole, as a same-item world's are.
-        // There a hundred stand and are judged; a hundred and one is a
-        // read the poll cannot make, and it fails closed as a refused
-        // read does rather than judge comments the old read never saw.
+        // There a hundred stand and are judged; a hundred and one cut the
+        // whole read, and the newest hundred are asked of the ticket's
+        // tail, as the old read asked them. A same-item world answers no
+        // notes at all, so its none comes back; where that tail read
+        // fails too the poll fails closed, as a refused read does.
         let world = |count: u64| {
             World::new().ticket(7, |t| {
                 let mut t = t.comment("alice", "note 1");
@@ -488,7 +502,47 @@ mod tests {
         )
         .pop()
         .unwrap();
-        assert_eq!(a["failed"], json!(true), "a hundred and one are Cut: {a}");
+        assert!(a["failed"].is_null(), "the tail is asked, not failed: {a}");
+        assert!(
+            nodes(a).is_empty(),
+            "a same-item ticket answers no notes, so its none comes back"
+        );
+        // Where the tail read fails too the read fails closed, and the
+        // line is the notes read's own.
+        let faulty = Faulty::new(FakeSite::new(&world(101)))
+            .on(Op::Tickets(TicketsOp::Notes), Fault::Unreachable);
+        let mut tickets = faulty.tickets(&by, caller).unwrap();
+        let mut blueprints = faulty.blueprints(&by, caller).unwrap();
+        let a = all(
+            Some(tickets.as_mut()),
+            Some(blueprints.as_mut()),
+            &words(),
+            &[7],
+        )
+        .pop()
+        .unwrap();
+        assert_eq!(a["failed"], json!(true), "a failed tail fails closed: {a}");
+        assert_ne!(a["line"], json!(NO_HANDLE), "the notes read's own line");
+    }
+
+    /// Past the bound of the one whole read the newest hundred are still
+    /// the answer, asked of the ticket's own tail window as the base read
+    /// asked them. The fake's same-item worlds answer no notes, so this
+    /// world says its tickets answer, as the site that wires both faces
+    /// of one issue does.
+    #[test]
+    fn past_a_hundred_whole_comments_the_ticket_tail_answers_the_newest_hundred() {
+        let world = World::new().same_item_notes().ticket(7, |t| {
+            let mut t = t.text("asked.");
+            for i in 1..=103 {
+                t = t.comment("alice", &format!("note {i}"));
+            }
+            t
+        });
+        let ns = read(&world, 7);
+        assert_eq!(ns.len(), 100, "the newest hundred of the ticket's notes");
+        assert_eq!(ns[0]["body"], "note 4", "the oldest are the tail's to drop");
+        assert_eq!(ns[99]["body"], "note 103", "the newest, last");
     }
 
     #[test]
