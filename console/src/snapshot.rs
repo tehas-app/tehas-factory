@@ -604,9 +604,7 @@ pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
         _ => format!("console-{issue}.txt"),
     };
     let mut section = tail(live, issue, name, ended, lines)?;
-    for line in &mut section.lines {
-        *line = tehas_core::mask::mask(line);
-    }
+    section.lines = tehas_core::mask::mask_lines(&section.lines);
     Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 

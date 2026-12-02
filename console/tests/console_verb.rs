@@ -102,9 +102,8 @@ fn a_signed_number_is_a_usage_error() {
 fn a_key_that_spans_lines_prints_no_body() {
     let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
     let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
-    let key = format!(
-        "-----BEGIN EC PRIVATE KEY-----\n{body1}\n{body2}\n-----END EC PRIVATE KEY-----\n"
-    );
+    let key =
+        format!("-----BEGIN EC PRIVATE KEY-----\n{body1}\n{body2}\n-----END EC PRIVATE KEY-----\n");
     let d = TestDir::new("console-verb-pem");
     let home = d.path().join("tehas");
     let live = Home::new(&home).live_dir();

@@ -102,6 +102,43 @@ pub fn mask(s: &str) -> String {
     hide(PRIVATE.get().and_then(Option::as_ref), &s)
 }
 
+/// The lines of a window masked as one whole: what the single-string rule of
+/// [`crate::secret`] does when a key is one string, a tail reader needs when
+/// it keeps lines. A header whose footer is not on its line opens a block:
+/// the line keeps its header, and the lines through the footer's line answer
+/// `***`. A footer met with no open block mutes from the segment's start, the
+/// window's first line or just after the last closed block, through itself:
+/// the window can start inside a key, and its body lines have no shape of
+/// their own to be caught by. A block the window never ends mutes to the
+/// window's end. The state is one flag and a start index, so the buffer is
+/// the caller's window, which both tail readers bound. #4019.
+pub fn mask_lines(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_block = false;
+    let mut seg_start = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if in_block {
+            out.push("***".to_string());
+            if crate::secret::block_end(line) {
+                in_block = false;
+                seg_start = i + 1;
+            }
+        } else if crate::secret::open_block(line) {
+            in_block = true;
+            out.push(mask(line));
+        } else if crate::secret::block_end(line) {
+            for muted in &mut out[seg_start..] {
+                *muted = "***".to_string();
+            }
+            out.push("***".to_string());
+            seg_start = i + 1;
+        } else {
+            out.push(mask(line));
+        }
+    }
+    out
+}
+
 // The literal values the mask hides: the values this program was started with
 // whose names say they are secret, and the provider keys the host's models.json
 // holds as literals. Each is hidden as literal text wherever it appears,

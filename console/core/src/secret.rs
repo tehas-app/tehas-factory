@@ -36,6 +36,37 @@ fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
         .then_some(end + 5)
 }
 
+/// The end of a live private key header at `i`: its words, unless the mask
+/// has already hidden the block behind it.
+fn key_header(b: &[u8], i: usize) -> Option<usize> {
+    let keep = key_line_end(b, i + 11)?;
+    (!b[keep..].starts_with(b"***")).then_some(keep)
+}
+
+/// Whether `s` holds a private key header whose footer is not in it: a line
+/// that opens a block continuing past itself. The shape stays here, beside
+/// the whole-string rule of `at`.
+pub(crate) fn open_block(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----BEGIN ")
+            && key_header(b, i)
+                .is_some_and(|keep| !(keep..b.len()).any(|j| b[j..].starts_with(b"-----END ")))
+    })
+}
+
+/// Whether `s` holds the footer of a private key block. A footer with a
+/// live header before it on the line belongs to that block's own line, the
+/// whole-string rule's; only an orphan footer answers true here.
+pub(crate) fn block_end(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----END ")
+            && key_line_end(b, i + 9).is_some()
+            && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
+    })
+}
+
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
 /// A GitHub token, a provider key (`sk-`), a Slack token, an AWS key id, a JWT
 /// and a private key block. A token is a token whatever comes before it, as a
