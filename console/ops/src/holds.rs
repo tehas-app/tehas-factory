@@ -2617,6 +2617,50 @@ mod tests {
     }
 
     #[test]
+    fn resume_waits_behind_the_door_so_a_hold_written_under_it_does_not_outlive_it() {
+        // The race of the issue: a carry running beside a resume writes its
+        // hold behind the door's lock. The clear must go through the same
+        // door: waiting behind the lock, it sees the hold and removes it; a
+        // clear that bypasses the door finds nothing, says the host resumed,
+        // and the hold written after it stands over the resume. The holder
+        // is a process of its own, as in the poll-lock test: a lock this
+        // process took would not stop this process.
+        let d = dir("pause-clear-behind-the-door");
+        let file = pause_file(&d);
+        let lock = PathBuf::from(format!("{}.lock", file.display()));
+        let hold = flag_bytes(
+            "tehas-update",
+            "2026-10-15T10:00:00Z",
+            "a failed read",
+            Some("update"),
+        );
+        let mut holder = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(&lock)
+            .arg("-c")
+            .arg(format!(
+                "echo held; sleep 0.2; printf '%s' '{hold}' > '{}'",
+                file.display()
+            ))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut said,
+        )
+        .unwrap();
+        assert_eq!(said.trim(), "held", "the holder never took the lock");
+        assert_eq!(pause_clear(&file, account::uid()), 0);
+        holder.wait().unwrap();
+        assert!(
+            !file.exists(),
+            "the hold written behind the lock does not outlive the resume"
+        );
+    }
+
+    #[test]
     fn the_verbs_of_the_pause_flag_check_their_arguments() {
         for bad in [
             args(&[]),
