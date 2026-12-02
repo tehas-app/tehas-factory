@@ -36,7 +36,7 @@ fn open_of(s: &State, key: &TicketKey) -> bool {
 
 fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ticket> {
     let item = &s.items[at];
-    let digest = digest(s, item).ok_or(Outcome::NotFound)?;
+    let digest = digest(s, item)?.ok_or(Outcome::NotFound)?;
     let history = match history.or(depth.history()) {
         Some(w) => window(&item.history, w)?,
         None => Took {
@@ -88,16 +88,19 @@ fn blocker(s: &State, on: &Item) -> Blocker {
     }
 }
 
-/// Every ticket's digest, in list order.
-fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Vec<TicketDigest> {
-    let mut all: Vec<TicketDigest> = s
-        .items
-        .iter()
-        .filter(|i| keep(i))
-        .filter_map(|i| digest(s, i))
-        .collect();
+/// Every ticket's digest, in list order. A ticket the board answers
+/// with no id for one of its marks fails the whole read, as the
+/// adapter's node map does: the item is refused, not dropped in
+/// silence (#4050).
+fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Got<Vec<TicketDigest>> {
+    let mut all: Vec<TicketDigest> = Vec::new();
+    for i in s.items.iter().filter(|i| keep(i)) {
+        if let Some(d) = digest(s, i)? {
+            all.push(d);
+        }
+    }
     list_order(&mut all);
-    all
+    Ok(all)
 }
 
 /// Does the filter take the item?
@@ -126,10 +129,14 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
 /// The closed tickets whose close time `when` takes and whose item
 /// `filter` takes, in list order. A ticket's merged changes are those that
 /// close it where ticket and blueprint are one item; none in a split world.
-fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
-    listed(s, |i| {
+fn closed_tickets(
+    s: &State,
+    filter: &Filter,
+    when: impl Fn(At) -> bool,
+) -> Got<Vec<ClosedTicket>> {
+    Ok(listed(s, |i| {
         !i.open && i.closed.is_some_and(&when) && takes(filter, i)
-    })
+    })?
     .into_iter()
     .filter_map(|d| {
         let at = s.ticket_at(&d.key)?;
@@ -142,7 +149,7 @@ fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Vec<
             digest: d,
         })
     })
-    .collect()
+    .collect())
 }
 
 /// The merged changes that close a ticket, where ticket and blueprint are
@@ -317,13 +324,13 @@ impl Tickets for Handle {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            whole(listed(s, |i| takes(filter, i)), bound)
+            whole(listed(s, |i| takes(filter, i))?, bound)
         })
     }
 
     fn recent(&mut self, filter: &Filter, n: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = listed(s, |i| takes(filter, i));
+            let mut all = listed(s, |i| takes(filter, i))?;
             newest_first(&mut all, |d| d);
             Ok(first(all, n.get()))
         })
@@ -331,7 +338,7 @@ impl Tickets for Handle {
 
     fn recently_closed(&mut self, n: NonZeroU32) -> Got<Took<ClosedTicket>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = closed_tickets(s, &Filter::default(), |_| true);
+            let mut all = closed_tickets(s, &Filter::default(), |_| true)?;
             newest_first(&mut all, |c| &c.digest);
             Ok(first(all, n.get()))
         })
@@ -342,14 +349,14 @@ impl Tickets for Handle {
             if !s.count_any_on && !filter.carrying_any.is_empty() {
                 return Err(Outcome::Refused(Refusal::Unsupported));
             }
-            Ok(listed(s, |i| takes(filter, i)).len() as u64)
+            Ok(listed(s, |i| takes(filter, i))?.len() as u64)
         })
     }
 
     fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
-            digest(s, &s.items[at]).ok_or(Outcome::NotFound)
+            digest(s, &s.items[at])?.ok_or(Outcome::NotFound)
         })
     }
 
@@ -357,7 +364,7 @@ impl Tickets for Handle {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
             let item = &s.items[at];
-            let digest = digest(s, item).ok_or(Outcome::NotFound)?;
+            let digest = digest(s, item)?.ok_or(Outcome::NotFound)?;
             let mut with = WithCloser::new(digest);
             if !item.open {
                 with.closer = item.closer.clone();
@@ -441,7 +448,7 @@ impl Tickets for Handle {
             if filter.kind.is_some() || filter.target.is_some() {
                 return Err(Outcome::Refused(Refusal::Unsupported));
             }
-            whole(closed_tickets(s, filter, |c| c >= since_at), bound)
+            whole(closed_tickets(s, filter, |c| c >= since_at)?, bound)
         })
     }
 
@@ -461,7 +468,7 @@ impl Tickets for Handle {
                         Within::Titles => matches(words, &i.title),
                         Within::Everything => matches(words, &format!("{}\n{}", i.title, i.text)),
                     }
-            });
+            })?;
             Ok(first(hits, n.get()))
         })
     }
@@ -470,7 +477,7 @@ impl Tickets for Handle {
         self.run(Pool::Calls, |s, _| {
             let mine = listed(s, |i| {
                 i.created >= since_at && i.author.as_ref().and_then(|a| a.id.as_ref()) == Some(by)
-            });
+            })?;
             let all = mine
                 .into_iter()
                 .filter_map(|d| {
@@ -502,7 +509,7 @@ impl Tickets for Handle {
                         || comments_of(s, &i.comments, false)
                             .iter()
                             .any(|c| has_marker(&c.markers, kind, key)))
-            });
+            })?;
             whole_kept(found.into_iter().map(|d| d.key).collect())
         })
     }
@@ -561,7 +568,7 @@ impl Tickets for Handle {
             if !s.targets.iter().any(|t| t.id == *target) {
                 return Err(Outcome::NotFound);
             }
-            whole(listed(s, |i| i.target.as_ref() == Some(target)), bound)
+            whole(listed(s, |i| i.target.as_ref() == Some(target))?, bound)
         })
     }
 
@@ -578,7 +585,7 @@ impl Tickets for Handle {
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
-                let Some(d) = digest(s, item) else { continue };
+                let Some(d) = digest(s, item)? else { continue };
                 if item.seq > after {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
@@ -1318,7 +1325,7 @@ mod tests {
             .unwrap();
         let all = h.list(&Filter::default(), Bound::new(100).unwrap()).unwrap();
         let held = |n: u64| {
-            all.items
+            all.items()
                 .iter()
                 .find(|d| d.key == w.key(n))
                 .expect("the ticket is listed")

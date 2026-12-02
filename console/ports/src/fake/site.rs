@@ -1089,9 +1089,15 @@ pub(crate) fn blueprint(s: &State, item: &ItemRec, depth: Depth) -> Got<Blueprin
     })
 }
 
-/// A ticket's fields.
-pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
-    let key = item.ticket.clone()?;
+/// A ticket's fields, None for an item that is not a ticket. Err for a
+/// mark the board answers with no id: the item is refused, as the real
+/// board read refuses such an answer; a read fails, it does not drop
+/// the item in silence (#4050).
+pub(crate) fn digest(s: &State, item: &ItemRec) -> Got<Option<TicketDigest>> {
+    let key = match item.ticket.clone() {
+        Some(key) => key,
+        None => return Ok(None),
+    };
     let state = match (&item.open, &item.reason) {
         (true, _) => crate::TicketState::Open,
         (false, reason) => {
@@ -1113,15 +1119,18 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         .find(|i| i.parts.contains(&key))
         .and_then(|i| i.ticket.clone())
         .map(Ref::Here);
-    let marks_held: Vec<MarkHeld> = item
-        .marks
-        .iter()
-        .filter_map(|m| {
-            s.board_id_of(&mark_name(m))
-                .map(|id| MarkHeld::new(m.clone(), id))
-        })
-        .collect();
-    Some(TicketDigest {
+    let mut marks_held: Vec<MarkHeld> = Vec::new();
+    for m in &item.marks {
+        let name = mark_name(m);
+        if name.is_empty() {
+            continue;
+        }
+        match s.board_id_of(&name) {
+            Some(id) => marks_held.push(MarkHeld::new(m.clone(), id)),
+            None => return Err(Outcome::Unread(Unread::Malformed)),
+        }
+    }
+    Ok(Some(TicketDigest {
         link: s.ticket_link(&key),
         parent,
         key,
@@ -1137,7 +1146,7 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         created: item.created,
         updated: item.updated,
         revision: revision(item.revision),
-    })
+    }))
 }
 
 /// A ticket's label names in the order they were put on: each mark by

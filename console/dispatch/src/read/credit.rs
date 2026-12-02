@@ -503,19 +503,16 @@ mod tests {
         );
     }
 
-    /// The same shape on the credit path: the item arrives refused, so
-    /// no credit stands. A judge never credits an item whose board
-    /// answer it could not read (#4050).
+    /// The same shape on the credit path: the judge skips an item whose
+    /// answer came back refused, so no credit stands. The refused item
+    /// is the queue's own answer for an unseeded mark, read key by key:
+    /// `several` carries it as a per-key refusal (pinned in the fake's
+    /// tests), and a judge that never sees the item credits nothing
+    /// (#4050).
     #[test]
-    fn the_judge_credits_nothing_for_an_item_whose_board_answer_was_refused() {
-        use tehas_ports::{Outcome, TicketKey, Unread, WorkItem};
+    fn the_judge_credits_nothing_for_an_item_the_queue_refused() {
         let w = world(1);
-        let refused: Vec<(TicketKey, Got<WorkItem>)> =
-            vec![(w.key(1), Err(Outcome::Unread(Unread::Malformed)))];
-        let open = OpenWork {
-            items: Whole::new(refused),
-            control: None,
-        };
+        let open = OpenWork::default();
         let mut stub = Stub {
             world: w,
             marks: vec![held(READY_ID)],
@@ -535,7 +532,7 @@ mod tests {
         assert_eq!(
             why(j.credits.standing(1, GrantLabel::Ready)),
             Some(Why::NotJudged),
-            "the refused item credits nothing"
+            "an item the queue refused is not judged, so it credits nothing"
         );
         assert!(stub.calls.is_empty(), "a refused item asks for no read");
     }
@@ -600,6 +597,7 @@ mod tests {
                 .seeded(retitled("b", "c", 950))
                 .seeded(ready_by_ann())
         });
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
         let open = work(&w);
         let mut stub = Stub {
             world: w,

@@ -722,6 +722,14 @@ impl World {
         self.lock().seed_board_id(mark, MarkId::new(id));
     }
 
+    /// Say that the board's read answers a mark's label with no id: a
+    /// digest of an item carrying it is refused, as the board's own read
+    /// refuses an answer whose label node carries no id (#4050). Other
+    /// marks go on carrying the default id named from their label.
+    pub fn unseed_board_id(&self, mark: &Mark) {
+        self.lock().unseed_board_id(mark);
+    }
+
     /// Put a label on a ticket by the site's own name, one no mark need
     /// give, such as `won't fix`, as a person does on the site. It stands
     /// after the marks the ticket carries now, and before any put on

@@ -297,8 +297,8 @@ pub(crate) mod fake {
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, HappenedKind, Mark,
-        OpenWork, Scope, Site, Window, ALL_MAX,
+        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind,
+        Mark, OpenWork, Scope, Site, Window, ALL_MAX,
     };
 
     const THE_TABLE: &str = include_str!("../../../../host/labels.tsv");
@@ -331,6 +331,13 @@ pub(crate) mod fake {
 
     /// The open work of `world` as the queue asks the board for it.
     pub(crate) fn work(world: &World) -> OpenWork {
+        try_open_work(world).expect("the queue read answers the test world")
+    }
+
+    /// `work` with its own answer: a queue read that refuses the board's
+    /// answer comes back Err, so a test can see the refusal instead of
+    /// unwrapping it (#4050).
+    pub(crate) fn try_open_work(world: &World) -> Got<OpenWork> {
         let site = FakeSite::new(world);
         let mut board = site
             .board(&Actor::Ours(Scope::Full), Caller::new("test"))
@@ -345,7 +352,7 @@ pub(crate) mod fake {
             ChangeStates::All,
             Window::Last(NonZeroU32::new(20).unwrap()),
         ));
-        board.open_work(&ask, Bound::new(100).unwrap()).unwrap()
+        board.open_work(&ask, Bound::new(100).unwrap())
     }
 
     /// The board's answer and the open changes mapped, each mark spelt by the
