@@ -407,7 +407,7 @@ impl GhRunner for Endless {
 }
 
 #[test]
-fn a_list_longer_than_ten_pages_is_cut_with_no_eleventh_request() {
+fn a_list_longer_than_fifty_pages_is_cut_after_fifty_requests() {
     let asked = Asked::default();
     let runner = Endless {
         asked: Arc::clone(&asked),
@@ -417,7 +417,7 @@ fn a_list_longer_than_ten_pages_is_cut_with_no_eleventh_request() {
         gh.changes(&mine(), Bound::new(10).unwrap()),
         Err(Outcome::Unread(Unread::Cut))
     );
-    assert_eq!(asked.lock().unwrap().len(), 10);
+    assert_eq!(asked.lock().unwrap().len(), 50);
 }
 
 /// A runner for `acme/huge`, 1500 pull requests, #n updated `n` minutes
