@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{count_lines, has, issue_answer, lacks, World};
+use common::{count_having, count_lines, has, issue_answer, lacks, World};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::path::Path;
@@ -357,6 +357,32 @@ fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
     assert_eq!(work_calls(&w), "");
     lacks(&w.gh(), "issue edit");
     assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
+}
+
+#[test]
+fn a_number_that_names_nothing_is_refused_on_its_null_answer() {
+    // The ask of what the number is answers as GitHub does for a number
+    // that names nothing: the alias null with its NOT_FOUND, and gh exited
+    // 1. That is an answer, not a failure: the start takes the number
+    // neither as a pull request nor as an issue, and the adapter asks it
+    // once and not three times over.
+    let w = World::new("start-no-issue-null");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    w.touch("what-is-null");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub's answer for it could not be read",
+    );
+    lacks(&r.out, "it is a pull request");
+    has(&w.gh(), "issueOrPullRequest(number: 7");
+    assert_eq!(count_having(&w.gh(), "issueOrPullRequest(number: 7"), 1);
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
 }
 
 #[test]
