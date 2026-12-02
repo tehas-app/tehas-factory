@@ -46,9 +46,13 @@ const GH: &str = r####"gh_graphql() {
     *subIssues*) [ ! -e "$T/epics-down" ] || exit 1; cat "$T/epics-page.json" ;;
     *"first: 0) { issueCount }"*) [ ! -e "$T/count-down" ] || exit 1
       cat "$T/count.json" ;;
-    # The search of the issues in work, newest moved first.
-    *"sort:updated-desc"*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
+    # The bounded search of the watched issues in work, oldest filed first.
+    *is:open*sort:created-asc*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
       cat "$T/issues-page.json" ;;
+    # The search of the closed issues the watched marks name, the closed
+    # read's fallback when the whole window is cut.
+    *is:closed*sort:created-asc*) [ ! -e "$T/closed-marks-down" ] || exit 1
+      cat "$T/closed-marks.json" ;;
     # The parents' question of `several`: one answer, the control issue.
     *"number parent { number repository"*) cat "$T/parent.json" ;;
     *) cat "$T/shipped.json" ;;
@@ -147,6 +151,8 @@ const RESET: &[&str] = &[
     "shipped-down",
     "closed-down",
     "closed.json",
+    "closed-marks-down",
+    "closed-marks.json",
     "events-next",
     "count-down",
     "control-down",
@@ -374,6 +380,7 @@ impl World {
             issue(6, "needs-human-attention", "OPEN"),
         ];
         self.fx("issues-page.json", &search_page(&issues));
+        self.fx("closed-marks.json", &search_page(&[]));
         self.fx(
             "parent.json",
             "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}\n",
@@ -1434,13 +1441,16 @@ pub fn marks_answer(label_id: &str, label: &str) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// An issue as the site's search returns it for a digest, with one label
-/// and standing times.
+/// An issue as the site's search returns it for a digest, with these
+/// labels (comma separated, as the site returns one issue once) and
+/// standing times.
 pub fn issue(n: u64, label: &str, state: &str) -> String {
-    let (labels, count) = if label.is_empty() {
+    let names: Vec<&str> = label.split(',').filter(|l| !l.is_empty()).collect();
+    let labels: Vec<String> = names.iter().map(|l| json!({"name": l}).to_string()).collect();
+    let (labels, count) = if names.is_empty() {
         ("[]".to_string(), 0)
     } else {
-        (json!({"name": label}).to_string(), 1)
+        (labels.join(","), names.len())
     };
     render(
         include_str!("../fixtures/issue-node.json"),
