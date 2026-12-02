@@ -892,17 +892,37 @@ fn unpack(home: &Path, rehearse: bool) -> Result<(), Fail> {
         }
     }
     let done = swap(home, &new, &scratch.dir.join("old"));
-    if let Err(e) = done {
+    if let Err(mut e) = done {
         // The target's tokens go back where they were found.
-        for t in TokenDir::ALL {
-            let _ = fs::rename(Home::new(&new).token_dir(t), Home::new(home).token_dir(t));
-        }
-        if e.1.contains("left in ") {
+        let stuck = tokens_back(home, &new);
+        if e.1.contains("left in ") || !stuck.is_empty() {
             scratch.keep = true;
+        }
+        if !stuck.is_empty() {
+            e.1 = format!("{}; could not put back the tokens {}", e.1, stuck.join(" "));
         }
         return Err(e);
     }
     Ok(())
+}
+
+/// The target's tokens go back where they were found: each one the staging
+/// directory `new` holds moves under `home` again, as the forward loop left
+/// them. The names of the moves that failed come back: their directories
+/// stand where they are, and the failure keeps and names them rather than
+/// dropping the word.
+fn tokens_back(home: &Path, new: &Path) -> Vec<&'static str> {
+    let mut stuck = Vec::new();
+    for t in TokenDir::ALL {
+        let in_new = Home::new(new).token_dir(t);
+        if fs::symlink_metadata(&in_new).is_err() {
+            continue;
+        }
+        if fs::rename(&in_new, Home::new(home).token_dir(t)).is_err() {
+            stuck.push(t.relative());
+        }
+    }
+    stuck
 }
 
 /// Each directory of the state moves out of the home and its new one moves in;
