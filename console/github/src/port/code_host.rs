@@ -77,7 +77,9 @@ impl CodeHost for GitHub {
     /// number instead, the rest applied to what that answers: see
     /// `numbers.rs`. A mark no label can be is
     /// `Refused(Invalid)` before any request. Read to the end, or to
-    /// one past the bound, or `PAGES_MAX` pages: past those, `Unread(Cut)`.
+    /// one past the bound, or to its page bound: the open pull requests
+    /// reach [`tehas_ports::OPEN_PULLS_PAGES_MAX`] pages, the rest
+    /// `PAGES_MAX`: past those, `Unread(Cut)`.
     /// In the order of their numbers. With bodies, each page's question asks
     /// the body too, no request more, 100 a page still: a body is read as
     /// `change` reads it.
@@ -154,7 +156,9 @@ impl CodeHost for GitHub {
                 Some(c) if !cursors.insert(c.clone()) => {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                Some(_) if pages == PAGES_MAX => return Err(Outcome::Unread(Unread::Cut)),
+                Some(_) if pages == pages_max(filter.states) => {
+                    return Err(Outcome::Unread(Unread::Cut))
+                }
                 Some(c) => after = Some(c),
             }
         }
@@ -411,10 +415,19 @@ fn pull_ask(bodies: bool) -> PullAsk {
     }
 }
 
-/// The most pages of pull requests one `changes` reads: the five thousand
-/// pull requests the manual names (host/docs/tools-dispatch.md). A list
-/// longer than that is `Unread(Cut)`, as a bound is.
-const PAGES_MAX: u32 = 50;
+/// The most pages of pull requests one `changes` reads when the read is not
+/// of open pull requests.
+const PAGES_MAX: u32 = 10;
+
+/// The most pages one `changes` reads: the open pull requests reach the
+/// five thousand the manual names, on the bound the poll's and the cycle
+/// finish's open reads share; every other read stays at ten.
+fn pages_max(states: ChangeStates) -> u32 {
+    match states {
+        ChangeStates::Open => tehas_ports::OPEN_PULLS_PAGES_MAX,
+        _ => PAGES_MAX,
+    }
+}
 
 /// One page of pull requests, read.
 struct Page {
