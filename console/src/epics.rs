@@ -24,10 +24,14 @@
 //! The file is written whole or not at all. A read that fails, or an answer
 //! with errors or without the list, writes nothing and leaves the file there.
 //!
-//! Exit: 0 written; 1 GitHub gave no whole answer, or the file could not be
-//! written; 64 usage.
+//! `tehas epics [--json]` prints the same document on the terminal: one read
+//! of the same pages, the same builder, and a line per epic in text mode.
+//!
+//! Exit: 0 written or printed; 1 GitHub gave no whole answer, or the file
+//! could not be written; 64 usage; 78 without a repository setting.
 
 use serde_json::{json, Value};
+use std::env;
 use std::path::Path;
 use tehas_core::file::Temp;
 use tehas_core::{call, time};
@@ -73,6 +77,100 @@ pub fn main(given: &[String]) -> u8 {
             1
         }
     }
+}
+
+/// The flag word `tehas epics` takes, named once.
+const JSON_FLAG: &str = "--json";
+
+const USAGE: &str = "usage: tehas epics [--json]";
+
+/// Whether the arguments ask for `--json`, or 64 with the usage.
+pub fn words(given: &[String]) -> Result<bool, u8> {
+    match given {
+        [] => Ok(false),
+        [flag] if flag == JSON_FLAG => Ok(true),
+        _ => {
+            eprintln!("{USAGE}");
+            Err(64)
+        }
+    }
+}
+
+/// The document `tehas epics --json` prints: one read of the pages `ask`
+/// answers, mapped by the builder that writes the live file, so the command
+/// and the panel's file never read or build apart.
+fn document(
+    repo: &str,
+    ask: impl FnMut(Option<&str>) -> Result<String, String>,
+    now: &str,
+) -> Result<Value, String> {
+    Ok(epics(repo, &read(ask)?, now))
+}
+
+/// The text mode's lines: one per epic, newest first, and the unlinked
+/// numbers when there are any.
+fn lines(doc: &Value) -> Vec<String> {
+    let mut out: Vec<String> = doc["epics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let more = count(e, "more");
+            let elsewhere = if more > 0 {
+                format!(", {more} elsewhere")
+            } else {
+                String::new()
+            };
+            format!(
+                "#{} {} ({}/{}{}) {}",
+                count(e, "number"),
+                text(e, "title"),
+                count(e, "completed"),
+                count(e, "total"),
+                elsewhere,
+                text(e, "url")
+            )
+        })
+        .collect();
+    let unlinked: Vec<String> = doc["unlinked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|n| n.to_string())
+        .collect();
+    if !unlinked.is_empty() {
+        out.push(format!("unlinked: {}", unlinked.join(", ")));
+    }
+    out
+}
+
+/// `tehas epics [--json]`: the open epics on stdout, from the host's gh.
+pub fn command(given: &[String]) -> u8 {
+    let json = match words(given) {
+        Ok(j) => j,
+        Err(rc) => return rc,
+    };
+    let repo = env::var("TEHAS_REPO").unwrap_or_default();
+    let Some((owner, name)) = repo.split_once('/') else {
+        eprintln!("tehas epics: {repo} is not owner/name");
+        return 64;
+    };
+    let doc = match document(&repo, |c| gh(owner, name, c), &time::iso(time::now())) {
+        Ok(doc) => doc,
+        Err(why) => {
+            eprintln!("tehas epics: {why}");
+            return 1;
+        }
+    };
+    if json {
+        tehas_core::outln!("{doc}");
+    } else {
+        for line in lines(&doc) {
+            tehas_core::outln!("{line}");
+        }
+    }
+    0
 }
 
 fn gh(owner: &str, name: &str, cursor: Option<&str>) -> Result<String, String> {
@@ -349,6 +447,74 @@ mod tests {
         assert_eq!(
             format!("{}\n", epics(REPO, &nodes, "2026-10-29T10:00:00Z")),
             include_str!("../tests/fixtures/epics/epics.json")
+        );
+    }
+
+    fn w(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn it_takes_json_alone() {
+        assert_eq!(words(&[]), Ok(false));
+        assert_eq!(words(&w(&[JSON_FLAG])), Ok(true));
+        for bad in [&["--soon"][..], &[JSON_FLAG, JSON_FLAG], &[""], &["now"]] {
+            assert_eq!(words(&w(bad)), Err(64), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_document_is_the_read_and_the_builder_together() {
+        let nodes = vec![
+            issue(10, 1, 0, vec![sub(11, "OPEN")]),
+            issue(4, 0, 0, vec![]),
+        ];
+        let ask = |_c: Option<&str>| Ok::<String, String>(page(nodes.clone(), None));
+        assert_eq!(document(REPO, ask, "t").unwrap(), epics(REPO, &nodes, "t"));
+    }
+
+    // The object tehas epics --json prints is the sample beside the schema.
+    #[test]
+    fn the_command_document_is_the_sample() {
+        let mut other = sub(3, "CLOSED");
+        other["repository"]["nameWithOwner"] = json!("acme/secret");
+        let mut unlinked = issue(13, 0, 0, vec![]);
+        unlinked["labels"] = json!({"nodes": [{"name": EPIC_LABEL}]});
+        let nodes = vec![
+            issue(20, 3, 2, vec![sub(21, "CLOSED"), sub(22, "OPEN"), other]),
+            unlinked,
+            issue(9, 1, 1, vec![sub(10, "OPEN")]),
+        ];
+        let ask = |_c: Option<&str>| Ok::<String, String>(page(nodes.clone(), None));
+        let doc = document(REPO, ask, "2026-11-05T09:00:00Z").unwrap();
+        let sample: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../api/epics.sample.json"
+        )))
+        .unwrap();
+        assert_eq!(doc, sample);
+    }
+
+    #[test]
+    fn the_text_mode_prints_one_line_per_epic_then_the_unlinked() {
+        let doc = json!({
+            "epics": [
+                {"number": 20, "title": "Issue 20", "url": "u20", "total": 3, "completed": 2, "more": 1, "subIssues": []},
+                {"number": 9, "title": "Issue 9", "url": "u9", "total": 1, "completed": 1, "more": 0, "subIssues": []}
+            ],
+            "unlinked": [13, 4]
+        });
+        assert_eq!(
+            lines(&doc),
+            [
+                "#20 Issue 20 (2/3, 1 elsewhere) u20",
+                "#9 Issue 9 (1/1) u9",
+                "unlinked: 13, 4"
+            ]
+        );
+        assert_eq!(
+            lines(&json!({"epics": [], "unlinked": []})),
+            Vec::<String>::new()
         );
     }
 

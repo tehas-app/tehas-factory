@@ -19,6 +19,7 @@ dev --author --issue
 disk --cycles --full --json --publish internal=--publish
 dispatch --dry-run --soon
 drain --json --wait
+epics --json
 export --after --json
 freeze --json --reason
 github

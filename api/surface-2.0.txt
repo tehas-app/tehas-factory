@@ -1140,3 +1140,20 @@ setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
 tool factory_status answer manager.name
 setting TEHAS_COMMENT_APPROVAL
+command epics
+flag epics --json
+field epics.epics
+field epics.epics[].completed
+field epics.epics[].more
+field epics.epics[].number
+field epics.epics[].subIssues
+field epics.epics[].subIssues[].number
+field epics.epics[].subIssues[].state
+field epics.epics[].subIssues[].title
+field epics.epics[].subIssues[].url
+field epics.epics[].title
+field epics.epics[].total
+field epics.epics[].url
+field epics.generatedAt
+field epics.repo
+field epics.unlinked
