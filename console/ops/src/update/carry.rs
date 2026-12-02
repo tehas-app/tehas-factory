@@ -481,9 +481,62 @@ fn setting_line(text: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{judge, setting_line};
+    use super::{judge, pause_door, setting_line};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     const NAME: &str = "TEHAS_CONTROL_ISSUE";
+
+    /// A fresh directory for one door test. The name carries the test's
+    /// word, and an old home of the same name is gone before the case.
+    fn door_home(word: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tehas-carry-door-{word}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_door_opens_a_lock_it_cannot_write() {
+        // #4142: a pause run as root leaves the lock of the flag's name
+        // owned by root, at the mode the making gives it. The service
+        // user's own pause must still take that lock: opening it read-
+        // only is enough to hold it, and its bytes belong to whoever put
+        // them there.
+        let dir = door_home("read-only");
+        let flag = dir.join("pause");
+        let lock = dir.join("pause.lock");
+        fs::write(&lock, b"marker bytes").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+        let got = pause_door(&flag, |_current, _own| Ok(()));
+        assert!(got.is_ok(), "the door takes a lock it cannot write: {got:?}");
+        assert_eq!(
+            fs::read(&lock).unwrap(),
+            b"marker bytes",
+            "the door keeps the bytes of the lock it found",
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_door_makes_a_private_lock_when_none_is_there() {
+        // No lock yet: the door makes one, private to its maker, as the
+        // flag and the marker of the carry are private.
+        let dir = door_home("new");
+        let flag = dir.join("pause");
+        let got = pause_door(&flag, |_current, _own| Ok(()));
+        assert!(got.is_ok(), "the door makes its lock: {got:?}");
+        let mode = fs::metadata(dir.join("pause.lock"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the lock the door made is private");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_line_reads_as_its_shell_would() {
