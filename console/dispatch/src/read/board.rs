@@ -334,9 +334,9 @@ pub(crate) mod fake {
         try_open_work(world).expect("the queue read answers the test world")
     }
 
-    /// `work` with its own answer: a queue read that refuses the board's
-    /// answer comes back Err, so a test can see the refusal instead of
-    /// unwrapping it (#4050).
+    /// `work` with its own answer: the page carries items the board read
+    /// refused for their own keys, and Err is what stopped the read
+    /// whole, so a test can see either instead of unwrapping it (#4050).
     pub(crate) fn try_open_work(world: &World) -> Got<OpenWork> {
         let site = FakeSite::new(world);
         let mut board = site
@@ -537,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             i["events"],
-            json!([{"event": "labeled", "label": {"id": "mark-1", "name": "act:block"},
+            json!([{"event": "labeled", "label": {"id": "LA_act:block", "name": "act:block"},
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));

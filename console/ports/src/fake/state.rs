@@ -206,9 +206,10 @@ pub(crate) struct State {
     /// id at all (#4020, #4050).
     pub board_ids: Vec<(String, MarkId)>,
     /// The names the board's answer carries with no id: what
-    /// [`World::unseed_board_id`] cleared. A digest of an item carrying
-    /// such a mark is refused, as the board's read refuses an answer
-    /// whose label node has no id (#4050).
+    /// [`World::unseed_board_id`] cleared. The board's own read refuses
+    /// an item carrying such a mark, as the site's board read refuses an
+    /// answer whose label node has no id; the digest reads take the
+    /// label and hold no id for it (#4050).
     pub board_cleared: Vec<String>,
     pub commits: Vec<CommitRec>,
     pub branches: Vec<(Branch, CommitId)>,
@@ -268,7 +269,8 @@ fn link(path: String) -> WebLink {
 
 impl State {
     /// The id of a mark, made at first sight; None for a mark that names
-    /// no word. Not made from the name, so a rename keeps it.
+    /// no word. Made once and kept in the table, so a rename keeps it, and
+    /// the board's answer gives the same id by default (#4050).
     pub(crate) fn mark_id(&mut self, mark: &Mark) -> Option<MarkId> {
         let name = super::site::mark_name(mark);
         if name.is_empty() {
@@ -281,9 +283,22 @@ impl State {
         {
             return Some(id.clone());
         }
-        let id = MarkId::new(format!("mark-{}", self.mark_ids.len() + 1));
+        let id = self.default_id(&name);
         self.mark_ids.push((name, id.clone()));
         Some(id)
+    }
+
+    /// The default id of a label, the shape a site's label ids have. A
+    /// tail names it when a renamed label still holds the plain one, so
+    /// a recreated label is a new one, with an id of its own (#4050).
+    fn default_id(&self, name: &str) -> MarkId {
+        let mut id = MarkId::new(format!("LA_{name}"));
+        let mut n = 1;
+        while self.mark_ids.iter().any(|(_, taken)| taken == &id) {
+            n += 1;
+            id = MarkId::new(format!("LA_{name}-{n}"));
+        }
+        id
     }
 
     /// Seed the id the board's read gives for a mark, as a test that
@@ -300,10 +315,10 @@ impl State {
     }
 
     /// Clear the id the board's answer carries for a mark: the board
-    /// answers the label with no id, and a digest of an item carrying it
-    /// is refused, as the board's read refuses such an answer (#4050).
-    /// An empty name clears nothing; seeding the name again lifts the
-    /// clear.
+    /// answers the label with no id, and its own read refuses an item
+    /// carrying it, as the site's board read refuses such an answer; the
+    /// digest reads take the label and hold no id for it (#4050). An
+    /// empty name clears nothing; seeding the name again lifts the clear.
     pub(crate) fn unseed_board_id(&mut self, mark: &Mark) {
         let name = super::site::mark_name(mark);
         if name.is_empty() {
@@ -320,9 +335,9 @@ impl State {
     }
 
     /// The id the board's answer carries for a name: the seeded one, or
-    /// the default named from the label, as every label on a site
-    /// carries one. None where the answer carries the label with no id
-    /// (#4050).
+    /// the id the marks read gave the label, or the default named from
+    /// it, as every label on a site carries one. None where the answer
+    /// carries the label with no id (#4050).
     pub(crate) fn board_id_of(&self, name: &str) -> Option<MarkId> {
         if name.is_empty()
             || self
@@ -336,7 +351,13 @@ impl State {
             self.board_ids
                 .iter()
                 .find(|(n, _)| super::same_label(n, name))
-                .map_or_else(|| MarkId::new(format!("LA_{name}")), |(_, id)| id.clone()),
+                .or_else(|| {
+                    self.mark_ids
+                        .iter()
+                        .find(|(n, _)| super::same_label(n, name))
+                })
+                .map(|(_, id)| id.clone())
+                .unwrap_or_else(|| self.default_id(name)),
         )
     }
 

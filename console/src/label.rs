@@ -219,8 +219,8 @@ mod tests {
         Login, MarkId, Realm, Scope, Site, TicketEvent,
     };
 
-    /// The site's id of the ready mark, as the fake names the first one.
-    const READY_ID: &str = "mark-1";
+    /// The site's id of the ready mark, as the fake names it by default.
+    const READY_ID: &str = "LA_act:approve";
 
     fn ready() -> Mark {
         Mark::Act(Act::Approve)

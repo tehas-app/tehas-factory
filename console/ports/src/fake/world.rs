@@ -722,10 +722,11 @@ impl World {
         self.lock().seed_board_id(mark, MarkId::new(id));
     }
 
-    /// Say that the board's read answers a mark's label with no id: a
-    /// digest of an item carrying it is refused, as the board's own read
-    /// refuses an answer whose label node carries no id (#4050). Other
-    /// marks go on carrying the default id named from their label.
+    /// Say that the board's read answers a mark's label with no id: the
+    /// board's own read refuses an item carrying it, as the site's board
+    /// read refuses an answer whose label node carries no id; the digest
+    /// reads take the label and hold no id for it (#4050). Other marks
+    /// go on carrying the default id named from their label.
     pub fn unseed_board_id(&self, mark: &Mark) {
         self.lock().unseed_board_id(mark);
     }
