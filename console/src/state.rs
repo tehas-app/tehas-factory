@@ -930,19 +930,36 @@ fn left_in(why: Fail, stuck: &[&str], scratch: &Path) -> UnpackFail {
 /// This host's token directories move into the unpacked store before the
 /// swap. If a later move fails, the ones already moved go back where they
 /// were found; a put-back that fails leaves them in the scratch, named.
-fn keep_tokens(home: &Path, new: &Path, _scratch: &Path) -> Result<(), UnpackFail> {
-    for t in TokenDir::ALL {
-        let own_token = Home::new(home).token_dir(t);
-        if fs::symlink_metadata(&own_token).is_ok() {
-            if let Err(e) = fs::rename(&own_token, Home::new(new).token_dir(t)) {
-                return Err(UnpackFail {
-                    why: io_fail("could not keep this host's token")(e),
-                    keep_scratch: false,
-                });
+fn keep_tokens(home: &Path, new: &Path, scratch: &Path) -> Result<(), UnpackFail> {
+    let mut moved: Vec<TokenDir> = Vec::new();
+    let failure: Option<Fail> = (|| {
+        for t in TokenDir::ALL {
+            let own_token = Home::new(home).token_dir(t);
+            if fs::symlink_metadata(&own_token).is_ok() {
+                if let Err(e) = fs::rename(&own_token, Home::new(new).token_dir(t)) {
+                    return Some(io_fail("could not keep this host's token")(e));
+                }
+                moved.push(t);
             }
         }
+        None
+    })();
+    let Some((rc, why)) = failure else {
+        return Ok(());
+    };
+    let mut stuck = Vec::new();
+    for t in moved {
+        if fs::rename(Home::new(new).token_dir(t), Home::new(home).token_dir(t)).is_err() {
+            stuck.push(t.relative());
+        }
     }
-    Ok(())
+    if stuck.is_empty() {
+        return Err(UnpackFail {
+            why: (rc, why),
+            keep_scratch: false,
+        });
+    }
+    Err(left_in((rc, why), &stuck, scratch))
 }
 
 /// Each directory of the state moves out of the home and its new one moves in;
@@ -1078,27 +1095,29 @@ mod tests {
     }
 
     #[test]
-    fn a_token_that_cannot_be_put_back_is_left_in_a_scratch_that_is_kept() {
-        let base = home_with_tokens(&[TokenDir::App, TokenDir::Cycle]);
-        let home = base.path();
-        let new = base.join("new");
-        let scratch = base.join("scratch");
-        fs::create_dir_all(new.join("state")).unwrap();
-        fs::create_dir_all(&scratch).unwrap();
-        let block = Home::new(&new).token_dir(TokenDir::Cycle);
-        fs::create_dir_all(&block).unwrap();
-        fs::write(block.join("block"), "x").unwrap();
-        // The place the app's token would go back to is held too, so the
-        // put-back fails and the scratch must stand with the rest.
-        let back = Home::new(home).token_dir(TokenDir::App);
-        fs::create_dir_all(&back).unwrap();
-        fs::write(back.join("block"), "y").unwrap();
-        let u = keep_tokens(home, &new, &scratch).expect_err("the cycle's move is blocked");
-        assert!(u.keep_scratch, "the put-back failed: {}", u.why.1);
-        assert!(
-            u.why.1.contains(&format!("left in {}", scratch.display())),
-            "the scratch is named: {}",
-            u.why.1
+    fn the_left_in_answer_keeps_the_scratch_and_names_it() {
+        // A stuck put-back is not reachable through keep_tokens in one
+        // call: a token whose move succeeded has vacated its place in
+        // the home, so the rename back always finds it free. The stuck
+        // path guards the race where a unit starts in the gap and writes
+        // a fresh token there; the put-back then fails and the scratch
+        // must stand with the token in it. What that answer says is the
+        // contract tested here; the move itself is tested above.
+        let u = left_in(
+            (
+                1,
+                "could not keep this host's token: Permission denied".to_string(),
+            ),
+            &["state/github", "state/github-cycle"],
+            Path::new("/home/tehas/tehas-incoming-7"),
+        );
+        assert!(u.keep_scratch, "a left-in failure keeps the scratch");
+        assert_eq!(
+            u.why,
+            (
+                1,
+                "could not keep this host's token: Permission denied; could not put back state/github state/github-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+            )
         );
     }
 
