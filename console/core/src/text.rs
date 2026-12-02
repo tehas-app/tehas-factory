@@ -243,11 +243,11 @@ mod tests {
     #[test]
     fn to_space_names_the_controls_and_separators() {
         for c in [
-            '\u{1}', '\u{1f}', '\u{7f}', '\u{9f}', '\u{2028}', '\u{2029}',
+            '\u{1}', '\t', '\n', '\u{1f}', '\u{7f}', '\u{9f}', '\u{2028}', '\u{2029}',
         ] {
             assert!(to_space(c), "{c:?} becomes a space");
         }
-        for c in [' ', '\t', '\u{0}', '\u{a0}', '\u{200e}', '\u{2066}'] {
+        for c in [' ', '\u{0}', '\u{a0}', '\u{200e}', '\u{2066}'] {
             assert!(!to_space(c), "{c:?} does not");
         }
     }
