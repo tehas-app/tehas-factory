@@ -23,10 +23,13 @@ fn aged(p: &Path, at: i64) {
 /// A lock that sweep-locks removes gives the flock back by unlocking, not
 /// by the close alone: a child another thread forked while the lock was
 /// taken holds its copy of the fd until its exec, and close-only code
-/// leaves that gone lock held until then. The spawners start children
-/// without waiting for them, so the fork rate is high enough that a
-/// removal's own window holds a fork on nearly every round: on the code
-/// before the `Held` the rounds refuse, not a rare one.
+/// leaves that gone lock held until then. The removal holds the lock for
+/// microseconds and one fork of this process costs a millisecond, so a
+/// round catches a fork inside that window about one time in thirteen.
+/// The rounds are many so a run on the code before the `Held` misses
+/// them all at no realistic probability: measured over 220 to 250 of the
+/// 3000 rounds. The spawners start children without waiting for them, so
+/// forks come as thick as this process can fork them.
 #[test]
 fn a_removed_lock_gives_the_flock_back_by_unlocking() {
     let home = home("sweep-unlock");
@@ -34,7 +37,7 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
     fs::create_dir_all(&locks).unwrap();
     let lock = Home::new(home.path()).cycle_note(9, "lock");
     let stop = Arc::new(AtomicBool::new(false));
-    let spawners: Vec<_> = (0..8)
+    let spawners: Vec<_> = (0..16)
         .map(|_| {
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
@@ -54,7 +57,7 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
         })
         .collect();
     let mut refused = 0;
-    for _ in 0..200 {
+    for _ in 0..3000 {
         // An aged lock of no cycle on record is one sweep-locks removes.
         File::create(&lock).unwrap();
         aged(&lock, NOW - 40 * DAY);
@@ -64,19 +67,21 @@ fn a_removed_lock_gives_the_flock_back_by_unlocking() {
         // file under the name is another inode, never locked.
         let before = File::options().write(true).open(&lock).unwrap();
         assert!(remove_held(&lock).unwrap(), "the aged free lock was kept");
-        // The name is free again for its next taker...
-        match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
-            Ok(held) => drop(held),
-            Err(_) => refused += 1,
-        }
-        // ...and the gone lock holds nothing: the fd of its inode, opened
+        // The gone lock holds nothing first: the fd of its inode, opened
         // before the removal, finds it unlocked. A child forked while the
-        // lock was taken still holds it on the close-only code, and the
-        // fork rate above makes that child nearly sure.
+        // lock was taken still holds it on the close-only code, and one
+        // execs too late to reach this probe first. Probed before the
+        // fresh take of the name below: the create and the lock of that
+        // take let a racing child reach its exec in the meantime.
         match before.try_lock() {
             Ok(()) => {
                 let _ = before.unlock();
             }
+            Err(_) => refused += 1,
+        }
+        // And the name is free again for its next taker.
+        match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
+            Ok(held) => drop(held),
             Err(_) => refused += 1,
         }
     }
