@@ -53,6 +53,7 @@ plugin log --hook building=plugins
 plugin review --json building=plugins
 plugin run building=plugins
 plugin skills --chat --json building=plugins
+preview --json
 question --after --json
 refresh --json --pr
 resume
