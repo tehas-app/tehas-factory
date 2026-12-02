@@ -1515,17 +1515,19 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 6 GitHub calls by default.** #3449.
+- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 6 GitHub calls by default,
-  7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both,
-  where 1.x made 1. `TEHAS_POLL_BUDGET` counts time and writes, not
+  place of one large page. An idle poll makes 5 GitHub calls by default,
+  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
+  where 1.x made 1. The credit judge asks the repository's labels again
+  only when it read an issue's history, so an idle poll asks them once.
+  `TEHAS_POLL_BUDGET` counts time and writes, not
   reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 6 calls for each idle poll by default, 7 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both.
+  tools plans for 5 calls for each idle poll by default, 6 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
