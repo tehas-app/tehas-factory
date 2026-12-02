@@ -65,6 +65,11 @@ fn pretty(compact: &str) -> String {
     jq_checked(&["."], compact)
 }
 
+#[track_caller]
+fn ok(r: &Run) {
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
 fn sample_text(name: &str) -> String {
     fs::read_to_string(root().join(format!("api/{name}.json"))).unwrap()
 }
