@@ -1097,8 +1097,16 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let relay_dir = PathBuf::from(format!("{work_dir}-{n}.state/relay"));
     let models = format!("{}/.pi/agent/models.json", env("HOME"));
     let email = git_email();
-    // The relay masks what it posts with the names the console masks.
-    let _ = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email));
+    // The relay masks what it posts with the names the console masks. A
+    // mask that cannot be built would post what it was told to hide: the
+    // cycle does not start, the renewer ends with it, and nothing runs on
+    // without the mask.
+    if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
+    {
+        eprintln!("{line}");
+        reap(renew);
+        return 78;
+    }
     let relay = start_relay(
         &relay_dir,
         &env("TEHAS_REPO"),
