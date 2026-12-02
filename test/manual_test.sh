@@ -171,9 +171,9 @@ done
 # with plugins and `## The commands of other parts` with the parts.
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
 # with the Protolab, `## tehas outsource` with outsource and `## tehasbot top`
-# with the host panel.
-t_case "the tools pages hold the 44 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 44
+# with the host panel. `## tehas console` came with the console tail verb.
+t_case "the tools pages hold the 45 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 45
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 
