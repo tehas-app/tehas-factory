@@ -387,19 +387,16 @@ issue, not what the close event recorded, so a pull request that merely names
 the issue in its text is on it. `console tidy run` reads what closed the issues it
 tidies and adds the label in the call that strips their state labels, so the
 label says one thing, that a merge closed the issue, whatever the queue's list
-happened to hold. Two commands
-put the label from a merged closer, and both make the one read of
-the query of `console/ops/src/shipped.rs` and go by the same rule:
-`console tidy run` in the edit that takes the state labels off, and
+happened to hold. Two commands put the label from a merged closer, and both
+make the one read of the query of `console/ops/src/shipped.rs` and go by the
+same rule: `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
 `~/tehas/logs/dispatch.log`. `tehasbot status` does not give it to the control
-issue. An issue
-that already carries the label is not
-labelled again, and one that the read could not answer is never labelled on a
-guess: its state labels still come off and the tidy line says no merged pull
-request was read as the closer, or, when the whole read failed, that the read
-failed once for the poll.
+issue. An issue that already carries the label is not labelled again, and one
+that the read could not answer is never labelled on a guess: its state labels
+still come off and the tidy line says no merged pull request was read as the
+closer, or, when the whole read failed, that the read failed once for the poll.
 
 The **Shipped** figure of the business plugin's page counts the closed issues that carry
 `tehas:shipped`, and not the hundred most recent items of the queue's list: an
