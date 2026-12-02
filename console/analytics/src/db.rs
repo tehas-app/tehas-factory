@@ -39,7 +39,7 @@ const OPEN_RETRY: Duration = Duration::from_millis(50);
 /// since each such statement waits it, which is why the errors of a timeout
 /// say "about". The open's wait bounds one holder's turn; tests inject
 /// their own waits and busy timeouts through [`open_inner`].
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const EVENTS: [&str; 7] = [
     "ready", "started", "ended", "awaiting", "merged", "closed", "stopped",
