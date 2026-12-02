@@ -394,8 +394,8 @@ pub fn config_check(dir: &str, env: Option<&str>, bash: &str) -> (Vec<String>, b
     });
     for line in &warned {
         let name = line.split(' ').next().unwrap_or_default();
-        match load::ignored_why(name) {
-            Some(why) => out.push(format!("dropped {name}: {why}")),
+        match load::dropped_reason(name) {
+            Some(reason) => out.push(format!("dropped {name}: {reason}")),
             None => out.push(format!("warning: {line}")),
         }
     }
