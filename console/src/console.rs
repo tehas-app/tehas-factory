@@ -25,7 +25,7 @@ fn bad(why: &str) -> u8 {
 }
 
 /// The arguments, or 64 with the usage.
-pub fn words(given: &[String]) -> Result<Asked, u8> {
+fn words(given: &[String]) -> Result<Asked, u8> {
     let issue = given.first().ok_or_else(|| bad("<issue> is a number"))?;
     let number = issue
         .parse::<i64>()
@@ -84,4 +84,34 @@ pub fn main(given: &[String]) -> u8 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::words;
+
+    fn words_of(given: &[&str]) -> Vec<String> {
+        given.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn the_issue_is_a_number_and_json_is_all_else() {
+        let a = words(&words_of(&["7"])).expect("a number");
+        assert_eq!((a.issue.as_str(), a.json), ("7", false));
+        let a = words(&words_of(&["12", "--json"])).expect("the flag");
+        assert_eq!((a.issue.as_str(), a.json), ("12", true));
+        for bad in [
+            &words_of(&[])[..],
+            &words_of(&[""])[..],
+            &words_of(&["x"])[..],
+            &words_of(&["0"])[..],
+            &words_of(&["-1"])[..],
+            &words_of(&["07"])[..],
+            &words_of(&["7", "--json", "--json"])[..],
+            &words_of(&["7", "--json", "9"])[..],
+            &words_of(&["7", "--lines", "5"])[..],
+        ] {
+            assert_eq!(words(bad).err(), Some(64), "{bad:?}");
+        }
+    }
 }

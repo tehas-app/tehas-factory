@@ -43,8 +43,9 @@
 //! Exit: the status of the command; 64 usage.
 
 use crate::{
-    answer, api, blockers, clean, dev, disk, export, freeze, github, health, history, holds,
-    host_message, labels, mcp, order, question, queue, start, state, status, stop, top, wake,
+    answer, api, blockers, clean, console, dev, disk, export, freeze, github, health, history,
+    holds, host_message, labels, mcp, order, question, queue, start, state, status, stop, top,
+    wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;

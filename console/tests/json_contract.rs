@@ -593,7 +593,7 @@ const SURFACES: &[Surface] = &[
             ),
             c(
                 r#"del(.lines) | .zz = 1 | .name = 5"#,
-                ".name: number, not string",
+                ".name: integer, not string",
             ),
         ],
         bounds: &[
@@ -1547,6 +1547,7 @@ fn console_run(w: &World, name: &str) -> String {
         _ => panic!("no world for the console sample {name}"),
     };
     let r = w.tehas("console", &[issue, "--json"]);
+    assert_eq!(r.rc, 0, "console exited {}: {}", r.rc, r.out);
     assert!(!r.out.trim().is_empty(), "console printed nothing");
     jq_checked(&["."], &r.out)
 }

@@ -589,7 +589,9 @@ pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
     let (row, ended) = match (running, last) {
         (Some(row), _) => (Some(row), false),
         (None, Some(Some(row))) => (Some(row), true),
-        (None, None) => (None, true),
+        // No row of the issue: the fallback file answers, ended, whether
+        // the last row named another issue or there was no last at all.
+        (None, _) => (None, true),
     };
     let name = match row {
         Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
