@@ -430,8 +430,11 @@ impl GitHub {
         let issue = no.get();
         // The marks the ask reads no events of stand aside: the page
         // vouches for the ticket without them, and they are not read
-        // again apart. The control ticket is asked about whatever it
-        // carries, as its own read is.
+        // again apart. Only an ask that names a control ticket keeps it
+        // asked about whatever it carries, and the poll names none: a
+        // control issue on the page falls under the stand-aside like
+        // any other. The control issue is never started and the pause
+        // guard asks its labels apart, so it stays even.
         let is_control = ask.control.as_ref() == Some(key);
         let mut carried: Vec<String> = Vec::new();
         for l in node.labels.nodes.iter().flatten() {
