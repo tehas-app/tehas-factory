@@ -599,7 +599,7 @@ const SURFACES: &[Surface] = &[
         bounds: &[
             b(
                 "issue",
-                r#".issue = "0""#,
+                r#".issue = "1""#,
                 r#".issue = "x""#,
                 "does not match",
             ),

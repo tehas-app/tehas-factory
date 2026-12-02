@@ -28,8 +28,10 @@ fn bad(why: &str) -> u8 {
 fn words(given: &[String]) -> Result<Asked, u8> {
     let issue = given.first().ok_or_else(|| bad("<issue> is a number"))?;
     let number = issue
-        .parse::<i64>()
-        .ok()
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| issue.parse::<i64>().ok())
+        .flatten()
         .filter(|n| *n > 0 && !issue.starts_with('0'));
     if number.is_none() {
         return Err(bad("<issue> is a number"));
@@ -103,6 +105,8 @@ mod tests {
             &words_of(&["0"])[..],
             &words_of(&["-1"])[..],
             &words_of(&["07"])[..],
+            &words_of(&["+7"])[..],
+            &words_of(&["7+"])[..],
             &words_of(&["7", JSON_FLAG, JSON_FLAG])[..],
             &words_of(&["7", JSON_FLAG, "9"])[..],
             &words_of(&["7", "--lines", "5"])[..],
