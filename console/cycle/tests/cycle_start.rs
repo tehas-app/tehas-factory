@@ -311,6 +311,55 @@ fn an_unreadable_answer_of_the_labels_read_is_a_refusal_not_a_guess() {
 }
 
 #[test]
+fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
+    // The read says #7 is no issue, a pull request among them: the number
+    // is then asked what it is, as GitHub answers for it, and that answer
+    // decides. It is an answer, not a failure: the read is not tried again.
+    let w = World::new("start-no-issue");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: it is a pull request, not an issue the factory works on",
+    );
+    has(&w.gh(), "issueOrPullRequest(number: 7");
+    assert_eq!(
+        w.gh()
+            .lines()
+            .filter(|l| *l == "api repos/acme/widget/issues/7")
+            .count(),
+        1
+    );
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
+
+    // When that ask answers nothing at all, the start refuses as an
+    // unreadable answer: the number is not taken as a pull request on a
+    // guess, and it is not taken as an issue either.
+    let w = World::new("start-no-issue-ask");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    w.touch("what-is-fails");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub's answer for it could not be read",
+    );
+    lacks(&r.out, "it is a pull request");
+    has(&w.gh(), "issueOrPullRequest(number: 7");
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
+    assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
+}
+
+#[test]
 fn an_open_issue_is_asked_for_first_before_its_cycle_starts() {
     let w = World::new("start-first");
     let r = w.run7();
