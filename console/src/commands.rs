@@ -55,8 +55,8 @@ use std::process::{Command, Stdio};
 use tehas_core::exit;
 use tehas_core::settings::INSTANCE_SETTINGS;
 
-/// The CLI's `--json` flag word, one owner. `console`, `api` and
-/// `blockers` ask for it with [`json_only`], and their tests build their
+/// The CLI's `--json` flag word, one owner. `console`, `api`, `blockers`
+/// and `epics` ask for it with [`json_only`], and their tests build their
 /// words from it. The verbs and test files that still spell the flag
 /// follow in #4005.
 pub const JSON_FLAG: &str = "--json";
