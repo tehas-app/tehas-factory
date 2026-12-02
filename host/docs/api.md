@@ -1745,9 +1745,11 @@ one tail of on the screen, and by the same rule. The cycle rows of
 `live/running.json` name the file of the issue; with no row of its own the
 issue falls back to `console-<issue>.txt`. The bytes are sanitized, each
 kept line is masked as a log is (`DB_PASSWORD=***`), with the same mask
-the MCP's `factory_console` uses, and the last 200 non-empty lines are
-kept. It writes nothing, calls no GitHub, no model and no Docker, and
-loads no instance settings. Without `--json` the lines print one per line.
+function the MCP's `factory_console` uses, and the last 200 non-empty lines
+are kept. The MCP's server gives that mask its own key context, and the
+console program masks the file's bytes as it writes them. It writes
+nothing, calls no GitHub, no model and no Docker, and loads no instance
+settings. Without `--json` the lines print one per line.
 
 `api/console.schema.json` in the source says what the object holds, and
 `api/console.sample.json` and `api/console.ended.json` are samples of it:
