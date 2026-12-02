@@ -1668,11 +1668,12 @@ const CONSOLE_LEAD: u64 = 4096;
 /// as CONSOLE_LEAD, are masked whole first and then cut, as a log is: a value
 /// cut from the name that marks it would be missed by the mask.
 fn masked_tail(path: &Path, n: u64) -> Option<String> {
-    let (text, whole) = read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let (bytes, whole) = tehas_core::tail::read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let text = String::from_utf8_lossy(&bytes);
     // A first line the read cut is left out when another line follows it.
-    let text = match text.split_once('\n') {
+    let text: &str = match text.split_once('\n') {
         Some((_, rest)) if !whole => rest,
-        _ => text.as_str(),
+        _ => &text,
     };
     let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
     let masked: String = mask_lines(&lines).join("\n");
@@ -1681,26 +1682,6 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
     let start = (start..=masked.len()).find(|i| masked.is_char_boundary(*i))?;
     Some(masked[start..].to_string())
-}
-
-/// The last `n` bytes of a file, cut forward to the start of a character, and
-/// whether they are the whole file. Only those bytes are read: a console only
-/// grows.
-fn read_tail(path: &Path, n: u64) -> Option<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
-    let mut text = Vec::with_capacity(n.min(len) as usize);
-    f.take(n).read_to_end(&mut text).ok()?;
-    let start = text
-        .iter()
-        .position(|b| b & 0b1100_0000 != 0b1000_0000)
-        .unwrap_or(text.len());
-    Some((
-        String::from_utf8_lossy(&text[start..]).into_owned(),
-        len <= n,
-    ))
 }
 
 pub(crate) use tehas_core::time::now;
