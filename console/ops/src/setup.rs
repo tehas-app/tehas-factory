@@ -172,7 +172,7 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             // nowhere, setup makes no control issue.
             "--control-issue" => {
                 let v = args.next().ok_or(Fail::Usage)?;
-                if !is_number(&v) {
+                if !is_number(v) {
                     return Err(Bad(format!("the control issue is a number, not: {v}")));
                 }
                 if !control_said {
