@@ -171,7 +171,10 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             // Kept accepted until 3.0 (api/frozen-2.x.txt): its value goes
             // nowhere, setup makes no control issue.
             "--control-issue" => {
-                args.next().ok_or(Fail::Usage)?;
+                let v = args.next().ok_or(Fail::Usage)?;
+                if !is_number(&v) {
+                    return Err(Bad(format!("the control issue is a number, not: {v}")));
+                }
                 if !control_said {
                     control_said = true;
                     say("--control-issue is ignored: setup makes no control issue, and the flag goes in 3.0");
@@ -1830,6 +1833,26 @@ mod tests {
         assert!(parse(&a(&["--repo", "a/b", "--control-issue", "3", "--no-build"])).is_ok());
         assert!(matches!(parse(&a(&["--control-issue"])), Err(Fail::Usage)));
         assert!(retired("--control-issue").is_none());
+    }
+
+    #[test]
+    fn a_missing_control_issue_value_is_usage_like_when_the_value_was_taken() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(matches!(
+            parse(&a(&["--repo", "a/b", "--control-issue"])),
+            Err(Fail::Usage)
+        ));
+    }
+
+    #[test]
+    fn a_control_issue_value_that_is_not_a_number_stops_with_78_like_then() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Bad is the exit 78 of main. The flag keeps the parse it had while
+        // the value was used, so --no-build after it is not eaten.
+        assert!(matches!(
+            parse(&a(&["--repo", "a/b", "--control-issue", "--no-build"])),
+            Err(Bad(_))
+        ));
     }
 
     #[test]
