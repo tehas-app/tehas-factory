@@ -122,8 +122,8 @@ fn the_dropped_control_issue_line_carries_the_keep_clause() {
     assert_eq!(
         lines(&r),
         [
-            "dropped TEHAS_CONTROL_ISSUE: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it".into(),
-            "pass".into()
+            "dropped TEHAS_CONTROL_ISSUE: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it",
+            "pass"
         ]
     );
 }
