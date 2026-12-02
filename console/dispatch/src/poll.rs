@@ -1918,7 +1918,7 @@ mod tests {
     #[test]
     fn the_poll_lock_gives_itself_back_by_unlocking() {
         let d = tehas_core::testdir::TestDir::new("poll-lock-unlock");
-        let home = Home::new(&d.join("home"));
+        let home = Home::new(d.join("home"));
         std::fs::create_dir_all(home.state_dir()).unwrap();
         // Children started all the while: each holds a copy of every open
         // descriptor of this process until its exec.
