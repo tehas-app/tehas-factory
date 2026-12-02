@@ -279,9 +279,13 @@ fn every_public_name_is_in_the_baseline() {
 
 #[test]
 fn the_surface_holds_exactly_the_served_tools() {
-    // The table and the list of called names are one owner's two views.
+    // The table and the list of called names are one owner's two views. The
+    // five ticket and git tools are listed by rpc.rs beside the table, so
+    // the served set is the table's names and their modules' NAMES.
     let served: BTreeSet<String> = mcp::tools::called()
         .iter()
+        .chain(mcp::tickets::NAMES.iter())
+        .chain(mcp::git::NAMES.iter())
         .map(|n| format!("tool {n}"))
         .collect();
     let table: BTreeSet<String> = mcp::tools::surface()
@@ -290,16 +294,43 @@ fn the_surface_holds_exactly_the_served_tools() {
         .collect();
     assert_eq!(
         table, served,
-        "the tool table and CALLED name different tools"
+        "the tool table and the served names name different tools"
     );
     // The number is pinned like the commands': a tool added or dropped must
     // be felt here and in api/surface-2.0.txt, not only noticed by a client.
-    assert_eq!(served.len(), 15, "the server serves fifteen tools");
+    assert_eq!(served.len(), 20, "the server serves twenty tools");
     let on_surface: BTreeSet<String> = surface()
         .into_iter()
         .filter(|n| n.starts_with("tool ") && !n.contains(" arg ") && !n.contains(" answer "))
         .collect();
     assert_eq!(on_surface, served);
+}
+
+#[test]
+fn the_ticket_and_git_tools_are_listed_without_answer_lines() {
+    // They copy their answer shapes and carry no output schema of their own:
+    // the departure written down in docs/architecture.md, "Departures and
+    // floors". The guard holds it: no answer line of theirs is on the
+    // surface, so none is in the baseline either.
+    let listed: Vec<&str> = mcp::tickets::NAMES
+        .iter()
+        .chain(mcp::git::NAMES.iter())
+        .copied()
+        .collect();
+    let answered: Vec<String> = surface()
+        .into_iter()
+        .filter(|n| {
+            n.starts_with("tool ")
+                && n.contains(" answer ")
+                && listed
+                    .iter()
+                    .any(|t| n.starts_with(&format!("tool {t} answer")))
+        })
+        .collect();
+    assert!(
+        answered.is_empty(),
+        "a schemaless tool names answer fields: {answered:?}"
+    );
 }
 
 #[test]
