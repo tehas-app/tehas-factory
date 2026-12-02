@@ -1333,7 +1333,8 @@ mod tests {
             &approvers(),
             &[issue(&[Ready], vec![e])],
         );
-        let c = c.standing(7, Ready).credited().expect("today's answer");
+        let st = c.standing(7, Ready);
+        let c = st.credited().expect("today's answer");
         assert_eq!(c.label_id(), "LA_new");
     }
 
