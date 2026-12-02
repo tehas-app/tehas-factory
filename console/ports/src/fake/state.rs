@@ -263,7 +263,11 @@ impl State {
         if name.is_empty() {
             return None;
         }
-        if let Some((_, id)) = self.mark_ids.iter().find(|(n, _)| *n == name) {
+        if let Some((_, id)) = self
+            .mark_ids
+            .iter()
+            .find(|(n, _)| super::same_label(n, &name))
+        {
             return Some(id.clone());
         }
         let id = MarkId::new(format!("mark-{}", self.mark_ids.len() + 1));
@@ -290,18 +294,19 @@ impl State {
     pub(crate) fn rename_mark(&mut self, from: &Mark, to: &Mark) {
         let id = self.mark_id(from);
         let (old, new) = (super::site::mark_name(from), super::site::mark_name(to));
-        self.mark_ids.retain(|(n, _)| *n != new && *n != old);
+        self.mark_ids
+            .retain(|(n, _)| !super::same_label(n, &new) && !super::same_label(n, &old));
         if let Some(id) = id {
             self.mark_ids.push((new.clone(), id));
         }
         let rename = |m: &mut Mark| {
-            if m == from {
+            if super::same_mark(m, from) {
                 *m = to.clone();
             }
         };
         for item in &mut self.items {
             item.marks.iter_mut().for_each(rename);
-            if item.marks.contains(to) {
+            if item.marks.iter().any(|x| super::same_mark(x, to)) {
                 item.labels.retain(|(_, n)| !super::same_label(n, &new));
             }
             for e in &mut item.history {
@@ -314,7 +319,10 @@ impl State {
             c.marks.iter_mut().for_each(rename);
         }
         if let Mark::Project(name) = from {
-            let spec = self.project_marks.iter().position(|m| m.name == *name);
+            let spec = self
+                .project_marks
+                .iter()
+                .position(|m| super::same_label(m.name.as_str(), name.as_str()));
             if let Some(at) = spec {
                 match to {
                     Mark::Project(to) => self.project_marks[at].name = to.clone(),
