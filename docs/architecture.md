@@ -284,10 +284,10 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
 | tests-stub-gh | 71, in the shell tests that stay shell (83 at the freeze) | 17 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
-| untyped-signatures, untyped-fields | 770 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
-| github-rest, gh-argv | 406 and 119, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
+| untyped-signatures, untyped-fields | 750 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
+| github-rest, gh-argv | 400 and 115, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
 | T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure since alpha.1, planned for 2.1 (#3772), T4's rc.1 floors below |
-| label-words, home-layout, raw-statuses, tests-stub-gh | 1093, 19, 179 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
+| label-words, home-layout, raw-statuses, tests-stub-gh | 1041, 19, 178 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (beta boss ruling, 2026-11-27); falls with #3440, the owner lane (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
 | github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 7, `console/mcp/src/tickets.rs` 6, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 4 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. The three dashboard tools also appear in `api/surface-2.0.txt`. The two ticket tools are served separately in `console/mcp/src/rpc.rs`, so that file does not list them. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
@@ -475,7 +475,7 @@ written down here. There is no typing lane before the tag.
 
 The PM's ruling of 2026-12-01: this floor stands as an rc.1 floor,
 frozen, and may only fall, with its cause and its end below. At rc.1 it
-is 770 and 19: untyped-signatures 917 less the floor above (131) and the
+is 750 and 19: untyped-signatures 897 less the floor above (131) and the
 reads of `tehas tickets` and `tehas epics` (16), untyped-fields 21 less
 the floor above (2). The table keeps its alpha.1 figures as history.
 
@@ -532,8 +532,8 @@ The PM's ruling of 2026-12-01, by name: these floors stand as rc.1
 floors, frozen, and may only fall, each with its cause below and its
 2.1 issue (#3774, #3768, #3773, #3772, #2597). At rc.1 each is the
 check's count less the other floors written in "Departures and floors":
-github-rest 406, gh-argv 119, label-words 1093, home-layout 19,
-raw-statuses 179 and tests-stub-gh 73. The tables below keep their
+github-rest 400, gh-argv 115, label-words 1041, home-layout 19,
+raw-statuses 178 and tests-stub-gh 73. The tables below keep their
 alpha.1 figures as history.
 
 Measured on ca27f5a18 (the branch's tip 7a3f6d2bb merged), after the
@@ -616,20 +616,20 @@ The causes, per area:
   TF-B52's plan PR 14 moved it and `gh_writes.rs` into the adapter, so
   those counts are gone. tehas's own `--json` flag,
   kept until the end of T4 (Decided 72). And its tests that stub gh with
-  GitHub's JSON, not yet on the ports' fakes (`status_summary.rs` 19,
-  `status.rs` 12, `status_health.rs`, `status_analytics.rs`,
+  GitHub's JSON, not yet on the ports' fakes (`status_summary.rs` 18,
+  `status.rs` 6, `status_health.rs`, `status_analytics.rs`,
   `common/mod.rs`).
 - **dispatch.** The queue page's GraphQL question and parse
-  (`read/github.rs` 31, `read/build.rs` 19 and 9, `snapshot.rs` 8),
+  (`read/github.rs` 8, `read/build.rs` 5 and 5, `snapshot.rs` 8),
   refresh's mergeable and head reads (`refresh.rs` 18 and 5), the
   start's comments, reviews and collaborator permission
-  (`apply/start.rs` 9), the plan's issue reads (`apply/plan.rs` 4), the
+  (`apply/start.rs` 3), the plan's issue reads (`apply/plan.rs`, 0 now), the
   questions' test data (`questions.rs` 21), and its tests that stub gh,
-  not yet on the ports' fakes (`apply_tests.rs` 10 and 38,
+  not yet on the ports' fakes (`apply_tests.rs` 2 and 27,
   `dispatch/tests/`).
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
-  (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
+  (`pins/tools.rs`, 0 now), setup, tidy and ids, and `forge.rs`' finding of
   the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
   counted inside github-rest as written floors, not `allowed` in
   `architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
@@ -667,7 +667,7 @@ The causes, per area:
   issue feed and `issue_pull.rs`' `headRefName` (9, most in tests), and
   in `gh-argv` the sandbox's credential helper and the token prefix
   check. The journal's call of gh went in #3265.
-- **The rest.** analytics' 8 are tehas's own `--json`, most of them in
+- **The rest.** analytics' 6 are tehas's own `--json`, most of them in
   its tests; attach's issue link and issue read; items' `updatedAt` key;
   front's tests' `--json`; xtask's release gate run list in `tag.rs`
   (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
@@ -724,12 +724,12 @@ with the console's read for the floor's words (`queue.rs` 1) and its status
 test (`console/tests/status.rs` 1).
 
 Cause: the dispatcher's decide still reads the queue page by label names
-(`decide.rs` 73, `decide/flow.rs` 26, `decide/plan.rs` 19,
-`decide/retry.rs` 35, `decide/clean.rs` 16, `pins.rs` 50,
-`read/github.rs` 48, `read/build.rs` 22), and its tests build that page
-from the names (`apply_tests.rs` 139, `dispatch/tests/` 316). Core's
-events, question and text modules (`events.rs` 34, `text.rs` 25,
-`question.rs` 17) and its label pins (`label_pins.rs` 44) read and pin the
+(`decide.rs` 68, `decide/flow.rs` 25, `decide/plan.rs` 19,
+`decide/retry.rs` 35, `decide/clean.rs` 16, `pins.rs` 9,
+`read/github.rs` 37, `read/build.rs` 20), and its tests build that page
+from the names (`apply_tests.rs` 137, `dispatch/tests/` 232). Core's
+events, question and text modules (`events.rs` 12, `text.rs` 0,
+`question.rs` 2) and its label pins (`label_pins.rs` 9) read and pin the
 words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto marks), the console's queue and status, the store's approval and plan records and mcp's decisions name them too. F1-4 took out the plan records' tests, 8 of mcp's decisions and the front pages' 2: the empty queue's line of the issues model names `tehas start`, and an epic's row takes the CSS class "saga". The move is onto the ports' acts and marks,
 with the tests on the ports' fakes. End: T2's remaining lane with T4's,
 planned for 2.1 (#3768).
@@ -746,10 +746,10 @@ took the count from 319 to 36. The floor above is T8's 16 (`install.sh`
 | ops | 3 |
 | **alpha.1 floor** | **20** |
 
-Cause: of dispatch's 17, 2 are source: the poll's check for an older
-tehas's records names `state/cycles` in its message (`poll.rs` lines 187
-and 205). The other 15 are tests that keep a literal path, not yet
-asking `Home` for the path they expect (`dispatch_approval.rs` 6,
+Cause: of dispatch's 16 (17 at alpha.1), 2 are source: the poll's check for an older
+tehas's records names `state/cycles` in its message (`poll.rs` lines 189
+and 207). The other 14 are tests that keep a literal path, not yet
+asking `Home` for the path they expect (`dispatch_approval.rs` 5,
 `dispatch_queue.rs` 9). ops' 3 are the token dirs' test in
 `ops/src/github.rs`. The owner accepted T5's floors (group A3). End:
 T5's last steps, planned for 2.1 (#3768).
@@ -767,7 +767,7 @@ T5's last steps, planned for 2.1 (#3768).
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
-The max today is **181** (TF-B54, 2026-11-30): the pattern took clauses
+The max was **181** at TF-B54 (2026-11-30) and is **178** now: the pattern took clauses
 for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields of names
 ending in status or code, and `HTTP {}` format strings, and counts 20
 the old pattern missed (core 14, ops 5, dispatch 1); the max moved
@@ -779,7 +779,7 @@ Cause: gh's error text, which names GitHub's HTTP statuses, is still
 read outside the adapter to classify a failure, and most of the count is
 the tests of that reading: core's retry and fault classifiers
 (`retry.rs` 53, `end_fault.rs` 27), dispatch's auto finish and its tests
-(`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
+(`auto_finish.rs` 12, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
 failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
@@ -814,14 +814,14 @@ alpha.1, 131:
 | **alpha.1 floor** | **131** |
 
 Cause: tests that stub gh, or pin a gh argument list, for a behaviour of
-Rust code, not yet on the ports' fakes: dispatch's `apply_tests.rs` 39
-and its JSON fixtures 21 (which give way to builders, T4.6); cycle's
-finish and work tests; the console's 7 in its common harness, status
+Rust code, not yet on the ports' fakes: dispatch's `apply_tests.rs` 26
+and its JSON fixtures 12 (which give way to builders, T4.6); cycle's
+finish and work tests; the console's 5 in its common harness, release
 and update tests. The update tests' 20 went with #3233 and T4.10b. The
-store's 1.x SQL fixtures 10 and its poll tests 4, core's text samples 4
-and mcp's events tests and log sample 4 are data of the old shapes
-(ports spec T4.4, T4.8, T4.11). The shell tests' 20 stub gh for a
-behaviour of Rust code (`plan_turns_test.sh` 4 and 16 files of 1 or 2):
+store's poll tests 4 and mcp's events tests 3 are data of the old shapes
+(ports spec T4.4, T4.8, T4.11); the old fixtures and samples are allowed
+by name, below. The shell tests' 4 stub gh for a
+behaviour of Rust code (`refresh_test.sh` 1, `start_test.sh` 2, `update_test.sh` 1):
 ports spec T4.12 moves them into Rust over the fake, and T15 ports the
 shell tests (#2597, milestone 2.1). End: T15's ports with #2597, and
 T4's remaining lane for the Rust tests, planned for 2.1 (#3774).
