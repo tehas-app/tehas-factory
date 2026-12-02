@@ -227,6 +227,89 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     lacks(&r.out, "refuse #7");
 }
 
+/// How many times the body editor of #7 was asked of the site, among the
+/// calls the start made before tehas work ran.
+fn editor_asks(w: &World, before: usize) -> usize {
+    w.gh()
+        .lines()
+        .take(before)
+        .filter(|l| l.contains("lastEditedAt"))
+        .count()
+}
+
+/// How many times the beside question of the labels read was asked.
+fn beside_asks(w: &World) -> usize {
+    w.gh()
+        .lines()
+        .filter(|l| l.contains("subIssues(first: 100"))
+        .count()
+}
+
+#[test]
+fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() {
+    // An issue touched by a label or a comment, its body never edited: the
+    // start asks who edited the body, once, before it reads its labels.
+    for (name, touched) in [("start-untouched", false), ("start-touched", true)] {
+        let w = World::new(name);
+        if touched {
+            w.fx(
+                "issue-7.json",
+                &issue_answer(7, r#"{"updated_at":"2026-01-02T00:00:00Z"}"#),
+            );
+        }
+        // The calls of the start, before the report reads.
+        w.work(r#"wc -l <"$T/calls/gh" >"$T/calls/gh-before-work""#);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
+        assert_eq!(editor_asks(&w, before), usize::from(touched), "{name}");
+        assert_eq!(work_calls(&w), "7");
+        lacks(&r.out, "refuse #7");
+    }
+}
+
+#[test]
+fn labels_the_site_cannot_be_asked_about_refuse_the_start_after_three_tries() {
+    let w = World::new("start-labels-unasked");
+    w.touch("ticket-fails");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub could not be asked for its labels (3 tries, the last: the site failed; it may have been sent)",
+    );
+    lacks(&r.out, "could not be read");
+    // The read of the number came through; only the labels ask failed,
+    // three times, and nothing ran.
+    assert_eq!(beside_asks(&w), 3);
+    assert_eq!(work_calls(&w), "");
+    assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
+}
+
+#[test]
+fn an_unreadable_answer_of_the_labels_read_is_a_refusal_not_a_guess() {
+    for answer in [
+        "",
+        "not json",
+        "null",
+        "[]",
+        r#"{"data":{"repository":{"issue":{}}}}"#,
+    ] {
+        let w = World::new("start-labels-unread");
+        w.fx("ticket-answer.json", answer);
+        let r = w.run7();
+        assert_eq!(r.rc, 65, "{answer}");
+        has(
+            &r.out,
+            "refuse #7: GitHub's answer for its labels could not be read",
+        );
+        // An answer that is no answer asks no second time.
+        assert_eq!(beside_asks(&w), 1, "{answer}");
+        assert_eq!(work_calls(&w), "");
+        lacks(&w.gh(), "issue edit");
+    }
+}
+
 #[test]
 fn an_open_issue_is_asked_for_first_before_its_cycle_starts() {
     let w = World::new("start-first");
