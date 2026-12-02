@@ -1155,7 +1155,7 @@ fn a_served_log_masks_the_values_given_as_sums() {
     );
     assert_eq!(
         served_text("sums", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
-        format!("***\nplain line\n***\nthe key was ***.\n")
+        "***\nplain line\n***\nthe key was ***.\n"
     );
 }
 
