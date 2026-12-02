@@ -41,6 +41,7 @@ use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tehas_core::events::pause_holds_marks;
 use tehas_core::file::Temp;
@@ -85,10 +86,35 @@ pub(crate) fn pause_door<R>(
         }
     }
     let lock = format!("{}.lock", file.display());
-    let f = File::create(&lock).map_err(|e| format!("{lock}: {e}"))?;
+    let f = open_lock(&lock)?;
     let _held = tehas_core::lock::Held::take(f).map_err(|e| format!("{lock}: {e}"))?;
     let current = read_flag(file);
     act(&current, is_update_hold(&current))
+}
+
+/// The lock file of the flag's name, opened for the door. It is opened,
+/// not made anew: a lock left behind by another maker — a pause run as
+/// root, whose mode it gave — must still open for the service user, who
+/// needs it only to hold, and its bytes belong to whoever put them
+/// there. Made new and private, as the flag and the marker of the carry
+/// are private, only when it is not there; one made between the reading
+/// and the making is opened like any other.
+fn open_lock(lock: &str) -> Result<File, String> {
+    match File::open(lock) {
+        Ok(f) => Ok(f),
+        Err(e) if e.kind() == ErrorKind::NotFound => match File::create_new(lock) {
+            Ok(f) => {
+                fs::set_permissions(lock, fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("{lock}: {e}"))?;
+                Ok(f)
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                File::open(lock).map_err(|e| format!("{lock}: {e}"))
+            }
+            Err(e) => Err(format!("{lock}: {e}")),
+        },
+        Err(e) => Err(format!("{lock}: {e}")),
+    }
 }
 
 /// Why the carry holds, from the reads of the control issue.
