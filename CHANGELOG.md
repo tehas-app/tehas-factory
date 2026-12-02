@@ -17,223 +17,6 @@ left out. `scripts/release-notes.sh Unreleased` shows them in the Unreleased
 section, and `scripts/tag-release.sh` moves them into the release's section in
 a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
-## v2.0.0-rc.2 (2026-12-02)
-
-The second release candidate of tehas 2.0: fixes to comment approval, to the read of an issue's comments and to the read of open pull requests. A release candidate is for a last test on a factory you can watch.
-
-### Changes
-
-- Comment approval: an edit made in the same second as the comment is caught, and the comment approves nothing. The relay refuses a cycle's title or body that reads as the factory's used-approval mark.
-- A dry dispatch poll no longer posts the comment-approval reply (#4022).
-- An issue whose comment count on GitHub disagrees with its list of comments is no longer held on every poll. The poll reads the comments until the list ends (#4026).
-- The open pull request read reaches the 5000 the manual names. Before, more than 1000 ended every poll with a failed read. A started cycle's finish no longer refuses at it.
-
-### Known issues
-
-- A `tehas pause` run after an update's failed carry is lost on the next clean carry (#3931).
-- A token that cannot see the old control issue reads as no pause, so the update's carry can pass over a live pause (#4083).
-- A live poll can post the comment-approval reply again on a later poll (#4022, still open).
-- A multi-line private key can show in the MCP log read and search, which mask line by line (#4019, #4031, #4093).
-- `tehas state unpack` can lose this host's token when moving a later token fails (#4102).
-- A factory near 5000 open pull requests makes up to 50 page calls a poll, and the read has no time limit (#4072).
-- A run's analytics events can be lost for good when storing them fails after the status file is written (#4082).
-- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
-- Read-only mode is not yet seen on a host.
-- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
-- An idle poll reads the repository's labels twice (#3821).
-
-#3931 and #4083 block the final release. An rc.3 is to fix them.
-
-### Adopter action
-
-Coming from rc.1: none. Update and check that `tehas status` shows the host as you left it.
-
-Coming from beta.4, read the rc.1 notes first: take `tehas:ready` and `tehas:plan` off the old control issue before updating, keep the `TEHAS_CONTROL_ISSUE` line until `state/pause-carried` exists, and run `bootstrap.sh user`.
-
-Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: 1.4.x gets security fixes for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
-
-The full list is in Unreleased in CHANGELOG.md.
-
-## v2.0.0-rc.1 (2026-12-02)
-
-The first release candidate of tehas 2.0: pause is the host flag alone and the control issue is gone. A release candidate is for a last test on a factory you can watch.
-
-### Changes
-
-- Pause is the host flag alone: `tehas pause` and `tehas resume`. The old control issue is an ordinary issue: `tehas:pause` on it pauses nothing, and a label or an answered retry on it starts work. `TEHAS_CONTROL_ISSUE` only warns; `tehas setup` ignores `--control-issue`.
-- The update carries a live pause on the old control issue to the host flag, once. A failed read pauses the host and stops `install.sh` with 69.
-- `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory.
-- When `state/account-ids` is there but cannot be read, a start with an approval exits 78 before GitHub is asked.
-- The pinned Pi npm tree takes minimatch 11.0.8 and ws 8.23.1, past four published advisories.
-
-### Known issues
-
-- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
-- Read-only mode is not yet seen on a host.
-- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
-- An idle poll reads the repository's labels twice (#3821).
-- A `tehas pause` run after an update's failed carry is lost on the next clean carry (#3931).
-
-### Adopter action
-
-Coming from beta.4:
-
-- Before updating, take `tehas:ready` and `tehas:plan` off the old control issue and see that no answered retry waits on it. Leave it open until the update has read it. If it has `tehas:pause`, run `tehas pause` first.
-- Keep the `TEHAS_CONTROL_ISSUE` line until an update has finished without error (`state/pause-carried` exists). Then take it out and close the old control issue.
-- After updating, check `tehas status` for a carried pause, and run `tehas resume` when the host should work. If the update stopped with 69, fix the network or the token and update again. To skip the carry, see Unreleased.
-- A leftover `tehas:pause` label does nothing: `gh label delete tehas:pause --repo <owner>/<name>` removes it.
-- A program that reads `tehas status --json` reads `paused.local`: `paused.label` stays false through 2.x.
-- Run `bootstrap.sh user`: the pi lockfile moved.
-- To run more cycles, grow the machine and check that the slice shows the new size, then run `tehas config set`. A program that renders `instance.env` writes both counts.
-
-Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: 1.4.x gets security fixes for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
-
-The full list is in Unreleased in CHANGELOG.md.
-
-## v2.0.0-beta.4 (2026-12-01)
-
-The fourth beta of tehas 2.0: comment approval, four reads that fail closed, and fewer GitHub calls on an idle poll. Betas are a development step and are not recommended for anyone to run.
-
-### Changes
-
-- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and raw text, hidden notes included. Other text approves nothing and gets no reply. An approval comment refused as edited, used, or by an account not on the list gets one reply with the line to copy. The newest such comment by a person on the list stands, and each starts at most one cycle.
-- The outage retry, refine and planning loops skip an issue the poll could not read.
-- A cycle reads its issue through the ports. Supervision refuses at once when the issue is not found or not allowed.
-- A failed read of one issue ends the poll with one line, `ERROR: the issue #N could not be read`, then the step that needed it.
-- A 403 that spends the rate limit says `the budget is spent until later` in `tehas setup`, `tehasbot github-token` and `console pins` too.
-- When the bot's id cannot be read, a question counts no answer that poll. A read-only poll whose start records cannot be read ends before any start.
-- `tehas-cycle finish` exits 78 when `TEHAS_ALLOWED_LABELERS` names no account, or when `state/account-ids` under its `--home` cannot be read.
-- An idle poll makes 6 GitHub calls, where beta.3 made 8: 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set, and 8 with both. `tehasbot status` reads the closed issues once per run.
-- The manual says the bot is the millwright by default. Its own labels never start an epic's parts.
-
-### Known issues
-
-- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
-- Read-only mode is not yet seen on a host.
-- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
-- An idle poll reads the repository's labels twice (#3821).
-
-### Adopter action
-
-Coming from beta.3:
-
-- Comment approval is off by default. To use it, set `TEHAS_COMMENT_APPROVAL=on`. Off, a comment approves nothing, as before.
-- A script that reads the exit code of `tehas-cycle finish` must treat 78 as a missing setting: set `TEHAS_ALLOWED_LABELERS` and make `state/account-ids` under `--home` readable.
-- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:`.
-- A script that runs `tehas work` by hand on a pull request's number with no attach program now stops with `the issue could not be read for its images`.
-- An alert on the old one-issue read lines must match the new one. An alert on `could not be read` catches each.
-
-Coming from beta.2 or earlier, read the beta.3 notes first. Coming from 1.4.x, stay on 1.4.x until 2.0.0.
-
-## v2.0.0-beta.3 (2026-12-01)
-
-The third beta of tehas 2.0. Approvals carry proof, the poll holds what it cannot read, and GitHub failures say what happened. Betas are a development step and are not recommended for anyone to run.
-
-### Changes
-
-Approvals and starts:
-
-- Refreshes, retries, refines, automatic finishes and unit starts accept only an approval that holds proof, by an account that may still label.
-- A start records its label event, so a label applied before it starts nothing again.
-- A plan with no open points starts only on a credited planning label.
-- A start on an issue with `needs-human-attention` refuses until the issue is answered and approved again.
-- `console label allowed` reads the issue's timeline, as the poll does, and answers 2 when it cannot judge.
-
-The poll:
-
-- An issue the poll could not read, or that is missing from a list, is never taken as closed.
-- When the poll's decision fails, only stops and removals apply.
-- The poll no longer writes label pins.
-
-Asking GitHub:
-
-- A 403 rate limit reads as a spent budget (#3398).
-- A failed write that names a rate limit is read before it is sent again (#3583).
-- Commands stop with exit 78 when `shim/gh` cannot be run (#3694).
-- The poll reads the queue through the ports. A poll with no work now makes 8 GitHub calls, where it made 1.
-
-What tehas says:
-
-- Decide, tidy and status failures say what went wrong (#3526, #3638).
-- The front page names the managing program (#3656).
-
-Running and building:
-
-- `tehas update` holds when its hold file cannot be read.
-- A comment a retry recorded before 0.25.0 reaches the cycle again (#3570).
-- The workspace asks for Rust 1.100. The Pi tree takes cross-spawn 7.1.0 for a published advisory.
-- More shell tests are now Rust tests: plan turns, the product check and init, and the settings rules.
-
-### Known issues
-
-- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
-- Read-only mode is not yet seen on a host.
-- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
-- An issue whose edit history cannot be read can still fail the whole poll during an outage retry or a refine (#3786).
-
-### Adopter action
-
-1. Run `tehas update`. It migrates the state store from schema 33 to 35 and keeps a copy of the old store in `~/tehas/state/backup/`.
-2. Check that `tehas state check --json` prints `schema` 35.
-3. Approve again each issue you want worked. An older approval holds no proof and starts nothing. A cycle it started gets no refresh, outage retry, refine or automatic finish. `tehas start` by hand is exempt.
-4. Run `bootstrap.sh user` as the tehas user. Until then `tehas update --check` says Dependencies: NOT OK.
-5. If the log says there are no label pins, or that a label has no pin, run `tehas labels`.
-6. A host that shares its GitHub rate limit with other tools should expect 8 reads for each idle poll, not 1. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
-
-Also:
-
-- With default settings, an epic grant through the millwright needs `TEHAS_MILLWRIGHT_APP` in `instance.env`.
-- If `~/tehas/shim/gh` cannot be run, rerun `install.sh`.
-- To clear what a deleted or moved issue left on the host, run `tehas stop <issue>`.
-- A host built without `bootstrap.sh` needs Rust 1.100.
-- A managing program may set `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
-
-Stay on a 1.4.x release until 2.0.0.
-
-## v2.0.0-beta.2 (2026-11-29)
-
-The second beta of tehas 2.0. The theme of this step is the GitHub
-adapter: reads that still built the gh command by hand now ask the typed
-ports, and their answers and failures speak tehas's words. More of this
-work follows in the next beta. Betas are a development step and are not
-recommended for anyone to run.
-
-### Changes
-
-- The tidy reads what closed its issues through the tickets port, by the
-  rule `tehasbot status` uses; when that read fails, the line says the
-  port's reason in tehas's words, not gh's. A pull request of another
-  repository no longer earns `tehas:shipped` from the tidy.
-- The read that names what closed an issue now also lists the merged
-  closers, and the adapter asks the parents of many issues in one
-  GraphQL question for each hundred, so `tehas resume` and `tehas stop`
-  spend fewer calls.
-- A write of the adapter confirms the repository it is about to write
-  to; a renamed project is read and written as its own; the anonymous
-  read of the release project keeps a journal line, and a host whose gh
-  is signed out keeps updating from a public repository.
-- A rate limit reported with no reset time holds that budget out for a
-  minute instead of asking again at once.
-- A plan written onto its issue and the `Replaces #n` line keep the
-  issue's tehas markers; a refine that links a part reads the part's
-  parent first and never moves a part of another issue; a bot named bare
-  in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller.
-- `console pins` reads the pinned tools' releases anonymously. The
-  workflows are now checked with zizmor on every pull request.
-- Read-only mode (`TEHAS_READ_ONLY=on`) is not proven in this release and is not to be relied on. A later release proves it.
-
-### Adopter action
-
-A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS`
-to approve makes it the millwright or takes it off the list. If
-`tehas update` stops because a bare pair holds another id and that pair
-was the bot, run `tehas update --accept-id <slug>[bot]`.
-
-If you run with `TEHAS_READ_ONLY=on`, do not rely on it to keep the host from writing to GitHub in this release.
-
-This is a development step toward 2.0.0 and is not recommended for
-anyone to run; stay on a 1.4.x release until 2.0.0.
-
 ## Unreleased
 
 ### Changes
@@ -504,8 +287,8 @@ anyone to run; stay on a 1.4.x release until 2.0.0.
   `TEHAS_HOME` is set but the instance's `shim/gh` cannot be run. It no
   longer falls back to the `gh` on `PATH`, which reached GitHub past the
   bot's token and the write log, unmeasured and exit 0 (#3694).
-- The dispatcher's decide failures say what tehas was doing instead of
-  quoting the gh command.
+- When tehas cannot work out whether to start work on an issue, the failure
+  says what it was trying to do instead of quoting a command.
 - When the status snapshot cannot read its issues from GitHub, the host's
   record of failed calls now holds the kind the answer named instead of a
   kind read back out of the logged words. Five lines can now show where
@@ -887,6 +670,225 @@ only for 30 days after the trio's finals, then support ends. The trio is the
 under "Supported versions".
 
 Keep the `TEHAS_CONTROL_ISSUE` line in `instance.env` until an update has finished without error (`state/pause-carried` exists): the update's carry of a live pause reads it once. Then you may take it out. After updating, check `tehas status`: a pause left only on the old control issue is carried to the host flag, and `tehas resume` lifts it when the host should work. If the update stopped with 69, fix the network or the token and update again, or let the host skip the read by making the marker of the carry's once by hand: an empty `state/pause-carried` file in the state directory, mode 0600, as the carry writes it. The marker skips the carry for good: before making it, look at the old control issue for a `tehas:pause` label and run `tehas pause` first if it has one. Run `tehas resume` after checking.
+
+If you watch the host's log for failures, an alert that matched the old `gh repo view failed` or `gh issue list failed` lines no longer matches: a failed read of an issue now says what tehas was trying to do. Match the new words, or drop the alert.
+
+## v2.0.0-rc.2 (2026-12-02)
+
+The second release candidate of tehas 2.0: fixes to comment approval, to the read of an issue's comments and to the read of open pull requests. A release candidate is for a last test on a factory you can watch.
+
+### Changes
+
+- Comment approval: an edit made in the same second as the comment is caught, and the comment approves nothing. The relay refuses a cycle's title or body that reads as the factory's used-approval mark.
+- A dry dispatch poll no longer posts the comment-approval reply (#4022).
+- An issue whose comment count on GitHub disagrees with its list of comments is no longer held on every poll. The poll reads the comments until the list ends (#4026).
+- The open pull request read reaches the 5000 the manual names. Before, more than 1000 ended every poll with a failed read. A started cycle's finish no longer refuses at it.
+
+### Known issues
+
+- A `tehas pause` run after an update's failed carry is lost on the next clean carry (#3931).
+- A token that cannot see the old control issue reads as no pause, so the update's carry can pass over a live pause (#4083).
+- A live poll can post the comment-approval reply again on a later poll (#4022, still open).
+- A multi-line private key can show in the MCP log read and search, which mask line by line (#4019, #4031, #4093).
+- `tehas state unpack` can lose this host's token when moving a later token fails (#4102).
+- A factory near 5000 open pull requests makes up to 50 page calls a poll, and the read has no time limit (#4072).
+- A run's analytics events can be lost for good when storing them fails after the status file is written (#4082).
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
+- An idle poll reads the repository's labels twice (#3821).
+
+#3931 and #4083 block the final release. An rc.3 is to fix them.
+
+### Adopter action
+
+Coming from rc.1: none. Update and check that `tehas status` shows the host as you left it.
+
+Coming from beta.4, read the rc.1 notes first: take `tehas:ready` and `tehas:plan` off the old control issue before updating, keep the `TEHAS_CONTROL_ISSUE` line until `state/pause-carried` exists, and run `bootstrap.sh user`.
+
+Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: 1.4.x gets security fixes for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
+
+The full list is in Unreleased in CHANGELOG.md.
+
+## v2.0.0-rc.1 (2026-12-02)
+
+The first release candidate of tehas 2.0: pause is the host flag alone and the control issue is gone. A release candidate is for a last test on a factory you can watch.
+
+### Changes
+
+- Pause is the host flag alone: `tehas pause` and `tehas resume`. The old control issue is an ordinary issue: `tehas:pause` on it pauses nothing, and a label or an answered retry on it starts work. `TEHAS_CONTROL_ISSUE` only warns; `tehas setup` ignores `--control-issue`.
+- The update carries a live pause on the old control issue to the host flag, once. A failed read pauses the host and stops `install.sh` with 69.
+- `tehas config set TEHAS_MAX_CYCLES=N TEHAS_SLICE_CONTAINERS=N` changes the counts of a running factory.
+- When `state/account-ids` is there but cannot be read, a start with an approval exits 78 before GitHub is asked.
+- The pinned Pi npm tree takes minimatch 11.0.8 and ws 8.23.1, past four published advisories.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3912).
+- An idle poll reads the repository's labels twice (#3821).
+- A `tehas pause` run after an update's failed carry is lost on the next clean carry (#3931).
+
+### Adopter action
+
+Coming from beta.4:
+
+- Before updating, take `tehas:ready` and `tehas:plan` off the old control issue and see that no answered retry waits on it. Leave it open until the update has read it. If it has `tehas:pause`, run `tehas pause` first.
+- Keep the `TEHAS_CONTROL_ISSUE` line until an update has finished without error (`state/pause-carried` exists). Then take it out and close the old control issue.
+- After updating, check `tehas status` for a carried pause, and run `tehas resume` when the host should work. If the update stopped with 69, fix the network or the token and update again. To skip the carry, see Unreleased.
+- A leftover `tehas:pause` label does nothing: `gh label delete tehas:pause --repo <owner>/<name>` removes it.
+- A program that reads `tehas status --json` reads `paused.local`: `paused.label` stays false through 2.x.
+- Run `bootstrap.sh user`: the pi lockfile moved.
+- To run more cycles, grow the machine and check that the slice shows the new size, then run `tehas config set`. A program that renders `instance.env` writes both counts.
+
+Coming from beta.3 or earlier, read the beta.4 notes first. Coming from 1.4.x: 1.4.x gets security fixes for 30 days after the trio's 2.0.0 finals (`SECURITY.md`). Check `instance.env` against "What 2.0 does with a setting" in the contract, and upgrade a host's factories and their programs together.
+
+The full list is in Unreleased in CHANGELOG.md.
+
+## v2.0.0-beta.4 (2026-12-01)
+
+The fourth beta of tehas 2.0: comment approval, four reads that fail closed, and fewer GitHub calls on an idle poll. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+- Comment approval, off by default. With `TEHAS_COMMENT_APPROVAL=on`, a person on the allowed list starts an issue that carries `tehas:ready` or `tehas:blocked` with the one-line comment `Start #<number> on <sum>`, the sum of its title and raw text, hidden notes included. Other text approves nothing and gets no reply. An approval comment refused as edited, used, or by an account not on the list gets one reply with the line to copy. The newest such comment by a person on the list stands, and each starts at most one cycle.
+- The outage retry, refine and planning loops skip an issue the poll could not read.
+- A cycle reads its issue through the ports. Supervision refuses at once when the issue is not found or not allowed.
+- A failed read of one issue ends the poll with one line, `ERROR: the issue #N could not be read`, then the step that needed it.
+- A 403 that spends the rate limit says `the budget is spent until later` in `tehas setup`, `tehasbot github-token` and `console pins` too.
+- When the bot's id cannot be read, a question counts no answer that poll. A read-only poll whose start records cannot be read ends before any start.
+- `tehas-cycle finish` exits 78 when `TEHAS_ALLOWED_LABELERS` names no account, or when `state/account-ids` under its `--home` cannot be read.
+- An idle poll makes 6 GitHub calls, where beta.3 made 8: 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set, and 8 with both. `tehasbot status` reads the closed issues once per run.
+- The manual says the bot is the millwright by default. Its own labels never start an epic's parts.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An idle poll reads the repository's labels twice (#3821).
+
+### Adopter action
+
+Coming from beta.3:
+
+- Comment approval is off by default. To use it, set `TEHAS_COMMENT_APPROVAL=on`. Off, a comment approves nothing, as before.
+- A script that reads the exit code of `tehas-cycle finish` must treat 78 as a missing setting: set `TEHAS_ALLOWED_LABELERS` and make `state/account-ids` under `--home` readable.
+- An alert on `GitHub could not be asked what the number is` must also match `GitHub's answer for it could not be read`. A script that reads `work-<issue>-<stamp>.jsonl.err` must match `tehas work: the read of the issue:`.
+- A script that runs `tehas work` by hand on a pull request's number with no attach program now stops with `the issue could not be read for its images`.
+- An alert on the old one-issue read lines must match the new one. An alert on `could not be read` catches each.
+
+Coming from beta.2 or earlier, read the beta.3 notes first. Coming from 1.4.x, stay on 1.4.x until 2.0.0.
+
+## v2.0.0-beta.3 (2026-12-01)
+
+The third beta of tehas 2.0. Approvals carry proof, the poll holds what it cannot read, and GitHub failures say what happened. Betas are a development step and are not recommended for anyone to run.
+
+### Changes
+
+Approvals and starts:
+
+- Refreshes, retries, refines, automatic finishes and unit starts accept only an approval that holds proof, by an account that may still label.
+- A start records its label event, so a label applied before it starts nothing again.
+- A plan with no open points starts only on a credited planning label.
+- A start on an issue with `needs-human-attention` refuses until the issue is answered and approved again.
+- `console label allowed` reads the issue's timeline, as the poll does, and answers 2 when it cannot judge.
+
+The poll:
+
+- An issue the poll could not read, or that is missing from a list, is never taken as closed.
+- When the poll's decision fails, only stops and removals apply.
+- The poll no longer writes label pins.
+
+Asking GitHub:
+
+- A 403 rate limit reads as a spent budget (#3398).
+- A failed write that names a rate limit is read before it is sent again (#3583).
+- Commands stop with exit 78 when `shim/gh` cannot be run (#3694).
+- The poll reads the queue through the ports. A poll with no work now makes 8 GitHub calls, where it made 1.
+
+What tehas says:
+
+- Decide, tidy and status failures say what went wrong (#3526, #3638).
+- The front page names the managing program (#3656).
+
+Running and building:
+
+- `tehas update` holds when its hold file cannot be read.
+- A comment a retry recorded before 0.25.0 reaches the cycle again (#3570).
+- The workspace asks for Rust 1.100. The Pi tree takes cross-spawn 7.1.0 for a published advisory.
+- More shell tests are now Rust tests: plan turns, the product check and init, and the settings rules.
+
+### Known issues
+
+- `tehas stop` on a read-only instance succeeds while writing nothing (#3653).
+- Read-only mode is not yet seen on a host.
+- Past 200 issues the queue shows the 200 most recently changed, and a cut read can lose a closed event (#3605).
+- An issue whose edit history cannot be read can still fail the whole poll during an outage retry or a refine (#3786).
+
+### Adopter action
+
+1. Run `tehas update`. It migrates the state store from schema 33 to 35 and keeps a copy of the old store in `~/tehas/state/backup/`.
+2. Check that `tehas state check --json` prints `schema` 35.
+3. Approve again each issue you want worked. An older approval holds no proof and starts nothing. A cycle it started gets no refresh, outage retry, refine or automatic finish. `tehas start` by hand is exempt.
+4. Run `bootstrap.sh user` as the tehas user. Until then `tehas update --check` says Dependencies: NOT OK.
+5. If the log says there are no label pins, or that a label has no pin, run `tehas labels`.
+6. A host that shares its GitHub rate limit with other tools should expect 8 reads for each idle poll, not 1. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
+
+Also:
+
+- With default settings, an epic grant through the millwright needs `TEHAS_MILLWRIGHT_APP` in `instance.env`.
+- If `~/tehas/shim/gh` cannot be run, rerun `install.sh`.
+- To clear what a deleted or moved issue left on the host, run `tehas stop <issue>`.
+- A host built without `bootstrap.sh` needs Rust 1.100.
+- A managing program may set `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
+
+Stay on a 1.4.x release until 2.0.0.
+
+## v2.0.0-beta.2 (2026-11-29)
+
+The second beta of tehas 2.0. The theme of this step is the GitHub
+adapter: reads that still built the gh command by hand now ask the typed
+ports, and their answers and failures speak tehas's words. More of this
+work follows in the next beta. Betas are a development step and are not
+recommended for anyone to run.
+
+### Changes
+
+- The tidy reads what closed its issues through the tickets port, by the
+  rule `tehasbot status` uses; when that read fails, the line says the
+  port's reason in tehas's words, not gh's. A pull request of another
+  repository no longer earns `tehas:shipped` from the tidy.
+- The read that names what closed an issue now also lists the merged
+  closers, and the adapter asks the parents of many issues in one
+  GraphQL question for each hundred, so `tehas resume` and `tehas stop`
+  spend fewer calls.
+- A write of the adapter confirms the repository it is about to write
+  to; a renamed project is read and written as its own; the anonymous
+  read of the release project keeps a journal line, and a host whose gh
+  is signed out keeps updating from a public repository.
+- A rate limit reported with no reset time holds that budget out for a
+  minute instead of asking again at once.
+- A plan written onto its issue and the `Replaces #n` line keep the
+  issue's tehas markers; a refine that links a part reads the part's
+  parent first and never moves a part of another issue; a bot named bare
+  in `TEHAS_ALLOWED_LABELERS` no longer counts as a labeller.
+- `console pins` reads the pinned tools' releases anonymously. The
+  workflows are now checked with zizmor on every pull request.
+- Read-only mode (`TEHAS_READ_ONLY=on`) is not proven in this release and is not to be relied on. A later release proves it.
+
+### Adopter action
+
+A factory that relied on a bot listed bare in `TEHAS_ALLOWED_LABELERS`
+to approve makes it the millwright or takes it off the list. If
+`tehas update` stops because a bare pair holds another id and that pair
+was the bot, run `tehas update --accept-id <slug>[bot]`.
+
+If you run with `TEHAS_READ_ONLY=on`, do not rely on it to keep the host from writing to GitHub in this release.
+
+This is a development step toward 2.0.0 and is not recommended for
+anyone to run; stay on a 1.4.x release until 2.0.0.
 
 ## v1.4.1 (2026-11-23)
 
