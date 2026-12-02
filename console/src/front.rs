@@ -83,6 +83,7 @@ const VERBS: [&str; 35] = [
     "pause",
     "analytics",
     "top",
+    "console",
     "api",
     "labels",
     "resume",
@@ -123,7 +124,7 @@ fn tehas(words: &[String]) -> Go {
         return Go::Text(command.to_string());
     }
     match command {
-        "status" | "disk" | "top" | "dev" => Go::Verb,
+        "status" | "disk" | "top" | "console" | "dev" => Go::Verb,
         "github" if words[1..] == ["check"] => Go::Run,
         "github" => Go::Verb,
         "mcp" if word(1) != Some("serve") => Go::Verb,
@@ -285,6 +286,7 @@ pub fn main(given: &[OsString]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::JSON_FLAG;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn words(w: &[&str]) -> Vec<String> {
@@ -331,12 +333,14 @@ mod tests {
     }
 
     #[test]
-    fn status_disk_top_and_mcp_key_are_verbs_with_no_settings() {
+    fn status_disk_top_console_and_mcp_key_are_verbs_with_no_settings() {
         for w in [
-            &["status", "--json"][..],
+            &["status", JSON_FLAG][..],
             &["disk", "--full"],
             &["top", "--once"],
             &["top"],
+            &["console", "7"],
+            &["console", "7", JSON_FLAG],
             &["mcp", "key"],
             &["dev"],
         ] {
@@ -403,7 +407,6 @@ mod tests {
             "preview",
             "improve",
             "summary",
-            "console",
             "cycle",
             "bogus",
             "--dry-run",
@@ -835,6 +838,7 @@ mod tests {
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
         ("blockers", None, &["blockers"]),
+        ("console", None, &["console"]),
         ("disk", None, &["disk", "disk-cycles"]),
         ("drain", None, &["drain"]),
         ("epics", None, &["epics"]),

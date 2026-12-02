@@ -177,6 +177,7 @@ mod api;
 mod attach;
 mod blockers;
 mod commands;
+mod console;
 mod dev;
 mod epics;
 mod export;

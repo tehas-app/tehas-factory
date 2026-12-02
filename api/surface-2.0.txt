@@ -1140,6 +1140,13 @@ setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
 tool factory_status answer manager.name
 setting TEHAS_COMMENT_APPROVAL
+command console
+field console.api
+field console.ended
+field console.issue
+field console.lines
+field console.name
+flag console --json
 command epics
 flag epics --json
 field epics.epics
