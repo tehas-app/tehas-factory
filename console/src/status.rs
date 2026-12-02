@@ -36,6 +36,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
 use tehas_core::home::{Home, Live, State};
+use tehas_core::queue_lists;
 use tehas_core::time::from_iso_jq;
 use tehas_core::verb::Verb;
 
@@ -1070,20 +1071,30 @@ pub fn previews(list: &J) -> Option<J> {
 fn queue_fields(q: &J) -> Vec<(String, J)> {
     let mut out = Vec::new();
     for (name, closed) in [
-        ("queued", false),
-        ("awaiting", false),
-        ("stopped", false),
-        ("completed", true),
+        (queue_lists::QUEUED, false),
+        (queue_lists::AWAITING, false),
+        (queue_lists::STOPPED, false),
+        (queue_lists::COMPLETED, true),
     ] {
         if let J::Arr(rows) = q.get(name) {
             out.push((
                 name.to_string(),
-                J::Arr(rows.iter().filter_map(|r| issue_row(r, closed)).collect()),
+                J::Arr(
+                    rows.iter()
+                        .filter_map(|r| queue_lists::dash_row(r, closed))
+                        .collect(),
+                ),
             ));
         }
     }
     let l = q.get("links");
-    let keys = ["queued", "awaiting", "stopped", "completed", "all"];
+    let keys = [
+        queue_lists::QUEUED,
+        queue_lists::AWAITING,
+        queue_lists::STOPPED,
+        queue_lists::COMPLETED,
+        "all",
+    ];
     if keys
         .iter()
         .all(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
@@ -1099,38 +1110,6 @@ fn queue_fields(q: &J) -> Vec<(String, J)> {
     out
 }
 
-/// One list row as the factory API gives it: the number, the title, the
-/// address and when the issue last moved. A closed date is there for a
-/// completed issue, which always has one. None for a row that cannot be
-/// shown or followed.
-fn issue_row(r: &J, closed: bool) -> Option<J> {
-    let shown = |k: &str| r.get(k).as_str().is_some_and(|s| !s.is_empty());
-    if !r
-        .get("number")
-        .as_f64()
-        .is_some_and(|n| n >= 1.0 && n.fract() == 0.0)
-        || !shown("title")
-        || !shown("updatedAt")
-        || !r
-            .get("url")
-            .as_str()
-            .is_some_and(|u| u.starts_with("https://"))
-        || (closed && !shown("closedAt"))
-    {
-        return None;
-    }
-    let mut f = vec![
-        ("number", r.get("number").clone()),
-        ("title", r.get("title").clone()),
-        ("url", r.get("url").clone()),
-        ("updatedAt", r.get("updatedAt").clone()),
-    ];
-    if closed {
-        f.push(("closedAt", r.get("closedAt").clone()));
-    }
-    Some(obj(f))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,39 +1120,123 @@ mod tests {
         J::parse(text).unwrap()
     }
 
+    /// A row of the queue's file, its fields of the list owner's order given
+    /// by position: number, title, address, creation time, move time, close
+    /// time.
+    fn issue(number: f64, title: &str, url: J, created: J, updated: &str, closed: J) -> J {
+        queue_lists::listed([
+            J::num(number),
+            J::str(title),
+            url,
+            created,
+            J::str(updated),
+            closed,
+        ])
+    }
+
     #[test]
     fn the_queue_file_gives_the_lists_their_links_and_the_resources_word() {
-        let q = h(r#"{"generatedAt":"2026-10-17T13:58:00Z",
-                "queued":[{"number":7,"title":"Fix","url":"https://github.com/t/t/issues/7","createdAt":"2026-10-01T00:00:00Z","updatedAt":"2026-10-02T00:00:00Z"},
-                          {"number":8,"title":"","url":"https://github.com/t/t/issues/8","updatedAt":"2026-10-02T00:00:00Z"},
-                          {"number":9,"title":"No address","updatedAt":"2026-10-02T00:00:00Z"}],
-                "awaiting":[],
-                "completed":[{"number":4,"title":"Done","url":"https://github.com/t/t/issues/4","updatedAt":"2026-10-03T00:00:00Z","closedAt":"2026-10-04T00:00:00Z"}],
-                "links":{"queued":"https://github.com/t/t/labels/a","awaiting":"https://github.com/t/t/pulls","stopped":"https://github.com/t/t/issues?q=stopped","completed":"https://github.com/t/t/issues?q=closed","all":"https://github.com/t/t/issues"},
-                "noResources":true}"#);
+        let q = obj(vec![
+            (
+                queue_lists::QUEUED,
+                J::Arr(vec![
+                    issue(
+                        7.,
+                        "Fix",
+                        J::str("https://github.com/t/t/issues/7"),
+                        J::str("2026-10-01T00:00:00Z"),
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                    issue(
+                        8.,
+                        "",
+                        J::str("https://github.com/t/t/issues/8"),
+                        J::Null,
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                    issue(
+                        9.,
+                        "No address",
+                        J::Null,
+                        J::Null,
+                        "2026-10-02T00:00:00Z",
+                        J::Null,
+                    ),
+                ]),
+            ),
+            (queue_lists::AWAITING, J::Arr(vec![])),
+            (
+                queue_lists::COMPLETED,
+                J::Arr(vec![issue(
+                    4.,
+                    "Done",
+                    J::str("https://github.com/t/t/issues/4"),
+                    J::Null,
+                    "2026-10-03T00:00:00Z",
+                    J::str("2026-10-04T00:00:00Z"),
+                )]),
+            ),
+            (
+                "links",
+                obj(vec![
+                    (
+                        queue_lists::QUEUED,
+                        J::str("https://github.com/t/t/labels/a"),
+                    ),
+                    (
+                        queue_lists::AWAITING,
+                        J::str("https://github.com/t/t/pulls"),
+                    ),
+                    (
+                        queue_lists::STOPPED,
+                        J::str("https://github.com/t/t/issues?q=stopped"),
+                    ),
+                    (
+                        queue_lists::COMPLETED,
+                        J::str("https://github.com/t/t/issues?q=closed"),
+                    ),
+                    ("all", J::str("https://github.com/t/t/issues")),
+                ]),
+            ),
+            ("noResources", J::Bool(true)),
+        ]);
         let f = queue_fields(&q);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(
             names,
-            ["queued", "awaiting", "completed", "links", "noResources"]
+            [
+                queue_lists::QUEUED,
+                queue_lists::AWAITING,
+                queue_lists::COMPLETED,
+                "links",
+                "noResources"
+            ]
         );
-        // A row is slimmed to what shows and follows it, and a row that
-        // cannot be shown is dropped.
+        // A row is slimmed to what shows and follows it: its creation time
+        // is not asked for. A row that cannot be shown is dropped.
         assert_eq!(
-            f[0].1.dump(),
-            r#"[{"number":7,"title":"Fix","url":"https://github.com/t/t/issues/7","updatedAt":"2026-10-02T00:00:00Z"}]"#
+            f[0].1,
+            J::Arr(vec![obj(vec![
+                (queue_lists::NUMBER, J::num(7.)),
+                (queue_lists::TITLE, J::str("Fix")),
+                (queue_lists::URL, J::str("https://github.com/t/t/issues/7")),
+                (queue_lists::UPDATED_AT, J::str("2026-10-02T00:00:00Z")),
+            ])])
         );
         // A completed row keeps its closed date.
-        assert!(f[2]
-            .1
-            .dump()
-            .contains("\"closedAt\":\"2026-10-04T00:00:00Z\""));
+        let done = f[2].1.items();
+        assert_eq!(
+            done[0].get(queue_lists::CLOSED_AT).as_str(),
+            Some("2026-10-04T00:00:00Z")
+        );
         // Links without one of the five give no links; a word that is no
         // bool gives no word.
         let q = h(r#"{"queued":[],"links":{"queued":"https://a"},"noResources":"yes"}"#);
         let f = queue_fields(&q);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(names, ["queued"]);
+        assert_eq!(names, [queue_lists::QUEUED]);
         // A file that is none of these gives nothing, as on a host that
         // never polled.
         assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#)).is_empty());
