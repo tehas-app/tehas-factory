@@ -1400,6 +1400,23 @@ fn a_repository_read_that_fails_passes_its_own_failure_through() {
 }
 
 #[test]
+fn a_blind_token_cannot_make_a_ticket_absent_to_the_ticket_read() {
+    // The depth read's first call is the issue's own REST read: its 404
+    // asks the repository before it may answer an absence. The token
+    // cannot see the repository, so the read is refused, not an answer
+    // that the issue is gone (#4083).
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.ticket(&key(7), Depth::Cut { notes: 0 }, None),
+        Err(Outcome::Forbidden)
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
 fn two_absent_tickets_ask_the_repository_once() {
     let (mut gh, asked) = stub(vec![
         Err(": HTTP 404"),
