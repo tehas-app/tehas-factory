@@ -28,12 +28,16 @@ fn base64url(c: u8) -> bool {
 }
 
 /// The end of a private key's header or footer whose words start at `from`,
-/// just past its closing dashes: the words, then `PRIVATE KEY-----`.
+/// just past its closing dashes: the words, then `PRIVATE KEY-----`, or the
+/// armor of a PGP key, which repeats the words and adds `BLOCK`; the old
+/// armor says `SECRET` for `PRIVATE`. #4111.
 fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
     let end = from + run_of(b, from, |c| c.is_ascii_uppercase() || c == b' ');
-    let key = b"PRIVATE KEY";
-    (end - from >= key.len() && b[..end].ends_with(key) && b[end..].starts_with(b"-----"))
-        .then_some(end + 5)
+    let words = &b[from..end];
+    let closed = words.ends_with(b"PRIVATE KEY")
+        || words.ends_with(b"PRIVATE KEY BLOCK")
+        || words.ends_with(b"SECRET KEY BLOCK");
+    (closed && b[end..].starts_with(b"-----")).then_some(end + 5)
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
