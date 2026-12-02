@@ -479,6 +479,13 @@ mod tests {
         }
     }
 
+    /// The marked read holds its whole against the search's figure of
+    /// hits: a page that names none cannot say the read saw them all.
+    #[test]
+    fn the_marked_question_asks_the_figure_of_hits() {
+        assert!(marked_question().contains("issueCount"), "{}", marked_question());
+    }
+
     #[test]
     fn the_closed_read_asks_the_closed_issues_seen_since() {
         let q = since_question();

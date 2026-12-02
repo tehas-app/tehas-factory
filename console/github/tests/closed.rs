@@ -296,10 +296,20 @@ fn closed_node(n: u64, labels: &[&str], created: &str, closed: &str) -> String {
 }
 
 /// One page of the marked search read: `info` the page says of the next
-/// one, `nodes` its issues.
+/// one, `nodes` its issues. Its figure of hits is what it holds.
 fn search_page(info: &str, nodes: &[String]) -> Result<String, &'static str> {
+    search_page_count(info, nodes, nodes.len() as u64)
+}
+
+/// One page of the marked search read whose figure of hits is `count`,
+/// whatever number of `nodes` it holds.
+fn search_page_count(
+    info: &str,
+    nodes: &[String],
+    count: u64,
+) -> Result<String, &'static str> {
     Ok(format!(
-        r#"{{"data":{{"search":{{"pageInfo":{{{info}}},"nodes":[{}]}}}}}}"#,
+        r#"{{"data":{{"search":{{"issueCount":{count},"pageInfo":{{{info}}},"nodes":[{}]}}}}}}"#,
         nodes.join(",")
     ))
 }
@@ -352,7 +362,7 @@ fn marked_closed_since_of_one_page_is_one_call_that_asks_the_marks_by_word() {
     assert!(line.starts_with("api graphql -f q="), "{line}");
     assert!(
         line.contains(
-            r#"q=repo:acme/widget is:issue is:closed label:"tehas:running" sort:created-asc"#
+            r#"q=repo:acme/widget is:issue is:closed label:"tehas:running" closed:>=2026-02-01T00:00:00Z sort:created-asc"#
         ),
         "{line}"
     );
@@ -419,6 +429,76 @@ fn marked_closed_since_holds_every_hit_to_the_marks_again() {
     let got = closed_of(&mut gh, &running(), "2026-02-01T00:00:00Z", 10).unwrap();
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert_eq!(numbers(&keys_of(&got)), [7]);
+}
+
+#[test]
+fn marked_closed_since_whose_figure_surpasses_the_served_hits_is_cut() {
+    // The search caps at a thousand hits and then says no next page: a
+    // figure above what the pages served is a window the search could
+    // not serve, and a read that never saw the newest-filed closings is
+    // no whole answer. The figure is read before the marks, so a page
+    // of hits the marks drop still says how wide the search was.
+    let page = search_page_count(
+        LAST,
+        &[closed_node(
+            7,
+            &["bug"],
+            "2026-02-01T00:00:00Z",
+            "2026-02-03T00:00:00Z",
+        )],
+        1001,
+    );
+    let (mut gh, _asked) = stub(vec![page]);
+    assert_eq!(
+        closed_of(&mut gh, &running(), "2026-02-01T00:00:00Z", 10),
+        Err(CUT)
+    );
+}
+
+#[test]
+fn marked_closed_since_of_a_page_that_omits_the_figure_is_inconsistent() {
+    // The read asks the figure beside every page: an answer without it
+    // is no answer the read can hold to its bound.
+    let page: Result<String, &str> = Ok(
+        r#"{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}"#
+            .to_string(),
+    );
+    let (mut gh, _asked) = stub(vec![page]);
+    assert_eq!(
+        closed_of(&mut gh, &running(), "2026-02-01T00:00:00Z", 10),
+        Err(INCONSISTENT)
+    );
+}
+
+#[test]
+fn marked_closed_since_a_repeated_hit_the_marks_drop_is_inconsistent() {
+    // The duplicate check runs before the marks hold the read: a hit
+    // they drop is still a hit, and one the pages served twice does not
+    // add up.
+    let page1 = search_page(
+        MORE,
+        &[closed_node(
+            8,
+            &["bug"],
+            "2026-02-01T00:00:00Z",
+            "2026-02-03T00:00:00Z",
+        )],
+    );
+    let page2 = search_page(
+        LAST,
+        &[closed_node(
+            8,
+            &["bug"],
+            "2026-02-01T00:00:00Z",
+            "2026-02-03T00:00:00Z",
+        )],
+    );
+    let (mut gh, asked) = stub(vec![page1, page2]);
+    assert_eq!(
+        closed_of(&mut gh, &running(), "2026-02-01T00:00:00Z", 10),
+        Err(INCONSISTENT)
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 #[test]
