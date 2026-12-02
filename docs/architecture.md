@@ -137,8 +137,7 @@ floor (above): core, dispatch, items and cycle read the rule as well.
 names, `TicketDigest.labels`, to display: a line that reads `digest.labels`
 or `d.labels` counts anywhere in `console/` but the ports and the adapter
 that fills it. A caller decides on `marks`. A module that shows the names
-joins `allowed` with a comment saying what it shows. It is 2, a written
-floor (below): the dispatcher's test that pins the rule.
+joins `allowed` with a comment saying what it shows. It is 0.
 
 ## Write guards
 
@@ -275,7 +274,6 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | --- | --- | --- | --- |
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
-| digest-labels | 2 | `console/dispatch/src/read/board.rs`, the test `the_label_names_of_a_digest_are_never_read` | the test writes label names into a digest and finds the page `decide` reads unchanged (ports spec, Decided 130). The names are display only, never a decision input |
 | adapter-link-rule | 1 | `console/github/Cargo.toml`, its `attach` line | the link rule of GitHub's store stays in `console/attach/src/link.rs`, written once, and the adapter takes it from there for `Blueprints::attachments` and `attachments_in` (the tehas lead's ruling for the alpha, 2026-11-24; ports spec, T4.8). dispatch (`text.rs`), items (`store.rs`), cycle (`gives.rs`) and the console (`src/attach.rs`) read the rule as well and may not name the adapter; core reads it only in its tests, since `issue_feed::refs` takes the links as a parameter. Stands for 2.0, the owner's A3 answer to OD 17 (2026-11-25): the one match is the adapter's `attach` line, its only way to the rule written once, and it stays while those four read the rule from `attach`. The way to 0 is #3335 (2.1): the readers move behind the ports, then the GitHub part of `link.rs` moves into the adapter and the row goes |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
 | gh-argv | 3, in the bash | `lib/github-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
@@ -291,7 +289,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
-| git-argv, docker-argv, systemd-calls | 230, 405 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
+| git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
 ### The bash that stays (T8)
@@ -398,7 +396,7 @@ whose dev tests name the program only through the harness's
 | Row | Count | Main owners |
 | --- | --- | --- |
 | git-argv | 230 | the cycle's finish and conflict modules, the ops' update and checkout modules, core's depth and install, the xtask's tag task, the sandboxes' build scripts, `install.sh` and `bootstrap.sh` |
-| docker-argv | 405 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
+| docker-argv | 271 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
 | systemd-calls | 198 | `install.sh`, which installs the units, the host control commands, dispatch's snapshot of `systemctl show`, and the ports' fake and test stubs that name the program without running it |
 
 Unit files are not counted: the rows read the files that run commands,
@@ -542,8 +540,8 @@ riders it waited for had landed (the T4 adapter pull requests #3208,
 pattern, files and `allowed` from `architecture.toml`), per file, then
 per area, with the floors above taken out file by file. A floor of an
 earlier step that is already written in full is not repeated: the
-untyped floors (T7, above), digest-labels 2 and adapter-link-rule 1 (the
-table above). The checks at 0 need none.
+untyped floors (T7, above) and adapter-link-rule 1 (the table above).
+The checks at 0 need none.
 
 | Check | alpha.1 floor | Floors above | The check's count |
 | --- | --- | --- | --- |
@@ -765,7 +763,7 @@ T5's last steps, planned for 2.1 (#3768).
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
-The max today is **181** (TF-B54, 2026-11-30): the pattern took clauses
+The max today is **178** (181 at TF-B54, 2026-11-30, three fewer since): the pattern took clauses
 for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields of names
 ending in status or code, and `HTTP {}` format strings, and counts 20
 the old pattern missed (core 14, ops 5, dispatch 1); the max moved
@@ -862,7 +860,7 @@ Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this bran
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: digest-labels (2, fork 0), the pin test of a rule new since the fork (ports spec, Decided 130); adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1); and docker-argv (405, fork 339), a measured floor (#3643), "The commands that run outside the ports" above. Each is a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (485, 372 below), gh-argv (125, 283 below), label-words (1095, 783 below), home-layout (35, 1321 below), untyped-signatures (907, 514 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (230, 29 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-02, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1), a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, digest-labels, event-names and adapter-wiring (0). Below it: github-rest (476, 381 below), gh-argv (120, 288 below), label-words (1040, 838 below), home-layout (35, 1321 below), untyped-signatures (904, 517 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (230, 29 below), docker-argv (271, 68 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-02, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 
