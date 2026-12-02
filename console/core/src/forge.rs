@@ -289,13 +289,16 @@ impl Bounded {
         // holds a pipe open and would hold its drain with it, so it is
         // stopped now. Each drain is then given the grace to see the
         // closing through; one that outlives it means a member ignored the
-        // TERM, and the KILL ends the group as `timeout -k` does.
+        // TERM, or left the group before the signals and reaches no KILL,
+        // and holds its pipe open for good. The wait after the KILL carries
+        // the same deadline as the wait before it: a drain that cannot
+        // answer by then is no answer of the call's, None.
         let group = format!("-{}", child.id());
         signal("-TERM", &group);
         let drained = |got: std::sync::mpsc::Receiver<Option<String>>| {
             got.recv_timeout(self.grace).unwrap_or_else(|_| {
                 signal("-KILL", &group);
-                got.recv().unwrap_or(None)
+                got.recv_timeout(self.grace).unwrap_or(None)
             })
         };
         let out = drained(reading);
@@ -801,6 +804,58 @@ mod tests {
         let began = Instant::now();
         let got = runner.run(&["api", "x"]);
         assert_eq!(got, Ok(String::new()));
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The group's end does not reach a process that left the group before
+    /// the signals: it holds its inherited pipe, its drain never sees the
+    /// end, and the final wait must not wait on it forever. The call then
+    /// answers a failed read in its own time; the holder, outside the group,
+    /// is ended by the only hand left, the test's, by pid.
+    #[test]
+    fn a_pipe_holder_that_left_the_group_is_answered_as_a_failed_read() {
+        let d = crate::testdir::TestDir::new("forge-run-escaped-holder");
+        let program = d.join("runner");
+        crate::testing::write_exe(
+            &program,
+            format!(
+                "#!/bin/sh\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' &\nexit 0\n",
+                d.join("hold.pid").display()
+            ),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let got = runner.run(&["api", "x"]);
+        // The holder is outside the group, so the test ends it by pid, and
+        // before the asserts: a failed one leaks nothing.
+        let holder = d.join("hold.pid");
+        for _ in 0..100 {
+            if holder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(text) = std::fs::read_to_string(&holder) {
+            let pid = text.trim();
+            if !pid.is_empty() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", pid])
+                    .stdin(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let why = got.expect_err("a pipe held open from outside the group is no answer");
+        assert!(why.ends_with("'s answer could not be read"), "{why}");
         assert!(
             began.elapsed() < Duration::from_secs(8),
             "{:?}",
