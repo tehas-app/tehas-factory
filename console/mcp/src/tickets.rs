@@ -271,7 +271,7 @@ pub fn call(sessions: &Path, name: &str, args: &Args) -> Result<Answer, String> 
 /// One call of a tool `serves` admits, over the sessions directory.
 pub fn run(sessions: &Path, call: &Call) -> Result<Answer, String> {
     let dir = sessions.join(DIR);
-    let part = match call {
+    let mut part = match call {
         Call::One { number } => Part::One(Box::new(one(&dir, *number)?)),
         Call::Search {
             grep,
@@ -292,6 +292,13 @@ pub fn run(sessions: &Path, call: &Call) -> Result<Answer, String> {
         // How far the reads have come: the last change read, oldest first.
         read_up_to = c["since"].as_str().map(str::to_string);
         read_at = c["read"].as_str().map(str::to_string);
+    }
+    // readAt has one owner: a flattened ticket would write its own beside
+    // the cursor's, so the ticket's time joins the answer's here. The
+    // cursor's read wins when it has one, as the answer has always let it.
+    if let Part::One(t) = &mut part {
+        let own = t.read_at.take();
+        read_at = read_at.or(own);
     }
     Ok(Answer {
         api: 1,

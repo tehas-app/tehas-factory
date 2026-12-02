@@ -210,13 +210,21 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
     })
 }
 
-impl From<DiskOut> for Map<String, Value> {
-    fn from(answer: DiskOut) -> Self {
-        serde_json::to_value(answer)
-            .expect("an answer serialises")
-            .as_object()
-            .expect("an answer is an object")
-            .clone()
+/// The answer becomes the tool's map where the tool builds its output and
+/// nowhere earlier. A tool refuses rather than panics: the types hold nothing
+/// that cannot serialise today, so this step cannot fail as they stand, and
+/// were a field ever to make it fail the call answers a refusal.
+impl TryFrom<DiskOut> for Map<String, Value> {
+    type Error = ToolError;
+
+    fn try_from(answer: DiskOut) -> Result<Self, Self::Error> {
+        match serde_json::to_value(answer) {
+            Ok(Value::Object(m)) => Ok(m),
+            _ => Err(ToolError::File {
+                file: FILE.to_string(),
+                why: "could not be served".to_string(),
+            }),
+        }
     }
 }
 
