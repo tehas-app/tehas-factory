@@ -29,6 +29,10 @@ const LOAD: Duration = Duration::from_secs(2);
 const FLOOR: usize = 5;
 /// Past this a process still short of `FLOOR` is starved, whatever the machine.
 const STARVED: Duration = Duration::from_secs(120);
+/// The longest the held-lock releaser sleeps before it looks at the clock
+/// again. A child that never prints its first-try line never notifies, so the
+/// sleep must end on its own to let the `STARVED` bound be seen at all.
+const RELEASE_POLL: Duration = Duration::from_secs(30);
 /// The waits of one call that the load is allowed to cause. Eight writers
 /// opening one database at once do arrive at its lock together, and the one
 /// SQLite turns away is asked again a millisecond later: in load after load the
@@ -758,7 +762,8 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
     // after a fixed moment: a timer raced child start-up, and a child slower
     // than the timer met its lock to the end instead of being waited out.
     // `STARVED` releases anyway, so a call that never says it waited fails its
-    // own assertion instead of hanging.
+    // own assertion instead of hanging: the releaser sleeps no longer than
+    // `RELEASE_POLL` at a stretch, so the bound is seen even with no notice.
     let seen = Arc::new((Mutex::new(0usize), Condvar::new()));
     let releaser = {
         let seen = Arc::clone(&seen);
@@ -767,7 +772,11 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
             let start = Instant::now();
             let mut guard = lock.lock().unwrap();
             while *guard < 2 && start.elapsed() < STARVED {
-                guard = cvar.wait(guard).unwrap();
+                // wait_timeout, not wait: the elapsed check needs a wake-up of
+                // its own, or a child that never notifies hangs this thread and
+                // the holders never drop.
+                let (held, _timed_out) = cvar.wait_timeout(guard, RELEASE_POLL).unwrap();
+                guard = held;
             }
             drop(guard);
             drop(holder);
