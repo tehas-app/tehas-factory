@@ -130,6 +130,57 @@ fn tickets_removing_an_absent_mark_is_done() {
 }
 
 #[test]
+fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let third = MarkName::new("ReAdY").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    for split in [false, true] {
+        let make = |title: &str| {
+            let w = if split {
+                World::split()
+            } else {
+                World::same_item()
+            };
+            w.ticket(1, |t| t.title(title).mark(Mark::Project(ready.clone())))
+        };
+        // On and off, in both setups: the plain site and Faulty.
+        for faulty in [false, true] {
+            let w = make("a ticket");
+            let key = w.key(1);
+            let plain = FakeSite::new(&w);
+            let wrapped = Faulty::new(FakeSite::new(&w));
+            let site: &dyn Site = if faulty { &wrapped } else { &plain };
+            // Put on the other case of a name already on: done, and the
+            // one mark keeps the case it was put on with.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.mark(&key, &Mark::Project(other.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert_eq!(d.marks, vec![Mark::Project(ready.clone())]);
+            // Take it off naming the third case: the mark was on.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.unmark(&key, &Mark::Project(third.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert!(d.marks.is_empty(), "{:?}", d.marks);
+        }
+        // Rename naming the other case renames the mark that is on.
+        let w = make("renamed");
+        w.rename_mark(
+            &Mark::Project(other.clone()),
+            &Mark::Project(shipped.clone()),
+        );
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(shipped.clone())]);
+    }
+}
+
+#[test]
 fn tickets_closing_a_closed_ticket_is_done() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("done").closed(CloseReason::Done));
