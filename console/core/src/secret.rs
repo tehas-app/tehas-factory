@@ -112,11 +112,18 @@ pub(crate) fn key_body_line(s: &str) -> bool {
 
 /// `s` with the console entry line's time and speaker taken off: the line
 /// must open like the formatter writes one, two columns of digits with
-/// colons, a space, the speaker and its padding, and the prefix must reach
-/// the formatter's columns; the text is judged after it. Stripping is a
-/// question of shape, not a fixed cut, so a speaker over its column cannot
-/// leave its tail in front of the text. A line that does not open so is
-/// returned as it came: a plain log line stays plain. #4030.
+/// colons and a space. The formatter pads the time-and-speaker field with
+/// spaces to one short of its columns and writes its one space there, so
+/// the text of every speaker it writes stands at the columns and is judged
+/// from them: the indented speakers, "  result" and "  ! error", open with
+/// spaces and their first space is no separator. A non-blank at the
+/// columns is a speaker over its column, which stands past them with its
+/// text: the text is judged after the first space past the columns, so a
+/// long speaker leaves nothing in front of it. Stripping can only mute
+/// more, never less: the formatter's own body lines are always judged
+/// whole, and a time-shaped line is no body line of its own, ':' being no
+/// base64. A line that does not open so is returned as it came: a plain
+/// log line stays plain. #4030.
 #[cfg(feature = "mask")]
 fn strip_console_prefix(s: &str) -> &str {
     let b = s.as_bytes();
@@ -129,6 +136,9 @@ fn strip_console_prefix(s: &str) -> &str {
         && b[8] == b' ';
     if !time {
         return s;
+    }
+    if b.get(ENTRY_PREFIX_COLUMNS - 1) == Some(&b' ') {
+        return &s[ENTRY_PREFIX_COLUMNS..];
     }
     let after_speaker = b[9..]
         .iter()
@@ -368,6 +378,16 @@ mod tests {
         assert!(key_body_line(
             "00:00:01 a-speaker-longer-than-the-columns MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
         ));
+        // The transcript's indented speakers open with spaces: the text
+        // stands at the columns for them as for any speaker the formatter
+        // writes, and the strip judges it there. #4030 round 3.
+        assert!(key_body_line(
+            "00:00:09   result   MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "00:00:09   ! error  MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(!key_body_line("00:00:09   result   the cycle is running"));
         // A plain line that merely starts like the time is still plain, and
         // a short time-and-word run below the columns is no formatter prefix.
         assert!(!key_body_line("00:00:01 agent      the cycle is running"));
