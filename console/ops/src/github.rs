@@ -1041,27 +1041,29 @@ mod tests {
     #[test]
     fn the_repository_is_found_by_its_whole_name() {
         let answer = br#"{"repositories":[{"full_name":"acme/widget"}]}"#;
-        assert_eq!(reaches(answer, "acme/widget"), Some(true));
-        assert_eq!(reaches(answer, "acme/other"), Some(false));
+        assert_eq!(reaches(answer, "acme/widget"), Page::Found);
+        assert_eq!(reaches(answer, "acme/other"), Page::NotHere);
         assert_eq!(
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
-            Some(false)
+            Page::NotHere
         );
     }
 
-    /// A body that cannot be read says nothing: `Some(false)` would call a
-    /// token that reaches the repository one that does not, and stop the
-    /// pages.
+    /// A body that cannot be read says nothing: read as an empty page it
+    /// would call a token that reaches the repository one that does not.
     #[test]
     fn a_page_that_cannot_be_read_says_nothing() {
-        assert_eq!(reaches(b"not json", "acme/widget"), None);
-        assert_eq!(reaches(b"{\"repositories\":[", "acme/widget"), None);
+        assert_eq!(reaches(b"not json", "acme/widget"), Page::Unreadable);
+        assert_eq!(
+            reaches(b"{\"repositories\":[", "acme/widget"),
+            Page::Unreadable
+        );
         assert_eq!(
             reaches(
                 br#"{"message":"Server Error","documentation_url":"https://docs.github.com"}"#,
                 "acme/widget"
             ),
-            None
+            Page::Unreadable
         );
     }
 
@@ -1071,8 +1073,27 @@ mod tests {
             .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}") }))
             .collect();
         let page = serde_json::to_vec(&serde_json::json!({ "repositories": names })).unwrap();
-        assert_eq!(reaches(&page, "acme/widget"), None);
-        assert_eq!(reaches(&page, "acme/r42"), Some(true));
+        assert_eq!(reaches(&page, "acme/widget"), Page::NextPage);
+        assert_eq!(reaches(&page, "acme/r42"), Page::Found);
+    }
+
+    /// The pages of one read settle on their own, without a network: the
+    /// page that answers ends the read; an unreadable page says nothing even
+    /// when a later page would answer, and so do a page the call cannot
+    /// make and a full limit of next pages.
+    #[test]
+    fn the_pages_settle_on_their_answer() {
+        assert_eq!(
+            settles(vec![Some(Page::Unreadable), Some(Page::NotHere)].into_iter()),
+            None
+        );
+        assert_eq!(
+            settles(vec![Some(Page::NextPage), Some(Page::Found)].into_iter()),
+            Some(true)
+        );
+        assert_eq!(settles(vec![Some(Page::NotHere)].into_iter()), Some(false));
+        assert_eq!(settles(vec![None].into_iter()), None);
+        assert_eq!(settles((0..MAX_PAGES).map(|_| Some(Page::NextPage))), None);
     }
 
     #[test]
