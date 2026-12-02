@@ -351,7 +351,8 @@ scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, ca
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
 runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
 consolidated tree and the base commit. So the whole gate still runs before a
-pull request opens, and CI runs it again.
+pull request opens, and CI runs it again. CI runs the gate strict: there too
+a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a
 `release/` branch and on every push to them ([Branches](/tools-releases#branches)).
