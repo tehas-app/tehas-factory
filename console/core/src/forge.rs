@@ -762,6 +762,31 @@ mod tests {
         assert!(got.unwrap_err().contains("ran out of its 1s bound"));
     }
 
+    /// A child that exits on its own while a descendant it started holds the
+    /// pipes open is done: the call answers soon after the child's end, the
+    /// group stopped with it. Joining the drains alone would wait on the
+    /// descendant, not the child.
+    #[test]
+    fn a_call_that_exits_leaves_no_descendant_holding_the_pipes() {
+        let d = crate::testdir::TestDir::new("forge-run-orphan-pipes");
+        let program = d.join("runner");
+        crate::testing::write_exe(&program, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let got = runner.run(&["api", "x"]);
+        assert_eq!(got, Ok(String::new()));
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
     #[test]
     fn a_failed_call_hands_back_gh_s_answer_and_keeps_its_reason_to_fixed_words() {
         let d = crate::testdir::TestDir::new("forge-run-answer");
