@@ -52,6 +52,8 @@ tehas-ops = { path = "ops" }
 tehas-ports = { path = "ports" }
 
 [dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "core", features = ["testing"] }
 regex = "1"
 # The store's test hook, which the history tests plant answers in.
 tehas-ops = { path = "ops", features = ["testing"] }

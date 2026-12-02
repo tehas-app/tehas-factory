@@ -1,0 +1,45 @@
+{
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "epics": [
+    {
+      "number": 20,
+      "title": "Issue 20",
+      "url": "https://github.com/acme/widget/issues/20",
+      "total": 3,
+      "completed": 2,
+      "more": 1,
+      "subIssues": [
+        {
+          "number": 21,
+          "title": "Sub 21",
+          "url": "https://github.com/acme/widget/issues/21",
+          "state": "closed"
+        },
+        {
+          "number": 22,
+          "title": "Sub 22",
+          "url": "https://github.com/acme/widget/issues/22",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "title": "Issue 9",
+      "url": "https://github.com/acme/widget/issues/9",
+      "total": 1,
+      "completed": 1,
+      "more": 0,
+      "subIssues": [
+        {
+          "number": 10,
+          "title": "Sub 10",
+          "url": "https://github.com/acme/widget/issues/10",
+          "state": "open"
+        }
+      ]
+    }
+  ],
+  "unlinked": [13]
+}
