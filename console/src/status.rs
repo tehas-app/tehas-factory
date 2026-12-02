@@ -9,7 +9,9 @@
 //!     holds one.
 //!   console status json <health file> <now>
 //!     The object of `tehas status --json`, one line. host/docs/api.md has
-//!     its fields; a field without a value is left out, never null.
+//!     its fields; a nullable field says null when it has no value, as
+//!     the manual says for each, and any other field without a value is
+//!     left out.
 //!
 //!   console tehas status [--json]
 //!     The command a person types (`print`): the lines or the object of the
