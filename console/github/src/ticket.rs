@@ -17,9 +17,9 @@ use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part,
-    ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent,
-    TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkHeld, MarkId, Outcome,
+    Part, ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest,
+    TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -260,7 +260,7 @@ fn listed(narrow: &str) -> String {
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
 /// a [`Node`].
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ name }} }} {PARENT}")
+    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
 /// The ticket an issue is a part of, if any.
@@ -1357,8 +1357,23 @@ impl GitHub {
 
     /// A ticket's digest from a node of a question (the list's, the
     /// closed reads'), as the issue's REST read gives it for
-    /// `Tickets::several`.
+    /// `Tickets::several`. A label node without an id parses on too:
+    /// none of these reads' digests feeds a check that reads the ids.
     pub(crate) fn digest_from(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, false)
+    }
+
+    /// A ticket's digest from a node of the board's open-work answer.
+    /// The board's consumers read ids from this answer alone, so a label
+    /// the board answers without one is refused, as the repository's
+    /// marks read refuses it: the check cannot switch itself off in
+    /// silence (#4049).
+    pub(crate) fn digest_from_board(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, true)
+    }
+
+    /// The digest both reads share; `need_ids` is the board's refusal.
+    fn digest_of_node(&mut self, n: Node, need_ids: bool) -> Got<TicketDigest> {
         let no = n
             .number
             .and_then(std::num::NonZeroU64::new)
@@ -1370,9 +1385,29 @@ impl GitHub {
             .labels
             .nodes
             .into_iter()
-            .map(|l| l.map(|l| l.name).ok_or(INCONSISTENT))
-            .collect::<Got<Vec<String>>>()?;
-        let marks = self.read_marks(&labels).into_iter().flatten().collect();
+            .map(|l| {
+                let l = l.ok_or(INCONSISTENT)?;
+                let id = l.id.filter(|i| !i.is_empty());
+                if need_ids && id.is_none() {
+                    return Err(MALFORMED);
+                }
+                Ok((l.name, id))
+            })
+            .collect::<Got<Vec<(String, Option<String>)>>>()?;
+        let names: Vec<String> = labels.iter().map(|(n, _)| n.clone()).collect();
+        let marks = self.read_marks(&names);
+        let marks_held: Vec<MarkHeld> = labels
+            .iter()
+            .zip(&marks)
+            .filter_map(|((_, id), m)| {
+                Some(MarkHeld::new(
+                    m.as_ref()?.clone(),
+                    MarkId::new(id.as_ref()?.clone()),
+                ))
+            })
+            .collect();
+        let marks = marks.into_iter().flatten().collect();
+        let labels = names;
         let state = match n.state.as_str() {
             "OPEN" => TicketState::Open,
             "CLOSED" => TicketState::Closed(reason(n.state_reason.as_deref())),
@@ -1396,6 +1431,7 @@ impl GitHub {
         digest.kind = n.issue_type.map(|t| tehas_ports::Kind::named(&t.name));
         digest.marks = marks;
         digest.labels = labels;
+        digest.marks_held = marks_held;
         digest.target = n
             .milestone
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
@@ -1499,5 +1535,128 @@ mod tests {
         let last = events(None, Window::Last(std::num::NonZeroU32::MIN));
         assert!(last.contains("last: 100, before: $cursor"));
         assert!(last.contains("hasPreviousPage startCursor"));
+    }
+
+    struct NoAsk;
+
+    impl tehas_core::forge::GhRunner for NoAsk {
+        fn run(&mut self, _: &[&str]) -> Result<String, String> {
+            unreachable!()
+        }
+        fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+            unreachable!()
+        }
+    }
+
+    /// A label node of an answer: the name always, the id only where the
+    /// read carries one.
+    struct Label {
+        name: &'static str,
+        id: Option<&'static str>,
+    }
+
+    /// A board node carrying the labels given, as the question answers it.
+    fn answer_with(labels: &[Label]) -> String {
+        let nodes: Vec<serde_json::Value> = labels
+            .iter()
+            .map(|l| match l.id {
+                Some(id) => serde_json::json!({ "id": id, "name": l.name }),
+                None => serde_json::json!({ "name": l.name }),
+            })
+            .collect();
+        serde_json::json!({
+            "number": 7,
+            "title": "t",
+            "body": "b",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.test/acme/widget/issues/7",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "author": null,
+            "issueType": null,
+            "milestone": null,
+            "labels": {
+                "totalCount": nodes.len(),
+                "pageInfo": null,
+                "nodes": nodes,
+            },
+            "parent": null,
+        })
+        .to_string()
+    }
+
+    fn digest_of(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from_board(n)
+    }
+
+    fn digest_of_other_read(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from(n)
+    }
+
+    /// The board's label selection must ask for the node ids: the judge
+    /// checks the pin against what the board saw, and an answer without
+    /// ids keeps that check off. If the query drops the id, this is red
+    /// (#4049).
+    #[test]
+    fn the_board_query_asks_the_label_nodes_for_their_ids() {
+        assert!(
+            digest_fields().contains("labels(first: 100) { totalCount nodes { id name } }"),
+            "{}",
+            digest_fields()
+        );
+    }
+
+    /// The ids the board answers ride into the digest beside the names:
+    /// what the pin's board check reads (#4049).
+    #[test]
+    fn the_board_answer_carries_the_label_ids_into_the_digest() {
+        let d = digest_of(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: Some("LA_ready"),
+        }])
+        .expect("the answer parses");
+        let names: Vec<tehas_ports::Mark> = d.marks_held.iter().map(|h| h.mark.clone()).collect();
+        assert_eq!(d.marks, names);
+        assert_eq!(d.marks_held[0].id.as_str(), "LA_ready");
+    }
+
+    /// A label the board answers without an id is refused, as the
+    /// repository's marks read refuses it: the check is never switched
+    /// off in silence (#4049).
+    #[test]
+    fn a_label_the_board_answers_without_an_id_is_refused() {
+        for label in [
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: None,
+            },
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: Some(""),
+            },
+        ] {
+            let got = digest_of(&[label]);
+            assert!(
+                matches!(&got, Err(o) if o.line() == MALFORMED.line()),
+                "{got:?}"
+            );
+        }
+    }
+
+    /// The other digest reads keep the id optional: their digests feed
+    /// no check that reads the ids, so only the board's answer is
+    /// refused for one (#4049).
+    #[test]
+    fn a_label_without_an_id_reads_on_the_other_reads() {
+        let d = digest_of_other_read(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: None,
+        }])
+        .expect("the answer parses");
+        assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
+        assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
     }
 }
