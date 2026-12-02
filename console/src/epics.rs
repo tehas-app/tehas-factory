@@ -144,6 +144,10 @@ pub fn command(given: &[String]) -> u8 {
         Err(rc) => return rc,
     };
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
+    if repo.is_empty() {
+        eprintln!("tehas epics: TEHAS_REPO is not set");
+        return 78;
+    }
     let Some((owner, name)) = repo.split_once('/') else {
         eprintln!("tehas epics: {repo} is not owner/name");
         return 64;
