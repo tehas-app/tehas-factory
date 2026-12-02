@@ -499,6 +499,49 @@ mod tests {
         assert!(kept.contains("the answer does not read"), "{kept}");
     }
 
+    /// The wiring's handles, refusing before any read is made.
+    fn broken(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        })
+    }
+
+    #[test]
+    fn handles_that_refuse_keep_their_outcome_beside_the_log_and_stop_the_start() {
+        let h = home("handles-refused");
+        let t = text_in(&h, "Words.", "");
+        // The no-cycle comment goes through gh: the case answers it at home
+        // and reads the words the person was told.
+        let (bin, seen) = (h.join("bin"), h.join("comment-args"));
+        fs::create_dir_all(&bin).unwrap();
+        tehas_core::testing::write_exe(
+            bin.join("gh"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >'{}'\n", seen.display()),
+        )
+        .unwrap();
+        let old = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{old}", bin.display()));
+        let got = text(h.path(), &t, broken);
+        std::env::set_var("PATH", old);
+        assert_eq!(
+            got.err(),
+            Some(i32::from(tehas_core::exit::work::NOT_STARTED))
+        );
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert_eq!(
+            kept,
+            "tehas work: the read of the issue: the site could not be reached\n"
+        );
+        let told = fs::read_to_string(&seen).unwrap();
+        assert!(
+            told.contains(
+                "Tehas started no cycle: the issue could not be read for its text: GitHub refused the read."
+            ),
+            "{told}"
+        );
+    }
+
     #[test]
     fn the_kept_answer_is_the_attach_input() {
         use tehas_ports::fake::{FakeSite, World};
