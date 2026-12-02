@@ -69,12 +69,12 @@ pub(super) fn label_of(mark: &Mark) -> Got<String> {
 }
 
 /// What `GhRunner::run_input`'s default answers: the runner sends nothing.
-pub(super) const NO_INPUT: &str = "this runner takes no input";
+const NO_INPUT: &str = "this runner takes no input";
 
 /// The REST path of this adapter's repository, the one place its writes
 /// go. A name that is no `owner/name` of GitHub's characters is
 /// `Refused(Invalid)`: it would aim the request somewhere else.
-pub(super) fn project(repo: &str) -> Got<String> {
+fn project(repo: &str) -> Got<String> {
     let (owner, name) = repo
         .split_once('/')
         .ok_or(Outcome::Refused(Refusal::Invalid))?;
@@ -95,7 +95,7 @@ impl GitHub {
     /// The named outcome of a write that failed. A 422 is GitHub refusing
     /// the input, a spent budget is the writes' pool, and a runner that
     /// takes no input sent nothing.
-    pub(super) fn written(&self, e: &ForgeError) -> Outcome {
+    fn written(&self, e: &ForgeError) -> Outcome {
         if e.why == NO_INPUT {
             return Outcome::Refused(Refusal::Unsupported);
         }
