@@ -236,10 +236,15 @@ fn the_manual_names_every_field_of_the_schema() {
     let mut unnamed = String::new();
     for path in schema_paths() {
         // paused has a row for each of its fields and none of its own; limit,
-        // order, running and planning have one row that names their fields.
+        // order, running, planning, last and starts have one row that names
+        // their fields.
         let word = match path.split_once('.') {
             _ if path == "paused" => continue,
-            Some((head, _)) if ["limit", "order", "running", "planning"].contains(&head) => head,
+            Some((head, _))
+                if ["limit", "order", "running", "planning", "last", "starts"].contains(&head) =>
+            {
+                head
+            }
             _ => path.as_str(),
         };
         if !manual.contains(&format!("| `{word}` |")) {

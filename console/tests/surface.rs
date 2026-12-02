@@ -44,6 +44,7 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
 /// The field itself is public, what is under it is not.
 const OPEN_FIELDS: &[&str] = &[
     "status.running[].progress",
+    "status.last.progress",
     "history.runs[].progress",
     "export.runs[].progress",
 ];
