@@ -1048,7 +1048,22 @@ mod tests {
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
             Some(false)
         );
-        assert_eq!(reaches(b"not json", "acme/widget"), Some(false));
+    }
+
+    /// A body that cannot be read says nothing: `Some(false)` would call a
+    /// token that reaches the repository one that does not, and stop the
+    /// pages.
+    #[test]
+    fn a_page_that_cannot_be_read_says_nothing() {
+        assert_eq!(reaches(b"not json", "acme/widget"), None);
+        assert_eq!(reaches(b"{\"repositories\":[", "acme/widget"), None);
+        assert_eq!(
+            reaches(
+                br#"{"message":"Server Error","documentation_url":"https://docs.github.com"}"#,
+                "acme/widget"
+            ),
+            None
+        );
     }
 
     #[test]
