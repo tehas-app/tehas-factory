@@ -55,9 +55,14 @@ pub fn format(entry: &Entry, now: u32) -> String {
     let first = lines.next().unwrap_or_default();
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
     let who = shown(&entry.who);
-    let mut out = format!("{h:02}:{m:02}:{s:02} {who:<10} {first}\n");
+    let columns = tehas_core::secret::ENTRY_PREFIX_COLUMNS;
+    let mut out = format!(
+        "{:columns$} {first}\n",
+        format!("{h:02}:{m:02}:{s:02} {who}"),
+        columns = columns - 1,
+    );
     for line in lines {
-        out.push_str(&format!("{:20}{line}\n", ""));
+        out.push_str(&format!("{:columns$}{line}\n", "", columns = columns));
     }
     out
 }
@@ -259,7 +264,10 @@ mod tests {
         let e = Entry::new("  result", "one\r\ntwo", None);
         assert_eq!(
             format(&e, NOON),
-            format!("12:00:00   result   one\n{}two\n", " ".repeat(20))
+            format!(
+                "12:00:00   result   one\n{}two\n",
+                " ".repeat(tehas_core::secret::ENTRY_PREFIX_COLUMNS)
+            )
         );
     }
 
@@ -267,6 +275,394 @@ mod tests {
     fn what_is_written_is_masked() {
         let e = Entry::new("coder", "GH_TOKEN=abc123 set", None);
         assert_eq!(format(&e, 0), "00:00:00 coder      GH_TOKEN=*** set\n");
+    }
+
+    // The tail rule reads back what this writer writes, so the key tests
+    // build their file here, as it is really written: each entry masked
+    // whole and its further lines indented. #4019 review round.
+
+    #[test]
+    fn a_key_split_across_two_entries_prints_no_body() {
+        // The entry that ends at a header is stored as header and stars:
+        // the write-time mask saw no footer in the entry. The body lines of
+        // a later entry are stored in the clear, and so is a third entry
+        // holding only the footer. The line rule must read the three as the
+        // one key it was.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let file = format!(
+            "{}{}{}",
+            format(
+                &Entry::new("agent", "says -----BEGIN EC PRIVATE KEY-----", Some(0)),
+                0
+            ),
+            format(
+                &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+                1
+            ),
+            format(
+                &Entry::new("agent", "-----END EC PRIVATE KEY-----", Some(2)),
+                2
+            ),
+        );
+        // The writer drops a CR, so the file holds none; the CR pin lives
+        // with the line rule itself.
+        assert!(!file.contains('\r'));
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert!(
+            out.contains("says -----BEGIN EC PRIVATE KEY-----***"),
+            "{out}"
+        );
+        // The footer's line is muted with the block, and the block closed:
+        // a line written after it stays.
+        let after = format(&Entry::new("agent", "the cycle is running", Some(3)), 3);
+        let lines: Vec<String> = file
+            .lines()
+            .chain(after.lines())
+            .map(str::to_string)
+            .collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert_eq!(
+            out.last().expect("lines"),
+            "00:00:03 agent      the cycle is running"
+        );
+    }
+
+    #[test]
+    fn a_key_whose_footer_stays_outside_the_window_prints_no_body() {
+        // The window can start below the masked header, inside a key whose
+        // footer never arrives: the first line of the later entry carries
+        // the time and the speaker, which is no shape a body-line rule of
+        // its own would read, so only the block the masked header opened
+        // hides it. The cut below is the tail rule's own: mask what was
+        // read, then keep the last two hundred non-empty lines.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let mut file = format(
+            &Entry::new("agent", "-----BEGIN EC PRIVATE KEY-----", Some(0)),
+            0,
+        );
+        file += &format(
+            &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+            1,
+        );
+        for i in 0..198 {
+            file += &format(
+                &Entry::new("agent", format!("tail {i}"), Some(2 + i)),
+                2 + i,
+            );
+        }
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert_eq!(lines.len(), 201);
+        let masked = tehas_core::mask::mask_lines(&lines);
+        let kept: Vec<String> = masked
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let joined = kept.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+        // The window's first line is that entry's first line, time and
+        // speaker and all: it is muted because the masked header above the
+        // cut opened the block, and the block runs to the window's end.
+        assert_eq!(kept[0], "***");
+    }
+
+    #[test]
+    fn a_window_that_starts_on_a_prefixed_body_line_prints_no_body() {
+        // The bounded read cuts whole lines and drops the one it cut, so
+        // the window can begin below the header: its first line is a body
+        // entry's own first line, time and speaker before the base64, and
+        // the key crosses into the entry after it. The lines below the cut
+        // are what the reader hands to the rule, header gone. #4030 round.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let head = format(
+            &Entry::new("agent", "-----BEGIN EC PRIVATE KEY-----", Some(0)),
+            0,
+        );
+        let mut file = head.clone();
+        file += &format(
+            &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+            1,
+        );
+        file += &format(
+            &Entry::new("agent", format!("{body2}\n{body1}"), Some(2)),
+            2,
+        );
+        let window: Vec<String> = file
+            .lines()
+            .skip(head.lines().count())
+            .map(str::to_string)
+            .collect();
+        assert!(window[0].starts_with("00:00:01 agent"), "{}", window[0]);
+        let out = tehas_core::mask::mask_lines(&window).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+    }
+
+    #[test]
+    fn a_long_speaker_does_not_hide_a_body_line() {
+        // The formatter pads the speaker to its column and a longer name
+        // stands over it: the mask strips the whole time-and-speaker
+        // prefix, so the text is judged wherever the speaker ends. #4030.
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let who = "a-speaker-longer-than-the-columns";
+        let entry = format(&Entry::new(who, format!("{body}\n{body}"), Some(1)), 1);
+        assert!(
+            entry.starts_with("00:00:01 a-speaker-longer-than-the-columns "),
+            "{entry}"
+        );
+        let lines: Vec<String> = entry.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert!(out.iter().all(|l| l == "***"), "{out:?}");
+    }
+
+    // The strip is judged through the speakers transcript_line really
+    // writes: the role for what the agent says and runs, and the two
+    // indented speakers for what a tool gives back. One test per kind.
+    // The entries are written with format, as the file holds them. #4030
+    // round 3.
+
+    #[test]
+    fn a_key_body_under_the_agent_speaker_mutes_at_the_window_start() {
+        // What the agent says carries the role speaker. The window can
+        // start on such a line: its first line is a body line with the
+        // time and the speaker before it, and it mutes with the body run
+        // below it. #4030 round 3.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let head = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
+            ]})),
+        );
+        let body = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "text", "text": format!("{body1}\n{body2}")}
+            ]})),
+        );
+        assert_eq!(head.len(), 1, "one entry per text");
+        assert_eq!(body.len(), 1, "one entry per text");
+        assert_eq!(head[0].who, "agent");
+        let mut file = format(&head[0], 0);
+        file += &format(&body[0], 0);
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert!(lines[1].starts_with("00:00:09 agent      "), "{lines:?}");
+        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert_eq!(out, "***\n***");
+    }
+
+    #[test]
+    fn a_key_body_under_the_result_speaker_mutes_at_the_window_start() {
+        // What a command prints comes back under the "  result" speaker,
+        // which opens with two spaces. The text stands at the formatter's
+        // columns, not after the speaker's first space: the body is
+        // judged from the columns, or the window that starts on such a
+        // line prints the body. #4030 round 3.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let head = transcript_line(
+            "agent",
+            &message(json!({"role": "toolResult", "content": [
+                {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
+            ]})),
+        );
+        let body = transcript_line(
+            "agent",
+            &message(json!({"role": "toolResult", "content": [
+                {"type": "text", "text": format!("{body1}\n{body2}")}
+            ]})),
+        );
+        assert_eq!(head.len(), 1, "one entry per result");
+        assert_eq!(body.len(), 1, "one entry per result");
+        assert_eq!(body[0].who, "  result");
+        let mut file = format(&head[0], 0);
+        file += &format(&body[0], 0);
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert!(lines[1].starts_with("00:00:09   result "), "{lines:?}");
+        assert_eq!(
+            lines[1].as_bytes()[tehas_core::secret::ENTRY_PREFIX_COLUMNS - 1],
+            b' ',
+            "{lines:?}"
+        );
+        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert_eq!(out, "***\n***");
+    }
+
+    #[test]
+    fn a_key_body_under_the_error_speaker_mutes_at_the_window_start() {
+        // A failed command that quotes the line it choked on puts the key
+        // behind the "  ! error" speaker, which also opens with spaces.
+        // The same column rule judges its body. #4030 round 3.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let head = transcript_line(
+            "agent",
+            &message(json!({"role": "toolResult", "content": [
+                {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
+            ]})),
+        );
+        let body = transcript_line(
+            "agent",
+            &message(json!({"role": "toolResult", "isError": true, "content": [
+                {"type": "text", "text": format!("{body1}\n{body2}")}
+            ]})),
+        );
+        assert_eq!(head.len(), 1, "one entry per result");
+        assert_eq!(body.len(), 1, "one entry per result");
+        assert_eq!(body[0].who, "  ! error");
+        let mut file = format(&head[0], 0);
+        file += &format(&body[0], 0);
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert!(lines[1].starts_with("00:00:09   ! error "), "{lines:?}");
+        assert_eq!(
+            lines[1].as_bytes()[tehas_core::secret::ENTRY_PREFIX_COLUMNS - 1],
+            b' ',
+            "{lines:?}"
+        );
+        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+        assert_eq!(out, "***\n***");
+    }
+
+    #[test]
+    fn a_key_under_the_tool_call_speaker_stays_behind_the_block() {
+        // The command line writes under the role speaker with "$ " before
+        // the command: it is no body shape, and inside a block the mask
+        // has opened it mutes with the block. #4030 round 3.
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let head = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
+            ]})),
+        );
+        let call = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "toolCall", "name": "bash", "arguments": {
+                    "command": format!("base64 ~/.ssh/id_ed25519 | tail -1 | echo {body}")}}
+            ]})),
+        );
+        assert_eq!(call.len(), 1, "one entry per call");
+        assert_eq!(call[0].who, "agent");
+        assert!(call[0].text.starts_with("$ base64 "), "{}", call[0].text);
+        let mut file = format(&head[0], 0);
+        file += &format(&call[0], 0);
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert!(!out.join("\n").contains("MHcCAQEE"), "{out:?}");
+        assert_eq!(out[1], "***", "{out:?}");
+    }
+
+    #[test]
+    fn a_key_under_the_agent_error_speaker_stays_behind_the_block() {
+        // The agent's own error writes under the role speaker with "! "
+        // before the message: no body shape either, and it mutes with an
+        // open block. #4030 round 3.
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let head = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
+            ]})),
+        );
+        let err = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [],
+                "errorMessage": format!("key read failed: {body}")})),
+        );
+        assert_eq!(err.len(), 1, "one entry per error");
+        assert_eq!(err[0].who, "agent");
+        assert!(
+            err[0].text.starts_with("! key read failed: "),
+            "{}",
+            err[0].text
+        );
+        let mut file = format(&head[0], 0);
+        file += &format(&err[0], 0);
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert!(!out.join("\n").contains("MHcCAQEE"), "{out:?}");
+        assert_eq!(out[1], "***", "{out:?}");
+    }
+
+    #[test]
+    fn a_key_file_printed_by_a_command_prints_no_body() {
+        // End to end, the shape of the leak the reviews found: the agent
+        // runs cat on a key file, the file comes back as tool results,
+        // and the tail serves a window that starts inside the key. The
+        // write mask saw one entry at a time: the header's result is
+        // stored behind stars and the body's result in the clear, behind
+        // the "  result" speaker. The bounded read cuts whole lines from
+        // the front, the call and the header fall out, and the window's
+        // first line is the body entry's first line. #4030 round 3.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let result = |said: &str| {
+            transcript_line(
+                "agent",
+                &message(json!({"role": "toolResult", "content": [
+                    {"type": "text", "text": said}
+                ]})),
+            )
+        };
+        let call = transcript_line(
+            "agent",
+            &message(json!({"role": "assistant", "content": [
+                {"type": "toolCall", "name": "bash", "arguments": {
+                    "command": "cat ~/.ssh/id_ed25519"}}
+            ]})),
+        );
+        let head = result("-----BEGIN OPENSSH PRIVATE KEY-----");
+        let body = result(&format!("{body1}\n{body2}"));
+        let mut file = String::new();
+        for entry in call.iter().chain(head.iter()).chain(body.iter()) {
+            file += &format(entry, 0);
+        }
+        for i in 0..198 {
+            file += &format(&Entry::new("agent", format!("tail {i}"), Some(100 + i)), 0);
+        }
+        let lines: Vec<String> = file.lines().map(str::to_string).collect();
+        assert_eq!(lines.len(), 202);
+        let window: Vec<String> = lines
+            .iter()
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|l| (*l).clone())
+            .collect();
+        assert_eq!(window.len(), 200);
+        assert!(
+            window[0].starts_with("00:00:09   result   MHcCAQEE"),
+            "{}",
+            window[0]
+        );
+        let out = tehas_core::mask::mask_lines(&window);
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+        assert!(out[..2].iter().all(|l| l == "***"), "{:?}", &out[..2]);
+        assert!(out[2].ends_with("agent      tail 0"), "{}", out[2]);
+        assert!(out[199].ends_with("tail 197"), "{}", out[199]);
     }
 
     #[test]
