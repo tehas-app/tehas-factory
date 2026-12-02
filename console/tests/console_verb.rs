@@ -138,4 +138,23 @@ fn a_key_that_spans_lines_prints_no_body() {
     );
     assert!(out.ends_with("done\n"), "{out}");
     assert!(out.starts_with("***\n"), "{out}");
+
+    // The read holds the whole small file and masks it whole before the
+    // cut: the header sits above the kept 200 lines, the window starts with
+    // a plain log line that ends any leading run, and the body is muted by
+    // the block the header opened, not by the run rule. #4019.
+    let mut lines: Vec<String> = (1..203).map(|i| format!("filler {i}")).collect();
+    lines.push("-----BEGIN EC PRIVATE KEY-----".to_string());
+    lines.push(body1.to_string());
+    lines.push(body2.to_string());
+    lines.push("-----END EC PRIVATE KEY-----".to_string());
+    lines.push("done".to_string());
+    fs::write(live.join("console-9.txt"), lines.join("\n") + "\n").unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["9"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+    assert!(out.ends_with("done\n"), "{out}");
 }
