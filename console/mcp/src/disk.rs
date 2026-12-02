@@ -515,7 +515,11 @@ mod tests {
     fn an_old_reading_or_one_without_a_time_is_stale() {
         let at = tehas_core::time::from_iso("2026-10-31T23:09:32Z").unwrap();
         let dir = published(ANSWER);
-        let stale = |now| call_at(&dirs(&dir), now).unwrap().stale;
+        let stale = |now| {
+            call_at(&dirs(&dir), now).unwrap()["stale"]
+                .as_bool()
+                .unwrap()
+        };
         assert!(!stale(at + 60));
         assert!(!stale(at + STALE_SECS));
         assert!(stale(at + STALE_SECS + 1));
@@ -525,7 +529,7 @@ mod tests {
         ] {
             let dir = published(text);
             let out = call_at(&dirs(&dir), at).unwrap();
-            assert!(out.stale, "{text}");
+            assert!(out["stale"].as_bool().unwrap(), "{text}");
         }
     }
 
