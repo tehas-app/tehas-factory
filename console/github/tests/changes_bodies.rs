@@ -67,7 +67,9 @@ fn prs() -> Vec<Pr> {
 }
 
 fn sha(no: u64) -> String {
-    format!("{no:02}").repeat(20)
+    // Forty hex digits for every number: a list of thousands gets a real
+    // commit for every entry.
+    format!("{no:040x}")
 }
 
 fn at(minutes: u64) -> String {
