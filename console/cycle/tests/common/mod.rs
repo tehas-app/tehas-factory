@@ -180,7 +180,7 @@ case "$1 $2" in
         exit 0 ;;
       *"issueOrPullRequest(number: "*)
         # what-is-fails fails the ask of what a number is.
-        [ ! -e "$T/fx/what-is-fails" ] || exit 1
+        fails what-is-fails
         n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
         echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
         exit 0 ;;
