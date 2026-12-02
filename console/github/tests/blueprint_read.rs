@@ -1240,7 +1240,11 @@ fn a_comment_naming_an_approval_is_asked_for_its_edit_even_at_its_written_time()
         ]
     );
     // Comments that name no approval, or another issue's, are not asked.
-    for body in ["Start #8 on 0123abcd.", "Start #9 on 0123abcd, please.", "A comment."] {
+    for body in [
+        "Start #8 on 0123abcd.",
+        "Start #9 on 0123abcd, please.",
+        "A comment.",
+    ] {
         let mut site = issue_9(3);
         site.comments.get_mut(&9).unwrap()[1]["body"] = body.into();
         let (mut gh, _, calls) = adapter(site);

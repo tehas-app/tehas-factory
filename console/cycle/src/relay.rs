@@ -67,6 +67,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tehas_core::approval::used_mark_of;
 use tehas_core::call::gh_why;
 use tehas_core::forge::{GhRunner, GH_NO_RETRY};
 use tehas_core::text::has_marker;
@@ -231,6 +232,15 @@ pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, Stri
     let texts = [title.as_deref(), input.as_deref()];
     if texts.into_iter().flatten().any(has_marker) {
         return Err(MARKER.to_string());
+    }
+    // Only the factory posts a used mark: one from a cycle, posted as the
+    // bot, would read as the factory's and spend a person's approval.
+    if texts
+        .into_iter()
+        .flatten()
+        .any(|t| used_mark_of(t.trim_start()).is_some())
+    {
+        return Err(no("refuses text that reads as a used approval mark"));
     }
     let title = title.as_deref().map(posted);
     let body = input.as_deref().map(posted);
@@ -1292,19 +1302,34 @@ mod tests {
         let refused = Err(super::no("refuses text that reads as a used approval mark"));
         for (argv, file) in [
             (vec!["issue", "comment", "3", "--body", mark.as_str()], None),
-            (vec!["issue", "comment", "3", "--body-file", "b"], Some(mark.as_str())),
-            (vec!["issue", "create", "--title", mark.as_str(), "--body", "b"], None),
+            (
+                vec!["issue", "comment", "3", "--body-file", "b"],
+                Some(mark.as_str()),
+            ),
+            (
+                vec!["issue", "create", "--title", mark.as_str(), "--body", "b"],
+                None,
+            ),
         ] {
             assert_eq!(plan(&args(&argv), file, REPO), refused, "{argv:?}");
         }
         let led = format!("\n  {mark}");
         assert_eq!(
-            plan(&args(&["issue", "comment", "3", "--body", &led]), None, REPO),
+            plan(
+                &args(&["issue", "comment", "3", "--body", &led]),
+                None,
+                REPO
+            ),
             refused
         );
         // The words inside other text are no mark, and go through.
         let quoted = format!("Note: {mark}");
-        assert!(plan(&args(&["issue", "comment", "3", "--body", &quoted]), None, REPO).is_ok());
+        assert!(plan(
+            &args(&["issue", "comment", "3", "--body", &quoted]),
+            None,
+            REPO
+        )
+        .is_ok());
     }
 
     #[test]
