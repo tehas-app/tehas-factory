@@ -641,10 +641,19 @@ pub fn print(given: &[String]) -> u8 {
         Err(rc) => return rc,
     };
     let Some(home) = home() else {
-        eprintln!("tehas preview: neither TEHAS_HOME nor HOME is set");
-        return exit::FAILED;
+        return no_home(json);
     };
     list_at(&Home::new(&home).live(Live::Previews), json)
+}
+
+/// The answer when neither `TEHAS_HOME` nor `HOME` is set: 1, and with
+/// the flag the `unreadable` object too.
+fn no_home(json: bool) -> u8 {
+    eprintln!("tehas preview: neither TEHAS_HOME nor HOME is set");
+    if json {
+        tehas_core::outln!("{}", state_object("unreadable"));
+    }
+    exit::FAILED
 }
 
 /// The object of a state that carries no list, as
@@ -1228,6 +1237,11 @@ mod tests {
         );
         assert_eq!(state_object("none"), r#"{"api":1,"state":"none"}"#);
     }
+
+    #[test]
+    fn without_a_home_it_answers_failed_and_the_object_with_the_flag() {
+        assert_eq!(no_home(true), exit::FAILED);
+        assert_eq!(no_home(false), exit::FAILED);
     }
 
     #[test]

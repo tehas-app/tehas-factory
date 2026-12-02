@@ -558,8 +558,9 @@ for the supervisor that writes the list.
 
 The command reads a file of the home and loads no settings, so it has no
 78. Exit 0 shown; 1 neither `TEHAS_HOME` nor `HOME` is set, or the list
-cannot be read or parsed; 3 the previews have not written a list yet; 64 an
-argument other than `--json`.
+cannot be read or parsed, both of which print the `unreadable` object with
+`--json`; 3 the previews have not written a list yet; 64 an argument other
+than `--json`.
 
 ## tehas start
 
