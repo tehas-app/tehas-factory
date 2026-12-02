@@ -451,12 +451,13 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             // carries, so the mark's exemption cannot reach it: the page's
             // timeline is kept only when the guard vouches for it, and one
             // cut short of the last `tehas:pause` event is read again rather
-            // than decide the pause. A page that left the control issue's events out entirely
-            // is already in `dropped` and holds its REST read. The guard runs
-            // again here, with nothing exempt, and its answer for the queue is
-            // kept beside the issue: the two differ only for an issue whose
-            // labels are the mark alone, and reading the timeline once and
-            // sharing it would give the control issue the queue's exemption.
+            // than decide the pause. A page that left the control issue's
+            // events out entirely is already in `dropped` and holds its REST
+            // read. The guard runs again here, with nothing exempt, and its
+            // answer for the queue is kept beside the issue: the two differ
+            // only for an issue whose labels are the mark alone, and reading
+            // the timeline once and sharing it would give the control issue
+            // the queue's exemption.
             let events = if github::dropped_events(o, &[]) {
                 issues
                     .get(&o.number.to_string())

@@ -117,7 +117,7 @@ approval of the issue's latest start counts, and with none the run is by hand.
 `tehas work` reads the issue once, whatever the instance gives the cycle, and
 holds its body to the approval's `body_sha256`.
 That one read is also the one its images are fetched from, so a
-start asks GitHub for the issue once. It reads the issue through the tickets
+start asks GitHub for the issue itself once. It reads the issue through the tickets
 and blueprints ports, as the rest of the host does. When the issue has changed
 since it was opened, which a label, a comment or an edit does, so in practice
 every issue, the read asks GitHub a second question, for who last edited its
