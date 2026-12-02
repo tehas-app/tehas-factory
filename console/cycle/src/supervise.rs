@@ -391,17 +391,23 @@ fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
         "DELETE".to_string(),
         format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
     ];
-    ask("gh", &args, ASK_BOUND, retry_wait(), Some("Not Found"))
+    ask(
+        "gh",
+        &args,
+        ASK_BOUND,
+        retry_wait(),
+        Some(tehas_core::forge::says_not_found),
+    )
 }
 
 /// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream says `done_if` is taken as done.
+/// failure whose error stream `done_if` accepts is taken as done.
 fn ask(
     program: &str,
     args: &[String],
     bound: Duration,
     wait: Duration,
-    done_if: Option<&str>,
+    done_if: Option<fn(&str) -> bool>,
 ) -> Result<String, String> {
     let mut why = String::new();
     for attempt in 1..=3 {
@@ -409,7 +415,7 @@ fn ask(
         // A call stopped by a signal or killed at its bound proves nothing,
         // whatever its error stream holds (Q6 place 8).
         let exited = r.status.is_some_and(|c| (0..128).contains(&c));
-        if r.ok() || done_if.is_some_and(|w| exited && r.err.contains(w)) {
+        if r.ok() || done_if.is_some_and(|f| exited && f(&r.err)) {
             return Ok(r.out);
         }
         why = match r.status {
