@@ -102,11 +102,21 @@ fn the_sweep_gives_the_cycle_lock_back_by_unlocking() {
     }}]);
     let _spawners = Spawners::start();
     let mut refused = 0;
-    for _ in 0..200 {
-        t.apply(sweep.clone());
+    let mut first = Vec::new();
+    for i in 0..200 {
+        let a = t.apply(sweep.clone());
+        if i == 0 {
+            first = a.log;
+        }
         if !took_again(&lock) {
             refused += 1;
         }
     }
+    // The sweep ran and was not refused: a refusal would leave the lock
+    // never taken, and the takes above would pass without the sweep.
+    assert!(
+        first.iter().all(|l| !l.starts_with("ERROR")),
+        "the sweep was refused: {first:?}"
+    );
     assert_eq!(refused, 0, "a dropped sweep lock was still held");
 }

@@ -808,6 +808,64 @@ fn sweep_locks_leaves_a_lock_touched_in_the_last_minute() {
     assert!(Home::new(home.path()).cycle_note(1, "lock").exists());
 }
 
+/// A lock that sweep-locks removes gives the flock back by unlocking, not by
+/// the close alone: a child another thread forked while the lock was taken
+/// would keep a removed lock held until its exec, and the next taker of the
+/// name would read a lock that is gone.
+#[test]
+fn a_removed_lock_gives_the_flock_back_by_unlocking() {
+    let home = home("sweep-unlock");
+    let locks = Home::new(home.path()).cycles_dir();
+    fs::create_dir_all(&locks).unwrap();
+    let lock = Home::new(home.path()).cycle_note(9, "lock");
+    // Children started all the while: each holds a copy of every open
+    // descriptor of this process until its exec.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        })
+        .collect();
+    let mut refused = 0;
+    for _ in 0..200 {
+        // An aged lock of no cycle on record is one sweep-locks removes.
+        File::create(&lock).unwrap();
+        aged(&lock, NOW - 40 * DAY);
+        // One fd to this inode, opened before the removal: after the unlink
+        // it is the only view left of the lock, and of a child's inherited
+        // copy of it. A take of the name alone could not see it: the fresh
+        // file under the name is another inode, never locked.
+        let before = File::options().write(true).open(&lock).unwrap();
+        assert!(
+            crate::upkeep::remove_held(&lock).unwrap(),
+            "the aged free lock was kept"
+        );
+        // The name is free again for its next taker...
+        match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
+            Ok(held) => drop(held),
+            Err(_) => refused += 1,
+        }
+        // ...and the gone lock holds nothing: the fd of its inode, opened
+        // before the removal, finds it unlocked.
+        match before.try_lock() {
+            Ok(()) => {
+                let _ = before.unlock();
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for s in spawners {
+        s.join().unwrap();
+    }
+    assert_eq!(refused, 0, "a dropped sweep-locks lock was still held");
+}
+
 #[test]
 fn a_copy_cut_short_is_no_copy_of_the_day() {
     let home = home("backup-part");
