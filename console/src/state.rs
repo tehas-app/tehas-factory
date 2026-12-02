@@ -1039,6 +1039,16 @@ mod tests {
             .token_dir(TokenDir::Cycle)
             .join("token")
             .exists());
+        // The failure line for a stuck token names where it stands: the
+        // staging directory, not only the token.
+        assert_eq!(
+            rollback_tokens_line("could not place state", &[TokenDir::Cycle.relative()], &new),
+            format!(
+                "could not place state; could not put back the tokens {} stand in {}",
+                TokenDir::Cycle.relative(),
+                new.display()
+            )
+        );
     }
 
     #[test]
