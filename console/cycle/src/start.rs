@@ -517,7 +517,7 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         tehas_core::testing::write_exe(
             bin.join("gh"),
-            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >'{}'\n", seen.display()),
+            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >'{}'\n", seen.display()),
         )
         .unwrap();
         let old = std::env::var("PATH").unwrap_or_default();
