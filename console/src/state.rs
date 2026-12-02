@@ -1027,7 +1027,7 @@ mod tests {
         // The app's token is nowhere under the staging directory: no word
         // about it. The cycle's cannot land on the home's own full
         // directory: it is stuck where it stands.
-        assert_eq!(tokens_back(&home, &new), ["state/github-cycle"]);
+        assert_eq!(tokens_back(&home, &new), [TokenDir::Cycle.relative()]);
         assert!(Home::new(&new)
             .token_dir(TokenDir::Cycle)
             .join("token")
