@@ -762,6 +762,38 @@ mod tests {
         assert_eq!(out[1], "the cycle is running");
     }
 
+    // The bounded read cuts whole lines and drops the one it cut: a window
+    // can start on a body entry's own first line, time and speaker before
+    // the base64, with the header already gone above the read. Judged whole,
+    // such a line ends the leading run and the key prints from there on;
+    // judged after the time-and-speaker columns it is body. #4030 round.
+
+    #[test]
+    fn a_window_starting_on_a_prefixed_body_line_mutes_to_its_end() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            format!("00:00:01 agent      {body}"),
+            format!("{}{body}", " ".repeat(crate::secret::ENTRY_PREFIX_COLUMNS)),
+            format!("00:00:02 agent      {body}"),
+        ];
+        let out = mask_lines(&lines);
+        assert!(out.iter().all(|l| l == "***"), "{out:?}");
+    }
+
+    #[test]
+    fn a_trailing_space_or_tab_does_not_end_the_leading_run() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            format!("{body} "),
+            format!("{body}\t"),
+            "plain log line here".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(out[0], "***");
+        assert_eq!(out[1], "***");
+        assert_eq!(out[2], "plain log line here");
+    }
+
     // A footer sharing its line with a new header, as when PEM files are
     // concatenated without a newline: the block closes and a new one opens
     // on that line, in both states. #4030 review round.

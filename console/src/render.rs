@@ -369,6 +369,53 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_starts_on_a_prefixed_body_line_prints_no_body() {
+        // The bounded read cuts whole lines and drops the one it cut, so
+        // the window can begin below the header: its first line is a body
+        // entry's own first line, time and speaker before the base64, and
+        // the key crosses into the entry after it. The lines below the cut
+        // are what the reader hands to the rule, header gone. #4030 round.
+        let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+        let head = format(
+            &Entry::new("agent", "-----BEGIN EC PRIVATE KEY-----", Some(0)),
+            0,
+        );
+        let mut file = head.clone();
+        file += &format(
+            &Entry::new("agent", format!("{body1}\n{body2}"), Some(1)),
+            1,
+        );
+        file += &format(
+            &Entry::new("agent", format!("{body2}\n{body1}"), Some(2)),
+            2,
+        );
+        let window: Vec<String> = file
+            .lines()
+            .skip(head.lines().count())
+            .map(str::to_string)
+            .collect();
+        assert!(window[0].starts_with("00:00:01 agent"), "{}", window[0]);
+        let out = tehas_core::mask::mask_lines(&window).join("\n");
+        assert!(!out.contains("MHcCAQEE"), "{out}");
+        assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
+    }
+
+    #[test]
+    fn a_long_speaker_does_not_hide_a_body_line() {
+        // The formatter pads the speaker to its column and a longer name
+        // stands over it: the mask strips the whole time-and-speaker
+        // prefix, so the text is judged wherever the speaker ends. #4030.
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let who = "a-speaker-longer-than-the-columns";
+        let entry = format(&Entry::new(who, format!("{body}\n{body}"), Some(1)), 1);
+        assert!(entry.starts_with("00:00:01 a-speaker-longer-than-the-columns "), "{entry}");
+        let lines: Vec<String> = entry.lines().map(str::to_string).collect();
+        let out = tehas_core::mask::mask_lines(&lines);
+        assert!(out.iter().all(|l| l == "***"), "{out:?}");
+    }
+
+    #[test]
     fn the_speaker_is_masked() {
         let token = format!("ghp_{}", "A".repeat(36));
         let out = format(&Entry::new(&token, "hello", None), 0);

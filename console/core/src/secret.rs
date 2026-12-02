@@ -7,6 +7,12 @@
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
 
+/// The time-and-speaker columns of a console entry line: the width the
+/// formatter pads the first line to and indents the further lines by, and
+/// the floor of the prefix the mask strips before it judges a body line.
+/// The one owner of the layout's width, accepted by name in review. #4030.
+pub const ENTRY_PREFIX_COLUMNS: usize = 20;
+
 /// Whether a setting's name says its value is a secret. The one rule: the
 /// mask and anything else that asks use this.
 pub fn secret_name(name: &str) -> bool {
@@ -313,6 +319,27 @@ mod tests {
         ));
         assert!(!key_body_line("  the cycle is running"));
         assert!(!key_body_line(&(" ".repeat(20) + &"a".repeat(15))));
+        // The first line of an entry carries the time and the speaker, the
+        // formatter's columns: the text is judged after them, so a body
+        // line that opens its entry still reads as body. The speaker can
+        // stand over its column, and the strip reaches past the columns.
+        assert!(key_body_line(
+            "00:00:01 agent      MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line(
+            "00:00:01 a-speaker-longer-than-the-columns MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        // A plain line that merely starts like the time is still plain, and
+        // a short time-and-word run below the columns is no formatter prefix.
+        assert!(!key_body_line("00:00:01 agent      the cycle is running"));
+        assert!(!key_body_line("00:00:01 a MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="));
+        // A trailing space or tab is no shape of its own either.
+        assert!(key_body_line(
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0= \t"
+        ));
+        assert!(key_body_line(
+            "00:00:01 agent      MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\t"
+        ));
     }
 
     #[test]
