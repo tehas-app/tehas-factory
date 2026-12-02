@@ -711,7 +711,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   pull request that closes it refreshes as any pull. `tehas status
   --json` keeps `paused.label` false through 2.x (read `paused.local`; the
   name goes in 3.0), the `pause` object of `live/status.json` is the flag
-  alone, the health file's checks no `pause.label` or `pause.lifted`, and `tehas status`
+  alone, the health file's checks no longer carry `pause.label` or
+  `pause.lifted`, and `tehas status`
   prints no `pause     label:` line and no "paused by tehas:pause on the
   control issue". The start code `control-issue` is not given from 2.0,
   reserved, and removed from the manual in 3.0.
@@ -725,9 +726,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `TEHAS_CONTROL_ISSUE` line until an update has finished without error
   (`state/pause-carried` exists), for the update's carry of a live pause
   reads it once, then a person takes the line out of `instance.env`, the
-  operator of an instance themselves. Close the old control issue and
-  delete the `tehas:pause` label on GitHub if you like; an open control
-  issue is now an ordinary issue. A program that read `paused.label`
+  operator of an instance themselves. After that update has finished
+  without error (`state/pause-carried` exists), close the old control
+  issue and delete the `tehas:pause` label on GitHub if you like: an open
+  control issue is now an ordinary issue. A program that read `paused.label`
   from `tehas status --json` reads `paused.local`.
 - **`host/markers.tsv`, and the word of each label in `host/labels.tsv`.**
   #2901, #2907.
