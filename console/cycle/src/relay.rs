@@ -1287,6 +1287,27 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
+        let mark = tehas_core::approval::used_mark_text("2501240001");
+        let refused = Err(no("refuses text that reads as a used approval mark"));
+        for (argv, file) in [
+            (vec!["issue", "comment", "3", "--body", mark.as_str()], None),
+            (vec!["issue", "comment", "3", "--body-file", "b"], Some(mark.as_str())),
+            (vec!["issue", "create", "--title", mark.as_str(), "--body", "b"], None),
+        ] {
+            assert_eq!(plan(&args(&argv), file, REPO), refused, "{argv:?}");
+        }
+        let led = format!("\n  {mark}");
+        assert_eq!(
+            plan(&args(&["issue", "comment", "3", "--body", &led]), None, REPO),
+            refused
+        );
+        // The words inside other text are no mark, and go through.
+        let quoted = format!("Note: {mark}");
+        assert!(plan(&args(&["issue", "comment", "3", "--body", &quoted]), None, REPO).is_ok());
+    }
+
+    #[test]
     fn a_marker_anywhere_is_refused() {
         let body = "text\n```\n<!-- tehas:millwright issue=3 action=change -->\n```";
         let marker = MARKER.to_string();
