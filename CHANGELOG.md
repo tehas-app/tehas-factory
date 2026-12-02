@@ -671,6 +671,8 @@ under "Supported versions".
 
 Keep the `TEHAS_CONTROL_ISSUE` line in `instance.env` until an update has finished without error (`state/pause-carried` exists): the update's carry of a live pause reads it once. Then you may take it out. After updating, check `tehas status`: a pause left only on the old control issue is carried to the host flag, and `tehas resume` lifts it when the host should work. If the update stopped with 69, fix the network or the token and update again, or let the host skip the read by making the marker of the carry's once by hand: an empty `state/pause-carried` file in the state directory, mode 0600, as the carry writes it. The marker skips the carry for good: before making it, look at the old control issue for a `tehas:pause` label and run `tehas pause` first if it has one. Run `tehas resume` after checking.
 
+If you watch the host's log for failures, an alert that matched the old `gh repo view failed` or `gh issue list failed` lines no longer matches: a failed read of an issue now says what tehas was trying to do. Match the new words, or drop the alert.
+
 ## v2.0.0-rc.2 (2026-12-02)
 
 The second release candidate of tehas 2.0: fixes to comment approval, to the read of an issue's comments and to the read of open pull requests. A release candidate is for a last test on a factory you can watch.
