@@ -79,12 +79,15 @@ pub(crate) fn block_end(s: &str) -> bool {
 
 /// Whether `s` looks like a private key's body line: the base64 alphabet
 /// with its padding, nothing else, and at least sixteen of them: a body
-/// line of a key is long, an ordinary short word is not. A window that
-/// starts inside a key leads with lines like these, and a log line ends
-/// the run. #4019.
+/// line of a key is long, an ordinary short word is not. Leading blanks
+/// and a trailing CR are trimmed first, so an indented console entry line
+/// and a CR-terminated file line still read as body. A window that starts
+/// inside a key leads with lines like these, and a log line ends the
+/// run. #4019.
 #[cfg(feature = "mask")]
 pub(crate) fn key_body_line(s: &str) -> bool {
-    let b = s.as_bytes();
+    let s = s.trim_start();
+    let b = s.strip_suffix('\r').unwrap_or(s).as_bytes();
     b.len() >= 16
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
@@ -269,6 +272,14 @@ mod tests {
         // body line of a key is far longer.
         assert!(!key_body_line("one"));
         assert!(!key_body_line(&"a".repeat(15)));
+        // A console file indents the further lines of an entry, and a file
+        // can end a line with a CR: neither hides a body line.
+        assert!(key_body_line(
+            "                    MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        ));
+        assert!(key_body_line("MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\r"));
+        assert!(!key_body_line("  the cycle is running"));
+        assert!(!key_body_line(&(" ".repeat(20) + &"a".repeat(15))));
     }
 
     #[test]

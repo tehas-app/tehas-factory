@@ -111,7 +111,7 @@ pub fn mask(s: &str) -> String {
 /// the window can start inside a key, and its body lines have no shape of
 /// their own to be caught by. A leading run of the key's body lines at the
 /// window's start mutes the same way before any marker, and a plain line
-/// ends the run. A footer sharing its line with a new header closes the
+/// ends the run; leading blanks and a trailing CR do not hide a body line. A footer sharing its line with a new header closes the
 /// block and opens the new one. A block the window never ends mutes to the
 /// window's end. The state is one flag and a start index, so the buffer is
 /// the caller's window, which both tail readers bound. #4019.
@@ -777,6 +777,40 @@ mod tests {
                 "the cycle is running".to_string(),
             ],
         );
+    }
+
+    #[test]
+    fn indented_and_cr_terminated_body_lines_start_the_run() {
+        // A console file indents the further lines of an entry and a file's
+        // line can end with a CR: the run must still read them as body.
+        let lines = [
+            "                    MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=\r".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines),
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_short_last_line_inside_an_open_block_is_masked_too() {
+        // Inside an open block the state masks every line: a last line too
+        // short to be a body line does not print under a key.
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "abc".to_string(),
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(out[0], "-----BEGIN EC PRIVATE KEY-----***");
+        assert_eq!(out[1], "***");
+        assert_eq!(out[2], "***");
     }
 
     #[test]
