@@ -1205,12 +1205,29 @@ mod tests {
     }
 
     #[test]
-    fn the_states_without_a_list_are_pinned() {
-        assert_eq!(state_object("none"), r#"{"api":1,"state":"none"}"#);
+    fn the_states_without_a_list_are_their_samples() {
+        let none: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../api/preview.none.json"
+        )))
+        .unwrap();
         assert_eq!(
-            state_object("unreadable"),
-            r#"{"api":1,"state":"unreadable"}"#
+            serde_json::from_str::<Value>(&state_object("none")).unwrap(),
+            none,
+            "what the command prints for none is the sample the contract check reads"
         );
+        let unreadable: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../api/preview.unreadable.json"
+        )))
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state_object("unreadable")).unwrap(),
+            unreadable,
+            "what the command prints for unreadable is the sample the contract check reads"
+        );
+        assert_eq!(state_object("none"), r#"{"api":1,"state":"none"}"#);
+    }
     }
 
     #[test]

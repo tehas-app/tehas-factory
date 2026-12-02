@@ -1085,6 +1085,20 @@ fn the_samples_of_each_pinned_schema_fit_it() {
     }
 }
 
+/// The conditional required of the preview schema: of the ok state the
+/// four keys of the list are required, and the check finds their lack.
+#[test]
+fn the_check_finds_the_list_missing_of_the_ok_preview_state() {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&read(&api("preview.sample.json"))).unwrap();
+    doc.as_object_mut().unwrap().remove("previews");
+    assert_eq!(
+        schema_errors("preview", &serde_json::to_string(&doc).unwrap()),
+        ".: previews is missing",
+        "the if/then that requires the list of the ok state"
+    );
+}
+
 /// A pinned object whose own test walks its fields, or a file left open, is
 /// not walked here.
 #[test]
