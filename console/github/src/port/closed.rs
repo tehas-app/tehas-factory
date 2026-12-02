@@ -449,7 +449,7 @@ mod tests {
     /// GitHub refuses a question that declares a variable it does not use.
     #[test]
     fn every_question_uses_each_variable_it_declares() {
-        for q in [several_question(&[7]), since_question()] {
+        for q in [several_question(&[7]), since_question(), marked_question()] {
             let (head, body) = q.split_once(')').unwrap();
             for var in head.split('$').skip(1) {
                 let name = &var[..var.find(':').unwrap()];
@@ -462,7 +462,7 @@ mod tests {
     /// login without it would let a renamed account pass for a listed one.
     #[test]
     fn every_account_a_question_reads_comes_with_its_user_id() {
-        for q in [several_question(&[7]), since_question()] {
+        for q in [several_question(&[7]), since_question(), marked_question()] {
             for (at, _) in q.match_indices("login") {
                 let rest = &q[at..];
                 let close = rest.find('}').unwrap();
