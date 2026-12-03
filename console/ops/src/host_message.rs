@@ -14,16 +14,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
 use tehas_core::outside::{id_ok, url_host};
+use tehas_core::text::to_space;
 use tehas_core::time::{from_iso, iso, now};
 
 const USAGE: &str = "usage: tehas host-message [list] [--json] | set <id> --level info|warn|alert --text TEXT [--link URL] | clear <id>";
 const MAX: usize = 20;
 const TEXT_MAX: usize = 200;
 const LEVELS: [&str; 3] = ["info", "warn", "alert"];
-
-fn replaced(c: char) -> bool {
-    matches!(c, '\u{1}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}')
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
@@ -46,7 +43,7 @@ pub enum Asked {
 pub fn text_of(text: &str) -> Option<String> {
     let folded: String = text
         .chars()
-        .map(|c| if replaced(c) { ' ' } else { c })
+        .map(|c| if to_space(c) { ' ' } else { c })
         .collect();
     let kept = folded.trim_matches(' ');
     (1..=TEXT_MAX)

@@ -473,12 +473,6 @@ impl<'a> Skip<'a> {
     }
 }
 
-/// Whether `tehas_pause_oneline` replaces this character with a space: the C0 and C1
-/// controls, U+2028 and U+2029. The space itself is not one of them.
-fn replaced(c: char) -> bool {
-    matches!(c, '\u{1}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}')
-}
-
 /// A reason as the health file holds it: a run of the characters jq replaces becomes one space, a run of
 /// spaces stays as it was written, 200 characters is the most, counted as
 /// characters and cut before the ends, and the ends go last. The line
@@ -491,14 +485,14 @@ pub fn oneline(s: &str) -> String {
     // two ends of what is left go with them.
     let folded: String = s
         .chars()
-        .map(|c| if replaced(c) { ' ' } else { c })
+        .map(|c| if crate::text::to_space(c) { ' ' } else { c })
         .collect();
     let cut = folded.chars().take(REASON).collect::<String>();
     cut.trim_matches(edges).to_string()
 }
 
 fn edges(c: char) -> bool {
-    c == ' ' || replaced(c)
+    c == ' ' || crate::text::to_space(c)
 }
 
 #[cfg(test)]
