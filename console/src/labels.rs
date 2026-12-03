@@ -299,9 +299,26 @@ mod tests {
         }
     }
 
+    /// The labels the table retired, as `api/renames-1.0.tsv` records them.
+    /// A program may still name one for the 2.0 port freeze: the renames
+    /// table is the one place that says a label left the table.
+    fn retired_labels() -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/renames-1.0.tsv");
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                (cols.first() == Some(&"label") && cols.get(2) == Some(&""))
+                    .then(|| cols[1].to_string())
+            })
+            .collect()
+    }
+
     #[test]
     fn every_label_a_program_names_is_in_the_table() {
         let table = names();
+        let retired = retired_labels();
         let mut named = Vec::new();
         walk(Path::new(env!("CARGO_MANIFEST_DIR")), &mut named);
         named.sort_unstable();
@@ -311,9 +328,12 @@ mod tests {
         let missing: Vec<&String> = named
             .iter()
             .filter(|n| *n != tehas_core::label_pins::PLUGIN_PHASE)
-            .filter(|n| !table.contains(&n.as_str()))
+            .filter(|n| !table.contains(&n.as_str()) && !retired.contains(n))
             .collect();
-        assert!(missing.is_empty(), "not in host/labels.tsv: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "not in host/labels.tsv nor a retired label: {missing:?}"
+        );
     }
 
     #[test]

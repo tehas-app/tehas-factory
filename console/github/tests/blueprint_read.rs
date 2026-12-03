@@ -671,19 +671,126 @@ fn more_comments_than_all_takes_is_cut_with_no_page_read() {
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
+/// Issue 9 whose own count of comments says `count` while its list holds
+/// `held`, as GitHub's REST counter can drift from the list.
+fn drifted(count: usize, held: usize) -> Site {
+    let mut site = issue_9(held);
+    site.issues.get_mut(&9).unwrap()["comments"] = count.into();
+    site
+}
+
+fn ids_of(comments: &[tehas_ports::Comment]) -> Vec<String> {
+    comments.iter().map(|c| c.id.as_str().to_string()).collect()
+}
+
+/// The ids `with_comments` gives comments `from..to` of an issue.
+fn made_ids(from: usize, to: usize) -> Vec<String> {
+    (from..to)
+        .map(|i| (2_501_240_000 + i as u64).to_string())
+        .collect()
+}
+
 #[test]
-fn comments_that_do_not_add_up_to_the_issues_count_are_inconsistent() {
-    // A comment came or went between the issue's read and its pages.
-    for count in [2, 4] {
-        let mut site = Site::default().seven();
-        site.issues.get_mut(&7).unwrap()["comments"] = count.into();
-        let (mut gh, _, _) = adapter(site);
-        assert_eq!(
-            gh.blueprint(no(7), Depth::All),
-            Err(Outcome::Unread(Unread::Inconsistent)),
-            "{count}"
-        );
-    }
+fn the_list_is_read_whole_when_the_issues_count_says_fewer() {
+    // The counter says 9, the list holds 20: the read is the list's.
+    let (mut gh, _, calls) = adapter(drifted(9, 20));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 20));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let whole = gh.comments(no(9), Bound::new(50).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 20));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(3) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(17, 20));
+    assert!(last.comments.more);
+    let notes = gh
+        .blueprint(no(9), Depth::Cut { notes: 5 })
+        .unwrap()
+        .comments;
+    assert_eq!(ids_of(&notes.items), made_ids(15, 20));
+    assert!(notes.more);
+}
+
+#[test]
+fn the_list_is_read_as_it_is_when_the_issues_count_says_more() {
+    let (mut gh, _, calls) = adapter(drifted(4, 3));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 3));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(3) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(0, 3));
+    assert!(!last.comments.more);
+}
+
+#[test]
+fn comments_are_read_when_the_issues_count_says_none() {
+    // The counter can leave a whole account's comments out, so 0 is no
+    // proof of none: where comments are asked for, page 1 is read.
+    let (mut gh, _, calls) = adapter(drifted(0, 3));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 3));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let whole = gh.comments(no(9), Bound::new(10).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 3));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(2) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(1, 3));
+    assert!(last.comments.more);
+    // At Cut 0 no comment is asked for, so none is read.
+    calls.lock().unwrap().clear();
+    let cut = gh.blueprint(no(9), CUT0).unwrap();
+    assert!(cut.comments.items.is_empty());
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9]);
+}
+
+#[test]
+fn a_full_page_is_followed_past_the_page_the_issues_count_ends_on() {
+    // The counter says 150, the list holds 230: pages are read until one
+    // is short, and the issue once more after them.
+    let (mut gh, _, calls) = adapter(drifted(150, 230));
+    let whole = gh.comments(no(9), Bound::new(300).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 230));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 1),
+            page(9, 2),
+            page(9, 3),
+            ISSUE_9.to_string()
+        ]
+    );
+    calls.lock().unwrap().clear();
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(10) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(220, 230));
+    assert!(last.comments.more);
+    // More than the bound, found only on reading, is cut.
+    assert_eq!(
+        gh.comments(no(9), Bound::new(200).unwrap()).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+}
+
+#[test]
+fn the_newest_comments_are_found_when_the_issues_count_runs_past_the_list() {
+    // The counter says 250, the list holds 150: the page the counter
+    // points at is empty, so the read starts again from the first page.
+    let (mut gh, _, calls) = adapter(drifted(250, 150));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(10) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(140, 150));
+    assert!(last.comments.more);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 3),
+            page(9, 1),
+            page(9, 2),
+            ISSUE_9.to_string()
+        ]
+    );
+}
+
+#[test]
+fn comments_that_do_not_agree_with_themselves_are_unread() {
     // A comment twice.
     let mut site = Site::default().seven();
     let c = site.comments.get(&7).unwrap()[0].clone();
@@ -1215,6 +1322,46 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
     assert_eq!(editor.login.as_str(), "maint-ainer");
     assert_eq!(editor.kind, AccountKind::Person);
     assert!(question.edited.is_some());
+}
+
+#[test]
+fn a_comment_naming_an_approval_is_asked_for_its_edit_even_at_its_written_time() {
+    // Times are to the second, so an edit in the second the comment was
+    // written leaves updated_at as created_at. A comment that names an
+    // approval of the issue is asked for its last edit all the same.
+    let maintainer = Some(("User", "Maint-Ainer", 300003));
+    let mut site = issue_9(3);
+    site.comments.get_mut(&9).unwrap()[1]["body"] = "Start #9 on 0123abcd.".into();
+    let site = site.edited("IC_kwDOAbCdEf6Vt0001", maintainer, "2026-11-21T00:00:00Z");
+    let (mut gh, _, calls) = adapter(site);
+    let all = gh.blueprint(no(9), Depth::All).unwrap();
+    let c = &all.comments.items[1];
+    assert!(c.edited.is_some());
+    assert_eq!(c.editor.as_ref().unwrap().login.as_str(), "maint-ainer");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 1),
+            comment_edits(&["IC_kwDOAbCdEf6Vt0001"])
+        ]
+    );
+    // Comments that name no approval, or another issue's, are not asked.
+    for body in [
+        "Start #8 on 0123abcd.",
+        "Start #9 on 0123abcd, please.",
+        "A comment.",
+    ] {
+        let mut site = issue_9(3);
+        site.comments.get_mut(&9).unwrap()[1]["body"] = body.into();
+        let (mut gh, _, calls) = adapter(site);
+        gh.blueprint(no(9), Depth::All).unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [ISSUE_9.to_string(), page(9, 1)],
+            "{body}"
+        );
+    }
 }
 
 #[test]
