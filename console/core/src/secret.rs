@@ -28,12 +28,68 @@ fn base64url(c: u8) -> bool {
 }
 
 /// The end of a private key's header or footer whose words start at `from`,
-/// just past its closing dashes: the words, then `PRIVATE KEY-----`.
+/// just past its closing dashes: the words, then `PRIVATE KEY-----`, or the
+/// armor of a PGP key, which repeats the words and adds `BLOCK`; the old
+/// armor says `SECRET` for `PRIVATE`. #4111.
 fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
     let end = from + run_of(b, from, |c| c.is_ascii_uppercase() || c == b' ');
-    let key = b"PRIVATE KEY";
-    (end - from >= key.len() && b[..end].ends_with(key) && b[end..].starts_with(b"-----"))
-        .then_some(end + 5)
+    let words = &b[from..end];
+    let closed = words.ends_with(b"PRIVATE KEY")
+        || words.ends_with(b"PRIVATE KEY BLOCK")
+        || words.ends_with(b"SECRET KEY BLOCK");
+    (closed && b[end..].starts_with(b"-----")).then_some(end + 5)
+}
+
+/// The end of a live private key header at `i`: its words, unless the mask
+/// has already hidden the block behind it.
+fn key_header(b: &[u8], i: usize) -> Option<usize> {
+    let keep = key_line_end(b, i + 11)?;
+    (!b[keep..].starts_with(b"***")).then_some(keep)
+}
+
+/// The end of the first footer marker at or after `from`: a marker whose
+/// words make no footer is no footer, and the block runs on. The one scan
+/// behind the whole-string rule and the line rule.
+fn first_footer(b: &[u8], from: usize) -> Option<usize> {
+    (from..b.len())
+        .find(|&j| b[j..].starts_with(b"-----END "))
+        .and_then(|j| key_line_end(b, j + 9))
+}
+
+/// Whether `s` holds a private key header whose footer is not in it: a line
+/// that opens a block continuing past itself. A header the whole-string rule
+/// has already hidden behind stars opens a block too when the stars end the
+/// line: the mask at write time saw only its entry, and the key may go on in
+/// a later one. Stars with text after them are a key the rule closed within
+/// its entry, and open nothing. A key the rule closed whole inside one entry
+/// is stored as a header and stars just like a header-only entry, so it opens
+/// a block as well: the line rule cannot tell it from a key that goes on, and
+/// the extra muting is the conservative direction. The shape stays here,
+/// beside the whole-string rule of `at`. #4019. The events answer of the MCP
+/// server carries a block from line to line with it. #4110.
+pub fn open_block(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----BEGIN ")
+            && key_line_end(b, i + 11).is_some_and(|keep| match b[keep..].strip_prefix(b"***") {
+                Some(rest) => rest.iter().all(u8::is_ascii_whitespace),
+                None => first_footer(b, keep).is_none(),
+            })
+    })
+}
+
+/// Whether `s` holds the footer of a private key block. A footer with a
+/// live header before it on the line belongs to that block's own line, the
+/// whole-string rule's; only an orphan footer answers true here. #4019. The
+/// events answer of the MCP server carries a block from line to line with
+/// it. #4110.
+pub fn block_end(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----END ")
+            && key_line_end(b, i + 9).is_some()
+            && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
+    })
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
@@ -147,6 +203,8 @@ mod tests {
             format!("xoxb-{}", "1".repeat(10)),
             "AKIAABCDEFGH12345678".to_string(),
             "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----".to_string(),
+            "-----BEGIN PGP SECRET KEY BLOCK-----".to_string(),
             format!("jwt {JWT} expired"),
         ] {
             assert!(secret(shape.as_bytes()), "{shape}");
@@ -195,6 +253,52 @@ mod tests {
     }
 
     #[test]
+    fn hide_takes_a_pgp_private_key_block_whole() {
+        // The armor of a PGP secret key: its label ends in `PRIVATE KEY
+        // BLOCK`, and the block closes at the footer of the same words. The
+        // body is built here, not written out: it is base64 of no shape the
+        // mask knows on its own. #4111.
+        let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "key -----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PRIVATE KEY BLOCK----- after"
+        );
+        assert!(secret(block.as_bytes()));
+        let hidden = hide(&block);
+        assert_eq!(hidden, "key -----BEGIN PGP PRIVATE KEY BLOCK-----*** after");
+        // Stars close the block: the hidden text holds no token shape again.
+        assert!(!secret(hidden.as_bytes()));
+        // A block whose footer is not in the text masks to its end.
+        let cut = format!("-----BEGIN PGP PRIVATE KEY BLOCK-----\n{body}");
+        assert_eq!(hide(&cut), "-----BEGIN PGP PRIVATE KEY BLOCK-----***");
+    }
+
+    #[test]
+    fn hide_takes_a_pgp_secret_key_block_whole() {
+        // The old PGP armor names the block SECRET, not PRIVATE: the same
+        // shape, the same hiding. #4111 round 2.
+        let body = format!("mQEMA1{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "key -----BEGIN PGP SECRET KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP SECRET KEY BLOCK----- after"
+        );
+        assert!(secret(block.as_bytes()));
+        let hidden = hide(&block);
+        assert_eq!(hidden, "key -----BEGIN PGP SECRET KEY BLOCK-----*** after");
+        assert!(!secret(hidden.as_bytes()));
+    }
+
+    #[test]
+    fn a_pgp_public_key_block_stands() {
+        // The armor's label says PUBLIC: the block is no secret, and the
+        // mask leaves every line of it as it came.
+        let body = format!("mQINBF4{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PUBLIC KEY BLOCK-----"
+        );
+        assert!(!secret(block.as_bytes()));
+        assert_eq!(hide(&block), block);
+    }
+
+    #[test]
     fn every_token_seen_is_hidden() {
         let text = format!(
             "a ghp_{} b sk-{} c AKIA{} d",
@@ -231,5 +335,28 @@ mod tests {
         ] {
             assert!(!secret_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_masked_header_opens_a_block_a_closed_key_does_not() {
+        // Stars at the line's end: the mask at write time saw only this
+        // entry, and the key may go on in a later one. The time-and-speaker
+        // prefix and an indent stand before the header, not after the stars.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----***"));
+        assert!(open_block(
+            "00:00:01 agent      -----BEGIN EC PRIVATE KEY-----***"
+        ));
+        assert!(open_block(
+            "                    -----BEGIN EC PRIVATE KEY-----***\r"
+        ));
+        // Stars with text after them are the whole-string rule closing a
+        // key it saw whole, footer and all, inside its entry.
+        assert!(!open_block("-----BEGIN EC PRIVATE KEY-----*** after it"));
+        // A live header and footer on one line is the whole-string rule's.
+        assert!(!open_block(
+            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"
+        ));
+        // A live header with no footer opens, as it did before.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
     }
 }
