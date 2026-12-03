@@ -82,8 +82,14 @@ fn split_version(v: &str) -> (Option<String>, Option<String>) {
     if parts.len() == 1 && tehas_core::version::is_tag(v) {
         return (Some(v.to_string()), None);
     }
-    let tehas = (parts.len() == 2).then(|| parts[0].to_string());
-    (tehas, parts.last().map(|p| p.to_string()))
+    let tehas = (parts.len() == 2 && !parts[0].is_empty()).then(|| parts[0].to_string());
+    (
+        tehas,
+        parts
+            .last()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string()),
+    )
 }
 
 fn or_null(v: &Option<String>) -> J {
@@ -240,8 +246,8 @@ mod tests {
         assert_eq!(split_version(""), pair("-", "-"));
         assert_eq!(split_version("v1.2"), pair("-", "v1.2"));
         assert_eq!(split_version("a+b+c"), pair("-", "c"));
-        assert_eq!(split_version("v1.2.3+"), pair("v1.2.3", ""));
-        assert_eq!(split_version("+abc"), pair("", "abc"));
+        assert_eq!(split_version("v1.2.3+"), pair("v1.2.3", "-"));
+        assert_eq!(split_version("+abc"), pair("-", "abc"));
     }
 
     #[test]
