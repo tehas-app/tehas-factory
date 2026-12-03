@@ -14,7 +14,7 @@ use crate::link::is_link;
 use regex::Regex;
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Map, Number, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -75,6 +75,9 @@ pub fn or_none(v: &Value) -> &Value {
     }
 }
 
+/// What a `.[]` read gives: the values it walks.
+type Items = Vec<Value>;
+
 /// The jq readers a value answers with. The words of the errors are the ones
 /// this file has always answered with, and they reach the log through
 /// [`Refused`].
@@ -90,6 +93,11 @@ trait Jq {
 
     /// As jq prints it, DEL escaped as serde_json does not escape it.
     fn jq_quoted(&self) -> String;
+
+    /// The values of `.[]`: of a list and of an object. Of anything else,
+    /// `None`: the lenient read takes the emptiness, the refusing one says
+    /// so.
+    fn jq_items(&self) -> Option<Items>;
 }
 
 impl Jq for Value {
@@ -117,6 +125,14 @@ impl Jq for Value {
 
     fn jq_quoted(&self) -> String {
         self.to_string().replace('\u{7f}', "\\u007f")
+    }
+
+    fn jq_items(&self) -> Option<Items> {
+        match self {
+            Value::Array(a) => Some(a.clone()),
+            Value::Object(m) => Some(m.values().cloned().collect()),
+            _ => None,
+        }
     }
 }
 
@@ -449,6 +465,12 @@ impl<'de> Visitor<'de> for Listed {
 }
 
 impl Entry {
+    /// One entry as `.[]` gives it, through [`Listed`]: the refusal is that
+    /// of `.key` of what is no object.
+    fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Entry, Why> {
+        d.deserialize_any(Listed).map_err(|_| NOT_OBJECT)
+    }
+
     /// The source's place in the line.
     fn place(&self) -> Result<String, Why> {
         self.source.place()
@@ -550,7 +572,7 @@ impl Said {
                 .map(|e| {
                     // `.key` of what is no object is the one refusal of an
                     // entry's read.
-                    let e = e.deserialize_any(Listed).map_err(|_| NOT_OBJECT)?;
+                    let e = Entry::read(e)?;
                     Ok(format!("- {}{}: {}", e.link, e.place()?, e.reason))
                 })
                 .collect::<Result<Vec<_>, Why>>()?;
@@ -588,27 +610,21 @@ impl<'de> Deserialize<'de> for Said {
             return Err(D::Error::custom("images and files are not lists"));
         };
         // `.[]` of the left-out: of a list and of an object, nothing else.
-        let left = match or_none(left) {
-            Value::Array(a) => a.clone(),
-            Value::Object(m) => m.values().cloned().collect(),
-            _ => return Err(D::Error::custom("not a list")),
-        };
-        let entries = |list: &[&Value]| -> Result<Vec<Entry>, D::Error> {
-            list.iter()
-                .map(|e| {
-                    (*e).deserialize_any(Listed)
-                        .map_err(|_| D::Error::custom(NOT_OBJECT))
-                })
-                .collect()
-        };
+        let left = or_none(left)
+            .jq_items()
+            .ok_or_else(|| D::Error::custom("not a list"))?;
         // The images and the files are read first and in order: the first
         // entry that is no object refuses the manifest, as `from_body` did
         // before a line was printed. The left-out entries wait for their
         // lines, as they did in the jq.
-        let images = images.iter().collect::<Vec<_>>();
-        let files = files.iter().collect::<Vec<_>>();
-        let images = entries(&images)?;
-        let files = entries(&files)?;
+        let images = images
+            .iter()
+            .map(|e| Entry::read(e).map_err(D::Error::custom))
+            .collect::<Result<Vec<_>, _>>()?;
+        let files = files
+            .iter()
+            .map(|e| Entry::read(e).map_err(D::Error::custom))
+            .collect::<Result<Vec<_>, _>>()?;
         let more = match get(&m, "leftOutMore") {
             Ok(more @ Value::Number(_)) if more.as_f64().is_some_and(|n| n > 0.0) => {
                 Some(more.to_string())
@@ -668,6 +684,18 @@ struct Row {
 /// The paths of each archive: one given in both must give the same set.
 type Paths = BTreeMap<String, BTreeSet<String>>;
 
+impl Row {
+    /// The row's path in its archive's set, when it stands in an archive.
+    fn add_to(&self, paths: &mut Paths) {
+        if let Some(zip) = &self.zip {
+            paths
+                .entry(zip.clone())
+                .or_default()
+                .insert(self.path.clone());
+        }
+    }
+}
+
 impl Changed {
     fn changed_from(&self, new: &Changed) -> Option<String> {
         if self.approval.is_null() || self.approval != new.approval {
@@ -676,12 +704,7 @@ impl Changed {
         let (mut old, mut old_paths) = (Map::new(), Paths::new());
         for row in &self.rows {
             old.insert(row.at.clone(), row.sha.clone());
-            if let Some(zip) = &row.zip {
-                old_paths
-                    .entry(zip.clone())
-                    .or_default()
-                    .insert(row.path.clone());
-            }
+            row.add_to(&mut old_paths);
         }
         let mut new_paths = Paths::new();
         for row in &new.rows {
@@ -692,12 +715,7 @@ impl Changed {
                 Some(sum) if !sum.is_null() && *sum != row.sha => return Some(link.clone()),
                 _ => {}
             }
-            if let Some(zip) = &row.zip {
-                new_paths
-                    .entry(zip.clone())
-                    .or_default()
-                    .insert(row.path.clone());
-            }
+            row.add_to(&mut new_paths);
         }
         new_paths
             .into_iter()
@@ -713,12 +731,11 @@ impl<'de> Deserialize<'de> for Changed {
         if approval.is_null() {
             return Err(D::Error::custom("no approval"));
         }
-        let entries = |key: &str| -> Vec<Value> {
-            match get(&m, key) {
-                Ok(Value::Array(a)) => a.clone(),
-                Ok(Value::Object(m)) => m.values().cloned().collect(),
-                _ => Vec::new(),
-            }
+        let entries = |key: &str| -> Items {
+            get(&m, key)
+                .ok()
+                .and_then(|v| v.jq_items())
+                .unwrap_or_default()
         };
         let mut rows = Vec::new();
         for e in entries("images").into_iter().chain(entries("files")) {
@@ -838,7 +855,7 @@ pub fn record_links(record: &Value) -> Vec<Linked> {
 /// a by and a how of the words tehas says. A record of another shape holds
 /// no approval.
 #[derive(Debug)]
-pub struct Record {
+pub(crate) struct Record {
     at: String,
     by: String,
     how: String,
@@ -872,17 +889,26 @@ impl<'de> Deserialize<'de> for Record {
 /// `left_out_manifest` asks of it.
 #[derive(Debug)]
 pub(crate) struct Prev {
-    approval: Value,
-    images: Value,
-    files: Value,
+    /// The approval's words when the approval is the object tehas writes:
+    /// `at`, `by` and `how`, and nothing else. `None` answers no comparison.
+    approval: Option<(String, String, String)>,
+    /// What `length` answers for `or_none` of the list, held as jq would have
+    /// answered it. A boolean's refusal waits, as it did, for a comparison
+    /// that names the same approval.
+    images: Result<f64, Why>,
+    files: Result<f64, Why>,
 }
 
 impl Prev {
     /// The kept manifest of this approval, with images or files to keep.
     fn keeps(&self, record: &Record) -> Result<bool, Why> {
-        let approval = json!({"at": record.at, "by": record.by, "how": record.how});
-        let (i, f) = (or_none(&self.images), or_none(&self.files));
-        Ok(self.approval == approval && i.jq_length()? + f.jq_length()? > 0.0)
+        let same = self.approval.as_ref().is_some_and(|(at, by, how)| {
+            *at == record.at && *by == record.by && *how == record.how
+        });
+        if !same {
+            return Ok(false);
+        }
+        Ok(self.images? + self.files? > 0.0)
     }
 }
 
@@ -892,10 +918,21 @@ impl<'de> Deserialize<'de> for Prev {
         if !m.is_object() {
             return Err(D::Error::custom("not an object"));
         }
+        let approval = m
+            .get("approval")
+            .and_then(Value::as_object)
+            .filter(|a| a.len() == 3)
+            .and_then(|a| {
+                let at = a.get("at")?.as_str()?;
+                let by = a.get("by")?.as_str()?;
+                let how = a.get("how")?.as_str()?;
+                Some((at.to_string(), by.to_string(), how.to_string()))
+            });
+        let length = |key: &str| or_none(m.get(key).unwrap_or(&NULL)).jq_length();
         Ok(Prev {
-            approval: m.get("approval").cloned().unwrap_or(Value::Null),
-            images: m.get("images").cloned().unwrap_or(Value::Null),
-            files: m.get("files").cloned().unwrap_or(Value::Null),
+            approval,
+            images: length("images"),
+            files: length("files"),
         })
     }
 }
