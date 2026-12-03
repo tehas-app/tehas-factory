@@ -1693,6 +1693,21 @@ esac
     }
 
     #[test]
+    fn a_write_the_journal_cannot_record_says_the_will_not_record_warning() {
+        let h = Host::new("unrecorded-warn");
+        fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
+        let w = world();
+        let mut writer = h.writer(&FakeSite::new(&w));
+        let (_, said) = after::holding(|| writer.comment("Tehas cycle stopped."));
+        assert!(
+            said.contains(
+                "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+            ),
+            "the warning was not said: {said}"
+        );
+    }
+
+    #[test]
     fn a_comment_on_the_pull_request_and_its_refreshing_mark_go_to_the_change() {
         let h = Host::new("change");
         let w = world();
