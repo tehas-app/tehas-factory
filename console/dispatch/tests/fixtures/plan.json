@@ -1099,7 +1099,7 @@
    }
   },
   {
-   "case": "the pause label stops planning",
+   "case": "the pause flag stops planning",
    "snapshot": {
     "ready": [],
     "endpoint": {
@@ -1134,12 +1134,10 @@
       }
      }
     },
-    "control": {
-     "labels": [
-      {
-       "name": "tehas:pause"
-      }
-     ]
+    "pause_flag": {
+     "by": "boss",
+     "at": "2026-10-15T10:00:00Z",
+     "reason": "weekend"
     }
    },
    "expect": {

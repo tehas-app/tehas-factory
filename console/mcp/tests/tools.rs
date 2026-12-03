@@ -244,6 +244,21 @@ fn status_is_stale_when_the_queue_snapshot_is_old_and_the_health_file_is_not() {
     assert_eq!(stale(), true);
 }
 
+// A live file an older console left behind still has `label` and `lifted`
+// in its `pause` object: the server reads the flag and the stage lists and
+// must not fail on the fields a 1.4.x console wrote.
+#[test]
+fn status_tolerates_a_pause_object_left_by_an_old_console() {
+    let dir = copy("pause-old-shape");
+    let path = dir.join("status.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["paused"] = json!(true);
+    v["pause"] = json!({"flag": null, "label": false, "lifted": null});
+    std::fs::write(&path, v.to_string()).unwrap();
+    let out = call(&dir, "factory_status", &json!({})).unwrap();
+    assert_eq!(out["status"], "pass");
+}
+
 // "why is nothing starting" is the most useful thing to say to someone
 // waiting, and dispatch.json is published already: the hold of the poll is
 // copied from it, in its two keys.

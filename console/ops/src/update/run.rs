@@ -134,6 +134,10 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         put_back(undo, 1, true);
         return 1;
     };
+    // The one carry of a pause left on the old control issue is not run
+    // here: it is install.sh's, by the newly installed console, before any
+    // unit starts (src/update/carry.rs). This console may be the old one,
+    // which knows no carry; the script is always the new one.
     let rc = match install(&read, lock.as_ref(), &out, &err) {
         Ok(rc) => rc,
         Err(e) => {

@@ -8,7 +8,9 @@
 mod common;
 mod releases;
 
-use common::{git, github_words, has, lacks, root, s, Host, Run, MINIMAL, SYSTEMCTL_BIN};
+use common::{
+    git, github_words, has, lacks, root, s, Host, Run, DOCKER_BIN, MINIMAL, SYSTEMCTL_BIN,
+};
 use releases::*;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -151,7 +153,7 @@ fn stubs(h: &Host) {
     // IMAGE_LAYER is the tehas.layer label of an image that is there; the uid
     // tag names sha256:before.
     h.stub(
-        "docker",
+        DOCKER_BIN,
         r#"case "$1 $2" in "image inspect")
   [ "${IMAGE_RC:-1}" != 0 ] || case "$*" in
     *tehas.layer*) printf "%s\n" "${IMAGE_LAYER:-}" ;;
@@ -242,7 +244,7 @@ fn an_update_downloads_the_newest_checks_it_switches_current_and_installs_from_i
         downloads(&h)
     );
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!(
             "tag tehas/pi-rukas:uid{} tehas/pi-rukas:release-v1.2.0",
             uid()
@@ -430,7 +432,7 @@ fn to_goes_back_to_a_version_on_disk_without_a_download_and_reuses_its_image() {
     assert_eq!(current(&h), "versions/v1.0.0");
     assert_eq!(downloads(&h), Vec::<String>::new());
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!(
             "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid{}",
             uid()
@@ -470,7 +472,7 @@ fn an_install_sh_that_fails_after_the_switch_moves_current_and_the_image_tag_bac
         Some("v1.2.0")
     );
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!("tag sha256:before tehas/pi-rukas:uid{}", uid()),
     );
     // The version current names again is the one a plain update installs.
@@ -513,7 +515,7 @@ fn an_install_sh_that_fails_after_it_began_to_copy_leaves_current_on_the_new_ver
     );
     lacks(&r.out, "did not finish");
     assert_eq!(current(&h), "versions/v1.0.0");
-    lacks(&h.calls("docker"), "tag sha256:before");
+    lacks(&h.calls(DOCKER_BIN), "tag sha256:before");
 }
 
 #[test]
@@ -527,7 +529,7 @@ fn to_does_not_reuse_an_image_built_from_another_sandbox_dockerfile() {
     has(&r.out, "sandbox: the image v1.0.0 ran with was built from another sandbox.Dockerfile, so it is not put back");
     lacks(&r.out, "is in use again");
     lacks(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid",
     );
     // Built from the file as it is, the image is put back.
@@ -975,7 +977,10 @@ fn the_version_current_names_and_the_two_switched_to_before_it_stay_older_ones_g
         &r.unwrap().out,
         "release: removed v1.1.0, older than the last three",
     );
-    has(&h.calls("docker"), "image rm tehas/pi-rukas:release-v1.0.0");
+    has(
+        &h.calls(DOCKER_BIN),
+        "image rm tehas/pi-rukas:release-v1.0.0",
+    );
 }
 
 #[test]
