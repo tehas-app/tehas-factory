@@ -592,6 +592,34 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
+/// The shape `TEHAS_CAPS_WAIT` accepts, in the words a refusal names.
+const CAPS_WAIT_SHAPE: &str = "one to four plain digits with no leading zero";
+
+/// The seconds a caps probe may take: the one reading of `TEHAS_CAPS_WAIT`,
+/// kept beside the argv builder of [`capabilities`] it bounds. Unset gives
+/// 120; a set value of one to four plain digits with no leading zero is that
+/// many seconds; anything else set, empty included, is refused with the
+/// shape, so no two commands read the same value differently. Every edge
+/// that starts a probe asks here, before its first call, and stops with 78
+/// on a refusal.
+pub fn caps_wait() -> Result<u64, &'static str> {
+    let Some(v) = env::var_os("TEHAS_CAPS_WAIT") else {
+        return Ok(120);
+    };
+    // Present and not text is no wait either: like any other set value it
+    // is refused, never read as the unset default.
+    let Some(v) = v.to_str() else {
+        return Err(CAPS_WAIT_SHAPE);
+    };
+    let shaped =
+        (1..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()) && !v.starts_with('0');
+    if shaped {
+        Ok(v.parse().unwrap_or(120))
+    } else {
+        Err(CAPS_WAIT_SHAPE)
+    }
+}
+
 /// The MiB of a call's /work, a tmpfs, which its memory limit holds beside
 /// what the limits give.
 const CALL_WORK_MIB: u64 = 16;
@@ -2176,5 +2204,44 @@ mod tests {
         assert!(plugin_run(&run(&m, &g, Kind::Refresh)).is_err());
         let m = manifest(&[]);
         assert!(plugin_run(&run(&m, &g, Kind::Hook)).is_err());
+    }
+
+    /// The one reading of the caps wait, every row of its table: unset
+    /// waits the default; one to four plain digits without a leading zero
+    /// wait that many seconds; anything else set, empty and bytes that are
+    /// no text included, is refused with the shape it accepts.
+    #[test]
+    fn caps_wait_reads_its_one_shape() {
+        use std::os::unix::ffi::OsStringExt;
+        let shape = Err(CAPS_WAIT_SHAPE);
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait(), Ok(120), "unset waits the default");
+        std::env::set_var(
+            "TEHAS_CAPS_WAIT",
+            std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
+        );
+        assert_eq!(caps_wait(), shape, "bytes that are no text are refused");
+        for (given, want) in [
+            ("1", Ok(1)),
+            ("5", Ok(5)),
+            ("9999", Ok(9999)),
+            ("", shape),
+            ("0", shape),
+            ("007", shape),
+            ("0123", shape),
+            ("-3", shape),
+            ("abc", shape),
+            ("+5", shape),
+            ("999999999999", shape),
+            ("5s", shape),
+            ("100ms", shape),
+            (" 5 ", shape),
+            ("1.5", shape),
+            ("10000", shape),
+        ] {
+            std::env::set_var("TEHAS_CAPS_WAIT", given);
+            assert_eq!(caps_wait(), want, "{given:?}");
+        }
+        std::env::remove_var("TEHAS_CAPS_WAIT");
     }
 }

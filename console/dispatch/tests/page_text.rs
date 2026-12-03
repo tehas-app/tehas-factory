@@ -42,7 +42,7 @@ fn decided(o: &Open, sum: &str) -> Decision {
         "plans": [], "refines": [], "refines_owed": [], "issues": {"7": i},
         "host_starts": [{"issue": 7, "at": 1_793_404_000, "body_sha256": sum,
             "title_sha256": null, "labels": []}]});
-    let settings = json!({"TEHAS_REPO": "acme/widget", "TEHAS_CONTROL_ISSUE": 1,
+    let settings = json!({"TEHAS_REPO": "acme/widget",
         "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
         "TEHAS_BOT_LOGIN": "tehas-bot"});
     let settings = Settings::parse(&settings);

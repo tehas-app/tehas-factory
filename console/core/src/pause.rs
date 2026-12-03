@@ -16,14 +16,17 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 /// A reading of the flag. The fields are empty unless the state is `ok`; the
-/// reason is one line of at most 200 characters, and `by` is empty when the
-/// file's is not a string.
+/// reason is one line of at most 200 characters, `by` is empty when the
+/// file's is not a string, and `owner` names the holder of a temporary hold
+/// or nobody: an empty string is a pause a person asked for. The word the
+/// holder uses belongs to the writer of the hold, not to this file.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Pause {
     pub state: &'static str,
     pub by: String,
     pub at: String,
     pub reason: String,
+    pub owner: String,
 }
 
 impl Pause {
@@ -33,6 +36,7 @@ impl Pause {
             by: String::new(),
             at: String::new(),
             reason: String::new(),
+            owner: String::new(),
         }
     }
 }
@@ -127,11 +131,22 @@ pub fn parse(bytes: &[u8]) -> Pause {
     else {
         return Pause::of("unreadable");
     };
+    // An owner that is there but no string is no reading: the file is
+    // damaged, and every reader holds rather than guess a person's pause
+    // from a broken hold.
+    let owner = match held("owner") {
+        Some(raw) => match quoted(raw) {
+            Some(word) => word,
+            None => return Pause::of("unreadable"),
+        },
+        None => String::new(),
+    };
     Pause {
         state: "ok",
         by: held("by").and_then(quoted).unwrap_or_default(),
         at,
         reason: oneline(&reason),
+        owner,
     }
 }
 
@@ -166,6 +181,32 @@ mod tests {
         // by may be anything and reads as nobody.
         let p = parse(br#"{"by":7,"at":"t","reason":""}"#);
         assert_eq!((p.state, p.by.as_str()), ("ok", ""));
+    }
+
+    #[test]
+    fn the_owner_key_names_a_hold_and_the_snapshot_keeps_its_shape() {
+        // The hold of the update owns itself; a person's flag names no
+        // owner. The snapshot the dispatcher prints keeps its three keys.
+        let p = parse(br#"{"by":"tehas update","at":"t","reason":"r","owner":"update"}"#);
+        assert_eq!(
+            (p.state, p.by.as_str(), p.owner.as_str()),
+            ("ok", "tehas update", "update")
+        );
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            "{\"at\":\"t\",\"by\":\"tehas update\",\"reason\":\"r\"}"
+        );
+        let p = parse(br#"{"by":"boss","at":"t","reason":"r"}"#);
+        assert_eq!((p.state, p.owner.as_str()), ("ok", ""));
+        // An owner which is no string is a damaged file: every reader
+        // holds, none guesses.
+        for bad in [
+            r#"{"at":"t","reason":"r","owner":7}"#,
+            r#"{"at":"t","reason":"r","owner":null}"#,
+            r#"{"at":"t","reason":"r","owner":{"a":1}}"#,
+        ] {
+            assert_eq!(json!(parse(bad.as_bytes())), json!("unreadable"), "{bad}");
+        }
     }
 
     #[test]

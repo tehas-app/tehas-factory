@@ -102,8 +102,8 @@ fn last_of(of: &[&Event]) -> Option<LabelEvent> {
 ///
 /// The pause is the one reader of these rules that orders the tie the other
 /// way, so that a pause lifted in the second it was applied still holds the
-/// host. That term is [`tehas_core::events::pause_holds`], which the last issue
-/// of #800 moves here; it is no term of this module today.
+/// host. That rule is [`tehas_core::events::pause_holds_marks`], the
+/// tie-break of the update's carry; it is no term of this module today.
 pub fn event_order(a: &&Event, b: &&Event) -> Ordering {
     a.at.cmp(&b.at).then_with(|| rank(a).cmp(&rank(b)))
 }

@@ -5,7 +5,9 @@
 //!   console tehas disk [...]
 //!   console tehas state pack|unpack ... | check [--json]
 //!   console tehas limit [--json] | set ... | clear
+//!   console tehas config set NAME=VALUE...
 //!   console tehas blockers [--json]
+//!   console tehas preview [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
 //!   console tehas top [--once | --json] [--every <seconds>]
@@ -45,8 +47,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, question, queue, start, state, status, stop,
-    top, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, start, state,
+    status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -199,6 +201,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "limit" => flag(limit_words(rest)),
         "order" => order::main(rest),
         "blockers" => blockers::main(rest),
+        "preview" => preview::print(rest),
         "start" => start::main(rest),
         "answer" => answer::main(rest),
         "question" => question::main(rest),
@@ -215,7 +218,7 @@ pub fn tehas(given: &[String]) -> u8 {
             crate::wiring::host_gh(),
         ),
         "host-message" => host_message::main(rest),
-        "resume" => holds::resume(rest, &mut *control_tickets()),
+        "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
         "history" => history::main(rest),
         "export" => export::main(rest),
@@ -334,6 +337,7 @@ pub fn check(given: &[String]) -> u8 {
     let rest = given.get(2..).unwrap_or_default();
     let said = match words[..] {
         ["tehas", "limit"] => limit_words(rest).map(|_| ()),
+        ["tehas", "config"] => tehas_ops::config::words(rest).map(|_| ()),
         ["tehas", "order"] => order::words(rest).map(|_| ()),
         ["tehas", "blockers"] => blockers::words(rest).map(|_| ()),
         ["tehas" | "tehasbot", "mcp"] => mcp::words(rest).map(|_| ()),
@@ -413,15 +417,11 @@ pub fn required(given: &[String]) -> &'static [&'static str] {
         ["tehas", "api" | "check-product" | "epics" | "export" | "history" | "index" | "init-product"
         | "labels" | "question"]
         | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
-        // What writes or calls GitHub stops on the three before it does.
+        // What writes or calls GitHub stops on the two before it does.
         ["tehas", "resume"]
         | ["tehasbot", "status"]
         | ["tehas", "start" | "answer" | "limit" | "order" | "blockers" | "host-message" | "freeze"
-        | "thaw" | "pause" | "drain" | "wake"] => &[
-            "TEHAS_REPO",
-            "TEHAS_CONTROL_ISSUE",
-            "TEHAS_ALLOWED_LABELERS",
-        ],
+        | "thaw" | "pause" | "drain" | "wake"] => &["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"],
         ["tehasbot", "clean" | "dispatch" | "refresh" | "plugin-gate"] => &INSTANCE_SETTINGS,
         ["tehas", "plan" | "work"] => &[
             "TEHAS_REPO",
@@ -443,6 +443,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "api" => include_str!("usage/api.txt"),
         "blockers" => include_str!("usage/blockers.txt"),
         "check-product" => include_str!("usage/check-product.txt"),
+        "config" => include_str!("usage/config.txt"),
         "console" => include_str!("usage/console.txt"),
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
@@ -466,6 +467,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "plugin" => include_str!("usage/plugin.txt"),
         "pause" => include_str!("usage/pause.txt"),
         "plan" => include_str!("usage/plan.txt"),
+        "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
         "resume" => include_str!("usage/resume.txt"),
@@ -493,12 +495,6 @@ pub fn usage(given: &[String]) -> u8 {
             64
         }
     }
-}
-
-/// The handle `tehas resume` reads the control issue with.
-fn control_tickets() -> Box<dyn tehas_ports::TicketWrites> {
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    path_tickets(&repo, crate::forge::CALL_BOUND)
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
@@ -665,6 +661,15 @@ mod tests {
             0
         );
         assert_eq!(check(&words(&["tehas", "limit", "set", "--bad"])), 0);
+        assert_eq!(check(&words(&["tehas", "config"])), 64);
+        assert_eq!(
+            check(&words(&["tehas", "config", "set", "TEHAS_REPO=a/b"])),
+            64
+        );
+        assert_eq!(
+            check(&words(&["tehas", "config", "set", "TEHAS_MAX_CYCLES=4"])),
+            0
+        );
         assert_eq!(check(&words(&["tehas", "state", "bogus"])), 0);
         assert_eq!(check(&words(&["tehasbot", "health"])), 0);
         assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
@@ -735,11 +740,7 @@ mod tests {
         assert_eq!(required(&words(&["tehas", "export"])), ["TEHAS_REPO"]);
         assert_eq!(
             required(&words(&["tehas", "resume"])),
-            [
-                "TEHAS_REPO",
-                "TEHAS_CONTROL_ISSUE",
-                "TEHAS_ALLOWED_LABELERS"
-            ]
+            ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"]
         );
         assert_eq!(
             required(&words(&["tehasbot", "status"])),
