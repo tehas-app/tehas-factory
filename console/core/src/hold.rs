@@ -39,6 +39,14 @@ pub const KEY_AWAIT_ROOM: &str = "awaitRoom";
 pub const KEY_LIMIT_ROOM: &str = "limitRoom";
 /// `refreshRoom`: slots free in the refresh lane.
 pub const KEY_REFRESH_ROOM: &str = "refreshRoom";
+/// `maxCycles`: TEHAS_MAX_CYCLES as the poll read it.
+pub const KEY_MAX_CYCLES: &str = "maxCycles";
+/// `sliceContainers`: TEHAS_SLICE_CONTAINERS as the poll read it.
+pub const KEY_SLICE_CONTAINERS: &str = "sliceContainers";
+/// `ceilingBytes`: one container's memory ceiling in bytes, the slice's
+/// memory over TEHAS_SLICE_CONTAINERS in whole MiB; left out when the slice
+/// could not be used.
+pub const KEY_CEILING_BYTES: &str = "ceilingBytes";
 /// `endpoint`: which model endpoint the subagent provider is on. The mesh
 /// read (`tehas-mesh-feed`) asks only that endpoint for the factory's draw.
 pub const KEY_ENDPOINT: &str = "endpoint";
@@ -202,6 +210,13 @@ pub struct Report {
     pub endpoint: Option<String>,
     /// The ready issues held one by one; left out of the file when none.
     pub held: Vec<Held>,
+    /// TEHAS_MAX_CYCLES; left out when the poll did not say.
+    pub max_cycles: Option<i64>,
+    /// TEHAS_SLICE_CONTAINERS; left out when the poll did not say.
+    pub slice_containers: Option<u64>,
+    /// One container's ceiling in MiB, written in bytes; left out when the
+    /// slice was not usable.
+    pub ceiling_mb: Option<u64>,
 }
 
 impl Report {
@@ -224,6 +239,9 @@ impl Report {
             endpoint: self.endpoint.as_deref(),
             time,
             held: &self.held,
+            max_cycles: self.max_cycles,
+            slice_containers: self.slice_containers,
+            ceiling_bytes: self.ceiling_mb.map(crate::slice::bytes_of_mib),
         }
     }
 }
@@ -253,6 +271,12 @@ pub struct Written<'a> {
     time: Option<&'a str>,
     #[serde(skip_serializing_if = "none_held")]
     held: &'a [Held],
+    #[serde(rename = "maxCycles", skip_serializing_if = "Option::is_none")]
+    max_cycles: Option<i64>,
+    #[serde(rename = "sliceContainers", skip_serializing_if = "Option::is_none")]
+    slice_containers: Option<u64>,
+    #[serde(rename = "ceilingBytes", skip_serializing_if = "Option::is_none")]
+    ceiling_bytes: Option<u64>,
 }
 
 /// Whether the poll held no issue one by one: then `held` is left out.
@@ -348,6 +372,7 @@ mod tests {
                     clear: "split it".into(),
                 },
             ],
+            ..Report::default()
         }
     }
 
@@ -402,6 +427,9 @@ mod tests {
             KEY_ENDPOINT,
             KEY_TIME,
             KEY_HELD,
+            KEY_MAX_CYCLES,
+            KEY_SLICE_CONTAINERS,
+            KEY_CEILING_BYTES,
         ] {
             assert!(v.get(k).is_none(), "{k}");
         }
@@ -428,8 +456,14 @@ mod tests {
                 text: "its last cycle parked on `gate` and the body has not changed since".into(),
                 clear: "edit the body, or reply to the park comment with the word of one of its retries".into(),
             }],
+            max_cycles: Some(2),
+            slice_containers: Some(4),
+            ceiling_mb: Some(6144),
         };
         let v = json!(r.written(None));
+        assert_eq!(v[KEY_MAX_CYCLES], json!(2));
+        assert_eq!(v[KEY_SLICE_CONTAINERS], json!(4));
+        assert_eq!(v[KEY_CEILING_BYTES], json!(6144_u64 * 1024 * 1024));
         assert_eq!(v[KEY_WHY], json!("count"));
         assert_eq!(v[KEY_COUNT], json!(2));
         assert_eq!(v[KEY_ROOM], json!(3));

@@ -20,9 +20,8 @@ pub mod unruled;
 /// GitHub, Docker or git or writes a file checks this one list: `tehas_load`
 /// hands it to a shell as `_tehas_required`, so lib/config.sh, install.sh,
 /// `console run` and tehas setup hold no copy of it.
-pub const INSTANCE_SETTINGS: [&str; 5] = [
+pub const INSTANCE_SETTINGS: [&str; 4] = [
     "TEHAS_REPO",
-    "TEHAS_CONTROL_ISSUE",
     "TEHAS_ALLOWED_LABELERS",
     "PI_ENSEMBLE_SUBAGENT_MODEL",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER",

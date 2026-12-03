@@ -53,8 +53,6 @@ const GH: &str = r####"gh_graphql() {
     # read's fallback when the whole window is cut.
     *is:closed*sort:created-asc*) [ ! -e "$T/closed-marks-down" ] || exit 1
       cat "$T/closed-marks.json" ;;
-    # The parents' question of `several`: one answer, the control issue.
-    *"number parent { number repository"*) cat "$T/parent.json" ;;
     *) cat "$T/shipped.json" ;;
   esac
 }
@@ -62,12 +60,6 @@ const GH: &str = r####"gh_graphql() {
 case "$*" in
   "api -X POST repos/acme/widget/issues/"*"/labels "*) [ -z "${GH_MARK_FAILS:-}" ] || exit 1 ;;
   "auth status") exit "${GH_AUTH:-0}" ;;
-  "api repos/acme/widget/issues/"*"/events"*) cat "$T/events.json" 2>/dev/null || exit 1 ;;
-  # The control issue's REST read: its labels, as the paused fixture has them.
-  "api repos/acme/widget/issues/"[0-9]*) [ ! -e "$T/control-down" ] || exit 1
-    lbl='[]'
-    [ "$(cat "$T/paused" 2>/dev/null)" = true ] && lbl='[{"name":"tehas:pause"}]'
-    printf '%s\n' "{\"number\":1,\"title\":\"control\",\"body\":\"\",\"state\":\"open\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"created_at\":\"2025-12-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"labels\":$lbl}" ;;
   "api graphql"*) gh_graphql "$*" ;;
   # The published releases of the platform, read through the code host port;
   # nothing until rel.json is there. GH_AUTH says the gh has no credential:
@@ -120,7 +112,6 @@ const STUBS: &[(&str, &str)] = &[
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -155,7 +146,6 @@ const RESET: &[&str] = &[
     "closed-marks.json",
     "events-next",
     "count-down",
-    "control-down",
     "epics-down",
     "issues-down",
     "tickets-page.json",
@@ -381,11 +371,8 @@ impl World {
         ];
         self.fx("issues-page.json", &search_page(&issues));
         self.fx("closed-marks.json", &search_page(&[]));
-        self.fx(
-            "parent.json",
-            "{\"data\":{\"repository\":{\"databaseId\":7001,\"n1\":{\"number\":1,\"parent\":null}}}}\n",
-        );
-        self.fx("paused", "false\n");
+        // The console reads no label events: the old control issue is gone,
+        // and tests/pause.rs cats the flag through its own stub.
         self.fx("events.json", "[]\n");
     }
 

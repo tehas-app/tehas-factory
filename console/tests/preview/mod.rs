@@ -55,7 +55,7 @@ pub fn host(name: &str) -> World {
     }
     w.gh_stub(GH);
     w.stub("gh-verdict", VERDICT);
-    w.stub("docker", DOCKER);
+    w.stub(DOCKER_BIN, DOCKER);
     w.stub("df", DF);
     w.stub("sleep", ":");
     reset(&w);
@@ -72,6 +72,12 @@ pub fn fx(w: &World) -> PathBuf {
 /// `$T/fx/<rel>`.
 pub fn fx_file(w: &World, rel: &str) -> PathBuf {
     fx(w).join(rel)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `$T/fx/docker`, where the docker stub keeps its images and containers.
+pub fn docker_fx(w: &World) -> PathBuf {
+    fx_file(w, "docker")
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -104,6 +110,14 @@ pub fn put(w: &World, rel: &str, text: &str) {
     let p = fx_file(w, rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A file of the docker stub's directory with these bytes.
+pub fn put_docker(w: &World, name: &str, text: &str) {
+    let dir = docker_fx(w);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), text).unwrap();
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -495,7 +509,7 @@ fn glob(pattern: &str, name: &str) -> bool {
 #[allow(dead_code)] // each test file uses a part of this module
 /// `$(t_calls docker)`: the docker calls, one a line.
 pub fn docker(w: &World) -> String {
-    w.calls("docker").trim_end_matches('\n').to_string()
+    w.calls(DOCKER_BIN).trim_end_matches('\n').to_string()
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -612,14 +626,14 @@ pub const LEFT_ALONE: &str =
 #[allow(dead_code)] // each test file uses a part of this module
 /// image_id <number>: the id of the image the tag of that preview holds.
 pub fn image_id(w: &World, n: &str) -> String {
-    cat(&fx_file(w, &format!("docker/image-{n}")))
+    cat(&docker_fx(w).join(format!("image-{n}")))
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// untagged <number>: the ids of the images a build of that preview left with
 /// no tag, one a line.
 pub fn untagged(w: &World, n: &str) -> String {
-    cat(&fx_file(w, &format!("docker/untagged-{n}")))
+    cat(&docker_fx(w).join(format!("untagged-{n}")))
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -631,7 +645,7 @@ pub fn image_rm_unexpected(w: &World) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// The commit a running preview of `n` was started from.
 pub fn container_of(w: &World, n: &str) -> String {
-    cat(&fx_file(w, &format!("docker/container-{n}")))
+    cat(&docker_fx(w).join(format!("container-{n}")))
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -657,7 +671,7 @@ pub fn image_of(w: &World, sha: &str) -> String {
 pub fn dockerfiles_in_context(w: &World) -> usize {
     let out = Command::new("tar")
         .arg("-tf")
-        .arg(fx_file(w, "docker/context.tar"))
+        .arg(docker_fx(w).join("context.tar"))
         .output()
         .unwrap();
     grep_c(
@@ -731,8 +745,8 @@ pub fn left(w: &World, n: &str, sha: &str) {
         None,
     );
     fs::write(pdir(w).join(n).join("state.json"), format!("{state}\n")).unwrap();
-    put(w, &format!("docker/container-{n}"), &format!("{sha}\n"));
-    put(w, &format!("docker/image-{n}"), &format!("sha256:img{n}\n"));
+    put_docker(w, &format!("container-{n}"), &format!("{sha}\n"));
+    put_docker(w, &format!("image-{n}"), &format!("sha256:img{n}\n"));
 }
 
 /// The jq program of the shell's page_of(): one page of open pull requests
