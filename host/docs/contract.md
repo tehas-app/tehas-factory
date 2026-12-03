@@ -449,6 +449,18 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`running[].since` is null when the start cannot be read (the schema
+  now says so).** #4035, 2026-12-02.
+  `tehas status --json` printed `running[].since` as null when the health
+  file held no start or a null one; a word or a number in its place was
+  copied through, which its own schema forbade. It now prints null there
+  too. The field stays required, as the rules for 2.x keep an existing
+  field, and its type becomes a date-time string or null, the widening
+  matching what 2.0 already wrote. A running cycle never disappears and
+  the field is never left out. `last.since`, in the same row shape, says
+  null the same way.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: a reader of the field should accept null.
 - **The status answer reaches what the dashboard shows of the queue.**
   #3897.
   `tehas status --json` now also answers from the queue's own file beside

@@ -1081,7 +1081,13 @@ fn cycle_row(c: &J) -> J {
     {
         f.push(("cycle", J::Str(id)));
     }
-    f.push(("since", c.get("startedAt").clone()));
+    // The field is required: an unreadable start says null, as the
+    // schema allows beside the date-time string.
+    let since = match c.get("startedAt").as_str().and_then(from_iso_jq) {
+        Some(_) => c.get("startedAt").clone(),
+        None => J::Null,
+    };
+    f.push(("since", since));
     for k in ["how", "by"] {
         if matches!(c.get(k), J::Str(_)) {
             f.push((k, c.get(k).clone()));
@@ -1914,6 +1920,28 @@ mod tests {
             status_json(&health, NOW, false).get("running").dump(),
             r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T13:50:20Z","how":"approved","by":"alice","attempt":3},{"issue":13,"cycle":"13-1","since":"2026-10-17T13:50:20Z","how":"hand","attempt":1},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
         );
+    }
+
+    /// A running cycle always says `since`: a start the file leaves out,
+    /// nulls, or holds of another shape is said as null, which the schema
+    /// now allows beside the date-time string. A row is never left out and
+    /// the field is never omitted, as the contract keeps an existing field.
+    #[test]
+    fn a_running_cycle_says_since_null_when_the_start_cannot_be_read() {
+        let health = h(r#"{"status":"pass","checks":{"cycles":[
+              {"issue":12},
+              {"issue":13,"startedAt":null},
+              {"issue":14,"startedAt":"soon"},
+              {"issue":15,"startedAt":1760709020},
+              {"issue":16,"startedAt":"2026-10-17T13:50:20Z"}],
+            "last":{"issue":11,"startedAt":"soon"}}}"#);
+        let said = status_json(&health, NOW, false);
+        assert_eq!(
+            said.get("running").dump(),
+            r#"[{"issue":12,"since":null},{"issue":13,"since":null},{"issue":14,"since":null},{"issue":15,"since":null},{"issue":16,"since":"2026-10-17T13:50:20Z"}]"#
+        );
+        // The last start shares the running row's shape, so it says null too.
+        assert_eq!(said.get("last").dump(), r#"{"issue":11,"since":null}"#);
     }
 
     #[test]
