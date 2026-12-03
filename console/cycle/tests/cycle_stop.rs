@@ -543,7 +543,8 @@ fn the_report_after_a_stop_writes_through_the_adapter() {
     let (r, _) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(!w.history0().is_null(), "the end is on record");
-    // The park's marks. The question and its mark are the adapter's to post,
-    // which the stub gh does not take: they are shown in process.
-    assert_eq!(write_methods(&w)[..2], ["DELETE", "POST"]);
+    // Every write the adapter sent is on the stub's record: the park's
+    // note, its marks, and the question's write. The whole list is pinned,
+    // so losing one of them, the question's among them, fails here.
+    assert_eq!(write_methods(&w), ["DELETE", "POST", "POST", "POST"]);
 }
