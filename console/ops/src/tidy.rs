@@ -68,8 +68,8 @@ const STATES: [Mark; 9] = [
 
 /// The labels of one poll, as the site spells the marks.
 struct Labels {
-    /// The labels of `STATES`, in its order. A mark the site does not spell
-    /// is left out, so no empty name reaches the search or an edit.
+    /// The labels of `STATES`, in its order, each one kept by the guard in
+    /// `of`.
     states: Vec<String>,
     /// The label of a merge, which tidy gives and never takes off. It is not
     /// in the search: one that named it would take the label of a merge off
@@ -78,14 +78,13 @@ struct Labels {
 }
 
 impl Labels {
+    /// One guard for every label: a mark the site does not spell yields no
+    /// label, so no empty name reaches the search or an edit.
     fn of(name: &dyn Fn(&Mark) -> String) -> Labels {
+        let kept = |label: String| (!label.is_empty()).then_some(label);
         Labels {
-            states: STATES
-                .iter()
-                .map(name)
-                .filter(|label| !label.is_empty())
-                .collect(),
-            shipped: name(&shipped::MARK),
+            states: STATES.iter().map(name).filter_map(kept).collect(),
+            shipped: kept(name(&shipped::MARK)).unwrap_or_default(),
         }
     }
 }
