@@ -130,10 +130,6 @@ pub fn events(node: &Value) -> Value {
 /// answered with no timeline at all, or with one holding no application or
 /// removal of any label the issue carries, is a dropped page whatever it
 /// carries, so the exemption never rests on the absence of events.
-///
-/// The control issue passes nothing: every label it carries is compared, and
-/// one that holds the factory-wide pause is never read from a page the guard
-/// cannot vouch for.
 pub fn dropped_events(o: &Open, exempt: &[&str]) -> bool {
     // What the page left out is read of the node itself, not of a timeline
     // re-parsed into the REST shape: a node with no `timelineItems/nodes`
@@ -430,7 +426,7 @@ mod tests {
     }
 
     /// The queue's question: the bot's own mark is the label it does not ask
-    /// about. `&[]`, what the control issue passes, asks about every label.
+    /// about. `&[]` asks about every label.
     const QUEUE: &[&str] = &[RUNNING];
     const EVERYTHING: &[&str] = &[];
 
@@ -595,49 +591,6 @@ mod tests {
                 ]
             ),
             QUEUE
-        ));
-    }
-
-    #[test]
-    fn an_open_control_issue_with_a_cut_pause_timeline_is_not_trusted() {
-        // The control issue asks about every label it carries, so the mark's
-        // exemption cannot reach it: the page kept the older application of
-        // `tehas:pause` and lost the removal that came after it, and a poll
-        // that read that timeline would start work on a host a person paused.
-        let cut = |labels: &[&str]| {
-            stamped(
-                labels,
-                &[
-                    (Kind::Labeled, "tehas:pause", None),
-                    (Kind::Unlabeled, "tehas:pause", None),
-                ],
-            )
-        };
-        // The control issue is a control issue whether or not a cycle happens
-        // to have parked on it: asked about, its cut pause timeline is never
-        // trusted, and exempting the bot's mark changes that answer not at all.
-        assert!(dropped_events(&cut(&["tehas:pause"]), EVERYTHING));
-        assert!(dropped_events(&cut(&["tehas:pause"]), QUEUE));
-        assert!(dropped_events(
-            &cut(&["tehas:pause", "tehas:running"]),
-            EVERYTHING
-        ));
-        assert!(dropped_events(
-            &cut(&["tehas:pause", "tehas:running"]),
-            QUEUE
-        ));
-        // A timeline whose newest pause event is the application is one the
-        // guard trusts: the guard answers only whether the timeline it was
-        // given is whole, not who lifted the pause or whether they may.
-        assert!(!dropped_events(
-            &stamped(
-                &["tehas:pause"],
-                &[
-                    (Kind::Unlabeled, "tehas:pause", None),
-                    (Kind::Labeled, "tehas:pause", None),
-                ]
-            ),
-            EVERYTHING
         ));
     }
 

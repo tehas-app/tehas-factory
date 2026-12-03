@@ -291,6 +291,51 @@ fn a_request_tehasbot_refresh_pr_n_wrote_starts_a_refresh() {
     assert_eq!(requests(&w), 0);
 }
 
+/// The old control number keeps a refresh like any other issue: the pull
+/// request closes it, tehasbot refresh --pr wrote its request, and the poll
+/// takes it. Part of #3906.
+#[test]
+fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
+    let w = refresh_world("asked-control", &[]);
+    let awaiting = label_of_mark("State::AwaitingMerge");
+    w.fx_json(
+        "work-1.json",
+        &json!({"number": 1, "state": "open", "labels": [{"name": awaiting}]}),
+    );
+    w.fx("awaiting.json", r#"[{"number":1}]"#);
+    w.fx("events-1.json", "[]");
+    // The text alice approved on her last cycle, as the setup gives #7.
+    w.fx(
+        "edit-1.json",
+        r#"{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null,"body":"Words."}}}}"#,
+    );
+    w.past(1, "alice", "approved", "2026-10-01T00:00:00Z", &[]);
+    pull(&w, |p| {
+        p["closingIssuesReferences"]["nodes"][0]["number"] = json!(1)
+    });
+    fs::remove_file(refresh_dir(&w).join("7.json")).unwrap();
+    w.home_file(
+        Home::new(&w.home).refresh_request(1),
+        &json!({"at": "2026-10-17T09:00:00Z", "pr": 50, "head_sha": RHEAD,
+                "base_sha": RBASE, "asked": "pr"})
+        .to_string(),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "1 ");
+    has(&r.out, "start #1 (refresh by alice)");
+    has(&w.gh(), MARK_CALL);
+    assert!(
+        w.on(1, Mark::State(State::Running)) && w.off(1, Mark::State(State::AwaitingMerge)),
+        "{:?}",
+        w.writes_of(1)
+    );
+    assert!(
+        !refresh_dir(&w).join("1.json").exists(),
+        "the request is spent"
+    );
+}
+
 #[test]
 fn a_request_without_asked_as_the_timed_scan_of_before_wrote_it_starts_too() {
     let w = refresh_world("asked-none", &[]);

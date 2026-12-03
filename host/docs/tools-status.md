@@ -1,9 +1,9 @@
 ---
-title: tehas status, api, disk, top and analytics
-description: "What the factory is doing, what it speaks to a program, how full the host is, and its runs."
+title: tehas status, api, disk, preview, top and analytics
+description: "What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs."
 ---
 
-# tehas status, api, disk, top and analytics
+# tehas status, api, disk, preview, top and analytics
 
 ## tehas status
 
@@ -31,13 +31,11 @@ record ([What a poll costs](/operating#what-a-poll-costs)). Where
 `TEHAS_POLL_SECS` moved the timer off two minutes, it ends with `every <n> s`,
 read from the timer's drop-in. The `slice` line reads
 `holding: ...` when that poll held cycles back, and `unknown: no poll has
-reported in 10 min` when no poll read the slice in that time. While the factory
-is paused it adds one line for each switch that is set:
+reported in 10 min` when no poll read the slice in that time. While the host's
+pause flag is set it adds one line:
 
 ```
 pause     flag, written 4 min ago: waiting for the gate
-pause     label: tehas:pause on the control issue
-pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off
 ```
 
 When the last snapshot kept a part from an earlier read, and while GitHub calls
@@ -109,7 +107,7 @@ file older than ten minutes is therefore not believed. The first line then
 starts `factory   stale:` and asks whether the timer is running.
 
 With `--json` it prints the same facts as one object for a program, with
-the demand, the pause switches, the running cycles, what holds cycles back
+the demand, the pause flag, the running cycles, what holds cycles back
 and the room under each cap. [The factory API](/api#tehas-status---json) has
 every field. Without a health file it prints nothing on standard output.
 
@@ -202,6 +200,23 @@ Exit 0 when it printed, and with the file written; 1 when the published file
 could not be written, which leaves the last answer where it was; 64 on an
 argument it does not know; 78 when the settings are missing or malformed or no
 console stands beside the command, before any `df`, `docker` or walk.
+
+## tehas preview
+
+```
+tehas preview              # one line a preview
+tehas preview --json       # the list as one object
+```
+
+The previews of the open pull requests and of the default branch, as the
+preview supervisor last wrote them to `live/previews.json`: each one's
+state, commit and reason, and the figures of the disk. Nothing is asked of
+GitHub or Docker, nothing is written, and no instance settings are loaded.
+Before the previews have written their first list it exits 3, and prints
+`{"api":1,"state":"none"}` with `--json`. See
+[`tehas preview`](/api#tehas-preview) for every field of `--json`, and
+[`tehasbot preview`](/tools-clean#tehasbot-preview) for the supervisor
+that writes the list.
 
 ## tehas top
 

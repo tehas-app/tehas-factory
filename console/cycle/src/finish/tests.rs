@@ -799,6 +799,49 @@ fn an_issue_that_already_has_an_open_pull_request_is_refused() {
 }
 
 #[test]
+fn the_finish_reads_the_open_pull_requests_whole_past_a_thousand() {
+    // The change that closes the issue stands at 1001: a finish that read
+    // only ten pages of the open pull requests would miss it and open a
+    // draft beside it. The bound is the poll's, the manual's five thousand.
+    let w = World::new("closer-past-a-thousand");
+    w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+    for n in 1..=1000 {
+        w.change(n, &format!("idle-{n}x"), |c| c.body(""));
+    }
+    w.change(1001, "someone-else", |c| {
+        c.body("Closes #7 and nothing else.")
+    });
+    let mut ports = w.ports();
+    let all = ports
+        .code_host
+        .changes(
+            &ChangeFilter {
+                states: ChangeStates::Open,
+                bodies: true,
+                ..Default::default()
+            },
+            Bound::new(100 * tehas_ports::OPEN_PULLS_PAGES_MAX).unwrap(),
+        )
+        .unwrap();
+    let link = all
+        .items()
+        .iter()
+        .find(|c| c.head.as_str() == "someone-else")
+        .map(|c| c.link.as_str().to_string())
+        .unwrap_or_default();
+    assert!(!link.is_empty(), "the closer is read whole");
+    let mut h = w.host();
+    let got = finish(&w.plan(), &mut h, &mut w.ports());
+    assert_eq!(
+        got.why,
+        format!("the issue already has an open pull request, {link}")
+    );
+    assert!(!w.remote_has("finish/issue-7"));
+    assert!(w.drafts().is_empty(), "a draft was opened");
+    assert!(w.left().is_empty());
+}
+
+#[test]
 fn a_pull_request_that_names_nothing_is_not_the_issue_s() {
     let w = World::new("other-pr");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
@@ -902,7 +945,7 @@ fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
     let got = finish(&w.plan(), &mut h, &mut ports);
     assert_eq!(
         got.why,
-        "the open pull requests could not be read: more than 10 pages of them"
+        "the open pull requests could not be read: more than 50 pages of them"
     );
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");

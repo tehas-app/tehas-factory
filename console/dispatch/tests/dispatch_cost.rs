@@ -53,11 +53,7 @@ fn log(w: &World) -> PathBuf {
 }
 
 fn paused(w: &World) {
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
-    w.fx(
-        "events-1.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:pause"},"actor":{"login":"alice"}}]"#,
-    );
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
 }
 
 #[test]
@@ -171,12 +167,12 @@ fn an_issue_type_costs_an_idle_poll_one_call() {
 }
 
 /// An idle poll makes five gh calls (was 6: the judge asked the labels a
-/// second time although it read no history, #3821). The control issue is on
-/// the open issues' page, and its labels and events are read from there:
-/// the control ticket is not read again whole, by REST or by GraphQL. The
-/// repository's labels are read once, by the queue alone.
+/// second time although it read no history, #3821; and the repository's
+/// labels are read once, by the queue alone, #4012). Nothing of the old
+/// control issue is read now: not whole by REST, not by GraphQL, not on
+/// the page.
 #[test]
-fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
+fn an_idle_poll_reads_nothing_of_the_control_issue() {
     let w = World::new("cost");
     w.ready(&[]);
     let r = w.poll();
@@ -187,6 +183,7 @@ fn an_idle_poll_reads_the_control_issue_on_the_page_alone() {
         !gh.lines().any(|l| l == "api repos/acme/widget/issues/1"),
         "{gh}"
     );
+    lacks(&gh, "issues/1");
     lacks(&gh, "-F number=1 ");
     assert_eq!(gh_calls(&w), 5, "{gh}");
     // The repository's own labels question, not the `labels` fields the

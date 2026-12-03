@@ -221,7 +221,7 @@
       }
     },
     "queued": {
-      "description": "The issues queued for a cycle, as the queue's own file beside the health file last wrote them: the dashboard's In line. A row is left out when it cannot be shown or followed. Left out entirely when there is no such file, as on a host that never polled.",
+      "description": "The issues queued for a cycle, as the queue's own file beside the health file last wrote them: the dashboard's In line. A row is left out when it cannot be shown or followed. Left out entirely when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled.",
       "type": "array",
       "items": {
         "type": "object",
@@ -282,7 +282,7 @@
       }
     },
     "links": {
-      "description": "Where the queries behind the four lists and all open issues live on GitHub, beside the lists. Left out when the queue's file gives one of them incompletely.",
+      "description": "Where the queries behind the four lists and all issues of the repository live on GitHub, beside the lists. Left out when the queue's file gives one of them incompletely.",
       "type": "object",
       "required": ["queued", "awaiting", "stopped", "completed", "all"],
       "additionalProperties": false,
@@ -295,7 +295,7 @@
       }
     },
     "noResources": {
-      "description": "True when the last round of the queue found no resources for a cycle. Left out when there is no queue file to read.",
+      "description": "True when the last round of the queue found no resources for a cycle. Left out when the queue's file is not there, cannot be read, or is not valid JSON.",
       "type": "boolean"
     },
     "room": {
@@ -309,6 +309,17 @@
         "maxAwaiting": {"type": "integer"},
         "slice": {"type": "integer", "minimum": 0},
         "limit": {"type": "integer", "minimum": 0}
+      }
+    },
+    "capacity": {
+      "description": "The counts the last poll ran under: TEHAS_MAX_CYCLES, TEHAS_SLICE_CONTAINERS and one container's memory ceiling in bytes (whole MiB), null when the slice could not be used. Null when no poll has said them in the last ten minutes.",
+      "type": ["object", "null"],
+      "required": ["maxCycles", "sliceContainers", "ceilingBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "maxCycles": {"type": "integer", "minimum": 0},
+        "sliceContainers": {"type": "integer", "minimum": 0},
+        "ceilingBytes": {"type": ["integer", "null"], "minimum": 0}
       }
     },
     "versions": {

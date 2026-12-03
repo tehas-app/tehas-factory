@@ -4,8 +4,8 @@
 //! `events.txt`, are written by the code of `tehas_ports::events`. Each is
 //! checked against its schema, read back unchanged, and held to the fields
 //! of its payload. The schemas say what `data` is with `$ref`, `allOf`,
-//! `if`, `then` and `oneOf`, which test/schema.jq does not know: `errors`
-//! here takes those apart and hands the rest to it.
+//! `if`, `then` and `oneOf`: `errors` here takes those apart and hands the
+//! rest to test/schema.jq, which does not know `$ref` and `oneOf`.
 //!
 //! To write the samples again after a change to a payload:
 //!   TEHAS_SAMPLES_WRITE=1 cargo test --locked -p console --test events_contract

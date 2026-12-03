@@ -13,10 +13,10 @@ use super::MemoryTokens;
 use crate::{
     Account, AccountKind, Actor, At, Blueprint, BlueprintNo, BlueprintWrites, Blueprints, Board,
     Bound, Caller, Cite, Cites, CodeHost, CodeHostWrites, Comment, CommentId, Covers, Depth, Got,
-    Identity, Join, Login, Marker, MarkerEdit, MeterRow, Outcome, Pool, PortName, ProjectName,
-    Realm, Ref, Refusal, Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site,
-    SiteId, Standing, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took,
-    Unread, WebLink, Whole, Window, Write, ALL_MAX,
+    Identity, Join, Login, MarkHeld, Marker, MarkerEdit, MeterRow, Outcome, Pool, PortName,
+    ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Scope, Secret, SignInCode,
+    SignInState, Site, SiteId, Standing, TicketDigest, TicketKey, TicketWrites, Tickets, Token,
+    TokenStore, Took, Unread, WebLink, Whole, Window, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -1113,6 +1113,14 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         .find(|i| i.parts.contains(&key))
         .and_then(|i| i.ticket.clone())
         .map(Ref::Here);
+    let marks_held: Vec<MarkHeld> = item
+        .marks
+        .iter()
+        .filter_map(|m| {
+            s.board_id_of(&mark_name(m))
+                .map(|id| MarkHeld::new(m.clone(), id))
+        })
+        .collect();
     Some(TicketDigest {
         link: s.ticket_link(&key),
         parent,
@@ -1123,6 +1131,7 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         priority: item.priority,
         marks: item.marks.clone(),
         labels: labels(item),
+        marks_held,
         target,
         author: item.author.clone(),
         created: item.created,
