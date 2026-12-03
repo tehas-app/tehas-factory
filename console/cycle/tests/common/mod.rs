@@ -699,11 +699,13 @@ impl World {
             self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle"))),
             words,
         );
-        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        // The helper joined the two streams as one pipe, as `run` does,
+        // so the text already reads in the order the process wrote it.
         Run {
             rc: out.status.code().unwrap_or(-1),
-            out: text.trim_end_matches('\n').to_string(),
+            out: String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches('\n')
+                .to_string(),
         }
     }
 
@@ -1175,6 +1177,27 @@ impl World {
         v.sort();
         v
     }
+
+    /// How many files there are at or under a directory, its whole tree
+    /// counted: what a leftover anywhere below a directory shows up as,
+    /// where `files` sees one level only.
+    pub fn count_tree(&self, dir: &Path) -> usize {
+        let mut n = 0;
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            if let Ok(entries) = fs::read_dir(&d) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    }
 }
 
 impl Drop for World {
@@ -1228,20 +1251,31 @@ pub fn run(mut c: Command) -> Run {
 
 #[allow(dead_code)] // each test file uses a part of this module
 /// `tehas-cycle after 7` as `c` runs it: the words go NUL-ended on its
-/// standard input, never on argv.
+/// standard input, never on argv. Its two streams join one pipe as `run`
+/// gives them, so the text reads in the order the process wrote it; all
+/// of it stands in `stdout`, and `stderr` stays empty.
 pub fn after(mut c: Command, words: &[&str]) -> std::process::Output {
+    let (mut r, w) = std::io::pipe().unwrap();
     c.args(["after", "7"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(w.try_clone().unwrap())
+        .stderr(w);
     let mut child = c.spawn().unwrap();
+    drop(c);
     let mut stdin = child.stdin.take().unwrap();
     for word in words {
         std::io::Write::write_all(&mut stdin, word.as_bytes()).unwrap();
         std::io::Write::write_all(&mut stdin, b"\0").unwrap();
     }
     drop(stdin);
-    child.wait_with_output().unwrap()
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut r, &mut out).unwrap();
+    let status = child.wait().unwrap();
+    std::process::Output {
+        status,
+        stdout: out,
+        stderr: Vec::new(),
+    }
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
