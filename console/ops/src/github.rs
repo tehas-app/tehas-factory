@@ -819,6 +819,22 @@ pub fn token_env() -> Result<String, u8> {
     .ok_or(1)
 }
 
+/// Give the gh children of this process the app's credential when the
+/// person gave none: the token comes from the one owner `token_env` and
+/// goes under the two names gh and the host's shim read, the way `ids
+/// record` does. A token of the person's own stands untouched. `Err` is
+/// the status `token_env` said its reason for: a host whose gh logs in by
+/// itself still works, so the caller keeps its own words.
+pub fn give_gh_the_app() -> Result<(), u8> {
+    if !env::var("GH_TOKEN").unwrap_or_default().is_empty() {
+        return Ok(());
+    }
+    let token = token_env()?;
+    env::set_var("GH_TOKEN", &token);
+    env::set_var("TEHAS_GH_TOKEN", &token);
+    Ok(())
+}
+
 /// The narrowed token of a planning turn's or a dev session's container, kept
 /// in state/github-session: the product repository, Contents and Pull
 /// requests write, Issues read. The command keeps the app's own token (see

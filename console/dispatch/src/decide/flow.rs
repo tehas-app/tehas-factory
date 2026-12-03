@@ -31,10 +31,9 @@ mod tests {
 
     /// The labels of the table that are not a flow, each with why. Together
     /// with `IN_FLOW` they are the whole table, and no name is in both.
-    const NOT_IN_FLOW: [(&str, &str); 13] = [
+    const NOT_IN_FLOW: [(&str, &str); 12] = [
         ("tehas:ready", "asks for a start, is not one"),
         ("tehas:shipped", "the mark of a merge, given by the bot"),
-        ("tehas:pause", "a setting of the control issue, not of work"),
         (
             "needs-human-attention",
             "a person's to take off once they have read the handoff",

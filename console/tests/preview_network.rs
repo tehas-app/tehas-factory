@@ -194,7 +194,7 @@ fn a_pull_request_that_got_a_new_title_has_it_in_its_state_and_the_state_began_w
         Some(&format!("{}\n", pull(&w, 12, &a))),
     );
     pulls(&w, &[&renamed]);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     rm_calls(&w, "gh-writes");
     let r = preview(&w, "");
     assert_eq!(
@@ -225,7 +225,7 @@ fn a_new_title_reaches_a_state_that_is_not_serving_too_and_nothing_is_built_for_
         Some(&format!("{}\n", pull(&w, 12, &a))),
     );
     pulls(&w, &[&renamed]);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(
         jq_r(r#""\(.state) \(.title)""#, &state),
@@ -373,7 +373,7 @@ fn removal_still_runs_under_the_floor() {
     close(&w, 12);
     pulls(&w, &[]);
     preview(&w, "");
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     assert_eq!(count(&pdir(&w), "12"), 0);
 }
 

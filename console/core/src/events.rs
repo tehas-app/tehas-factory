@@ -2,7 +2,7 @@
 //!
 //! One rule for an event with no time, and it has two directions: an event
 //! with no `created_at` is older than any when it must not authorise something
-//! (`label_actor`, `label_state`, `pause_holds`: an
+//! (`label_actor`, `label_state`, `pause_holds_marks`: an
 //! unstamped application is not the latest one), and later than any when it
 //! must veto one
 //! (`first_unallowed_rename`: an unstamped rename is never the title an
@@ -249,26 +249,9 @@ fn ordered<'a>(events: &'a [Event], label: &str) -> Vec<(&'a Event, Change)> {
     )
 }
 
-/// tehas_pause_holds: the event that holds the host paused, `(event, by)`,
-/// or None. Of two events in one second, the application is read last.
-pub fn pause_holds(events: &[Event], allowed: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
-    let mut v: Vec<&Event> = events
-        .iter()
-        .filter(|e| (e.event == "labeled" || e.event == "unlabeled") && e.label == "tehas:pause")
-        .collect();
-    v.sort_by_key(|e| (e.at.clone().unwrap_or_default(), e.event != "unlabeled"));
-    let e = v.last()?;
-    match e.event.as_str() {
-        "unlabeled" if allowed(&e.actor) => None,
-        "unlabeled" | "labeled" => Some((e.event.clone(), e.actor.clone())),
-        _ => None,
-    }
-}
-
-/// [`pause_holds`] over the tickets port's history: whether the event that
-/// holds the host paused took the pause off, and by whom, or None. The same
-/// rule, for a caller that reads through the port; the two are one when the
-/// last caller of [`pause_holds`] moves.
+/// Whether the event that holds the host paused took the pause off, and by
+/// whom, or None: over the tickets port's history, the rule of the update's
+/// carry. Of two events in one second, the application is read last.
 pub fn pause_holds_marks(
     events: &[TicketEvent],
     allowed: &dyn Fn(&str) -> bool,

@@ -22,13 +22,13 @@ pub struct Call {
 /// release, in the order a refusal prints them.
 pub const HOWS: [(&str, &str); 8] = [
     (crate::approval::MILLWRIGHT, crate::approval::MILLWRIGHT),
-    (crate::approval::APPROVED, crate::approval::APPROVED),
+    (tehas_core::grammar::APPROVED, tehas_core::grammar::APPROVED),
     ("refresh", "refresh"),
     ("outage-retry", "outage-retry"),
     ("hand", "hand"),
-    (crate::approval::HOST, crate::approval::HOST),
-    (crate::approval::ANSWER, crate::approval::ANSWER),
-    (crate::approval::REPLY, crate::approval::REPLY),
+    (tehas_core::grammar::HOST, tehas_core::grammar::HOST),
+    (tehas_core::grammar::ANSWER, tehas_core::grammar::ANSWER),
+    (tehas_core::grammar::REPLY, tehas_core::grammar::REPLY),
 ];
 
 pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {

@@ -9,7 +9,6 @@ fn settings() -> Settings {
     Settings::parse(&json!({
         "TEHAS_ALLOWED_LABELERS": "alice bob",
         "TEHAS_MILLWRIGHT_LOGIN": "acme-millwright[bot]",
-        "TEHAS_CONTROL_ISSUE": "1",
     }))
 }
 
@@ -202,7 +201,6 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         "TEHAS_ALLOWED_LABELERS": "alice",
         "TEHAS_BOT_LOGIN": "factory-bot[bot]",
         "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
-        "TEHAS_CONTROL_ISSUE": "1",
     }));
     let d = tehas_core::testdir::TestDir::new("finish-lookalike-default");
     let file = d.path().join(tehas_core::accounts::FILE);
@@ -659,7 +657,7 @@ fn the_asked_issues_are_those_with_the_label() {
         "8": {"work": {"labels": [{"name": "tehas:ready"}]}},
         "12": {"work": {"labels": [{"name": LABEL}]}},
     }});
-    assert_eq!(asked(&snap, 1), [7, 12]);
+    assert_eq!(asked(&snap), [1, 7, 12]);
 }
 
 #[test]
@@ -671,7 +669,7 @@ fn asks_of_accounts_not_allowed_take_no_turn_of_the_poll() {
         "5": {"work": {"labels": [{"name": LABEL}]}, "events": {"failed": true}},
         "9": issue("alice"), "10": issue("acme-millwright"), "11": issue("bob"),
     }});
-    let (asks, ignored) = counted(&credits_of(&snap.to_string()), &snap, 1);
+    let (asks, ignored) = counted(&credits_of(&snap.to_string()), &snap);
     assert_eq!(asks, [5, 9, 10, 11]);
     assert_eq!(
         ignored,
