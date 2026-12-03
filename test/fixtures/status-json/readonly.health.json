@@ -22,9 +22,7 @@
       "state": "none"
     },
     "pause": {
-      "flag": null,
-      "label": false,
-      "lifted": false
+      "flag": null
     },
     "platform": null,
     "readOnly": true

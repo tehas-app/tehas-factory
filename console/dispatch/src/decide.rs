@@ -13,8 +13,8 @@ use serde_json::{json, Map, Value};
 use tehas_core::credit::{Credit, Credited, Credits, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
-    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, pause_holds,
-    EditRecord, Event, Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
+    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, EditRecord, Event,
+    Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
 };
 use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::kinds::Kind;
@@ -488,7 +488,6 @@ struct Poll<'a> {
     credits: &'a Credits,
     dry: bool,
     d: Decision,
-    control_skipped: bool,
     work_refused: Vec<u64>,
     starts: Vec<(u64, Start)>,
     /// image_ok's answer, asked once a poll: the hold, empty for none.
@@ -528,7 +527,6 @@ pub fn decide(s: &Snapshot, c: &Settings, credits: &Credits, dry: bool) -> Decis
         credits,
         dry,
         d: Decision::default(),
-        control_skipped: false,
         work_refused: Vec::new(),
         starts: Vec::new(),
         image_hold: None,
@@ -918,16 +916,12 @@ impl<'a> Poll<'a> {
             let demand = self.demand();
             self.d.demand = Some(demand);
         }
-        let (holds, news) = match pause {
-            Some(h) => (Some(h), false),
-            None => self.pause_label()?,
-        };
         self.clean_up(&bot)?;
         self.d.plan.push(PlanStep::SweepLocks);
-        // 1b. The pause switches end the poll here.
-        if let Some(h) = holds {
+        // 1b. The pause switch ends the poll here.
+        if let Some(h) = pause {
             self.d.paused = true;
-            if self.dry || news {
+            if self.dry {
                 self.log(format!("paused: {h}"));
             }
             return Ok(());
@@ -975,49 +969,6 @@ impl<'a> Poll<'a> {
         }
     }
 
-    /// 1. The label on the control issue, and who took it off.
-    fn pause_label(&mut self) -> Step<(Option<String>, bool)> {
-        let control = self.c.control;
-        let Some(labels) = self.s.control_labels.clone() else {
-            return Err(self.fail(
-                format!("ERROR: the labels of the control issue #{control} could not be read"),
-                1,
-            ));
-        };
-        if has(&labels, "tehas:pause") {
-            return Ok((Some(format!("issue #{control} carries tehas:pause")), false));
-        }
-        let events = match self.s.control_events.clone().unwrap_or(Events::Failed) {
-            Events::Read(v) => v,
-            Events::Failed => {
-                return Err(self.fail(
-                    format!("ERROR: the label events of #{control} could not be read"),
-                    1,
-                ));
-            }
-            Events::Unreadable => {
-                return Err(self.fail(format!("ERROR: unreadable label events of #{control}"), 1))
-            }
-        };
-        let c = self.c;
-        Ok(match pause_holds(&events, &|l| c.allowed(l)) {
-            Some((kind, by)) if kind == "unlabeled" => (
-                Some(format!(
-                    "tehas:pause was taken off #{control} by '{}', who may not authorise work here; the factory stays paused until an allowed account applies tehas:pause and takes it off again",
-                    or_unknown(&by)
-                )),
-                true,
-            ),
-            Some(_) => (
-                Some(format!(
-                    "tehas:pause is not on #{control}, but its last tehas:pause event only applied it: nothing has taken the pause off"
-                )),
-                true,
-            ),
-            None => (None, false),
-        })
-    }
-
     /// report_demand: the open issues that would start with room, and when
     /// the oldest was accepted. A read that fails removes the file.
     fn demand(&mut self) -> Demand {
@@ -1029,7 +980,7 @@ impl<'a> Poll<'a> {
         let mut counted: Vec<u64> = Vec::new();
         for i in list.iter().filter(|i| !has(&i.labels, "tehas:running")) {
             let Some(n) = i.number else { continue };
-            if n == self.c.control || self.running(n) {
+            if self.running(n) {
                 continue;
             }
             let planning = self.plan_open(n);
@@ -1130,8 +1081,7 @@ impl<'a> Poll<'a> {
                 continue;
             };
             let labels = &i.labels;
-            if n == self.c.control
-                || self.plan_open(n)
+            if self.plan_open(n)
                 || self.running(n)
                 || has(labels, "tehas:running")
                 || has(labels, "tehas:awaiting-merge")
@@ -1164,7 +1114,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || seen.contains(&n)
@@ -1206,7 +1155,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || self.d.picked.contains(&n)
@@ -1415,6 +1363,7 @@ impl<'a> Poll<'a> {
             Err(why) => slice_hold = format!("holding: {why}"),
         }
         let slice_ok = slice_hold.is_empty() && mem_why != "unreadable";
+        let ceiling = slice_hold.is_empty().then_some(ceiling_mb);
         let limit_ok = !matches!(limit_state, LimitState::Expired | LimitState::Unreadable);
         let limit_plan_ok = limit_ok && !limit_plan_off;
         for line in s.endpoint_log.clone() {
@@ -1666,6 +1615,9 @@ impl<'a> Poll<'a> {
                 refresh_room: lane,
                 endpoint: (!s.endpoint.is_empty()).then(|| s.endpoint.clone()),
                 held: Vec::new(),
+                max_cycles: Some(concurrency),
+                slice_containers: tehas_core::slice::num(&c.slice_containers),
+                ceiling_mb: ceiling,
             });
             self.d.plan.push(PlanStep::Report);
         }
@@ -2204,11 +2156,13 @@ impl<'a> Poll<'a> {
         let Some(sum) = text::approval_sum(&self.text(n)) else {
             return;
         };
-        self.act(Action::SayOnce {
-            issue: n,
-            key: format!("approval-comment-{key}"),
-            say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
-        });
+        if !self.dry {
+            self.act(Action::SayOnce {
+                issue: n,
+                key: format!("approval-comment-{key}"),
+                say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
+            });
+        }
     }
 
     /// approval: who applied the label, and whether it approves the issue.
@@ -3143,7 +3097,7 @@ impl<'a> Poll<'a> {
             }
             if kind == 'x' && only {
                 self.cand_seen.push(n);
-                if !self.running(n) && n != self.c.control {
+                if !self.running(n) {
                     self.log(format!("wait #{n}: not in the start order (--only)"));
                 }
                 continue;
@@ -3161,15 +3115,6 @@ impl<'a> Poll<'a> {
                 self.log(format!(
                     "skip #{n}: a planning session is open on it; end it first"
                 ));
-                continue;
-            }
-            if n == self.c.control {
-                if !self.control_skipped {
-                    self.log(format!(
-                        "skip #{n}: the control issue is never worked on (`tehas:ready`)"
-                    ));
-                    self.control_skipped = true;
-                }
                 continue;
             }
             if self.running(n) {

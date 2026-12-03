@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use tehas_core::home::Home;
-use tehas_core::testing::GIT_BIN;
+use tehas_core::testing::{DOCKER_BIN, GIT_BIN};
 use work::{git_out, has, lacks, root, slice_id, Run, World, RUNNER};
 
 fn kept(w: &World) -> PathBuf {
@@ -67,7 +67,7 @@ fn all_docker_args(w: &World) -> String {
 /// The calls are forgotten, as `rm -f "$T"/calls/docker*` does.
 fn clear_docker(w: &World) {
     for e in fs::read_dir(w.path("calls")).unwrap().flatten() {
-        if e.file_name().to_string_lossy().starts_with("docker") {
+        if e.file_name().to_string_lossy().starts_with(DOCKER_BIN) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -287,7 +287,7 @@ fn a_cycle_of_the_same_issue_that_holds_its_lock_is_left_alone_exit_5_nothing_mo
     assert_eq!(read(w.ws.join("held.txt")), "mine");
     assert!(!kept(&w).join("held.txt").exists());
     assert_eq!(docker_runs(&w), 0);
-    lacks(&w.calls("docker"), "run ");
+    lacks(&w.calls(DOCKER_BIN), "run ");
 }
 
 #[test]
@@ -603,7 +603,7 @@ kill -TERM $pid; wait $pid; echo rc=$?",
         live = w.live.display()
     ));
     has(&r.out, "rc=2");
-    has(&w.calls("docker"), "stop -t 10 tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "stop -t 10 tehas-work-7");
     let c = json_at(w.live.join("cycles/7.json"));
     assert_eq!(
         json!([c["running"], c["status"]]),
@@ -642,7 +642,7 @@ fn the_images_id_and_the_pi_rukas_commit_of_its_label_are_on_record_read_before_
     assert!(at_run["cycle"]["settings"]
         .as_object()
         .is_some_and(|s| s.contains_key("PI_ENSEMBLE_SUBAGENT_MODEL")));
-    let docker = w.calls("docker");
+    let docker = w.calls(DOCKER_BIN);
     has(
         &docker,
         &format!(

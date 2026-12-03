@@ -56,6 +56,14 @@ pub mod plan {
     pub const NOT_FETCHED: u8 = 4;
 }
 
+/// `tehas config set`.
+pub mod config {
+    /// Nothing was written, and the same command may pass later: running
+    /// cycles would meet a smaller container ceiling, or instance.env changed
+    /// while the command ran.
+    pub const LATER: u8 = 75;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

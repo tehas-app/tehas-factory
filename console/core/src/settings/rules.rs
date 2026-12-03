@@ -423,7 +423,6 @@ pub const TABLE: &[Setting] = &[
     given_or("TEHAS_CLEAN_DIRS", Rule::CleanDirs, CLEAN_DIRS),
     given_or("PI_ENSEMBLE_HOST_ALIASES", Rule::HostAliases, ""),
     required("TEHAS_REPO", Rule::Repo),
-    required("TEHAS_CONTROL_ISSUE", Rule::Count),
     required("TEHAS_ALLOWED_LABELERS", Rule::Logins),
     required("PI_ENSEMBLE_SUBAGENT_MODEL", Rule::OneWord),
     required("PI_ENSEMBLE_SUBAGENT_PROVIDER", Rule::OneWord),
