@@ -43,7 +43,8 @@ fn an_issue_waits_on_what_its_links_name() {
 
 /// The replay makes no answer of another question's: 21's parents read
 /// is the recording of the question of 27, 28 and 30, which holds no
-/// alias of 21, so asking it panics.
+/// alias of 21, so asking it panics. That recording is the file
+/// `synthetic/issue-21/parent.json`, a copy of a kit recording.
 #[test]
 #[should_panic(expected = "no recording of the parents' question of 21")]
 fn the_replay_answers_no_parents_question_from_another_recording() {
