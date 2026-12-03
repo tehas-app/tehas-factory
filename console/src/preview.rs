@@ -7,6 +7,9 @@
 //!   console preview choose <repo> [max] <pull requests
 //!   console preview network check|create|ensure <network>
 //!
+//! The person's verb `tehas preview [--json]` prints live/previews.json, the
+//! list the supervisor last wrote (list.rs); it is not `tehasbot preview`.
+//!
 //! `tehasbot preview [--sweep]` loads the settings (src/run.rs) and starts `run`
 //! or `sweep`, under a lock of their own: `run` gives up when it is held, `sweep`
 //! waits.
@@ -115,6 +118,7 @@ mod build;
 #[cfg(test)]
 mod choose_tests;
 mod list;
+pub use list::print;
 mod run;
 mod sweep;
 mod verdict;

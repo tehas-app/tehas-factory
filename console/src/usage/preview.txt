@@ -1,0 +1,18 @@
+tehas preview: the previews of the open pull requests and of the default
+branch, as the previews last wrote them.
+
+Each run of the preview supervisor writes live/previews.json: one row a
+preview, the default branch first, then the pull requests newest first,
+each with its state, its commit and why, and with the figures of the disk
+at that moment. This prints that list. It reads the one file and asks
+nothing of GitHub or Docker, and it writes nothing.
+
+Usage: tehas preview [--json]. With --json, one object: api 1, state ok,
+generatedAt (when the previews last wrote the list), disk, lastSweep and
+previews. Before the first list is written, state is none; a list that
+cannot be read or parsed is state unreadable. The command loads no
+settings, so it has no 78.
+
+Exit: 0 shown; 1 neither TEHAS_HOME nor HOME is set, or the list cannot be
+read or parsed; 3 the previews have not written a list yet; 64 an argument
+other than --json.

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn an_invalid_instance_starts_no_container() {
     let h = Host::new("invalid");
-    h.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    h.instance(&[]);
     let r = h.index(&[]);
     rc(&r, 78);
     assert_eq!(h.docker(), "");
