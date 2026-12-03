@@ -11,7 +11,7 @@ real_console
 t_case "labels that cannot be made leave the first install owed, and the next run does it"
 fresh
 instance
-t_stub gh '[ "$1" != label ] || exit 1'
+t_stub gh 'case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) [ "$1" != label ] || exit 1 ;; esac'
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "later: ./install.sh again   (the first install's labels or units are not done: tehas labels failed)"
@@ -45,14 +45,14 @@ t_case "a first install with an app and no GH_TOKEN records the ids through the 
 # without GH_TOKEN, exit 4) has only the token made from the app's key (#1714).
 fresh
 instance TEHAS_GITHUB_APP_ID=5452597
-always=("${T_ENV_ALWAYS[@]}")
-T_ENV_ALWAYS=()
-for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
+always=("${T_ENV_ALWAYS[@]}"); T_ENV_ALWAYS=(); for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
 mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/github-app.pem"
 t_stub openssl '[ "$1" != dgst ] || { cat >/dev/null; printf signature; }'
 t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"ghs_minted\",\"expires_at\":\"%s\"}" "$(date -u -d "+1 hour" +%FT%TZ)" ;; */installation*) printf "{\"id\":174742089}" ;; */app*) printf "{\"slug\":\"tehas-app-bot\"}" ;; esac'
-t_stub gh '[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
-[ "$1 $2" != "api users/alice" ] || printf "%s\n" "$GH_TOKEN" >"$T/gh-token"'
+# The carry runs signed out, before the ids are recorded: this stub answers
+# a read only to a gh that holds a token, as the real gh of a signed-out
+# host does. The console gives its gh the app's token, the one owner below.
+t_stub gh 'if [ -z "${GH_TOKEN:-}" ]; then echo "gh: not logged in" >&2; exit 4; fi; case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *"api users/alice"*) printf "%s\n" "$GH_TOKEN" >"$T/gh-token" ;; esac'
 rm -f "$T/gh-token"
 t_run "$install"
 t_eq "$(cat "$th/state/account-ids")" "code-host alice $(t_uid alice)"
@@ -60,9 +60,9 @@ t_eq "$(cat "$T/gh-token")" "ghs_minted"
 t_eq "$t_rc" 0
 t_lacks "$t_out" "ghs_minted"
 t_lacks "$t_out" "nothing was installed"
-t_stub gh
-T_ENV_ALWAYS=("${always[@]}")
-rm -f "$T/bin/openssl" "$T/bin/curl"
+t_eq "$([ -e "$th/state/pause-carried" ] && echo carried)" "carried"
+t_eq "$([ -e "$th/state/pause" ] && echo held)" ""
+t_stub gh; T_ENV_ALWAYS=("${always[@]}"); rm -f "$T/bin/openssl" "$T/bin/curl"
 
 # The fixture of install_lib.sh is what every install runs, so this case plants
 # in a checkout of its own: the test files of a run read $T_ROOT in parallel.
@@ -108,5 +108,25 @@ rm "$planted_fixture/lib/paths.sh" "$planted/lib/paths.sh"
 install_fixture "$planted" "$planted_fixture"
 t_eq "$t_rc" 0
 t_eq "$([ -e "$planted_fixture/lib/paths.sh" ] && echo there)" ""
+
+# The carry of a live pause, run by install.sh's main path before any unit
+# starts: the two cases say the control issue is paused through $T/gh-issue,
+# and each names the old setting itself: the carry reads the raw line, and
+# the minimal instance no longer holds it.
+printf '%s' '{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[{"name":"tehas:pause"}]}' >"$T/gh-issue"
+t_case "install carries a live pause of the old control issue to the host flag"
+fresh; instance TEHAS_CONTROL_ISSUE=1
+t_run "$install"
+t_eq "$t_rc" 0
+t_contains "$(cat "$th/state/pause.json")" "carried from tehas:pause on control issue #1"
+t_eq "$([ -e "$th/state/pause-carried" ] && echo there)" "there"
+t_case "a pause that cannot be carried stops install.sh with 69 before a unit starts"
+fresh; instance TEHAS_CONTROL_ISSUE=1
+mkdir -p "$th/state/pause.json.new"
+t_run "$install"
+t_eq "$t_rc" 69
+t_contains "$t_out" "no unit is started"
+t_eq "$(t_calls systemctl)" ""
+t_lacks "$t_out" "first install: labels made"
 
 t_done

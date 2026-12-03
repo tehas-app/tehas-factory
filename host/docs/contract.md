@@ -22,7 +22,9 @@ Public:
 - the settings of `api/settings-rules.json`, by the [knob rule](#settings-and-the-knob-rule);
 - the labels of `host/labels.tsv`, and what the dispatcher does with each;
 - the `--json` objects that have a schema in `api/` (`api/<name>.schema.json`),
-  and `tehas api --json`;
+  and `tehas api --json`. One carries a name past its use: `tehas status
+  --json` writes `paused.label` always false from 2.0 on, kept for the 2.x
+  promise and removed in 3.0; read `paused.local`;
 - the tools of [the MCP server](/mcp-server#the-tools), their arguments and
   their answers;
 - the files `~/.config/tehas/env` and the instance directory's layout;
@@ -115,7 +117,9 @@ The surface list in `api/` names the frozen surface in one place: each
 public command, subcommand and flag, setting, role, label, `--json` field,
 and MCP `tool`, its `arg` names and the `answer` fields of its output schema,
 read from the files in the table above. Within 2.x lines are only
-added. `console/tests/surface.rs` fails when one of its names goes, and when
+added. A name the host stops honouring keeps its line until 3.0 takes it
+out: `api/frozen-2.x.txt` holds those names, each with its why and when.
+`console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
 adds is not in it.
 
@@ -314,7 +318,8 @@ line is one of three:
 - **Dropped with a warning.** A setting of a feature 2.0 took out of core
   loads, every command warns of it once on standard error, and nothing reads
   it (`IGNORED` in `console/core/src/settings/load.rs`). A 1.4.x instance
-  never fails to load for one. Take the line out when it suits you:
+  never fails to load for one. Take the line out when it suits you, save the
+  one row that names a keep clause:
   - `TEHAS_REVIEW`, `TEHAS_REVIEW_REPO` (the review loop);
   - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL`, `TEHAS_ENERGY_SOURCE_URL` (energy
     use);
@@ -333,6 +338,10 @@ line is one of three:
     `TEHAS_MILLWRIGHT_MAX_FEEDS` (the millwright's grant);
   - `TEHAS_TOP` (the host panel);
   - `TEHAS_SPEC_PIPE` (the spec mark);
+  - `TEHAS_CONTROL_ISSUE` (the control issue): one name the instance may not
+    drop at once: keep the line until an update has finished without error
+    (`state/pause-carried` exists), for the update's carry of a live pause
+    reads it once, then take it out;
   - a `prototype=` pair of `TEHAS_ISSUE_TYPES` (the Protolab): the pair is
     dropped and the rest of the value kept.
 - **Refused.** The line stops every command with 78 and says what to do:
@@ -658,7 +667,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `cargo xtask config-check --settings <instance dir>`, in a checkout of the
   release, runs on an instance directory the checks `tehas update` runs on
   the settings before it installs. It prints `dropped <NAME>: <reason>` for
-  each setting 2.0 drops and `fail <NAME>: <why>` for each finding, then
+  each setting 2.0 drops, the reason of `TEHAS_CONTROL_ISSUE` carrying the
+  keep-the-line clause, and `fail <NAME>: <why>` for each finding, then
   `pass` or `fail`, and exits 0 or 78. It reads only the instance directory:
   not `~/.config/tehas/env`, no GitHub, Docker or git, and it writes
   nothing. `--env <file>` gives it a file in the form of
@@ -693,18 +703,51 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `TEHAS_OUTSOURCE_*` lines out of `instance.env`.
 - **The All hands label is removed.**
   #2881.
-  `tehas:all-hands` on the control issue is no longer read, and
+  `tehas:all-hands` on any issue is no longer read, and
   `tehas labels` no longer creates it. `tehas status` prints no `all-hands`
   line; `tehas status --json`, `live/status.json` and `checks` of the health
   file have no `allHands`; the dashboard shows no "all hands" mark.
   `features` in `tehas api --json` no longer lists `all-hands`.
   Readers: the consumer that runs many factories, Obeya, the end-to-end
   suite, plugins.
-  Adopter action: none. A `tehas:all-hands` label left on a control issue
-  does nothing; delete it on GitHub if you like, and remove
+  Adopter action: none. A `tehas:all-hands` label left on an issue does
+  nothing; delete it on GitHub if you like, and remove
   `~/tehas/state/all-hands.ignored` where an earlier version wrote it. A
   program that read `allHands` or checked `features` for `all-hands` finds
   them gone.
+- **The control issue is removed; pause is the host flag alone.**
+  `TEHAS_CONTROL_ISSUE` is no longer read: a line of it loads with a
+  warning and is dropped. `tehas:pause` on any issue no longer pauses,
+  and `tehas labels` no longer creates it. `tehas pause` and `tehas
+  resume` are the one switch; `tehas resume` calls no GitHub. `tehas
+  setup` makes no control issue: `--control-issue` is accepted and ignored,
+  and the flag goes in 3.0. The poll
+  no longer reads the control issue, which saves two GitHub calls each
+  poll, and the issue is no longer exempt from work: a `tehas:ready` on
+  it starts it as any issue, tidy no longer leaves it out, and a
+  pull request that closes it refreshes as any pull. `tehas status
+  --json` keeps `paused.label` false through 2.x (read `paused.local`; the
+  name goes in 3.0), the `pause` object of `live/status.json` is the flag
+  alone, the health file's checks no longer carry `pause.label` or
+  `pause.lifted`, and `tehas status`
+  prints no `pause     label:` line and no "paused by tehas:pause on the
+  control issue". The start code `control-issue` is not given from 2.0,
+  reserved, and removed from the manual in 3.0.
+  The tickets port keeps `BoardAsk.control` and `Act::Pause` for the 2.0
+  port freeze; core does not use them.
+  Readers: adopters, the consumer that runs many factories, MCP clients,
+  the end-to-end suite.
+  Adopter action: `tehas update` carries a live `tehas:pause` on the old
+  control issue to the host flag once and says so; `tehas resume` lifts
+  it. tehas does not edit an instance's settings: keep the
+  `TEHAS_CONTROL_ISSUE` line until an update has finished without error
+  (`state/pause-carried` exists), for the update's carry of a live pause
+  reads it once, then a person takes the line out of `instance.env`, the
+  operator of an instance themselves. After that update has finished
+  without error (`state/pause-carried` exists), close the old control
+  issue and delete the `tehas:pause` label on GitHub if you like: an open
+  control issue is now an ordinary issue. A program that read `paused.label`
+  from `tehas status --json` reads `paused.local`.
 - **`host/markers.tsv`, and the word of each label in `host/labels.tsv`.**
   #2901, #2907.
   `host/markers.tsv` is new: one row per kind of marker, the machine-read
@@ -1151,7 +1194,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   first.
 - **The allowed labellers are matched ignoring ASCII case.** #2962, #3142.
   1.4.x matched a login of `TEHAS_ALLOWED_LABELERS` in exact case. In 2.0
-  the dispatcher and the checks of `tehas resume`, `tehas plan`, `tehas dev`
+  the dispatcher and the checks of `tehas plan`, `tehas dev`
   and a cycle started by hand match it ignoring ASCII case, as GitHub
   logins are one account in any case, and the checks print the login in
   lower case. The user id check folds case too: every case variant of a
@@ -1857,6 +1900,16 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
+### tehas config
+
+| Status | When |
+| --- | --- |
+| 0 | Written, and a poll is asked for; or instance.env already said so, and nothing is written |
+| 1 | instance.env could not be read or written; it is as it was |
+| 64 | A bad argument, or a name `tehas config set` does not set; nothing is written |
+| 75 | Nothing is written, and the same command may pass later: the container ceiling would fall while cycles run, or instance.env changed while the command ran |
+| 78 | The settings, a value, the file as it would be, or the slice's room refused it; nothing is written |
+
 ### tehas order
 
 | Status | When |
@@ -2072,6 +2125,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 1 | The update failed: another update holds the lock, the checkout or the release cannot be moved, a step or `install.sh` failed or timed out, systemd did not reload the units, the image could not be moved; or `--check` found something an update does not fix (the host's tools, the slice, root's copy of the command, the tests), or the sandbox build's own check failed |
 | 3 | `--check` found something to update and nothing an update does not fix: a checkout behind, a release to switch to, files that differ, steps left over, or a pi-rukas commit the image is not on |
 | 64 | A bad argument or a combination it refuses |
+| 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
 
 ### tehas labels

@@ -454,8 +454,12 @@ fn install_failed(run: &Run, plan: &Plan, rc: i32, out: &str, unknown: &[String]
     // The statuses install.sh documents. Anything else is a step that failed:
     // bash answers 126 or 127 when the file lost its exec bit. Something to
     // update is the answer of --check; a fault an update does not fix is not.
+    // 69 is install.sh stopped on the carry: it says so itself, and no unit
+    // was started, so the status stands.
     if rc == 78 {
         exit::SETTINGS
+    } else if rc == 69 {
+        69
     } else if rc == 1 && to_update && !not_to_fix {
         exit::NO
     } else {
@@ -692,6 +696,13 @@ pub fn main(given: &[String]) -> u8 {
         built: false,
     };
     if plan.mode == Mode::Pending {
+        // --pending runs the follow-ups without install.sh, and the carry
+        // of the old control issue belongs to the script: it had to have
+        // its one before a follow-up may restart a unit.
+        if let Some(words) = super::carry::pending_gate(&host.home) {
+            tell(&words);
+            return 69;
+        }
         let lines: String = plan
             .leftover
             .iter()
