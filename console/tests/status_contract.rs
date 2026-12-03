@@ -313,6 +313,24 @@ fn the_manual_names_every_field_of_the_schema() {
 }
 
 #[test]
+fn the_manual_names_every_hold_why_word() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|line| line.starts_with("| `hold.why` |"))
+        .expect("api.md has no hold.why row");
+    let mut missing = String::new();
+    for why in tehas_core::hold::Why::ALL {
+        let word = format!("`{}`", why.as_str());
+        if !row.contains(&word) {
+            missing.push(' ');
+            missing.push_str(why.as_str());
+        }
+    }
+    assert_eq!(missing, "");
+}
+
+#[test]
 fn the_manual_names_every_word_a_start_how_carries() {
     let manual = read(&root().join("host/docs/api.md"));
     let row = manual
