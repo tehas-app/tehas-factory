@@ -430,8 +430,8 @@ impl GitHub {
         let issue = no.get();
         // The marks the ask reads no events of stand aside: the page
         // vouches for the ticket without them, and they are not read
-        // again apart. The control ticket is asked about whatever it
-        // carries, as its own read is.
+        // again apart. No poll names a control ticket now: an ask
+        // that names one keeps its marks with the ticket, whole.
         let is_control = ask.control.as_ref() == Some(key);
         let mut carried: Vec<String> = Vec::new();
         for l in node.labels.nodes.iter().flatten() {
