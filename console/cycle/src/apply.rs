@@ -2064,6 +2064,17 @@ esac
                 "write note",
             ]
         );
+        // order() cuts at " --", so the withdrawal's own arguments are
+        // pinned off the whole call: its id, and the flag itself.
+        let calls = h.calls();
+        let withdrawn = calls
+            .iter()
+            .find(|c| c.starts_with("store question-answered"))
+            .expect("the park question taken off the record");
+        assert!(
+            withdrawn.contains("--id") && withdrawn.ends_with("--withdraw"),
+            "the withdrawal names its id and its flag: {withdrawn}"
+        );
         let boxes = format!("write note Text({BOXES:?})");
         assert!(h.calls().contains(&boxes), "{:#?}", h.calls());
     }
