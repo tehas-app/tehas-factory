@@ -44,9 +44,7 @@
 //! - `plan_credit` takes the login the plan's record names and checks it
 //!   applied the label last; `last_application` returns the credit and the
 //!   caller compares.
-//! - `sole_application` reads the events after the plan's time;
-//!   `sole_since` reads them from the credit's time on, the credited event
-//!   and its account's applications in that second included.
+//! - `sole_application` reads the events after the plan's time.
 //! - `standing_past_bot`, as `events::standing_past_bot`, reads no consumed
 //!   mark: a start on the epic, such as a plan session, does not take its
 //!   ready grant from its parts.
@@ -1075,45 +1073,6 @@ impl Credits {
         )
     }
 
-    /// Whether `credited` is still the only event of `label` from its time
-    /// on, or with others of its second that are its account's applications
-    /// as [`Credits::standing`] allows them, the label's pin unchanged, the issue not moved since and its
-    /// account still allowed. The consumed mark is not read: a start that
-    /// used it up is what a retry follows.
-    pub fn sole_since(&self, issue: u64, label: GrantLabel, credited: &Credited) -> bool {
-        let Ok((j, span)) = self.lookup(issue, label, Reads::Now) else {
-            return false;
-        };
-        let by = Account {
-            login: credited.by.clone(),
-            id: Some(credited.by_id.clone()),
-        };
-        if credited.proof != Proof::LabelEvent
-            || credited.label != label
-            || credited.label_id != span.pin
-            || moved_since(j.transfer, credited.at).is_err()
-            || !self.approvers.allowed.contains(&credited.by_id)
-            || self.approvers.is_bot(&by)
-            || self.approvers.is_millwright(&by)
-        {
-            return false;
-        }
-        let since: Vec<&Event> = span
-            .events
-            .iter()
-            .filter(|e| e.at.is_some_and(|t| t >= credited.at))
-            .collect();
-        since
-            .iter()
-            .any(|e| e.event_id.as_deref() == Some(credited.event_id.as_str()))
-            && since.iter().all(|e| {
-                e.at == Some(credited.at)
-                    && e.change == Change::Applied
-                    && e.label_id.as_deref() == Some(span.pin)
-                    && account_id(e) == Some(credited.by_id.as_str())
-            })
-    }
-
     /// Whether the only event of `label` after `credited`'s time is one
     /// application by the factory's own account, of the label's pin: the
     /// bot's ready that a plan's start follows. Grants nothing: it says only
@@ -1676,15 +1635,6 @@ mod tests {
             Some(Why::TransferUnread)
         );
         assert_eq!(why(c.last_application(7, Ready)), Some(Why::TransferUnread));
-
-        i.transfer = Transfer::NoneSeen;
-        let credited = judged(i.clone())
-            .standing(7, Ready)
-            .credited()
-            .cloned()
-            .expect("credited");
-        i.transfer = Transfer::Unread;
-        assert!(!judged(i).sole_since(7, Ready, &credited));
     }
 
     #[test]
@@ -1915,25 +1865,6 @@ mod tests {
     }
 
     #[test]
-    fn sole_since_holds_only_while_the_account_is_allowed() {
-        let i = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(i.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        let mut dropped = approvers();
-        dropped.allowed.remove("U_ann");
-        let c = judge_issues(&pins(), &marks(), &dropped, std::slice::from_ref(&i));
-        assert!(!c.sole_since(7, Plan, &credited));
-
-        let mut bot = approvers();
-        bot.bot = who("ann").expect("account");
-        let c = judge_issues(&pins(), &marks(), &bot, &[i]);
-        assert!(!c.sole_since(7, Plan, &credited));
-    }
-
-    #[test]
     fn a_deleted_account_credits_nothing() {
         // GitHub names a deleted account's events ghost, with ghost's id.
         let i = issue(&[Ready], vec![on(Ready, "E1", "ghost", 100)]);
@@ -2019,61 +1950,11 @@ mod tests {
     }
 
     #[test]
-    fn sole_since_holds_only_while_the_credited_event_is_alone() {
-        let first = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(first.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        assert!(judged(first.clone()).sole_since(7, Plan, &credited));
-        assert!(!judged(first.clone()).sole_since(7, Ready, &credited));
-        assert!(!judged(first.clone()).sole_since(8, Plan, &credited));
-
-        for later in [on(Plan, "E2", "ann", 200), off(Plan, "E2", "ann", 200)] {
-            let mut i = first.clone();
-            if let History::Whole(h) = &mut i.history {
-                h.push(later);
-            }
-            assert!(!judged(i).sole_since(7, Plan, &credited));
-        }
-
-        let mut moved = first.clone();
-        moved.transfer = Transfer::Seen(Some(150));
-        assert!(!judged(moved).sole_since(7, Plan, &credited));
-
-        let mut cut = first;
-        cut.history = History::Cut;
-        assert!(!judged(cut).sole_since(7, Plan, &credited));
-    }
-
-    #[test]
     fn an_issue_not_judged_grants_nothing() {
         let c = judged(ready_on());
         assert_eq!(why(c.standing(8, Ready)), Some(Why::NotJudged));
         assert_eq!(why(c.last_application(8, Ready)), Some(Why::NotJudged));
         assert_eq!(why(c.start_credit(8)), Some(Why::NotJudged));
-    }
-
-    #[test]
-    fn sole_since_confirms_one_accounts_applications_in_one_second() {
-        let i = issue(
-            &[Ready],
-            vec![on(Ready, "E1", "ann", 100), on(Ready, "E2", "ann", 100)],
-        );
-        let c = judged(i);
-        let credited = c.standing(7, Ready).credited().cloned().expect("credited");
-        assert!(c.sole_since(7, Ready, &credited));
-
-        let i = issue(
-            &[Ready],
-            vec![
-                on(Ready, "E1", "ann", 100),
-                on(Ready, "E2", "ann", 100),
-                on(Ready, "E3", "ann", 101),
-            ],
-        );
-        assert!(!judged(i).sole_since(7, Ready, &credited));
     }
 
     #[test]
@@ -2280,16 +2161,6 @@ mod tests {
             assert_eq!(why(c.standing_past_bot(7, Ready)), Some(Why::Millwright));
             assert_eq!(why(c.start_credit(7)), Some(Why::Millwright));
         }
-        let i = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(i.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        let mut ann_is_mill = approvers();
-        ann_is_mill.millwright = who("ann");
-        let c = judge_issues(&pins(), &marks(), &ann_is_mill, &[i]);
-        assert!(!c.sole_since(7, Plan, &credited));
     }
 
     fn by(e: Event, login: &str, id: Option<&str>) -> Event {

@@ -659,7 +659,7 @@ Each is a pull request; a security change says so.
 
 ## Decided
 
-Settled for this revision (tehas-4c, under the owner's word to decide).
+Settled for this revision (by its author, under the owner's word to decide).
 
 - **The lenses and the wiki verb.** The `review` and `wiki` plugins carry
   their own driver and prompts, as Floorplan does. They need not match

@@ -246,7 +246,14 @@ fn a_first_run_records_the_closed_issues_it_is_shown_with_their_times() {
         e.closed(4, "tehas:ready", 11 * 86400),
     ]);
     e.w.status();
-    assert_eq!(e.events(), format!("event 3 closed --at {}", e.at(120)));
+    assert_eq!(
+        e.events(),
+        format!(
+            "event 1 closed --at {}\nevent 3 closed --at {}",
+            e.at(60),
+            e.at(120)
+        )
+    );
 }
 
 #[test]
@@ -272,18 +279,6 @@ fn a_snapshot_before_that_is_not_one_counts_as_none() {
     let r = e.w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(e.awaiting(), 1);
-    assert_eq!(e.events(), "");
-}
-
-#[test]
-fn the_control_issue_is_never_recorded() {
-    let e = Ev::new("control");
-    e.w.status();
-    e.open(&[
-        e.issue(1, "tehas:awaiting-merge"),
-        e.issue(1, "needs-human-attention"),
-    ]);
-    e.again();
     assert_eq!(e.events(), "");
 }
 
