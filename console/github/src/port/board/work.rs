@@ -445,7 +445,7 @@ impl GitHub {
         }
         let title = node.title.clone();
         let body = node.body.clone();
-        let digest = self.digest_from(node)?;
+        let digest = self.digest_from_board(node)?;
 
         let blockers = self.blockers_from(blocked_by)?;
         if assignees.total_count.ok_or(INCONSISTENT)? != assignees.nodes.len() as u64 {

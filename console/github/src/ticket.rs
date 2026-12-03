@@ -17,9 +17,9 @@ use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
-    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkId, Outcome, Part,
-    ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest, TicketEvent,
-    TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkHeld, MarkId, Outcome,
+    Part, ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest,
+    TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
 };
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -260,7 +260,7 @@ fn listed(narrow: &str) -> String {
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
 /// a [`Node`].
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ name }} }} {PARENT}")
+    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
 /// The ticket an issue is a part of, if any.
@@ -556,7 +556,7 @@ impl GitHub {
         history: Option<Window>,
     ) -> Got<Ticket> {
         let issue = number(key)?;
-        let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
+        let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
         let mut digest = self.digest_of(key, &out)?;
         let rest: Rest = part(&out, "")?;
         let window = history.or(depth.history());
@@ -565,7 +565,7 @@ impl GitHub {
             beside(),
             window.map(|w| events(None, w)).unwrap_or_default()
         );
-        let mut first: Answer = self.ask_issue(issue, &of_issue(&asks), None, false)?;
+        let mut first: Answer = self.ask_issue(issue, &of_issue(&asks), None, false, false)?;
 
         digest.parent = self.parent_of(first.parent.take())?;
         let closer = self.newest_closer(&digest.state, first.closes.take())?;
@@ -580,7 +580,7 @@ impl GitHub {
                 cut.more = true;
                 cut
             }
-            Some(w) => self.pages(issue, None, w, Some(first), false)?,
+            Some(w) => self.pages(issue, None, w, Some(first), false, false)?,
         };
 
         // `present` refused an answer with no body: None is its null.
@@ -627,14 +627,14 @@ impl GitHub {
         if events(only, window).is_empty() {
             // GitHub keeps no event of these kinds: the issue's read alone
             // says whether it is there.
-            let out = self.issue_answer(issue).map_err(|e| self.outcome(&e))?;
+            let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
             if gh::is_pull(&out) {
                 return Err(Outcome::NotFound);
             }
             part::<Rest>(&out, "")?;
             return take(Vec::new(), window);
         }
-        self.pages(issue, only, window, None, true)
+        self.pages(issue, only, window, None, true, true)
     }
 
     /// The ticket an issue is a part of, from an answer that asked it: one
@@ -680,7 +680,7 @@ impl GitHub {
     /// A ticket's parts, whole: `Tickets::parts`.
     pub(crate) fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&parts(true)), None, true)?;
+        let first: Answer = self.ask_issue(issue, &of_issue(&parts(true)), None, true, false)?;
         let subs = first.sub_issues.ok_or(MALFORMED)?;
         Ok(Whole::new(self.parts_from(issue, subs)?))
     }
@@ -689,14 +689,21 @@ impl GitHub {
     /// and rule as `Ticket.blockers`.
     pub(crate) fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true)?;
+        let first: Answer =
+            self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true, false)?;
         let blocked = first.blocked_by.ok_or(MALFORMED)?;
         Ok(Whole::new(self.blockers_from(blocked)?))
     }
 
     /// The tickets the filter takes, whole, oldest filed first:
-    /// `Tickets::list`. More than `bound` is `Unread(Cut)`.
+    /// `Tickets::list`. More than `bound` is `Unread(Cut)`. A filter that
+    /// names marks goes onto the search, which narrows at the site: the
+    /// read is then bounded by the tickets the marks name, not by every
+    /// ticket of the project.
     pub(crate) fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        if !filter.carrying_any.is_empty() {
+            return self.list_marked(filter, bound);
+        }
         let invalid = Outcome::Refused(Refusal::Invalid);
         let mut narrow = Vec::new();
         match filter.open {
@@ -737,6 +744,43 @@ impl GitHub {
                 .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
+            for node in page.nodes {
+                let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+                if all.iter().any(|d| d.key == digest.key) {
+                    return Err(INCONSISTENT);
+                }
+                if filter_takes(filter, &digest) {
+                    all.push(digest);
+                }
+            }
+            if all.len() > bound.get() as usize {
+                return Err(CUT);
+            }
+            match pages.next(page.page_info)? {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        all.sort_by(|a, b| {
+            let no = |d: &TicketDigest| number(&d.key).unwrap_or_default();
+            a.created.cmp(&b.created).then_with(|| no(a).cmp(&no(b)))
+        });
+        Ok(Whole::new(all))
+    }
+
+    /// The marked `list`: the tickets the marks name, through the search,
+    /// oldest filed first by its sort, a page at a time. Every page's
+    /// tickets are held to the caller's filter again; more than `bound` of
+    /// them is `Unread(Cut)`, one past it: a partial list is never whole.
+    fn list_marked(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let words = format!("{} sort:created-asc", search_words(self, filter)?);
+        let query = paged_search_question(SEARCH_PAGE);
+        let mut all: Vec<TicketDigest> = Vec::new();
+        let mut pages = Pages::default();
+        let mut cursor: Option<String> = None;
+        loop {
+            let out = self.search_paged("the list of issues", &query, &words, cursor.as_deref())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
             for node in page.nodes {
                 let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
                 if all.iter().any(|d| d.key == digest.key) {
@@ -803,11 +847,53 @@ impl GitHub {
         self.call(call, &["api", "graphql", "-f", &q, "-f", &question])
             .map_err(|e| self.outcome_queue_read(&e))
     }
+
+    /// A page of the bounded search reads: the hits `words` ask, from
+    /// `cursor` on, with `question`'s fields; the outcome's words are the
+    /// queue read's, as the list's are.
+    pub(crate) fn search_paged(
+        &mut self,
+        call: &str,
+        question: &str,
+        words: &str,
+        cursor: Option<&str>,
+    ) -> Got<String> {
+        let q = format!("q={words}");
+        let query = format!("query={question}");
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".to_string(),
+            "-f".to_string(),
+            q,
+            "-f".to_string(),
+            query,
+        ];
+        if let Some(c) = cursor {
+            args.extend(["-f".to_string(), format!("cursor={c}")]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call(call, &args)
+            .map_err(|e| self.outcome_queue_read(&e))
+    }
+}
+
+/// The hits one page of a bounded search read asks. The search names a
+/// hundred at once.
+pub(crate) const SEARCH_PAGE: u32 = 100;
+
+/// The search question of the bounded reads: a page of the hits the words
+/// ask, from `$cursor` on, each read by [`GitHub::digest_from`]. The page
+/// says whether another waits and names its cursor.
+fn paged_search_question(first: u32) -> String {
+    format!(
+        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {first}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} }} }} }} }}",
+        digest_fields()
+    )
 }
 
 /// Does the filter take this digest? The page is the site's, so every
 /// item of it is held to the caller's filter again.
-fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
+pub(crate) fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
     filter
         .open
         .is_none_or(|o| o == (digest.state == TicketState::Open))
@@ -829,7 +915,7 @@ fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
 /// must hold and the `carrying_any` marks as one word any of which
 /// matches. A kind or a target is no search word: `Refused(Unsupported)`,
 /// as `Tickets::count` promises.
-fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
+pub(crate) fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
     if filter.kind.is_some() || filter.target.is_some() {
         return Err(Outcome::Refused(Refusal::Unsupported));
     }
@@ -925,12 +1011,17 @@ impl GitHub {
     /// One issue's answer to a question. With `settle`, a failure gh gives
     /// no reason for is settled by the issue's REST read, which says
     /// whether the issue is there; a caller that has read it passes false.
+    /// With `probe`, a settled 404 is judged against the repository's own
+    /// read before it may answer absence (`GitHub::visible_or`); only the
+    /// tickets' reads ask it, so a parts or blockers read keeps its plain
+    /// answer and its one call.
     fn ask_issue(
         &mut self,
         issue: u64,
         question: &str,
         cursor: Option<&str>,
         settle: bool,
+        probe: bool,
     ) -> Got<Answer> {
         match self.ask("the issue's question", question, Some(issue), cursor) {
             Ok(out) => crate::graphql::part(&out, "/data/repository/issue", (self.now)()),
@@ -941,6 +1032,7 @@ impl GitHub {
                 }
                 Err(match self.issue_answer(issue) {
                     Ok(out) if gh::is_pull(&out) => Outcome::NotFound,
+                    Err(e) if self.outcome(&e) == Outcome::NotFound && probe => self.visible_or(&e),
                     Err(e) if self.outcome(&e) == Outcome::NotFound => Outcome::NotFound,
                     _ => was,
                 })
@@ -959,6 +1051,7 @@ impl GitHub {
         window: Window,
         mut first: Option<Answer>,
         settle: bool,
+        probe: bool,
     ) -> Got<Took<TicketEvent>> {
         let asks = events(kinds, window);
         let question = of_issue(&asks);
@@ -968,7 +1061,7 @@ impl GitHub {
         loop {
             let answer = match first.take() {
                 Some(a) => a,
-                None => self.ask_issue(issue, &question, cursor.as_deref(), settle)?,
+                None => self.ask_issue(issue, &question, cursor.as_deref(), settle, probe)?,
             };
             let page = answer.events.ok_or(MALFORMED)?;
             let mut read = Vec::new();
@@ -1212,7 +1305,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false)?;
+            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
             page = more.sub_issues.ok_or(MALFORMED)?;
         }
         if out.len() as u64 != total {
@@ -1258,7 +1351,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false)?;
+            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
             page = more.mentions.ok_or(MALFORMED)?;
         }
         // GitHub's count of them, where the question asked it: fewer read
@@ -1272,8 +1365,23 @@ impl GitHub {
 
     /// A ticket's digest from a node of a question (the list's, the
     /// closed reads'), as the issue's REST read gives it for
-    /// `Tickets::several`.
+    /// `Tickets::several`. A label node without an id parses on too:
+    /// none of these reads' digests feeds a check that reads the ids.
     pub(crate) fn digest_from(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, false)
+    }
+
+    /// A ticket's digest from a node of the board's open-work answer.
+    /// The board's consumers read ids from this answer alone, so a label
+    /// the board answers without one is refused, as the repository's
+    /// marks read refuses it: the check cannot switch itself off in
+    /// silence (#4049).
+    pub(crate) fn digest_from_board(&mut self, n: Node) -> Got<TicketDigest> {
+        self.digest_of_node(n, true)
+    }
+
+    /// The digest both reads share; `need_ids` is the board's refusal.
+    fn digest_of_node(&mut self, n: Node, need_ids: bool) -> Got<TicketDigest> {
         let no = n
             .number
             .and_then(std::num::NonZeroU64::new)
@@ -1285,9 +1393,29 @@ impl GitHub {
             .labels
             .nodes
             .into_iter()
-            .map(|l| l.map(|l| l.name).ok_or(INCONSISTENT))
-            .collect::<Got<Vec<String>>>()?;
-        let marks = self.read_marks(&labels).into_iter().flatten().collect();
+            .map(|l| {
+                let l = l.ok_or(INCONSISTENT)?;
+                let id = l.id.filter(|i| !i.is_empty());
+                if need_ids && id.is_none() {
+                    return Err(MALFORMED);
+                }
+                Ok((l.name, id))
+            })
+            .collect::<Got<Vec<(String, Option<String>)>>>()?;
+        let names: Vec<String> = labels.iter().map(|(n, _)| n.clone()).collect();
+        let marks = self.read_marks(&names);
+        let marks_held: Vec<MarkHeld> = labels
+            .iter()
+            .zip(&marks)
+            .filter_map(|((_, id), m)| {
+                Some(MarkHeld::new(
+                    m.as_ref()?.clone(),
+                    MarkId::new(id.as_ref()?.clone()),
+                ))
+            })
+            .collect();
+        let marks = marks.into_iter().flatten().collect();
+        let labels = names;
         let state = match n.state.as_str() {
             "OPEN" => TicketState::Open,
             "CLOSED" => TicketState::Closed(reason(n.state_reason.as_deref())),
@@ -1311,6 +1439,7 @@ impl GitHub {
         digest.kind = n.issue_type.map(|t| tehas_ports::Kind::named(&t.name));
         digest.marks = marks;
         digest.labels = labels;
+        digest.marks_held = marks_held;
         digest.target = n
             .milestone
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
@@ -1414,5 +1543,128 @@ mod tests {
         let last = events(None, Window::Last(std::num::NonZeroU32::MIN));
         assert!(last.contains("last: 100, before: $cursor"));
         assert!(last.contains("hasPreviousPage startCursor"));
+    }
+
+    struct NoAsk;
+
+    impl tehas_core::forge::GhRunner for NoAsk {
+        fn run(&mut self, _: &[&str]) -> Result<String, String> {
+            unreachable!()
+        }
+        fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+            unreachable!()
+        }
+    }
+
+    /// A label node of an answer: the name always, the id only where the
+    /// read carries one.
+    struct Label {
+        name: &'static str,
+        id: Option<&'static str>,
+    }
+
+    /// A board node carrying the labels given, as the question answers it.
+    fn answer_with(labels: &[Label]) -> String {
+        let nodes: Vec<serde_json::Value> = labels
+            .iter()
+            .map(|l| match l.id {
+                Some(id) => serde_json::json!({ "id": id, "name": l.name }),
+                None => serde_json::json!({ "name": l.name }),
+            })
+            .collect();
+        serde_json::json!({
+            "number": 7,
+            "title": "t",
+            "body": "b",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.test/acme/widget/issues/7",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "author": null,
+            "issueType": null,
+            "milestone": null,
+            "labels": {
+                "totalCount": nodes.len(),
+                "pageInfo": null,
+                "nodes": nodes,
+            },
+            "parent": null,
+        })
+        .to_string()
+    }
+
+    fn digest_of(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from_board(n)
+    }
+
+    fn digest_of_other_read(labels: &[Label]) -> Got<TicketDigest> {
+        let n: Node = serde_json::from_str(&answer_with(labels)).expect("a node");
+        GitHub::new("acme/widget", Box::new(NoAsk)).digest_from(n)
+    }
+
+    /// The board's label selection must ask for the node ids: the judge
+    /// checks the pin against what the board saw, and an answer without
+    /// ids keeps that check off. If the query drops the id, this is red
+    /// (#4049).
+    #[test]
+    fn the_board_query_asks_the_label_nodes_for_their_ids() {
+        assert!(
+            digest_fields().contains("labels(first: 100) { totalCount nodes { id name } }"),
+            "{}",
+            digest_fields()
+        );
+    }
+
+    /// The ids the board answers ride into the digest beside the names:
+    /// what the pin's board check reads (#4049).
+    #[test]
+    fn the_board_answer_carries_the_label_ids_into_the_digest() {
+        let d = digest_of(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: Some("LA_ready"),
+        }])
+        .expect("the answer parses");
+        let names: Vec<tehas_ports::Mark> = d.marks_held.iter().map(|h| h.mark.clone()).collect();
+        assert_eq!(d.marks, names);
+        assert_eq!(d.marks_held[0].id.as_str(), "LA_ready");
+    }
+
+    /// A label the board answers without an id is refused, as the
+    /// repository's marks read refuses it: the check is never switched
+    /// off in silence (#4049).
+    #[test]
+    fn a_label_the_board_answers_without_an_id_is_refused() {
+        for label in [
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: None,
+            },
+            Label {
+                name: crate::table::APPROVAL_LABEL,
+                id: Some(""),
+            },
+        ] {
+            let got = digest_of(&[label]);
+            assert!(
+                matches!(&got, Err(o) if o.line() == MALFORMED.line()),
+                "{got:?}"
+            );
+        }
+    }
+
+    /// The other digest reads keep the id optional: their digests feed
+    /// no check that reads the ids, so only the board's answer is
+    /// refused for one (#4049).
+    #[test]
+    fn a_label_without_an_id_reads_on_the_other_reads() {
+        let d = digest_of_other_read(&[Label {
+            name: crate::table::APPROVAL_LABEL,
+            id: None,
+        }])
+        .expect("the answer parses");
+        assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
+        assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
     }
 }

@@ -639,7 +639,7 @@ impl Tickets for Notes {
     fn parts(&mut self, _: &TicketKey) -> Got<Whole<Part>> {
         unreachable!()
     }
-    fn closed_since(&mut self, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(&mut self, _: &Filter, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
         unreachable!()
     }
     fn search(

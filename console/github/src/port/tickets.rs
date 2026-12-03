@@ -105,9 +105,15 @@ impl Tickets for GitHub {
         GitHub::parts(self, key)
     }
 
-    /// The closed issues GitHub saw change since then, a question a page.
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
-        GitHub::closed_since(self, since, bound)
+    /// The closed issues GitHub saw change since then, a question a page;
+    /// the marks of the filter narrow the read at the site.
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        GitHub::closed_since(self, filter, since, bound)
     }
 
     fn search(

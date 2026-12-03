@@ -124,9 +124,11 @@ Agents can start from [`host/docs/llms.txt`](host/docs/llms.txt).
 
 ## State of the project
 
-Tehas 2.0 is in beta: the features it drops are gone and its public names
-are settled. Its beta releases are for testing on a host before 2.0.0, not
-for production. The
+Tehas 2.0 is at its release candidate: the features it drops are gone, its
+public names are settled, and nothing a program, an operator or a plugin
+sees is planned to change before 2.0.0. A release candidate is for a last
+test on a host before 2.0.0, not for production; stay on a 1.4.x release
+until 2.0.0. The
 [features page](host/docs/features.md) says for each part whether it was seen
 working on a host, covered by tests only, or not built. A part still being
 built, such as the lean driver, is off in a release.

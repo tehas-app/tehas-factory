@@ -83,7 +83,7 @@ impl Host {
         fs::set_permissions(&instance, fs::Permissions::from_mode(0o700)).unwrap(); // a directory
         fs::write(
             instance.join("instance.env"),
-            "TEHAS_REPO=acme/widget\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=alice\n\
+            "TEHAS_REPO=acme/widget\nTEHAS_ALLOWED_LABELERS=alice\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=test-model\nPI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider\n",
         )
         .unwrap();

@@ -44,6 +44,10 @@ exec '{}' "$@""#,
         );
         h.instance();
         h.platform(0, "");
+        // The stub of install.sh does not run the carry: the once marker
+        // stands, so the --pending case passes the carry's gate.
+        fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+        fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
         let bin = h.home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         write_exe(

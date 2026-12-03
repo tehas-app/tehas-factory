@@ -16,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::testing::DOCKER_BIN;
 use work::{
     absent, count_of, git_out, has, lacks, security_line, security_of, security_tmpfs,
     unknown_options, Run, World, DOCKER_OPTS, GONE, HOLD, RUNNER, SECURITY_OPTS, WANT,
@@ -194,10 +195,13 @@ fn a_work_directory_tehas_did_not_make_is_left_alone() {
 fn an_invalid_instance_starts_no_container() {
     let w = World::new("invalid");
     w.clear_calls();
-    w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&[]);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
-    assert_eq!(format!("{}{}", w.calls("docker"), w.calls("systemctl")), "");
+    assert_eq!(
+        format!("{}{}", w.calls(DOCKER_BIN), w.calls("systemctl")),
+        ""
+    );
 }
 
 #[test]
@@ -259,7 +263,7 @@ fn the_slice_is_read_once_one_systemctl_call_one_docker_info() {
         out(&w.calls("systemctl")),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
-    let docker = w.calls("docker");
+    let docker = w.calls(DOCKER_BIN);
     let info: Vec<&str> = docker.lines().filter(|l| l.starts_with("info ")).collect();
     assert_eq!(
         info,
@@ -387,7 +391,7 @@ fn without_a_console_no_cycle_starts_exit_78_no_container_and_it_says_to_install
             console.display()
         ),
     );
-    assert_eq!(cat_calls(&w, "docker"), "");
+    assert_eq!(cat_calls(&w, DOCKER_BIN), "");
 }
 
 /// The console's masks are read off a start whose log has a line in it.
@@ -855,7 +859,7 @@ fn a_token_models_json_names_and_the_host_has_not_set_stops_the_cycle_before_doc
         &r.out,
         "models.json names TEHAS_MODEL_KEY_FLEET and it is not set",
     );
-    assert_eq!(format!("{}{}", w.calls("docker"), w.calls("curl")), "");
+    assert_eq!(format!("{}{}", w.calls(DOCKER_BIN), w.calls("curl")), "");
 }
 
 #[test]
@@ -872,7 +876,61 @@ fn without_models_json_nothing_runs_exit_78_and_no_docker_call() {
             w.path("home/.pi/agent/models.json").display()
         ),
     );
-    assert_eq!(w.calls("docker"), "");
+    assert_eq!(w.calls(DOCKER_BIN), "");
+}
+
+/// The mask hides the names of the hosts the agents reach. One that cannot
+/// be built would post what it was told to hide, so the start refuses it
+/// before the token renewer and before it marks its start: no container
+/// runs, and what the cycle before left in the workspace stands back in
+/// place of this start's clone, no work tree left.
+#[test]
+fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
+    let w = World::new("mask-size-limit");
+    // One endpoint host so long the mask's pattern passes its size limit.
+    let long = "a".repeat(3_000_000);
+    let models = json!({"providers": {"test-provider": {
+        "baseUrl": format!("https://{long}/v1"),
+        "apiKey": "unused", "models": [{"id": "test-model"}]}}});
+    w.fs("home/.pi/agent/models.json", format!("{models}\n"));
+    w.stub("curl", "echo '{\"data\":[{\"id\":\"test-model\"}]}'");
+    // A first refused start is what makes the work directory tehas's own.
+    let r1 = w.work7();
+    assert_eq!(r1.rc, 78, "{}", r1.out);
+    has(
+        &r1.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
+    assert!(
+        w.ws.exists(),
+        "the refused start made no workspace: {}",
+        r1.out
+    );
+    // What the cycle before left in the workspace, to see it come back.
+    fs::write(w.ws.join("kept"), "x\n").unwrap();
+    w.fresh();
+    w.clear_calls();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "console: --private: Compiled regex exceeds size limit",
+    );
+    // The preflight and the capability probe may have asked docker; the
+    // cycle's own container must not have started.
+    assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
+    // A refused mask leaves no work tree: the clone is gone and the
+    // workspace of the last cycle stands again where it was.
+    assert!(
+        w.ws.join("kept").exists(),
+        "the workspace was not put back: {}",
+        w.ws.display()
+    );
+    assert!(
+        !Path::new(&format!("{}.before-retry", w.ws.display())).exists(),
+        "the workspace of the cycle before was left beside: {}",
+        w.ws.display()
+    );
 }
 
 #[test]
@@ -883,7 +941,7 @@ fn a_role_that_pi_rukas_does_not_know_stops_the_cycle_before_docker() {
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "PI_ENSEMBLE_MODEL_REVIEWER names no role");
-    assert_eq!(w.calls("docker"), "");
+    assert_eq!(w.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -946,7 +1004,7 @@ fn without(name: &str) -> World {
 fn refused(w: &World, r: &Run) {
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(docker_runs(w), 0);
-    lacks(&w.calls("docker"), "run ");
+    lacks(&w.calls(DOCKER_BIN), "run ");
     assert!(absent(&w.home.join("work")));
     assert!(absent(&w.home.join("logs")));
 }
@@ -1389,7 +1447,7 @@ fn lean_on(name: &str) -> World {
 }
 
 fn cidfile_calls(w: &World) -> usize {
-    count_lines(&w.calls("docker"), |l| l.contains("--cidfile"))
+    count_lines(&w.calls(DOCKER_BIN), |l| l.contains("--cidfile"))
 }
 
 // lean is still being built: off, a lean start of any kind is 78, starts
@@ -1478,10 +1536,10 @@ fn driver_other_is_64_and_starts_nothing() {
     let r = w.work(&["7", "--driver", "other"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "--driver takes lean or classic, not other");
-    assert_eq!(w.calls("docker"), "");
+    assert_eq!(w.calls(DOCKER_BIN), "");
     let r = w.work(&["7", "--driver"]);
     assert_eq!(r.rc, 64, "{}", r.out);
-    assert_eq!(w.calls("docker"), "");
+    assert_eq!(w.calls(DOCKER_BIN), "");
 }
 
 #[test]
