@@ -886,45 +886,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         J::Obj(o) => J::Obj(o.iter().filter(|(k, _)| k != "reason").cloned().collect()),
         other => other.clone(),
     };
-    let running = checks
-        .get("cycles")
-        .items()
-        .iter()
-        .map(|c| {
-            let mut f = vec![("issue", c.get("issue").clone())];
-            let part = |k: &str| c.get(k).as_f64().filter(|n| n.fract() == 0.0);
-            if let Some(id) = part("issue")
-                .zip(part("attempt"))
-                .and_then(|(i, a)| crate::history::cycle_id(i as i64, a as i64))
-            {
-                f.push(("cycle", J::Str(id)));
-            }
-            f.push(("since", c.get("startedAt").clone()));
-            for k in ["how", "by"] {
-                if matches!(c.get(k), J::Str(_)) {
-                    f.push((k, c.get(k).clone()));
-                }
-            }
-            // Where the step is, each only when known. Driver-specific, so it
-            // is one object the contract marks "may change".
-            let mut p = Vec::new();
-            if !c.get("step").is_null() {
-                p.push(("step", c.get("step").clone()));
-            }
-            for k in ["stepNumber", "stepTotal", "round", "roundLimit"] {
-                if matches!(c.get(k), J::Num(_)) {
-                    p.push((k, c.get(k).clone()));
-                }
-            }
-            if c.get("stepSince").as_str().and_then(from_iso_jq).is_some() {
-                p.push(("stepSince", c.get("stepSince").clone()));
-            }
-            if !p.is_empty() {
-                f.push(("progress", obj(p)));
-            }
-            obj(f)
-        })
-        .collect();
+    let running = checks.get("cycles").items().iter().map(cycle_row).collect();
     let planning = checks
         .get("plans")
         .items()
@@ -1009,6 +971,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         .filter(|(_, v)| !v.is_null())
         .collect())
     };
+    // The last start's entry of the health file, in a running row's shape.
+    let last = checks.get("last");
+    let last_row = if matches!(last, J::Obj(_)) {
+        cycle_row(last)
+    } else {
+        J::Null
+    };
     let mut fields = vec![
         ("api", J::num(1.0)),
         ("time", h.get("time").clone()),
@@ -1031,6 +1000,9 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("limit", limit),
         ("order", checks.get("order").or(&J::Null).clone()),
         ("running", J::Arr(running)),
+        // Left out when the health file names no last, as files written
+        // before it did not.
+        ("last", last_row),
         ("planning", J::Arr(planning)),
         ("demand", demand),
         ("hold", hold),
@@ -1039,7 +1011,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("capacity", capacity(s)),
         ("versions", versions(checks)),
     ];
-    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault") || !v.is_null());
+    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault" | "last") || !v.is_null());
     // A read-only instance (#608) says so; any other leaves the key out.
     if checks.get("readOnly").is_true() {
         fields.push(("readOnly", J::Bool(true)));
@@ -1097,6 +1069,86 @@ pub fn previews(list: &J) -> Option<J> {
     ))
 }
 
+/// One cycle of the health file as the answer lists it: a running cycle, or
+/// the last one. The same shape for both, so one reader serves them.
+fn cycle_row(c: &J) -> J {
+    let mut f = vec![("issue", c.get("issue").clone())];
+    let part = |k: &str| c.get(k).as_f64().filter(|n| n.fract() == 0.0);
+    if let Some(id) = part("issue")
+        .zip(part("attempt"))
+        .and_then(|(i, a)| crate::history::cycle_id(i as i64, a as i64))
+    {
+        f.push(("cycle", J::Str(id)));
+    }
+    f.push(("since", c.get("startedAt").clone()));
+    for k in ["how", "by"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
+    for k in ["status", "statusText", "console"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
+    // The view's time of the last report, named as the queue's rows name it.
+    if matches!(c.get("time"), J::Str(_)) {
+        f.push((queue_lists::UPDATED_AT, c.get("time").clone()));
+    }
+    if matches!(c.get("attempt"), J::Num(_)) {
+        f.push(("attempt", c.get("attempt").clone()));
+    }
+    // Where the step is, each only when known. Driver-specific, so it
+    // is one object the contract marks "may change".
+    let mut p = Vec::new();
+    if !c.get("step").is_null() {
+        p.push(("step", c.get("step").clone()));
+    }
+    for k in ["stepNumber", "stepTotal", "round", "roundLimit"] {
+        if matches!(c.get(k), J::Num(_)) {
+            p.push((k, c.get(k).clone()));
+        }
+    }
+    if c.get("stepSince").as_str().and_then(from_iso_jq).is_some() {
+        p.push(("stepSince", c.get("stepSince").clone()));
+    }
+    if !p.is_empty() {
+        f.push(("progress", obj(p)));
+    }
+    obj(f)
+}
+
+/// One start of a read-only instance as the answer lists it. A row the
+/// dashboard cannot show is left out: no number, no word for how it started.
+fn start_row(r: &J) -> Option<J> {
+    if !matches!(r.get("issue"), J::Num(_)) || !matches!(r.get("how"), J::Str(_)) {
+        return None;
+    }
+    let mut f = vec![
+        ("issue", r.get("issue").clone()),
+        ("how", r.get("how").clone()),
+    ];
+    for k in ["at", "workspace"] {
+        if matches!(r.get(k), J::Str(_)) {
+            f.push((k, r.get(k).clone()));
+        }
+    }
+    let c = r.get("change");
+    if ["title", "branch", "body"]
+        .iter()
+        .all(|k| matches!(c.get(k), J::Str(_)))
+    {
+        f.push((
+            "change",
+            obj(["title", "branch", "body"]
+                .iter()
+                .map(|k| (*k, c.get(k).clone()))
+                .collect()),
+        ));
+    }
+    Some(obj(f))
+}
+
 /// The queue facts of the queue's own file beside the health file, as the
 /// dashboard draws them: the four lists, the links beside them, and whether
 /// the last round found no resources. A list is there when the file names
@@ -1142,6 +1194,18 @@ fn queue_fields(q: &J) -> Vec<(String, J)> {
     if matches!(q.get("noResources"), J::Bool(_)) {
         out.push(("noResources".to_string(), q.get("noResources").clone()));
     }
+    // The starts a read-only instance left, as the queue's own file holds
+    // them. The word `readOnly` stays what health says, a bool; this table
+    // is the field beside it, rows that can be shown.
+    let ro = q.get("readOnly");
+    if ro.get("on").is_true() {
+        if let J::Arr(rows) = ro.get("starts") {
+            out.push((
+                "starts".to_string(),
+                J::Arr(rows.iter().filter_map(start_row).collect()),
+            ));
+        }
+    }
     out
 }
 
@@ -1153,6 +1217,13 @@ mod tests {
 
     fn h(text: &str) -> J {
         J::parse(text).unwrap()
+    }
+
+    /// A pinned answer row, as the bytes of its fixture beside the status
+    /// tests' fixtures.
+    fn answer(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/status-json");
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
     }
 
     /// A row of the queue's file, its fields of the list owner's order given
@@ -1706,6 +1777,61 @@ mod tests {
     }
 
     #[test]
+    fn a_running_row_carries_the_words_of_the_view_and_last_shares_its_shape() {
+        let health = h(
+            r#"{"status":"pass","output":"Working.","time":"2026-10-17T14:00:00Z","checks":{
+                "cycles":[
+                  {"issue":12,"running":true,"status":"running","step":"review",
+                   "startedAt":"2026-10-17T11:20:00Z","time":"2026-10-17T13:58:00Z",
+                   "attempt":3,"how":"approved","by":"alice",
+                   "statusText":"Reviewing.","console":"console-12.txt"},
+                  {"issue":15,"running":true,"startedAt":"2026-10-17T13:59:00Z","how":"hand"}],
+                "last":{"issue":11,"running":false,"status":"merged","step":"end",
+                        "startedAt":"2026-10-17T09:05:00Z","time":"2026-10-17T11:15:00Z",
+                        "attempt":2,"how":"approved","by":"alice",
+                        "statusText":"Merged.","console":"console-11.txt"}
+            }}"#,
+        );
+        let said = status_json(&health, NOW, false);
+        let running = answer("running-answer.json");
+        assert_eq!(said.get("running").dump(), running.trim_end());
+        let last = answer("last-answer.json");
+        assert_eq!(said.get("last").dump(), last.trim_end());
+        // A health file that names no last leaves the key out, as before.
+        let other = h(r#"{"status":"pass","time":"2026-10-17T14:00:00Z","checks":{"cycles":[]}}"#);
+        assert!(status_json(&other, NOW, false).get("last").is_null());
+    }
+
+    #[test]
+    fn the_queue_file_of_a_read_only_instance_gives_the_starts_beside_read_only() {
+        let q = h(
+            r#"{"generatedAt":"2026-10-17T13:58:00Z","readOnly":{"on":true,"starts":[
+                {"issue":7,"how":"cycle","at":"2026-10-16T15:00:00Z","workspace":"factory-7",
+                 "change":{"title":"A fix","branch":"v2/a-fix","body":"Why.","extra":"gone"}},
+                {"issue":9,"how":"refresh","at":"2026-10-17T08:00:00Z"},
+                {"how":"cycle"},
+                "not a row"
+            ]}}"#,
+        );
+        let f = queue_fields(&q);
+        assert_eq!(
+            f.iter()
+                .find(|(k, _)| k == "starts")
+                .map(|(_, v)| v.dump())
+                .as_deref(),
+            Some(
+                r#"[{"issue":7,"how":"cycle","at":"2026-10-16T15:00:00Z","workspace":"factory-7","change":{"title":"A fix","branch":"v2/a-fix","body":"Why."}},{"issue":9,"how":"refresh","at":"2026-10-17T08:00:00Z"}]"#
+            )
+        );
+        // An instance that is not read-only has no such field.
+        assert!(
+            queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#))
+                .iter()
+                .all(|(k, _)| k != "starts")
+        );
+    }
+
+    #[test]
     fn the_test_variable_is_a_line_and_a_field_only_where_health_says_it() {
         let lab = h(
             r#"{"status":"warn","output":"A lab build.","time":"2026-10-17T14:00:00Z","checks":{"testFeatures":{"read":true,"features":["plugins","lean",7]}}}"#,
@@ -1785,7 +1911,7 @@ mod tests {
               {"issue":14,"startedAt":"2026-10-17T13:50:20Z","attempt":"2","how":7}]}}"#);
         assert_eq!(
             status_json(&health, NOW, false).get("running").dump(),
-            r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T13:50:20Z","how":"approved","by":"alice"},{"issue":13,"cycle":"13-1","since":"2026-10-17T13:50:20Z","how":"hand"},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
+            r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T13:50:20Z","how":"approved","by":"alice","attempt":3},{"issue":13,"cycle":"13-1","since":"2026-10-17T13:50:20Z","how":"hand","attempt":1},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
         );
     }
 

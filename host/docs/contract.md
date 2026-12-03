@@ -123,8 +123,10 @@ out: `api/frozen-2.x.txt` holds those names, each with its why and when.
 the surface gains a name the list does not have yet. What a building feature
 adds is not in it.
 
-In `tehas status --json` the fields of `running[].progress` describe one
-driver's steps and may change.
+In `tehas status --json` the fields of `running[].progress` and of
+`last.progress` describe one driver's steps and may change. The `last` field
+holds the factory's last start in a running cycle's row shape: the same
+fields, so one reader reads both.
 
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a

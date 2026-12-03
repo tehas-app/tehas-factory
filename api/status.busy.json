@@ -34,6 +34,11 @@
       "since": "2026-10-17T11:20:00Z",
       "how": "approved",
       "by": "alice",
+      "status": "running",
+      "statusText": "Reviewing the change.",
+      "console": "console-12.txt",
+      "updatedAt": "2026-10-17T13:58:00Z",
+      "attempt": 3,
       "progress": {
         "step": "review",
         "stepNumber": 7,
@@ -47,9 +52,31 @@
       "issue": 15,
       "cycle": "15-1",
       "since": "2026-10-17T13:59:00Z",
-      "how": "hand"
+      "how": "hand",
+      "updatedAt": "2026-10-17T13:59:00Z",
+      "attempt": 1
     }
   ],
+  "last": {
+    "issue": 11,
+    "cycle": "11-2",
+    "since": "2026-10-17T09:05:00Z",
+    "how": "approved",
+    "by": "alice",
+    "status": "merged",
+    "statusText": "The change merged.",
+    "console": "console-11.txt",
+    "updatedAt": "2026-10-17T11:15:00Z",
+    "attempt": 2,
+    "progress": {
+      "step": "end",
+      "stepNumber": 9,
+      "stepTotal": 9,
+      "round": 3,
+      "roundLimit": 3,
+      "stepSince": "2026-10-17T11:12:00Z"
+    }
+  },
   "planning": [
     {
       "issue": 7,

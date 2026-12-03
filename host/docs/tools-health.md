@@ -259,8 +259,12 @@ and so for the six lines above: `a call to GitHub failed` is the classifier's
 own line, which no answer gives. The tidy's search is the reader left: its
 kind is still read out of the logged words, `a call to GitHub failed` for the
 words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
-issue, status, step and times of every running cycle; `checks.cycle` is the
+issue, status, step and times of every running cycle, and its `statusText`
+(the status in a line) and `console` (the file of its console) where the view
+holds them; `checks.cycle` is the
 first of them, or the cycle that finished last when none is running.
+`checks.last` is the view's last start in the shape of a running cycle, where
+its `status` is the word of the end, or `null` when nothing has run yet.
 `checks.plans` has the issue, the turn, `startedAt` and `state` of every
 planning turn in flight and of every open session whose last turn ended in
 error. `state` is `running` for a session the state store has running
