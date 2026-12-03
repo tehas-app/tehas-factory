@@ -251,7 +251,8 @@ fn a_fact_the_store_has_none_of_for_this_attempt_or_cannot_give_is_null() {
         json!([null, 2])
     );
     w.store_answers_off();
-    assert_eq!(w.files(&w.home.join("tmp")).len(), 0);
+    // Whole tree: a leftover in a directory under tmp is a leftover too.
+    assert_eq!(w.count_tree(&w.home.join("tmp")), 0);
 }
 
 #[test]
