@@ -92,3 +92,78 @@ fn a_signed_number_is_a_usage_error() {
     assert_eq!(rc, 64, "out: {out}");
     assert!(err.contains("usage"), "stderr: {err}");
 }
+
+/// A key that crosses lines prints no body of it. The rule is the core's
+/// (its own tests are in src/mask.rs); these pin the verb's plain path and
+/// the window that starts inside a key: the kept 200 lines begin below the
+/// header, so the body and an orphan footer mute from the window's first
+/// line. The `--json` answer serializes the same masked section, and
+/// json_contract pins its shape. #4019.
+#[test]
+fn a_key_that_spans_lines_prints_no_body() {
+    let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
+    let key =
+        format!("-----BEGIN EC PRIVATE KEY-----\n{body1}\n{body2}\n-----END EC PRIVATE KEY-----\n");
+    let d = TestDir::new("console-verb-pem");
+    let home = d.path().join("tehas");
+    let live = Home::new(&home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("console-7.txt"), format!("before\n{key}after\n")).unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["7"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(out.starts_with("before\n"), "{out}");
+    assert!(out.ends_with("after\n"), "{out}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+
+    // A window whose kept 200 lines start inside a key: four lines with the
+    // header sit above the window, so its first lines are a body line, the
+    // other body line and the footer, and they mute from the window's start.
+    let mut lines: Vec<String> = (1..4).map(|i| format!("filler {i}")).collect();
+    lines.push("-----BEGIN EC PRIVATE KEY-----".to_string());
+    lines.push(body1.to_string());
+    lines.push(body2.to_string());
+    lines.push("-----END EC PRIVATE KEY-----".to_string());
+    lines.extend((9..205).map(|i| format!("more {i}")));
+    lines.push("done".to_string());
+    fs::write(live.join("console-8.txt"), lines.join("\n") + "\n").unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["8"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+    assert!(out.ends_with("done\n"), "{out}");
+    assert!(out.starts_with("***\n"), "{out}");
+
+    // The read holds the whole small file and masks it before the cut, so
+    // a block opened above the kept 200 lines keeps its state into them.
+    // The file has 251 lines and the window keeps lines 52..251: the header
+    // sits on line 6, two hundred and forty-six lines above the file's end,
+    // and the key is long: two hundred and forty-four body lines, the file
+    // stopping before its footer. A cut that masked after keeping would mute
+    // the body lines by the leading-run rule and print the last line, which
+    // is too short to be read as body: the block the header opened above the
+    // cut mutes it too. #4019.
+    let short_last = "qZx7wRt2vBn4";
+    let mut lines: Vec<String> = (1..6).map(|i| format!("filler {i}")).collect();
+    lines.push("-----BEGIN EC PRIVATE KEY-----".to_string());
+    lines.extend((0..122).flat_map(|_| [body1.to_string(), body2.to_string()]));
+    lines.push(short_last.to_string());
+    assert_eq!(lines.len(), 251);
+    fs::write(live.join("console-9.txt"), lines.join("\n") + "\n").unwrap();
+    let (rc, out, err) = front(&d, Some(&home), &["9"]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(
+        !out.contains("MHcCAQEE") && !out.contains("dGVzdGluZ2xpbmVz"),
+        "{out}"
+    );
+    // The line that a cut-first mask would print: no marker is left in the
+    // window, and it is no shape the run rule reads.
+    assert!(!out.contains(short_last), "{out}");
+    assert!(out.starts_with("***\n"), "{out}");
+    assert_eq!(out.lines().count(), 200, "{out}");
+}

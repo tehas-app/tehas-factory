@@ -789,7 +789,7 @@ fn a_malformed_author_is_refused_and_not_stored() {
 #[test]
 fn an_invalid_instance_starts_no_container() {
     let d = Dev::new("instance");
-    d.w.instance(&["TEHAS_CONTROL_ISSUE=1"]);
+    d.w.instance(&[]);
     let r = d.dev(&[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(d.containers(), 0);

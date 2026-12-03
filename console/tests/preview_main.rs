@@ -70,7 +70,7 @@ fn with_a_pull_request(w: &World) {
 
 /// An unchanged head, after the cases before.
 fn unchanged_head(w: &World) {
-    rm_calls(w, "docker");
+    rm_calls(w, DOCKER_BIN);
     preview(w, "");
     assert_eq!(builds(w), 0);
     assert_eq!(runs(w), 0);
@@ -78,7 +78,7 @@ fn unchanged_head(w: &World) {
 
 /// A new commit of main, after the cases before. Its commit.
 fn new_head(w: &World) -> String {
-    let old = cat(&fx_file(w, "docker/image-main"));
+    let old = image_id(w, "main");
     let m2 = commit(w, "main");
     preview(w, "");
     assert_eq!(container_of(w, "main"), m2);
@@ -138,7 +138,7 @@ fn a_failed_build_keeps_the_old_preview_serving_and_is_not_tried_again_for_that_
     preview(&w, "");
     assert_eq!(state_of(&w, "main"), "build-failed");
     assert_eq!(container_of(&w, "main"), m2);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(builds(&w), 0);
     unput(&w, "build-fails");
@@ -154,7 +154,7 @@ fn a_head_without_the_recipe_has_no_main_preview_and_the_state_says_no_recipe() 
     commit_as(&w, "main", "norecipe");
     preview(&w, "");
     assert_eq!(state_of(&w, "main"), "no-recipe");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-main"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-main"), 0);
     assert_eq!(jq_r(".previews[0].address", &previews_json(&w)), "null");
 }
 
@@ -167,7 +167,7 @@ fn a_head_that_loses_the_recipe_takes_the_running_preview_down() {
     commit_as(&w, "main", "norecipe");
     preview(&w, "");
     assert_eq!(state_of(&w, "main"), "no-recipe");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-main"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-main"), 0);
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn github_not_answering_leaves_a_running_main_preview_running() {
     with_main(&w);
     let m = commit(&w, "main");
     preview(&w, "");
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     touch(&w, "branch-fails");
     commit(&w, "main");
     let r = preview(&w, "");
@@ -274,7 +274,7 @@ fn sweep_the_container_image_ref_and_state_of_main_stay_and_it_is_not_counted() 
     let r = preview(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(container_of(&w, "main"), m);
-    assert_eq!(count(&fx_file(&w, "docker"), "image-main"), 1);
+    assert_eq!(count(&docker_fx(&w), "image-main"), 1);
     assert_eq!(count(&pdir(&w), "main"), 1);
     assert_eq!(
         git_in(
@@ -283,7 +283,7 @@ fn sweep_the_container_image_ref_and_state_of_main_stay_and_it_is_not_counted() 
         ),
         m
     );
-    assert_eq!(count(&fx_file(&w, "docker"), "*-31"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-31"), 0);
     lacks(&r.out, "main: swept");
     lacks(&r.out, "container abmain");
     assert_eq!(jq_r(".removed", &pdir(&w).join("sweep.json")), "1");
@@ -300,7 +300,7 @@ fn sweep_it_keeps_main_when_github_does_not_answer_at_all() {
     touch(&w, "repo-fails");
     preview(&w, "--sweep");
     assert_eq!(container_of(&w, "main"), m);
-    assert_eq!(count(&fx_file(&w, "docker"), "image-main"), 1);
+    assert_eq!(count(&docker_fx(&w), "image-main"), 1);
 }
 
 #[test]
@@ -312,5 +312,5 @@ fn sweep_a_container_labelled_main_for_another_repository_is_still_swept() {
     preview(&w, "");
     put(&w, "label-repo", "other/place\n");
     preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "container-main"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-main"), 0);
 }

@@ -1,0 +1,1 @@
+{"cycles":[{"issue":8,"running":true,"status":"running","step":"ci","statusText":"Testing.","console":"console-8.txt","startedAt":300,"updatedAt":360,"attempt":2,"how":"approved","by":"alice"}],"last":{"issue":7,"running":false,"status":"merged","step":"end","statusText":"Merged.","console":"console-7.txt","startedAt":100,"updatedAt":200}}
