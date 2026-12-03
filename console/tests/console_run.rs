@@ -298,7 +298,6 @@ fn with_no_tehas_repo(command: &str) {
     let h = Host::new("no-repo");
     h.instance(&[
         "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -348,11 +347,7 @@ fn an_order_with_no_state_store_is_78_and_says_to_install_as_history_is() {
 #[test]
 fn a_refresh_stops_on_the_settings_it_needs() {
     let h = Host::new("refresh-settings");
-    h.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
-        "TEHAS_ALLOWED_LABELERS=alice",
-    ]);
+    h.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     let r = h.sh(&format!("{} refresh --pr 50", h.bot()));
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set (see ");
@@ -708,52 +703,42 @@ cases!(with_no_tehas_repo {
 cases!(writer_with {
     tehas_start_5_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas start 5", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_start_5_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas start 5", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_start_5_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas start 5", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_start_5_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas start 5", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_start_5_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas start 5", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_limit_set_cycles_2_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas limit set --cycles 2", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_limit_set_cycles_2_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas limit set --cycles 2", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_limit_set_cycles_2_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas limit set --cycles 2", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_limit_set_cycles_2_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas limit set --cycles 2", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_limit_set_cycles_2_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas limit set --cycles 2", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_limit_clear_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas limit clear", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_limit_clear_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas limit clear", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_limit_clear_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas limit clear", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_limit_clear_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas limit clear", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_limit_clear_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas limit clear", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_order_set_issues_5_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas order set --issues 5", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_order_set_issues_5_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas order set --issues 5", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_order_set_issues_5_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas order set --issues 5", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_order_set_issues_5_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas order set --issues 5", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_order_set_issues_5_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas order set --issues 5", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_order_clear_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas order clear", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_order_clear_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas order clear", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_order_clear_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas order clear", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_order_clear_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas order clear", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_order_clear_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas order clear", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_host_message_set_up_level_info_text_hi_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas host-message set up --level info --text hi", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_host_message_set_up_level_info_text_hi_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas host-message set up --level info --text hi", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_host_message_set_up_level_info_text_hi_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas host-message set up --level info --text hi", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_host_message_set_up_level_info_text_hi_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas host-message set up --level info --text hi", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_host_message_set_up_level_info_text_hi_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas host-message set up --level info --text hi", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_freeze_5_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas freeze 5", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_freeze_5_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas freeze 5", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_freeze_5_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas freeze 5", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_freeze_5_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas freeze 5", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_freeze_5_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas freeze 5", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_thaw_5_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas thaw 5", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_thaw_5_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas thaw 5", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_thaw_5_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas thaw 5", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_thaw_5_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas thaw 5", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_thaw_5_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas thaw 5", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_pause_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas pause", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_pause_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas pause", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_pause_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas pause", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_pause_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas pause", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_pause_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas pause", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_drain_with_tehas_repo_bad_is_78_and_calls_and_writes_nothing: "tehas drain", "TEHAS_REPO=bad", "TEHAS_REPO is not ";
     tehas_drain_with_tehas_repo_is_78_and_calls_and_writes_nothing: "tehas drain", "TEHAS_REPO=", "TEHAS_REPO is not ";
-    tehas_drain_with_tehas_control_issue_x_is_78_and_calls_and_writes_nothing: "tehas drain", "TEHAS_CONTROL_ISSUE=x", "TEHAS_CONTROL_ISSUE is not ";
     tehas_drain_with_tehas_allowed_labelers_alice_bob_is_78_and_calls_and_writes_nothing: "tehas drain", "TEHAS_ALLOWED_LABELERS='alice  bob'", "TEHAS_ALLOWED_LABELERS is not ";
     tehas_drain_with_tehas_allowed_labelers_is_78_and_calls_and_writes_nothing: "tehas drain", "TEHAS_ALLOWED_LABELERS=", "TEHAS_ALLOWED_LABELERS is not ";
 });

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 use tehas_core::home::{Home, State};
+use tehas_core::testing::DOCKER_BIN;
 use work::{has, lacks, World, GONE, HOLD, PUSH_SAYS};
 
 /// A world whose gh answers for the issue: a start that finds the host cannot
@@ -76,7 +77,7 @@ fn running_ready(w: &World) -> String {
 
 /// The line of the first docker call that matches.
 fn docker_at(w: &World, matches: impl Fn(&str) -> bool) -> Option<usize> {
-    w.calls("docker").lines().position(matches)
+    w.calls(DOCKER_BIN).lines().position(matches)
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn a_runner_that_does_not_stop_at_its_own_limit_is_stopped_after_the_grace_and_n
     has(&r.out, "status=timeout");
     has(&r.out, "step=lens-review cap=wall-clock");
     lacks(&r.out, "was killed");
-    has(&w.calls("docker"), "stop -t 20 tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "stop -t 20 tehas-work-7");
     assert_eq!(file(&note(&w, "timed")), "1 tehas lens-review");
 }
 
@@ -192,7 +193,7 @@ fn a_cycle_none_of_whose_logs_change_is_stopped_as_stalled_before_its_time_limit
     has(&r.out, "status=stalled");
     lacks(&r.out, "time limit");
     lacks(&r.out, "was killed");
-    has(&w.calls("docker"), "stop -t 20 tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "stop -t 20 tehas-work-7");
     assert_eq!(file(&note(&w, "stalled")), "2\n-");
     has(&r.out, "status=stalled step=- cap=stall");
     assert_eq!(live7(&w), json!([false, "stalled"]));
@@ -256,7 +257,7 @@ fn term_stops_the_container_and_the_runners_result_says_interrupted() {
     w.container(INTERRUPTED);
     term_when(&w, &running_ready(&w), 100);
     kill_sleeper(&w);
-    has(&w.calls("docker"), "stop -t 10 tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "stop -t 10 tehas-work-7");
     lacks(&w.read("work.out"), "was killed");
     assert_eq!(live7(&w), json!([false, "interrupted"]));
     // No gate ran, so none is closed. No step was seen, so none is named.
@@ -352,7 +353,7 @@ fn a_term_as_soon_as_the_container_starts_is_caught_interrupted_and_the_containe
     let (w, r) = term_at_start("stop-term-start");
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&r.out, "status=interrupted");
-    has(&w.calls("docker"), "stop -t 10 tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "stop -t 10 tehas-work-7");
 }
 
 #[test]
@@ -363,7 +364,7 @@ fn a_container_left_under_the_issues_name_is_removed_before_the_cycles_starts() 
     assert!(
         matches!((rm, run), (Some(a), Some(b)) if a < b),
         "{}",
-        w.calls("docker")
+        w.calls(DOCKER_BIN)
     );
 }
 
@@ -390,7 +391,7 @@ fn a_docker_stop_that_does_not_end_is_given_up_after_its_bound_said_and_the_cont
         &r.out,
         "tehas work: docker stop of tehas-work-7 did not end within 1s, killing it",
     );
-    has(&w.calls("docker"), "kill tehas-work-7");
+    has(&w.calls(DOCKER_BIN), "kill tehas-work-7");
     has(&r.out, "status=handoff");
 }
 
@@ -401,7 +402,7 @@ fn a_stop_that_ends_in_time_kills_nothing() {
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&r.out, "status=handoff");
-    lacks(&w.calls("docker"), "kill ");
+    lacks(&w.calls(DOCKER_BIN), "kill ");
 }
 
 #[test]
@@ -639,5 +640,5 @@ fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
     w.touch("rm-slow");
     stop_in_prepare(&w);
     w.rm("rm-slow");
-    lacks(&w.calls("docker"), "image inspect");
+    lacks(&w.calls(DOCKER_BIN), "image inspect");
 }

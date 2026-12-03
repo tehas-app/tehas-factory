@@ -637,7 +637,6 @@ mod tests {
     fn approvers_are_the_recorded_ids_of_the_allowed_logins() {
         let settings = Settings::parse(&serde_json::json!({
             "TEHAS_REPO": "acme/widget",
-            "TEHAS_CONTROL_ISSUE": 1,
             "TEHAS_BOT_LOGIN": "tehas-bot[bot]",
             "TEHAS_ALLOWED_LABELERS": "alice bob",
             "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
@@ -662,7 +661,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-default",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
                 "TEHAS_ALLOWED_LABELERS": "alice",
@@ -680,7 +678,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-app",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_APP": "mill[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
@@ -698,7 +695,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-person",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_APP": "mill[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
