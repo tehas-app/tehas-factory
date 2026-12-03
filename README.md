@@ -1,13 +1,4 @@
-```
-       __________________________.____    _________    ______
-       \___     ___/  __    /    |    \ _/    _    \ _/   __/__
-__ __/\ _/       \_   \____/__   _     \__   _/     \\______   \_ /\___ ___ _
-       \____     /____      /___|      //___\       /      ____/
- - --------l____/----l_____/----l_____/------\_____/_______/-----sQ!-- -- -
- 
-```
-
-# Tehas - The Lean Software Factory
+# Tehas Factory
 
 Tehas is [The Lean Software Factory](host/docs/lean-software-factory.md),
 powered by the [Pi coding agent](https://pi.dev).
