@@ -28,12 +28,16 @@ fn base64url(c: u8) -> bool {
 }
 
 /// The end of a private key's header or footer whose words start at `from`,
-/// just past its closing dashes: the words, then `PRIVATE KEY-----`.
+/// just past its closing dashes: the words, then `PRIVATE KEY-----`, or the
+/// armor of a PGP key, which repeats the words and adds `BLOCK`; the old
+/// armor says `SECRET` for `PRIVATE`. #4111.
 fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
     let end = from + run_of(b, from, |c| c.is_ascii_uppercase() || c == b' ');
-    let key = b"PRIVATE KEY";
-    (end - from >= key.len() && b[..end].ends_with(key) && b[end..].starts_with(b"-----"))
-        .then_some(end + 5)
+    let words = &b[from..end];
+    let closed = words.ends_with(b"PRIVATE KEY")
+        || words.ends_with(b"PRIVATE KEY BLOCK")
+        || words.ends_with(b"SECRET KEY BLOCK");
+    (closed && b[end..].starts_with(b"-----")).then_some(end + 5)
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
@@ -147,6 +151,8 @@ mod tests {
             format!("xoxb-{}", "1".repeat(10)),
             "AKIAABCDEFGH12345678".to_string(),
             "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----".to_string(),
+            "-----BEGIN PGP SECRET KEY BLOCK-----".to_string(),
             format!("jwt {JWT} expired"),
         ] {
             assert!(secret(shape.as_bytes()), "{shape}");
@@ -192,6 +198,52 @@ mod tests {
         assert_eq!(hide(block), "key -----BEGIN RSA PRIVATE KEY-----*** after");
         let cut = "-----BEGIN PRIVATE KEY-----\nMIIBOgIBAAJB\nmore";
         assert_eq!(hide(cut), "-----BEGIN PRIVATE KEY-----***");
+    }
+
+    #[test]
+    fn hide_takes_a_pgp_private_key_block_whole() {
+        // The armor of a PGP secret key: its label ends in `PRIVATE KEY
+        // BLOCK`, and the block closes at the footer of the same words. The
+        // body is built here, not written out: it is base64 of no shape the
+        // mask knows on its own. #4111.
+        let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "key -----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PRIVATE KEY BLOCK----- after"
+        );
+        assert!(secret(block.as_bytes()));
+        let hidden = hide(&block);
+        assert_eq!(hidden, "key -----BEGIN PGP PRIVATE KEY BLOCK-----*** after");
+        // Stars close the block: the hidden text holds no token shape again.
+        assert!(!secret(hidden.as_bytes()));
+        // A block whose footer is not in the text masks to its end.
+        let cut = format!("-----BEGIN PGP PRIVATE KEY BLOCK-----\n{body}");
+        assert_eq!(hide(&cut), "-----BEGIN PGP PRIVATE KEY BLOCK-----***");
+    }
+
+    #[test]
+    fn hide_takes_a_pgp_secret_key_block_whole() {
+        // The old PGP armor names the block SECRET, not PRIVATE: the same
+        // shape, the same hiding. #4111 round 2.
+        let body = format!("mQEMA1{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "key -----BEGIN PGP SECRET KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP SECRET KEY BLOCK----- after"
+        );
+        assert!(secret(block.as_bytes()));
+        let hidden = hide(&block);
+        assert_eq!(hidden, "key -----BEGIN PGP SECRET KEY BLOCK-----*** after");
+        assert!(!secret(hidden.as_bytes()));
+    }
+
+    #[test]
+    fn a_pgp_public_key_block_stands() {
+        // The armor's label says PUBLIC: the block is no secret, and the
+        // mask leaves every line of it as it came.
+        let body = format!("mQINBF4{}", "aB3kQ7rT".repeat(8));
+        let block = format!(
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PUBLIC KEY BLOCK-----"
+        );
+        assert!(!secret(block.as_bytes()));
+        assert_eq!(hide(&block), block);
     }
 
     #[test]
