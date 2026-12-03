@@ -1693,6 +1693,21 @@ esac
     }
 
     #[test]
+    fn a_write_the_journal_cannot_record_says_the_will_not_record_warning() {
+        let h = Host::new("unrecorded-warn");
+        fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
+        let w = world();
+        let mut writer = h.writer(&FakeSite::new(&w));
+        let (_, said) = after::holding(|| writer.comment("Tehas cycle stopped."));
+        assert!(
+            said.contains(
+                "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+            ),
+            "the warning was not said: {said}"
+        );
+    }
+
+    #[test]
     fn a_comment_on_the_pull_request_and_its_refreshing_mark_go_to_the_change() {
         let h = Host::new("change");
         let w = world();
@@ -2048,6 +2063,17 @@ esac
                 "store question-answered 7",
                 "write note",
             ]
+        );
+        // order() cuts at " --", so the withdrawal's own arguments are
+        // pinned off the whole call: its id, and the flag itself.
+        let calls = h.calls();
+        let withdrawn = calls
+            .iter()
+            .find(|c| c.starts_with("store question-answered"))
+            .expect("the park question taken off the record");
+        assert!(
+            withdrawn.contains("--id") && withdrawn.ends_with("--withdraw"),
+            "the withdrawal names its id and its flag: {withdrawn}"
         );
         let boxes = format!("write note Text({BOXES:?})");
         assert!(h.calls().contains(&boxes), "{:#?}", h.calls());
