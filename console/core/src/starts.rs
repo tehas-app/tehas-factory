@@ -35,7 +35,6 @@ pub mod code {
     pub const RUNNING: &str = "running";
     pub const PLANNING: &str = "planning";
     pub const QUESTION: &str = "question";
-    pub const CONTROL: &str = "control-issue";
     pub const CLOSED: &str = "closed";
     pub const NOT_ISSUE: &str = "not-issue";
     pub const BLOCKED: &str = "blocked";
