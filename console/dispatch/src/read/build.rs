@@ -2296,6 +2296,8 @@ esac"#,
         for (fault, kind) in [
             (Fault::Forbidden, "GitHub refused the call"),
             (Fault::Unreachable, "GitHub could not be reached"),
+            (Fault::Timeout, "GitHub did not answer in time"),
+            (Fault::Server { applied: false }, "GitHub failed with a server error"),
         ] {
             let mut src = sources(&dir);
             src.tickets = Some(
