@@ -40,6 +40,58 @@ fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
     (closed && b[end..].starts_with(b"-----")).then_some(end + 5)
 }
 
+/// The end of a live private key header at `i`: its words, unless the mask
+/// has already hidden the block behind it.
+fn key_header(b: &[u8], i: usize) -> Option<usize> {
+    let keep = key_line_end(b, i + 11)?;
+    (!b[keep..].starts_with(b"***")).then_some(keep)
+}
+
+/// The end of the first footer marker at or after `from`: a marker whose
+/// words make no footer is no footer, and the block runs on. The one scan
+/// behind the whole-string rule and the line rule.
+fn first_footer(b: &[u8], from: usize) -> Option<usize> {
+    (from..b.len())
+        .find(|&j| b[j..].starts_with(b"-----END "))
+        .and_then(|j| key_line_end(b, j + 9))
+}
+
+/// Whether `s` holds a private key header whose footer is not in it: a line
+/// that opens a block continuing past itself. A header the whole-string rule
+/// has already hidden behind stars opens a block too when the stars end the
+/// line: the mask at write time saw only its entry, and the key may go on in
+/// a later one. Stars with text after them are a key the rule closed within
+/// its entry, and open nothing. A key the rule closed whole inside one entry
+/// is stored as a header and stars just like a header-only entry, so it opens
+/// a block as well: the line rule cannot tell it from a key that goes on, and
+/// the extra muting is the conservative direction. The shape stays here,
+/// beside the whole-string rule of `at`. #4019. The events answer of the MCP
+/// server carries a block from line to line with it. #4110.
+pub fn open_block(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----BEGIN ")
+            && key_line_end(b, i + 11).is_some_and(|keep| match b[keep..].strip_prefix(b"***") {
+                Some(rest) => rest.iter().all(u8::is_ascii_whitespace),
+                None => first_footer(b, keep).is_none(),
+            })
+    })
+}
+
+/// Whether `s` holds the footer of a private key block. A footer with a
+/// live header before it on the line belongs to that block's own line, the
+/// whole-string rule's; only an orphan footer answers true here. #4019. The
+/// events answer of the MCP server carries a block from line to line with
+/// it. #4110.
+pub fn block_end(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i..].starts_with(b"-----END ")
+            && key_line_end(b, i + 9).is_some()
+            && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
+    })
+}
+
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
 /// A GitHub token, a provider key (`sk-`), a Slack token, an AWS key id, a JWT
 /// and a private key block. A token is a token whatever comes before it, as a
@@ -283,5 +335,28 @@ mod tests {
         ] {
             assert!(!secret_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_masked_header_opens_a_block_a_closed_key_does_not() {
+        // Stars at the line's end: the mask at write time saw only this
+        // entry, and the key may go on in a later one. The time-and-speaker
+        // prefix and an indent stand before the header, not after the stars.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----***"));
+        assert!(open_block(
+            "00:00:01 agent      -----BEGIN EC PRIVATE KEY-----***"
+        ));
+        assert!(open_block(
+            "                    -----BEGIN EC PRIVATE KEY-----***\r"
+        ));
+        // Stars with text after them are the whole-string rule closing a
+        // key it saw whole, footer and all, inside its entry.
+        assert!(!open_block("-----BEGIN EC PRIVATE KEY-----*** after it"));
+        // A live header and footer on one line is the whole-string rule's.
+        assert!(!open_block(
+            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"
+        ));
+        // A live header with no footer opens, as it did before.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
     }
 }
