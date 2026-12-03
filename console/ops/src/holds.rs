@@ -533,44 +533,55 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
 }
 
 /// `tehas resume`: the flag is gone. The name pause writes through goes too,
-/// so a leftover of it cannot outlive the flag.
+/// so a leftover of it cannot outlive the flag. The removing stands under
+/// the carry's door on the lock of the flag's name, like every other act on
+/// it: a hold the update writes behind that lock cannot land over a resume
+/// it predates.
 /// Each of the two names is ours only when we can take it: what is left of
 /// another uid's run, or planted under one of them, is reported and keeps the
 /// command from saying the host resumed. <me> is the uid of this run, asked
 /// once by the caller: a case which wants a run that does not know its own uid
 /// gives None.
 fn pause_clear(file: &Path, me: Option<u32>) -> u8 {
-    let tmp = file.with_extension("json.new");
-    let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
-    // A name is ours to remove only when it holds a regular file of this run.
-    // A symlink is not: the command that follows it would be this one, and the
-    // link stays where whoever made it left it. The flag path reads through a
-    // symlink, so the same rule holds there.
-    for name in [file, &tmp] {
-        if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
-            eprintln!("tehas resume: {} is not ours to remove", name.display());
-            return 1;
-        }
-    }
-    for name in [file, &tmp] {
-        match fs::remove_file(name) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                eprintln!("tehas resume: could not remove {}", name.display());
-                return 1;
+    match crate::update::carry::pause_door(file, |_, _| {
+        let tmp = file.with_extension("json.new");
+        let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
+        // A name is ours to remove only when it holds a regular file of this
+        // run. A symlink is not: the command that follows it would be this
+        // one, and the link stays where whoever made it left it. The flag
+        // path reads through a symlink, so the same rule holds there.
+        for name in [file, &tmp] {
+            if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
+                eprintln!("tehas resume: {} is not ours to remove", name.display());
+                return Ok(1);
             }
         }
-    }
-    tehas_core::outln!(
-        "{}",
-        if there {
-            "resumed: the pause flag is gone"
-        } else {
-            "no pause flag on this host"
+        for name in [file, &tmp] {
+            match fs::remove_file(name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    eprintln!("tehas resume: could not remove {}", name.display());
+                    return Ok(1);
+                }
+            }
         }
-    );
-    0
+        tehas_core::outln!(
+            "{}",
+            if there {
+                "resumed: the pause flag is gone"
+            } else {
+                "no pause flag on this host"
+            }
+        );
+        Ok(0)
+    }) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("tehas resume: {e}");
+            1
+        }
+    }
 }
 
 /// 64 with the usage: `tehas resume` takes no argument.
@@ -2614,6 +2625,50 @@ mod tests {
         assert_eq!(pause_clear(&file, None), 1);
         assert!(file.exists());
         assert!(file.with_extension("json.new").exists());
+    }
+
+    #[test]
+    fn resume_waits_behind_the_door_so_a_hold_written_under_it_does_not_outlive_it() {
+        // The race of the issue: a carry running beside a resume writes its
+        // hold behind the door's lock. The clear must go through the same
+        // door: waiting behind the lock, it sees the hold and removes it; a
+        // clear that bypasses the door finds nothing, says the host resumed,
+        // and the hold written after it stands over the resume. The holder
+        // is a process of its own, as in the poll-lock test: a lock this
+        // process took would not stop this process.
+        let d = dir("pause-clear-behind-the-door");
+        let file = pause_file(&d);
+        let lock = PathBuf::from(format!("{}.lock", file.display()));
+        let hold = flag_bytes(
+            "tehas-update",
+            "2026-10-15T10:00:00Z",
+            "a failed read",
+            Some("update"),
+        );
+        let mut holder = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(&lock)
+            .arg("-c")
+            .arg(format!(
+                "echo held; sleep 0.2; printf '%s' '{hold}' > '{}'",
+                file.display()
+            ))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut said,
+        )
+        .unwrap();
+        assert_eq!(said.trim(), "held", "the holder never took the lock");
+        assert_eq!(pause_clear(&file, account::uid()), 0);
+        holder.wait().unwrap();
+        assert!(
+            !file.exists(),
+            "the hold written behind the lock does not outlive the resume"
+        );
     }
 
     #[test]
