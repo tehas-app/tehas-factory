@@ -3,6 +3,7 @@
 //! is left of `tehas_require` is whether the name is set: a command that needs
 //! a setting stops with 78 before it does anything else.
 
+use crate::exit;
 use crate::home::{Home, State};
 use std::env;
 use std::path::Path;
@@ -51,7 +52,7 @@ pub fn require(names: &[&str]) -> Result<(), u8> {
             let dir = get("TEHAS_INSTANCE_DIR");
             let dir = if dir.is_empty() { "?" } else { &dir };
             eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
-            Err(78)
+            Err(exit::SETTINGS)
         }
         None => Ok(()),
     }
