@@ -499,14 +499,16 @@ pub struct Outcome {
 impl Outcome {
     /// Whether the call stopped having made all the attempts the rule allows,
     /// which is the question a caller would otherwise ask of a private bound.
-    pub fn at_cap(&self) -> bool {
+    #[cfg(test)]
+    fn at_cap(&self) -> bool {
         self.stopped == Stopped::AtCap
     }
 
     /// Whether a retry the rule asked for went unserved: one of the bounds
     /// refused it, or a wait no clock could measure. A call whose answer the
     /// rule accepted is never said to have given up, however it ended.
-    pub fn gave_up(&self) -> bool {
+    #[cfg(test)]
+    fn gave_up(&self) -> bool {
         self.stopped != Stopped::Answered
     }
 }

@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
-use tehas_core::mask::mask;
+use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
 
@@ -1686,13 +1686,8 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
         Some((_, rest)) if !whole => rest,
         _ => &text,
     };
-    let masked: String = text
-        .split_inclusive('\n')
-        .map(|line| match line.strip_suffix('\n') {
-            Some(body) => format!("{}\n", mask(body)),
-            None => mask(line),
-        })
-        .collect();
+    let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let masked: String = mask_lines(&lines).join("\n");
     let start = masked
         .len()
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));

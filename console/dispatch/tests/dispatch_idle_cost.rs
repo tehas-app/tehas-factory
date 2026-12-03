@@ -16,9 +16,10 @@ use tehas_core::testing::write_exe;
 /// The most processes one idle poll may start, its gh calls included. The
 /// figure of #736 was 339, and this ceiling sits a fifth above it. The poll
 /// runs the real `tehasbot status` and `console tidy run`, which put it at
-/// 386 on 2026-10-27. The ceiling stays where it is, so a poll that pays a gh
-/// call or a process per lock file is refused: nothing here may grow with
-/// what the host holds. A raise is the signal that a poll has grown.
+/// 392 on 2026-12-01, with #7 a blocked issue rather than a paused switch
+/// holding the poll short. The ceiling stays where it is, so a poll that pays
+/// a gh call or a process per lock file is refused: nothing here may grow
+/// with what the host holds. A raise is the signal that a poll has grown.
 const PROCS_MAX: usize = 405;
 
 /// The bash of the tests' PATH.
@@ -42,7 +43,8 @@ fn now() -> i64 {
 
 /// A host that has been running: `locks` lock files of issues it once ran,
 /// `shipped` closed issues with tehas:shipped, and `blocked` open issues the
-/// blocked label holds. #7 waits, and the control issue is paused.
+/// blocked label holds. #7 is one blocked issue more, and nothing is ready,
+/// so the poll starts nothing.
 fn world(w: &World, locks: u64, shipped: u64, blocked: u64) {
     fs::create_dir_all(w.cycles_dir()).unwrap();
     for n in 1000..1000 + locks {
@@ -52,14 +54,17 @@ fn world(w: &World, locks: u64, shipped: u64, blocked: u64) {
         .map(|n| json!({"number": n, "state": "CLOSED", "labels": [{"name": "tehas:shipped"}]}))
         .collect();
     w.fx_json("closed.json", &json!(closed));
-    let mut ready = vec![json!({"number": 7, "labels": [{"name": "tehas:ready"}]})];
+    let mut ready = vec![json!({"number": 7, "labels": [{"name": "tehas:blocked"}]})];
     ready.extend(
         (100..100 + blocked).map(|n| json!({"number": n, "labels": [{"name": "tehas:blocked"}]})),
     );
     w.fx_json("ready.json", &json!(ready));
     let label =
         |l: &str| json!({"event": "labeled", "label": {"name": l}, "actor": {"login": "alice"}});
-    w.fx_json("events-7.json", &json!([label("tehas:ready")]));
+    w.fx_json(
+        "events-7.json",
+        &json!([label("tehas:ready"), label("tehas:blocked")]),
+    );
     for n in 100..100 + blocked {
         w.fx_json(
             &format!("events-{n}.json"),
@@ -72,11 +77,6 @@ fn world(w: &World, locks: u64, shipped: u64, blocked: u64) {
 /// One poll of that world as a host runs it: the real status and the real
 /// tidy, which the other tests stand in for.
 fn idle_poll(w: &World) -> common::Run {
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
-    w.fx(
-        "events-1.json",
-        r#"[{"event":"labeled","label":{"name":"tehas:pause"},"actor":{"login":"alice"}}]"#,
-    );
     let bash = bash();
     let tidy = w.t().join("real-tidy");
     write_exe(

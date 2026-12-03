@@ -9,7 +9,6 @@ pub struct Settings {
     pub home: String,
     pub instance_dir: String,
     pub repo: String,
-    pub control: u64,
     pub allowed: Vec<String>,
     /// TEHAS_BOT_LOGIN: an app's login, which GET /user cannot answer.
     pub bot_login: String,
@@ -92,7 +91,6 @@ impl Settings {
             home: s("TEHAS_HOME", "/home/tehas/tehas"),
             instance_dir: s("TEHAS_INSTANCE_DIR", "/home/tehas/tehas/instance"),
             repo: s("TEHAS_REPO", "acme/widget"),
-            control: n("TEHAS_CONTROL_ISSUE", 1) as u64,
             allowed: s("TEHAS_ALLOWED_LABELERS", "")
                 .split(' ')
                 .filter(|l| !l.is_empty())

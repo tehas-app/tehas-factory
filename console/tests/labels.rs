@@ -241,7 +241,7 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
 #[test]
 fn without_the_repository_nothing_is_called() {
     let w = host("no-repo");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_REPO is not set");
@@ -251,7 +251,7 @@ fn without_the_repository_nothing_is_called() {
 #[test]
 fn an_argument_is_a_usage_error_before_the_settings_are_read() {
     let w = host("usage");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_CONTROL_ISSUE=1"]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = labels(&w, &["--force"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas labels");
