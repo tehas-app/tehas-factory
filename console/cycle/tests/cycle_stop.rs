@@ -96,9 +96,18 @@ fn a_stop_that_arrives_while_the_report_is_made_does_not_cut_the_report_short() 
     let (r, _) = signalled(&w, "edit.started", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(w.t().join("calls/edit.started").exists());
-    // The report went on to its end: the park is on record.
+    // The report went on to its end: the park is on record, its question
+    // asked and kept on the binary path too, over the stub gh and the real
+    // store: known, not answered, or the mark would have taken it off.
     assert_eq!(w.park()["reason"], "unknown");
     assert!(!w.history0().is_null());
+    assert_eq!(
+        w.park()["question"],
+        4002,
+        "the binary's park asked the question"
+    );
+    let q = w.row(&["question-known", "7", "--id", "4002"]);
+    assert_eq!(json!([q["known"], q["answered"]]), json!([true, false]));
     // The writes it makes, in tehas's terms: the park's question is asked,
     // and kept: its mark went on, or the question would be taken off the
     // record.
