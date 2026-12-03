@@ -194,9 +194,10 @@ esac"#,
 const SEARCH_ENDED: &str = "fx/search-hang-ended";
 const READ_ENDED: &str = "fx/closer-hang-ended";
 
-/// The tidy wait of the hang cases, and their ceiling: each cut costs the
-/// wait and the 1 s grace, well under the stubs' 20 s hang, and a normal
-/// call on a loaded runner fits in the wait.
+/// The tidy wait of the hang cases, and their ceiling: a cut costs the
+/// wait; the 1 s grace is spent only when TERM is ignored, and the stubs
+/// die on TERM, so a cut costs about the wait alone, well under the
+/// stubs' 20 s hang, and a normal call on a loaded runner fits in the wait.
 const HANG_WAIT: &str = "TEHAS_TIDY_WAIT=3";
 const HANG_CEILING: Duration = Duration::from_secs(12);
 
@@ -828,7 +829,8 @@ fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_go
     let start = Instant::now();
     let r = tidy(&w, "");
     rc(&r, 0);
-    // One issue, one read cut at the wait: the ceiling is under the hang,
+    // One issue, two read cuts at the wait: the closer read is retried
+    // once, so about 6 to 8 s against the 12 s ceiling, under the hang,
     // and the marker the hang leaves at its end is not there.
     assert!(
         start.elapsed() < HANG_CEILING,
