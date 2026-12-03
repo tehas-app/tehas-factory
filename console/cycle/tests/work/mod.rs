@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 
 #[path = "../docker_args/mod.rs"]
 mod docker_args;
@@ -33,7 +33,6 @@ pub use docker_args::*;
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -905,7 +904,7 @@ impl World {
 
     /// The stub docker, with `before` ahead of its ordinary body.
     fn docker_stub(&self, before: &str) {
-        self.stub("docker", &format!("{before}{DOCKER}"));
+        self.stub(DOCKER_BIN, &format!("{before}{DOCKER}"));
     }
 
     /// The same docker, but the run of the cycle's container, the one given a

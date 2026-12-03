@@ -140,7 +140,7 @@ impl tehas_ports::Writes for Logged {
                         sent: Sent::Maybe,
                     },
                     // What the adapter answers for a gh that exits 4, its
-                    // "authentication required" (tehas-68, 2026-11-25).
+                    // "authentication required" (the merge train, 2026-11-25).
                     "signed-out" => Outcome::SignedOut,
                     _ => Outcome::Refused(Refusal::Invalid),
                 });
@@ -1482,7 +1482,7 @@ fn a_write_the_site_may_have_taken_is_unknown() {
 
 #[test]
 fn a_write_gh_could_not_sign_in_for_is_said_once_and_never_read_again() {
-    // Before tehas-68's ruling of 2026-11-25 a gh with no credential (exit 4)
+    // Before the merge train's ruling of 2026-11-25 a gh with no credential (exit 4)
     // was answered as one that may have been sent, so every poll read the
     // row again (the case above). Signed out, nothing was taken: one line,
     // the row settled, and the next poll has nothing of it to read.
@@ -2089,19 +2089,27 @@ fn a_read_only_start_that_worked_is_kept_on_record_and_one_that_failed_is_not() 
     let a = t.apply(json!([start_of(7, "approved")]));
     assert_eq!(a.exit, None);
     let home = t.w.home.clone();
-    assert_eq!(tehas_core::read_only::recorded(&home), vec![7]);
-    let r = tehas_core::read_only::read_records(&home);
+    assert_eq!(
+        tehas_core::read_only::recorded_checked(&home).unwrap(),
+        vec![7]
+    );
+    let r = tehas_core::read_only::read_records(&home).unwrap();
     assert_eq!(r[0]["how"], "cycle");
     t.fail("send", r#""type":"Mark","value":{"ticket":{"Number":8}"#);
     t.apply(json!([start_of(8, "approved")]));
-    assert_eq!(tehas_core::read_only::recorded(&home), vec![7]);
+    assert_eq!(
+        tehas_core::read_only::recorded_checked(&home).unwrap(),
+        vec![7]
+    );
 }
 
 #[test]
 fn a_start_off_read_only_leaves_no_record() {
     let mut t = world();
     t.apply(json!([start_of(7, "approved")]));
-    assert!(tehas_core::read_only::recorded(&t.w.home).is_empty());
+    assert!(tehas_core::read_only::recorded_checked(&t.w.home)
+        .unwrap()
+        .is_empty());
 }
 
 thread_local! {

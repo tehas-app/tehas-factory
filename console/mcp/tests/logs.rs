@@ -590,6 +590,67 @@ fn last_line_without_newline() {
     assert_eq!(masked(&path).unwrap(), text);
 }
 
+#[test]
+fn a_pgp_private_key_block_written_as_lines_shows_no_body_in_the_answer() {
+    // The armor as a console file holds it: its own lines, a blank line,
+    // the base64 body, the checksum line and the footer. The answer masks
+    // the lines as one window: the header keeps its line, the rest of the
+    // block answers as stars. #4111 round 2.
+    let _t = turn();
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let log = format!(
+        "first\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PRIVATE KEY BLOCK-----\nlast\n"
+    );
+    let env = Env::new(
+        "pgplines",
+        "work",
+        7,
+        &[("transcript", &transcript(7), log.as_bytes())],
+    );
+    let text = env.plain(json!({"file": "transcript"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        text,
+        "first\n-----BEGIN PGP PRIVATE KEY BLOCK-----***\n***\n***\n***\n***\nlast\n"
+    );
+    let path = env.dirs.logs.join(transcript(7));
+    assert_eq!(masked(&path).unwrap(), text);
+}
+
+#[test]
+fn a_pgp_private_key_block_shows_no_body_in_the_answer() {
+    // A transcript line holds an armored PGP secret key as one entry's
+    // text: the whole-string rule closes the block between its markers, so
+    // no body line of the key stands in the answer. #4111.
+    let _t = turn();
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let log = format!(
+        "first\n{{\"text\":\"key -----BEGIN PGP PRIVATE KEY BLOCK-----\\n{body}\\n=z9kL\\n-----END PGP PRIVATE KEY BLOCK----- done\"}}\nlast\n"
+    );
+    let env = Env::new(
+        "pgp",
+        "work",
+        7,
+        &[("transcript", &transcript(7), log.as_bytes())],
+    );
+    let text = env.plain(json!({"file": "transcript"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!text.contains(&body), "{text}");
+    assert!(!text.contains("=z9kL"), "{text}");
+    assert!(text.starts_with("first\n"), "{text}");
+    assert!(text.ends_with("last\n"), "{text}");
+    assert!(
+        text.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----***"),
+        "{text}"
+    );
+    let path = env.dirs.logs.join(transcript(7));
+    assert_eq!(masked(&path).unwrap(), text);
+}
+
 // A plain read masks the log from its start to the end of its piece, so the
 // wait of this test is the mask of the log up to each piece, summed over the
 // pieces. In the debug profile the mask of a megabyte of these lines costs

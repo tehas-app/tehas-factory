@@ -35,6 +35,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::exit;
+use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::queue_lists;
 use tehas_core::time::from_iso_jq;
@@ -218,6 +219,7 @@ fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[Str
             lines.extend(ends.iter().cloned());
             lines.extend(plan_lines(&health, now));
             lines.push(slice_line(&health, now));
+            lines.extend(counts_line(&health));
             lines.extend(platform_line(&health, now));
             lines.extend(product.and_then(|p| product_line(Path::new(p), now)));
             for line in lines {
@@ -463,35 +465,24 @@ fn label_alone(v: &J) -> Vec<u64> {
     n.into_iter().take(50).collect()
 }
 
-/// What holds the factory paused, one line for each switch that is set:
-/// {flag: {at, reason} or null, label, lifted}. lifted is the label taken off
-/// by an account that may not lift it, so the host stays paused.
+/// What holds the factory paused: one line when the host's pause flag is
+/// set. The object is {flag: {at, reason} or null}.
 fn pause_lines(p: &J, now: i64) -> Vec<String> {
     let flag = p.get("flag");
-    let label = p.get("label").is_true();
-    let lifted = p.get("lifted").is_true();
     let mut lines = Vec::new();
-    if p.is_null() || (flag.is_null() && !label && !lifted) {
+    if p.is_null() || flag.is_null() {
         return lines;
     }
-    if !flag.is_null() {
-        let reason = oneline_of(flag.get("reason"));
-        lines.push(format!(
-            "pause     flag, written {}{}",
-            age(flag.get("at"), now),
-            if reason.is_empty() {
-                String::new()
-            } else {
-                format!(": {reason}")
-            }
-        ));
-    }
-    if label {
-        lines.push("pause     label: tehas:pause on the control issue".to_string());
-    }
-    if lifted {
-        lines.push("pause     label: tehas:pause is off the control issue, but no account in TEHAS_ALLOWED_LABELERS took it off".to_string());
-    }
+    let reason = oneline_of(flag.get("reason"));
+    lines.push(format!(
+        "pause     flag, written {}{}",
+        age(flag.get("at"), now),
+        if reason.is_empty() {
+            String::new()
+        } else {
+            format!(": {reason}")
+        }
+    ));
     lines
 }
 
@@ -633,10 +624,14 @@ fn in_flight(p: &J) -> bool {
     matches!(p.get("state"), J::Null) || p.get("state").as_str() == Some("running")
 }
 
+/// Bytes in GiB to one decimal, 0 when `v` is no number.
+fn gib(v: &J) -> J {
+    J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0)
+}
+
 /// The slice check of the dispatcher's last poll.
 fn slice_line(h: &J, now: i64) -> String {
     let s = h.at(&["checks", "slice"]);
-    let gib = |v: &J| J::num((v.as_f64().unwrap_or(0.0) / 1_073_741_824.0 * 10.0).round() / 10.0);
     let resources = match s.get("why") {
         J::Null | J::Bool(false) => true,
         why => matches!(why.as_str(), Some("" | "resources")),
@@ -663,6 +658,49 @@ fn slice_line(h: &J, now: i64) -> String {
             age(s.get("time"), now)
         )
     }
+}
+
+/// The counts the last poll ran under: `capacity` of `--json`, null when the
+/// poll is too old or did not say them.
+fn capacity(slice: &J) -> J {
+    let whole = |key: &str| {
+        slice
+            .get(key)
+            .as_f64()
+            .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+    };
+    let (Some(cycles), Some(containers)) = (whole(KEY_MAX_CYCLES), whole(KEY_SLICE_CONTAINERS))
+    else {
+        return J::Null;
+    };
+    obj(vec![
+        ("maxCycles", J::num(cycles)),
+        ("sliceContainers", J::num(containers)),
+        (
+            "ceilingBytes",
+            whole(KEY_CEILING_BYTES).map_or(J::Null, J::num),
+        ),
+    ])
+}
+
+/// The line of [`capacity`], none when it is null.
+fn counts_line(h: &J) -> Option<String> {
+    let c = capacity(h.at(&["checks", "slice"]));
+    if c.is_null() {
+        return None;
+    }
+    let ceiling = match c.get("ceilingBytes") {
+        J::Null => "a ceiling the slice did not give".to_string(),
+        b => format!("{} GiB each", gib(b).text()),
+    };
+    let cycles = match c.get("maxCycles").text().as_str() {
+        "1" => "1 cycle".to_string(),
+        n => format!("{n} cycles"),
+    };
+    Some(format!(
+        "counts    at most {cycles}, {} containers of {ceiling}",
+        c.get("sliceContainers").text()
+    ))
 }
 
 /// Whether version a is newer than version b, both released versions: a
@@ -837,8 +875,6 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
     let p = checks.get("pause").or(&empty);
     let s = checks.get("slice").or(&J::Null);
     let flag = p.get("flag");
-    let label = p.get("label").is_true();
-    let lifted = p.get("lifted").is_true();
     let status = h.get("status");
     let reasons = if status.as_str() == Some("pass") {
         vec![]
@@ -850,45 +886,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         J::Obj(o) => J::Obj(o.iter().filter(|(k, _)| k != "reason").cloned().collect()),
         other => other.clone(),
     };
-    let running = checks
-        .get("cycles")
-        .items()
-        .iter()
-        .map(|c| {
-            let mut f = vec![("issue", c.get("issue").clone())];
-            let part = |k: &str| c.get(k).as_f64().filter(|n| n.fract() == 0.0);
-            if let Some(id) = part("issue")
-                .zip(part("attempt"))
-                .and_then(|(i, a)| crate::history::cycle_id(i as i64, a as i64))
-            {
-                f.push(("cycle", J::Str(id)));
-            }
-            f.push(("since", c.get("startedAt").clone()));
-            for k in ["how", "by"] {
-                if matches!(c.get(k), J::Str(_)) {
-                    f.push((k, c.get(k).clone()));
-                }
-            }
-            // Where the step is, each only when known. Driver-specific, so it
-            // is one object the contract marks "may change".
-            let mut p = Vec::new();
-            if !c.get("step").is_null() {
-                p.push(("step", c.get("step").clone()));
-            }
-            for k in ["stepNumber", "stepTotal", "round", "roundLimit"] {
-                if matches!(c.get(k), J::Num(_)) {
-                    p.push((k, c.get(k).clone()));
-                }
-            }
-            if c.get("stepSince").as_str().and_then(from_iso_jq).is_some() {
-                p.push(("stepSince", c.get("stepSince").clone()));
-            }
-            if !p.is_empty() {
-                f.push(("progress", obj(p)));
-            }
-            obj(f)
-        })
-        .collect();
+    let running = checks.get("cycles").items().iter().map(cycle_row).collect();
     let planning = checks
         .get("plans")
         .items()
@@ -936,10 +934,6 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
                 format!(": {reason}")
             }
         ))
-    } else if label {
-        pause("paused by tehas:pause on the control issue".to_string())
-    } else if lifted {
-        pause("paused: tehas:pause was taken off by an account that may not lift it".to_string())
     } else if !s.is_null() && !s.get("why").or(&J::Str(String::new())).text().is_empty() {
         obj(vec![
             ("why", s.get("why").clone()),
@@ -977,6 +971,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         .filter(|(_, v)| !v.is_null())
         .collect())
     };
+    // The last start's entry of the health file, in a running row's shape.
+    let last = checks.get("last");
+    let last_row = if matches!(last, J::Obj(_)) {
+        cycle_row(last)
+    } else {
+        J::Null
+    };
     let mut fields = vec![
         ("api", J::num(1.0)),
         ("time", h.get("time").clone()),
@@ -988,7 +989,9 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
             "paused",
             obj(vec![
                 ("local", J::Bool(!flag.is_null())),
-                ("label", J::Bool(label || lifted)),
+                // A public 2.x name, always false from 2.0 on: kept for the
+                // 2.x promise and removed in 3.0. Read `local`.
+                ("label", J::Bool(false)),
             ]),
         ),
         // The fault of a sandbox that cannot push, as health read it off the
@@ -997,14 +1000,18 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("limit", limit),
         ("order", checks.get("order").or(&J::Null).clone()),
         ("running", J::Arr(running)),
+        // Left out when the health file names no last, as files written
+        // before it did not.
+        ("last", last_row),
         ("planning", J::Arr(planning)),
         ("demand", demand),
         ("hold", hold),
         ("held", held),
         ("room", room),
+        ("capacity", capacity(s)),
         ("versions", versions(checks)),
     ];
-    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault") || !v.is_null());
+    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault" | "last") || !v.is_null());
     // A read-only instance (#608) says so; any other leaves the key out.
     if checks.get("readOnly").is_true() {
         fields.push(("readOnly", J::Bool(true)));
@@ -1062,6 +1069,86 @@ pub fn previews(list: &J) -> Option<J> {
     ))
 }
 
+/// One cycle of the health file as the answer lists it: a running cycle, or
+/// the last one. The same shape for both, so one reader serves them.
+fn cycle_row(c: &J) -> J {
+    let mut f = vec![("issue", c.get("issue").clone())];
+    let part = |k: &str| c.get(k).as_f64().filter(|n| n.fract() == 0.0);
+    if let Some(id) = part("issue")
+        .zip(part("attempt"))
+        .and_then(|(i, a)| crate::history::cycle_id(i as i64, a as i64))
+    {
+        f.push(("cycle", J::Str(id)));
+    }
+    f.push(("since", c.get("startedAt").clone()));
+    for k in ["how", "by"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
+    for k in ["status", "statusText", "console"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
+    // The view's time of the last report, named as the queue's rows name it.
+    if matches!(c.get("time"), J::Str(_)) {
+        f.push((queue_lists::UPDATED_AT, c.get("time").clone()));
+    }
+    if matches!(c.get("attempt"), J::Num(_)) {
+        f.push(("attempt", c.get("attempt").clone()));
+    }
+    // Where the step is, each only when known. Driver-specific, so it
+    // is one object the contract marks "may change".
+    let mut p = Vec::new();
+    if !c.get("step").is_null() {
+        p.push(("step", c.get("step").clone()));
+    }
+    for k in ["stepNumber", "stepTotal", "round", "roundLimit"] {
+        if matches!(c.get(k), J::Num(_)) {
+            p.push((k, c.get(k).clone()));
+        }
+    }
+    if c.get("stepSince").as_str().and_then(from_iso_jq).is_some() {
+        p.push(("stepSince", c.get("stepSince").clone()));
+    }
+    if !p.is_empty() {
+        f.push(("progress", obj(p)));
+    }
+    obj(f)
+}
+
+/// One start of a read-only instance as the answer lists it. A row the
+/// dashboard cannot show is left out: no number, no word for how it started.
+fn start_row(r: &J) -> Option<J> {
+    if !matches!(r.get("issue"), J::Num(_)) || !matches!(r.get("how"), J::Str(_)) {
+        return None;
+    }
+    let mut f = vec![
+        ("issue", r.get("issue").clone()),
+        ("how", r.get("how").clone()),
+    ];
+    for k in ["at", "workspace"] {
+        if matches!(r.get(k), J::Str(_)) {
+            f.push((k, r.get(k).clone()));
+        }
+    }
+    let c = r.get("change");
+    if ["title", "branch", "body"]
+        .iter()
+        .all(|k| matches!(c.get(k), J::Str(_)))
+    {
+        f.push((
+            "change",
+            obj(["title", "branch", "body"]
+                .iter()
+                .map(|k| (*k, c.get(k).clone()))
+                .collect()),
+        ));
+    }
+    Some(obj(f))
+}
+
 /// The queue facts of the queue's own file beside the health file, as the
 /// dashboard draws them: the four lists, the links beside them, and whether
 /// the last round found no resources. A list is there when the file names
@@ -1107,6 +1194,18 @@ fn queue_fields(q: &J) -> Vec<(String, J)> {
     if matches!(q.get("noResources"), J::Bool(_)) {
         out.push(("noResources".to_string(), q.get("noResources").clone()));
     }
+    // The starts a read-only instance left, as the queue's own file holds
+    // them. The word `readOnly` stays what health says, a bool; this table
+    // is the field beside it, rows that can be shown.
+    let ro = q.get("readOnly");
+    if ro.get("on").is_true() {
+        if let J::Arr(rows) = ro.get("starts") {
+            out.push((
+                "starts".to_string(),
+                J::Arr(rows.iter().filter_map(start_row).collect()),
+            ));
+        }
+    }
     out
 }
 
@@ -1118,6 +1217,13 @@ mod tests {
 
     fn h(text: &str) -> J {
         J::parse(text).unwrap()
+    }
+
+    /// A pinned answer row, as the bytes of its fixture beside the status
+    /// tests' fixtures.
+    fn answer(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/status-json");
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
     }
 
     /// A row of the queue's file, its fields of the list owner's order given
@@ -1405,7 +1511,7 @@ mod tests {
         let health = h(
             r#"{"status":"warn","output":"Paused.","time":"2026-10-17T14:00:00Z",
           "checks":{"queue":{"inLine":2,"building":0,"review":1,"stopped":0,"paused":true,"time":"2026-10-17T14:00:00Z"},
-          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"},"label":true,"lifted":false},
+          "pause":{"flag":{"at":"2026-10-17T13:00:20Z","reason":"a\nb"}},
           "limit":{"state":"ok","cycles":1,"plan":false,"reason":"night"},
           "demand":{"refreshHold":"two in review"},
           "slice":{"why":"","held":[{"issue":7,"why":"parked","text":"its last cycle parked on `gate`","clear":"edit the body"}]}}}"#,
@@ -1417,7 +1523,6 @@ mod tests {
                 "poll      last 1 s",
                 "queue     2 in line, 0 building, 1 in review, 0 stopped, paused (20 s ago)",
                 "pause     flag, written 60 min ago: a b",
-                "pause     label: tehas:pause on the control issue",
                 "limit     1 cycle at once, planning off, until cleared: night",
                 "refresh   held: two in review",
                 "held      #7: its last cycle parked on `gate`; edit the body",
@@ -1509,6 +1614,44 @@ mod tests {
     }
 
     #[test]
+    fn the_counts_are_those_of_the_last_poll_and_null_without_them() {
+        let poll = |slice: &str| h(&format!(r#"{{"checks":{{"slice":{slice}}}}}"#));
+        let full = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":4,"{KEY_SLICE_CONTAINERS}":4,"{KEY_CEILING_BYTES}":6442450944}}"#
+        ));
+        assert_eq!(
+            capacity(full.at(&["checks", "slice"])).dump(),
+            r#"{"maxCycles":4,"sliceContainers":4,"ceilingBytes":6442450944}"#
+        );
+        assert_eq!(
+            counts_line(&full).as_deref(),
+            Some("counts    at most 4 cycles, 4 containers of 6 GiB each")
+        );
+        let unusable = poll(&format!(
+            r#"{{"why":"","{KEY_MAX_CYCLES}":1,"{KEY_SLICE_CONTAINERS}":4}}"#
+        ));
+        assert_eq!(
+            capacity(unusable.at(&["checks", "slice"])).dump(),
+            r#"{"maxCycles":1,"sliceContainers":4,"ceilingBytes":null}"#
+        );
+        assert_eq!(
+            counts_line(&unusable).as_deref(),
+            Some("counts    at most 1 cycle, 4 containers of a ceiling the slice did not give")
+        );
+        for old in [
+            poll(r#"{"why":""}"#),
+            poll(&format!(r#"{{"why":"","{KEY_MAX_CYCLES}":4}}"#)),
+            poll(&format!(
+                r#"{{"why":"","{KEY_MAX_CYCLES}":"4","{KEY_SLICE_CONTAINERS}":4}}"#
+            )),
+            h("{}"),
+        ] {
+            assert!(capacity(old.at(&["checks", "slice"])).is_null());
+            assert_eq!(counts_line(&old), None);
+        }
+    }
+
+    #[test]
     fn the_platform_a_release_or_a_checkout() {
         let out = h(
             r#"{"checks":{"platform":{"release":"v0.16.1","newest":"v0.16.2","fetchedAt":"2026-10-17T13:40:20Z"}}}"#,
@@ -1564,7 +1707,7 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"capacity":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}}"#
         );
     }
 
@@ -1631,6 +1774,61 @@ mod tests {
         );
         let other = h(r#"{"status":"pass","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert!(status_json(&other, NOW, false).get("readOnly").is_null());
+    }
+
+    #[test]
+    fn a_running_row_carries_the_words_of_the_view_and_last_shares_its_shape() {
+        let health = h(
+            r#"{"status":"pass","output":"Working.","time":"2026-10-17T14:00:00Z","checks":{
+                "cycles":[
+                  {"issue":12,"running":true,"status":"running","step":"review",
+                   "startedAt":"2026-10-17T11:20:00Z","time":"2026-10-17T13:58:00Z",
+                   "attempt":3,"how":"approved","by":"alice",
+                   "statusText":"Reviewing.","console":"console-12.txt"},
+                  {"issue":15,"running":true,"startedAt":"2026-10-17T13:59:00Z","how":"hand"}],
+                "last":{"issue":11,"running":false,"status":"merged","step":"end",
+                        "startedAt":"2026-10-17T09:05:00Z","time":"2026-10-17T11:15:00Z",
+                        "attempt":2,"how":"approved","by":"alice",
+                        "statusText":"Merged.","console":"console-11.txt"}
+            }}"#,
+        );
+        let said = status_json(&health, NOW, false);
+        let running = answer("running-answer.json");
+        assert_eq!(said.get("running").dump(), running.trim_end());
+        let last = answer("last-answer.json");
+        assert_eq!(said.get("last").dump(), last.trim_end());
+        // A health file that names no last leaves the key out, as before.
+        let other = h(r#"{"status":"pass","time":"2026-10-17T14:00:00Z","checks":{"cycles":[]}}"#);
+        assert!(status_json(&other, NOW, false).get("last").is_null());
+    }
+
+    #[test]
+    fn the_queue_file_of_a_read_only_instance_gives_the_starts_beside_read_only() {
+        let q = h(
+            r#"{"generatedAt":"2026-10-17T13:58:00Z","readOnly":{"on":true,"starts":[
+                {"issue":7,"how":"cycle","at":"2026-10-16T15:00:00Z","workspace":"factory-7",
+                 "change":{"title":"A fix","branch":"v2/a-fix","body":"Why.","extra":"gone"}},
+                {"issue":9,"how":"refresh","at":"2026-10-17T08:00:00Z"},
+                {"how":"cycle"},
+                "not a row"
+            ]}}"#,
+        );
+        let f = queue_fields(&q);
+        assert_eq!(
+            f.iter()
+                .find(|(k, _)| k == "starts")
+                .map(|(_, v)| v.dump())
+                .as_deref(),
+            Some(
+                r#"[{"issue":7,"how":"cycle","at":"2026-10-16T15:00:00Z","workspace":"factory-7","change":{"title":"A fix","branch":"v2/a-fix","body":"Why."}},{"issue":9,"how":"refresh","at":"2026-10-17T08:00:00Z"}]"#
+            )
+        );
+        // An instance that is not read-only has no such field.
+        assert!(
+            queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#))
+                .iter()
+                .all(|(k, _)| k != "starts")
+        );
     }
 
     #[test]
@@ -1713,7 +1911,7 @@ mod tests {
               {"issue":14,"startedAt":"2026-10-17T13:50:20Z","attempt":"2","how":7}]}}"#);
         assert_eq!(
             status_json(&health, NOW, false).get("running").dump(),
-            r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T13:50:20Z","how":"approved","by":"alice"},{"issue":13,"cycle":"13-1","since":"2026-10-17T13:50:20Z","how":"hand"},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
+            r#"[{"issue":12,"cycle":"12-3","since":"2026-10-17T13:50:20Z","how":"approved","by":"alice","attempt":3},{"issue":13,"cycle":"13-1","since":"2026-10-17T13:50:20Z","how":"hand","attempt":1},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
         );
     }
 
