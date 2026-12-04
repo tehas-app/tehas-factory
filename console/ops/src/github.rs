@@ -602,7 +602,8 @@ pub enum Caller {
     Release,
 }
 
-/// The app manifest's permissions: the host's own token asks for no more.
+/// The host's own token's permissions, and so the app's: its manifest asks
+/// for these (`setup::manifest`), and the token for no more.
 const WRITER: &[(&str, &str)] = &[
     ("contents", "write"),
     ("issues", "write"),
