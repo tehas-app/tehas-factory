@@ -277,12 +277,13 @@ fn a_run_past_the_cap_is_refused_and_a_freed_slot_takes_the_next() {
         let one = s.spawn(|| held(&operator));
         let two = s.spawn(|| held(&operator));
         entered.wait();
-        assert_eq!(operator.running(), 2);
-        assert!(
-            matches!(after(&operator), Err(Ended::Full)),
-            "a third run ran"
-        );
+        let running = operator.running();
+        let third = after(&operator);
+        // Let the held runs go before any assertion, so a failure fails
+        // rather than hangs.
         release.wait();
+        assert_eq!(running, 2);
+        assert!(matches!(third, Err(Ended::Full)), "a third run ran");
         one.join().expect("one").expect("the first held run ends");
         two.join().expect("two").expect("the second held run ends");
     });
