@@ -11,7 +11,7 @@ use tehas_ports::events::{GateAnswer, Verdict, Why};
 
 /// The most bytes of a run's answer that are read. A whole answer, its why
 /// of 140 characters each written as a six byte escape, is under 1 KiB.
-pub const ANSWER_MAX: usize = 4096;
+const ANSWER_MAX: usize = 4096;
 
 /// Why a gate got no answer from its plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,14 +80,18 @@ pub enum Gated {
 }
 
 impl Gated {
-    /// Whether the act is held.
+    /// Whether the act is held: for a refusal and for every way of no
+    /// answer. The grant's `pass` policy must not read this, or a crash or
+    /// a timeout would pass; it reads `refused` alone (part 1.2).
     pub fn holds(&self) -> bool {
         !matches!(self, Gated::Allow)
     }
 
-    /// Whether the plugin's answer came back and refused.
+    /// Whether the plugin's answer came back and refused. This is the only
+    /// input the grant's `pass` policy may read: it applies to an answer
+    /// that came back, never to no answer, which always holds (part 1.2).
     pub fn refused(&self) -> bool {
-        self.holds()
+        matches!(self, Gated::Refused(_))
     }
 
     /// The `held[].text` of an act `plugin` holds, None for an allow. It
