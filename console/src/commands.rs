@@ -30,7 +30,7 @@
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot github-token [--cycle | --session] [--check]
+//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check]
 //!   console tehasbot github-writes
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
@@ -261,7 +261,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => crate::wiring::github_writes(&given[1..]),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session] [--check] | github-writes"
+                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check] | github-writes"
             );
             64
         }
