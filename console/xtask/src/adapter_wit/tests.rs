@@ -140,6 +140,7 @@ const SMALL: World = World {
     handles: &[("People", "people")],
     site: &["realms"],
     cores: &[("People", "token")],
+    later: &[],
 };
 
 fn small() -> String {
@@ -405,26 +406,169 @@ fn a_blank_doc_line_stays_a_bare_doc_line() {
     );
 }
 
-#[test]
-fn a_generic_type_alone_has_no_wit() {
-    let err = render(
+fn people_with(from: &str, to: &str, extra: &str) -> Result<String, String> {
+    render(
         &SMALL,
         &[
             ("site.rs".to_string(), SITE.to_string()),
-            (
-                "people.rs".to_string(),
-                PEOPLE.replace(
-                    "fn me(&mut self) -> Got<Person>;",
-                    "fn me(&mut self) -> Got<Took<Person>>;",
-                ),
-            ),
-            (
-                "took.rs".to_string(),
-                "/// Some.\npub struct Took<T> {\n    /// Them.\n    pub items: Vec<T>,\n}\n"
-                    .to_string(),
-            ),
+            ("people.rs".to_string(), PEOPLE.replace(from, to)),
+            ("extra.rs".to_string(), extra.to_string()),
         ],
+    )
+}
+
+const GENERIC: &str = "\
+/// Some of a list.
+pub struct Took<T> {
+    /// Them.
+    pub items: Vec<T>,
+    /// More wait.
+    pub more: bool,
+}
+
+/// All of a list.
+pub struct Whole<T>(Vec<T>);
+";
+
+#[test]
+fn a_generic_type_is_written_once_for_each_use_named_by_its_arguments() {
+    let text = people_with(
+        "fn me(&mut self) -> Got<Person>;",
+        "fn me(&mut self) -> Got<Took<Person>>;\n    /// All.\n    fn all(&mut self) -> Got<Whole<Login>>;",
+        GENERIC,
+    )
+    .unwrap();
+    assert_eq!(
+        block(&text, "record took-person {"),
+        "record took-person {\n\
+         \x20   /// Them.\n\
+         \x20   items: list<person>,\n\
+         \x20   /// More wait.\n\
+         \x20   more: bool,\n\
+         \x20 }"
+    );
+    assert!(
+        text.contains("  /// Some of a list.\n  record took-person {"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  /// All of a list.\n  type whole-login = list<login>;\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("me: func() -> result<took-person, outcome>;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("all: func() -> result<whole-login, outcome>;"),
+        "{text}"
+    );
+    wit_parser::Resolve::new()
+        .push_str("generic.wit", &text)
+        .unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+}
+
+#[test]
+fn a_generic_type_without_its_arguments_has_no_wit() {
+    let err = people_with(
+        "fn me(&mut self) -> Got<Person>;",
+        "fn me(&mut self) -> Got<Took>;",
+        GENERIC,
     )
     .unwrap_err();
     assert!(err.contains("generic"), "{err}");
+}
+
+#[test]
+fn a_number_is_its_decimal_text() {
+    let text = people_with(
+        "fn count(&mut self, since: At) -> Got<u64>;",
+        "fn count(&mut self, since: At, no: ChangeNo) -> Got<u64>;",
+        "number!(\n    /// A change's number.\n    ChangeNo\n);\n",
+    )
+    .unwrap();
+    assert!(
+        text.contains("  /// A change's number.\n  type change-no = string;\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_type_the_crate_keeps_to_itself_is_no_port_type() {
+    let text = with("pub(crate) struct Login(u32);\nstruct Person;\n").unwrap();
+    assert_eq!(text, small());
+}
+
+#[test]
+fn the_ports_are_lib_rs_and_the_modules_it_re_exports_whole() {
+    let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+    let kept = exported(vec![
+        file("a.rs", "pub struct A;"),
+        file("b.rs", "pub struct B;"),
+        file("fake/mod.rs", "pub struct State;"),
+        file("laws.rs", "pub struct Law;"),
+        file(
+            "lib.rs",
+            "mod a;\nmod b;\npub mod fake;\npub mod laws;\npub use a::*;\nuse b::*;\npub use laws::Law;\n",
+        ),
+    ])
+    .unwrap();
+    let names: Vec<&str> = kept.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a.rs", "lib.rs"]);
+    assert!(exported(vec![file("a.rs", "")]).is_err());
+}
+
+#[test]
+fn a_type_that_holds_itself_is_written_again_without_the_cases_that_do() {
+    let note = "\
+/// A note.
+pub enum Note {
+    /// Plain.
+    Plain(Login),
+    /// Bare, with what it read.
+    Bare {
+        /// What it read.
+        read: Option<Box<Note>>,
+    },
+    /// Not known.
+    Unknown,
+}
+";
+    let text = people_with(
+        "fn me(&mut self) -> Got<Person>;",
+        "fn me(&mut self) -> Got<Note>;",
+        note,
+    )
+    .unwrap();
+    assert_eq!(
+        block(&text, "variant note-inner {"),
+        "variant note-inner {\n\
+         \x20   /// Plain.\n\
+         \x20   plain(login),\n\
+         \x20   /// Not known.\n\
+         \x20   unknown,\n\
+         \x20 }"
+    );
+    assert!(text.contains("    bare(note-bare),\n"), "{text}");
+    assert!(text.contains("    read: option<note-inner>,\n"), "{text}");
+    wit_parser::Resolve::new()
+        .push_str("note.wit", &text)
+        .unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+}
+
+#[test]
+fn a_method_not_in_the_world_yet_stays_out() {
+    let text = render(
+        &World {
+            later: &[("People", "is_group")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .unwrap();
+    assert!(!text.contains("is-group"), "{text}");
+    assert!(text.contains("count: func("), "{text}");
 }
