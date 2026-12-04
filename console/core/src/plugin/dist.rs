@@ -113,10 +113,16 @@ pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
 /// builds no code from a string a person could not read. A view's policy
 /// still blocks both, and a driver runs under its grants. Each is still
 /// held to its imports, `eval` and its uses of `tehas`.
-const REVIEWED: [(&str, &str); 1] = [(
-    "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
-    "elkjs 0.11.0, lib/elk.bundled.js as npm publishes it",
-)];
+const REVIEWED: [(&str, &str); 2] = [
+    (
+        "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
+        "elkjs 0.11.0, lib/elk.bundled.js as npm publishes it",
+    ),
+    (
+        "b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4",
+        "elkjs 0.9.3, lib/elk.bundled.js as npm publishes it",
+    ),
+];
 
 /// Which side of the plugin a file is on: the driver's, run in the
 /// operator, or the view's, run in the browser.
@@ -1021,8 +1027,8 @@ mod tests {
 
     /// A reviewed library, by the sha256 of its file, is let through with
     /// `Function` and `constructor`, and held to `eval` and its imports as
-    /// any library; a file of another sha256 is not. elkjs 0.11.0's
-    /// `lib/elk.bundled.js` is the one reviewed.
+    /// any library; a file of another sha256 is not. elkjs 0.11.0's and
+    /// 0.9.3's `lib/elk.bundled.js` are the ones reviewed.
     #[test]
     fn a_reviewed_library_is_let_through_with_function_and_constructor() {
         let lib = "var F = $wnd.Function;\nvar c = a.constructor;\nnew F(\"x\");\nimport(\"./b.js\");\neval(\"1\");\n";
@@ -1061,10 +1067,14 @@ mod tests {
                 && o.iter().any(|r| r.contains("constructor, which can reach")),
             "{o:?}"
         );
-        // The list holds elkjs 0.11.0's bundle, as npm publishes it.
+        // The list holds elkjs 0.11.0's and 0.9.3's bundles, as npm
+        // publishes them.
         assert_eq!(
             REVIEWED.map(|(sha, _)| sha),
-            ["cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8"]
+            [
+                "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
+                "b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4"
+            ]
         );
     }
 

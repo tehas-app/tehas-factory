@@ -559,10 +559,11 @@ certain:
   code does not, for code built from a string can import what no import
   shows; it keeps no other rule of the plugin's own code. One library is
   reviewed by hand and let through with `Function` and `constructor`, by
-  the sha256 of its file: elkjs 0.11.0's `lib/elk.bundled.js` as npm
-  publishes it, generated output whose `Function` a view's policy still
-  blocks and a driver runs under its grants. It is held to its imports and
-  `eval` as any library, and a file of any other sha256 is not let through.
+  the sha256 of its file: elkjs 0.11.0's and 0.9.3's `lib/elk.bundled.js`
+  as npm publishes them, generated output whose `Function` a view's
+  policy still blocks and a driver runs under its grants. Each is held to
+  its imports and `eval` as any library, and a file of any other sha256 is
+  not let through.
   A listed file nothing of the plugin's reaches, such as a library's own
   tools, runs in no driver and no view and is held to its sha256 alone.
   Each address is resolved by the URL parser of the URL standard, as a

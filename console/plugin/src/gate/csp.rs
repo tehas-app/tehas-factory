@@ -345,10 +345,14 @@ pub fn around(sources: &str, dashboard: &str) -> String {
 }
 
 /// The policy of a page with no kept policy: no inline script or style,
-/// a style attribute among them, nothing from another origin.
+/// a style attribute among them, nothing from another origin, and
+/// `sandbox` with no token, under which a browser runs no script, the
+/// page's own files among them, and follows no meta refresh. The policy
+/// still names the view's own style sheets, images, fonts and frames.
 pub fn strictest(dashboard: &str) -> String {
-    policy(&Blocks::default(), dashboard)
-        .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'")
+    let p = policy(&Blocks::default(), dashboard)
+        .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'");
+    format!("{p}; sandbox")
 }
 
 /// Where a view keeps the policies of its pages, each in a file named by
@@ -408,24 +412,50 @@ pub fn kept(view: &Path, doc: &[u8]) -> Option<Kept> {
     Some(Kept { at, plain, mapped })
 }
 
-/// Works out the policy of every page of the view at `view` and keeps
+/// The largest page a refresh keeps the policy of: a larger page is not
+/// read and gets no kept policy, so the gate serves it under the
+/// strictest.
+pub const PAGE_KEPT: u64 = 512 << 10;
+
+/// The most bytes of pages a refresh reads to keep their policies: once
+/// the next page would pass it, that page and the rest get none.
+pub const VIEW_KEPT: u64 = 16 << 20;
+
+/// Works out the policy of the pages of the view at `view` and keeps
 /// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
-/// the import map `map` and without. A page is a file the gate serves as
-/// HTML of at most `most` bytes; `_tehas/` itself is not read. Returns
-/// how many pages it kept.
-pub fn keep(view: &Path, map: &str, most: u64) -> std::io::Result<usize> {
+/// the import map `map` and without, to [`PAGE_KEPT`] a page and
+/// [`VIEW_KEPT`] in all. Returns how many pages it kept.
+pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
+    keep_within(view, map, PAGE_KEPT, VIEW_KEPT)
+}
+
+/// [`keep`], to `page_most` bytes a page and `view_most` in all. A page is
+/// a file the gate serves as HTML; `_tehas/` itself is not read. The
+/// directories are walked in the order of their names, each file is read
+/// once and counted against `view_most`, and a page of bytes already
+/// kept is not worked again.
+pub fn keep_within(
+    view: &Path,
+    map: &str,
+    page_most: u64,
+    view_most: u64,
+) -> std::io::Result<usize> {
+    use std::io::Read;
     let to = view.join(KEPT);
     std::fs::create_dir_all(&to)?;
     let mut n = 0;
+    let mut read = 0u64;
     let mut todo = vec![view.to_path_buf()];
     while let Some(dir) = todo.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
+        let mut entries = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        let mut dirs = Vec::new();
+        for entry in entries {
             let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 if path != view.join("_tehas") {
-                    todo.push(path);
+                    dirs.push(path);
                 }
                 continue;
             }
@@ -433,10 +463,21 @@ pub fn keep(view: &Path, map: &str, most: u64) -> std::io::Result<usize> {
             if !kind.is_file() || !super::kind(&name).starts_with("text/html") {
                 continue;
             }
-            if entry.metadata()?.len() > most {
+            let len = entry.metadata()?.len();
+            if len > page_most {
                 continue;
             }
-            let doc = std::fs::read(&path)?;
+            if read + len > view_most {
+                return Ok(n);
+            }
+            let mut doc = Vec::new();
+            std::fs::File::open(&path)?
+                .take(page_most + 1)
+                .read_to_end(&mut doc)?;
+            read += doc.len() as u64;
+            if doc.len() as u64 > page_most || read > view_most {
+                return Ok(n);
+            }
             let file = to.join(sha256_hex(&doc));
             if std::fs::symlink_metadata(&file).is_ok() {
                 continue;
@@ -444,6 +485,7 @@ pub fn keep(view: &Path, map: &str, most: u64) -> std::io::Result<usize> {
             std::fs::write(&file, record(&doc, map))?;
             n += 1;
         }
+        todo.extend(dirs.into_iter().rev());
     }
     Ok(n)
 }

@@ -632,13 +632,14 @@ fn keep_view(h: &mut dyn Host, s: &Setup, p: &Plugin, container: &str, id: u64) 
     }
     // `_tehas/` is tehas's: what the run left there goes, and the policy
     // of each page is worked out here, once, and kept in it, so the gate
-    // reads no page on a request.
+    // reads no page on a request: pages of at most 512 KiB, to 16 MiB in
+    // all, and a page past either gets none.
     let own = new.join("_tehas");
     let kept = match fs::symlink_metadata(&own) {
         Ok(_) => fs::remove_dir_all(&own),
         Err(_) => Ok(()),
     }
-    .and_then(|()| crate::gate::csp::keep(&new, crate::gate::KIT_MAP, crate::gate::PAGE_MAX));
+    .and_then(|()| crate::gate::csp::keep(&new, crate::gate::KIT_MAP));
     if let Err(e) = kept {
         let _ = fs::remove_dir_all(&new);
         return Came::Failed(format!(

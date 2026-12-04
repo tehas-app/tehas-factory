@@ -254,12 +254,7 @@ fn of(doc: &[u8], dashboard: &str) -> Result<String, csp::Refused> {
 /// The policies of the fixture's view kept, as a refresh keeps them when
 /// it swaps the view in.
 fn swap(f: &Fix) {
-    csp::keep(
-        &f.dir.join("plugins/floorplan/view"),
-        KIT_MAP,
-        super::PAGE_MAX,
-    )
-    .unwrap();
+    csp::keep(&f.dir.join("plugins/floorplan/view"), KIT_MAP).unwrap();
 }
 
 fn fixture() -> Fix {
@@ -2496,6 +2491,9 @@ fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
     assert!(!csp::strictest("https://e").contains("sha256"));
     assert!(!csp::strictest("https://e").contains("unsafe"));
     assert!(csp::strictest("https://e").contains("style-src-attr 'none';"));
+    // Sandboxed, with no token: the page runs no script, not even its
+    // own files, and follows no meta refresh.
+    assert!(csp::strictest("https://e").ends_with("; sandbox"));
     // A record says why a page is refused.
     std::fs::write(view.join("sub/b.html"), "<p onclick=x()>leak</p>").unwrap();
     swap(&f);
@@ -2504,6 +2502,70 @@ fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
     let text = String::from_utf8(r.bytes()).unwrap();
     assert!(text.contains("inline event handler (onclick)"), "{text}");
     assert!(!text.contains("leak"), "{text}");
+}
+
+/// A refresh keeps the policy of a page of at most 512 KiB and reads a
+/// larger one not at all, and reads at most 16 MiB of pages in all, each
+/// file once and the same bytes worked once: past that, the rest get no
+/// record. Here with caps of 100 bytes a page and 250 in all.
+#[test]
+fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
+    assert_eq!(csp::PAGE_KEPT, 512 << 10);
+    assert_eq!(csp::VIEW_KEPT, 16 << 20);
+    let page = |c: char, n: usize| format!("<p>{}</p>", c.to_string().repeat(n - 7));
+    let dir = TestDir::new("gate-keep-caps");
+    let one = dir.join("one");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::write(one.join("a.html"), page('a', 100)).unwrap();
+    let before = csp::reads();
+    assert_eq!(csp::keep_within(&one, KIT_MAP, 100, 250).unwrap(), 1);
+    let per = csp::reads() - before;
+    assert!(per > 0);
+
+    let view = dir.join("v");
+    std::fs::create_dir_all(view.join("d")).unwrap();
+    for (name, c, n) in [
+        ("a.html", 'a', 100),
+        ("b.html", 'b', 101),
+        ("c.html", 'a', 100),
+        ("d/e.html", 'e', 51),
+        ("d/f.html", 'f', 1),
+    ] {
+        std::fs::write(view.join(name), page(c, n.max(7))).unwrap();
+    }
+    std::fs::write(view.join("big.js"), "x".repeat(1000)).unwrap();
+    let before = csp::reads();
+    assert_eq!(csp::keep_within(&view, KIT_MAP, 100, 250).unwrap(), 1);
+    // a.html is worked; b.html, past 100 bytes, is not read; c.html, of
+    // a.html's bytes, is read and not worked again; d/e.html would pass
+    // 250 bytes, so it and d/f.html get no record.
+    assert_eq!(csp::reads() - before, per);
+    let has = |c: char, n: usize| csp::kept(&view, page(c, n.max(7)).as_bytes()).is_some();
+    assert!(has('a', 100));
+    assert!(!has('b', 101));
+    assert!(!has('e', 51));
+    assert!(!has('f', 1));
+    let records = std::fs::read_dir(view.join(csp::KEPT)).unwrap().count();
+    assert_eq!(records, 1);
+}
+
+/// A page over 512 KiB gets no kept policy, so the gate serves it under
+/// the strictest.
+#[test]
+fn a_page_over_512_kib_is_served_under_the_strictest() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    let big = format!("<script>go()</script><p>{}</p>", "x".repeat(512 << 10));
+    std::fs::write(view.join("sub/big.html"), &big).unwrap();
+    swap(&f);
+    assert_eq!(csp::kept(&view, big.as_bytes()), None);
+    let r = f.gate.answer(&nav(P, "/sub/big.html", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.header("Content-Security-Policy"),
+        Some(csp::strictest(&f.gate.dashboard()).as_str())
+    );
 }
 
 /// The gate's own pages carry the policy of the gate's own blocks, its

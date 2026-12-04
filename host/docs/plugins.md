@@ -242,14 +242,20 @@ Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. A refresh works the
 policy of each page out once, when it swaps its view in, and keeps it in
 the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
-the run left in `_tehas/` is removed first. On a request the gate takes the
+the run left in `_tehas/` is removed first. It reads a page of at most
+512 KiB, and a larger page is not read and gets no kept policy; it reads
+at most 16 MiB of pages in all, in the order of their names, each file
+once, and once the next page would pass that, it and the rest get none. On a request the gate takes the
 sha256 of the bytes it serves and looks the policy up, and reads no page: a test
 counts the reads on the thread that answers and holds them at none. A page
 with no kept policy, one written into the view after its swap or a view
-swapped in by an earlier tehas, gets the strictest policy, with no inline
-script or style and nothing from another site, and no import map, and the
-gate logs a line
-for it; the next refresh keeps its policy. tehas reads a page as
+swapped in by an earlier tehas or past the caps above, gets the strictest
+policy, with no inline script or style, nothing from another site and
+`sandbox` with no token, under which a browser runs no script, the page's
+own files among them, and follows no meta refresh, and no import map, and
+the gate logs a line for it. That policy still names the view's own style
+sheets, images, fonts and frames, and `data:` images and fonts. The next
+refresh keeps the policy of a page within the caps. tehas reads a page as
 a browser builds it (html5ever's tokenizer and tree builder), so a comment
 inside a `textarea`, a character reference in an attribute or a `title`
 inside an `<svg>` hides no event handler and no refresh from it, every page
@@ -263,9 +269,10 @@ and values (the formatting elements a browser opens again for each
 paragraph, each with a copy of its attributes, and the attributes the tree
 builder compares, counted) and a page with an element of more than 256
 attributes. A read keeps the first 16 errors of the tokenizer and counts
-the rest. In the tests, the policies of a view of one page at the view's
-cap (512 KiB), of each shape found so far, are kept in under 1 s and
-256 MiB in a release build. A page of a 2.x view
+the rest. In the tests, in a release build, the policies of a view of
+one page of 512 KiB, of each shape found so far, are kept in under 1 s,
+a page of 8 MiB is not read, and a view of 16 MiB of the slowest of those
+pages is kept in under 30 s, each in under 256 MiB. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, at the place
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
