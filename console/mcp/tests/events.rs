@@ -331,6 +331,105 @@ fn each_line_is_masked() {
 }
 
 #[test]
+fn a_private_key_block_shows_no_body_line() {
+    // #4110: a key printed into the log spans several lines. Masking each
+    // line on its own hid only the BEGIN line and answered the body lines in
+    // the clear, so the read is masked as one text before an event is cut
+    // from it. The body is base64 of no shape the mask knows on its own.
+    let env = Env::new("block");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n",
+            line(T0, "key -----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            body,
+            line(T0 + 1, "-----END PGP PRIVATE KEY BLOCK----- after"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(!a.raw.to_string().contains("aB3kQ7rT"));
+    assert!(!a.raw.to_string().contains("xcLGBF8"));
+    assert!(!a.events.is_empty());
+}
+
+#[test]
+fn a_block_opened_before_the_cursor_stays_masked() {
+    // A poll that starts inside a block reads body lines that hold no marker
+    // the mask could see on its own. The answer carries the block from the
+    // file's start, so they hide as much as in the poll that read the BEGIN
+    // line. #4110.
+    let env = Env::new("block-across");
+    let body = format!("mQEMA1{}", "zR9tK2pL".repeat(8));
+    env.append(
+        "dispatch.log",
+        &line(T0, "key -----BEGIN PGP PRIVATE KEY BLOCK-----"),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert_eq!(
+        texts(&a.events),
+        ["key -----BEGIN PGP PRIVATE KEY BLOCK-----***"]
+    );
+    let mut after = a.next;
+    env.append("dispatch.log", &format!("\n{}\n=z9kL\n", body));
+    env.append(
+        "dispatch.log",
+        &line(T0 + 1, "-----END PGP PRIVATE KEY BLOCK----- after"),
+    );
+    let seen = drain(&env.dirs, &mut after, None);
+    assert!(!texts(&seen)
+        .iter()
+        .any(|t| t.contains("zR9tK2pL") || t.contains("mQEMA1")));
+}
+
+#[test]
+fn the_line_after_a_footer_is_answered() {
+    // The footer closes the block: the lines after it are events again, in
+    // the same read and in a later poll. #4110.
+    let env = Env::new("block-closes");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n",
+            line(T0, "key -----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            body,
+            line(T0 + 1, "-----END PGP PRIVATE KEY BLOCK-----"),
+            line(T0 + 2, "wait #7: the next line stands"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(!a.raw.to_string().contains("aB3kQ7rT"));
+    assert!(texts(&a.events)
+        .iter()
+        .any(|t| t.contains("the next line stands")));
+    let mut after = a.next;
+    env.append("dispatch.log", &line(T0 + 3, "wait #8: a later poll"));
+    let seen = drain(&env.dirs, &mut after, None);
+    assert!(texts(&seen).iter().any(|t| t.contains("a later poll")));
+}
+
+#[test]
+fn a_public_key_block_stands() {
+    // The armor's label says PUBLIC: its lines are no secret and no block is
+    // opened by them. The events answer leaves every line as it came, as the
+    // core's rule leaves the block whole. #4111.
+    let env = Env::new("pubblock");
+    let body = format!("mQINBF4{}", "gH7nQ1vB".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n",
+            line(T0, "-----BEGIN PGP PUBLIC KEY BLOCK-----"),
+            body,
+            line(T0 + 1, "-----END PGP PUBLIC KEY BLOCK-----"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(texts(&a.events).iter().any(|t| t.contains("mQINBF4")));
+}
+
+#[test]
 fn a_half_written_line_waits_for_its_newline() {
     let env = Env::new("half");
     env.append("dispatch.log", &line(T0, "start #1"));

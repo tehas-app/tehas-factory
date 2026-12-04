@@ -71,9 +71,10 @@ fn first_footer(b: &[u8], from: usize) -> Option<usize> {
 /// is stored as a header and stars just like a header-only entry, so it opens
 /// a block as well: the line rule cannot tell it from a key that goes on, and
 /// the extra muting is the conservative direction. The shape stays here,
-/// beside the whole-string rule of `at`. #4019.
+/// beside the whole-string rule of `at`. #4019. The events answer of the MCP
+/// server carries a block from line to line with it. #4110.
 #[cfg(feature = "mask")]
-pub(crate) fn open_block(s: &str) -> bool {
+pub fn open_block(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----BEGIN ")
@@ -86,9 +87,11 @@ pub(crate) fn open_block(s: &str) -> bool {
 
 /// Whether `s` holds the footer of a private key block. A footer with a
 /// live header before it on the line belongs to that block's own line, the
-/// whole-string rule's; only an orphan footer answers true here. #4019.
+/// whole-string rule's; only an orphan footer answers true here. #4019. The
+/// events answer of the MCP server carries a block from line to line with
+/// it. #4110.
 #[cfg(feature = "mask")]
-pub(crate) fn block_end(s: &str) -> bool {
+pub fn block_end(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----END ")
