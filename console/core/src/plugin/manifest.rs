@@ -8,9 +8,11 @@
 //! tests hold the reader and the schema to one verdict, field by field and
 //! bound by bound, so neither is the only one saying a rule.
 //!
-//! Two rules are the reader's alone, because a schema cannot say them: an
-//! entry must be asked for by the name it carries, and an ask must be a
-//! grant 2.0 knows. Each is named where it is read.
+//! Some rules are the reader's alone, because a schema cannot say them: an
+//! entry must be asked for by the name it carries, an ask must be a grant
+//! 2.0 knows, and a view's or a group's `group` must be a group of the same
+//! manifest, unique, two levels at most and in one area (#4145). Each is
+//! named where it is read.
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
@@ -35,6 +37,14 @@ pub const ACTIONS_MAX: usize = 2;
 pub const SKILLS_MAX: usize = 8;
 /// The most views. The table is silent, so 1.x's bound stands.
 pub const VIEWS_MAX: usize = 4;
+/// The most groups. The table is silent; four views need no more.
+const GROUPS_MAX: usize = 4;
+/// The parts a plugin's `requires` may name (#4145): the core, industry,
+/// and each annex industry runs. A part added here is an addition.
+pub const PARTS: [&str; 3] = ["tehas", "industry", "obeya"];
+/// The most digits of a number of a version or a requirement, so each
+/// fits 32 bits.
+const DIGITS_MAX: usize = 9;
 /// The most ports of an adapter.
 pub const PORTS_MAX: usize = 16;
 /// The roles an adapter may serve, as `adapter.realms` names them: the
@@ -61,12 +71,14 @@ pub const CHATS: [&str; 4] = ["obeya", "wizard", "assistant", "plugin"];
 pub const TOOL_TIMEOUT: (u64, u64) = (1, 10);
 
 /// The fields of version 2, in the order of the table they come from
-/// (spec 2.2, :415-433). A field outside this is refused.
-pub const FIELDS: [&str; 19] = [
+/// (spec 2.2). A field outside this is refused.
+pub const FIELDS: [&str; 22] = [
     "plugin",
     "spec",
     "name",
     "label",
+    "version",
+    "requires",
     "kind",
     "runtime",
     "timeout",
@@ -74,6 +86,7 @@ pub const FIELDS: [&str; 19] = [
     "driver",
     "actions",
     "views",
+    "groups",
     "skills",
     "hooks",
     "wasm",
@@ -112,13 +125,73 @@ pub enum Open {
     Full,
 }
 
-/// One view of `views` (spec 2.2 :425).
+/// Where in industry's shell a view or a group is placed
+/// (tehas-industry#2227): the main navigation or the secondary one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Top,
+    Bottom,
+}
+
+impl Area {
+    fn word(self) -> &'static str {
+        match self {
+            Area::Top => "top",
+            Area::Bottom => "bottom",
+        }
+    }
+}
+
+/// One view of `views` (spec 2.2). `area`, `group` and `order` place it in
+/// industry's navigation, as a view list does (#4145); each is optional.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub id: String,
     /// The view's entry in `dist/view/`.
     pub entry: String,
     pub open: Open,
+    /// As written: a view in a group is in the group's area.
+    pub area: Option<Area>,
+    /// One of the plugin's own `groups`.
+    pub group: Option<String>,
+    /// Smaller first, among the items of its area or group.
+    pub order: Option<u64>,
+}
+
+/// One group of `groups` (#4145): a menu of the plugin's own, which holds
+/// its views and at most one more level of groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: String,
+    pub title: String,
+    pub area: Area,
+    pub order: u64,
+    /// The group it sits in, a group of this plugin that sits in none.
+    pub group: Option<String>,
+}
+
+/// The plugin's own version line (#4145): `<major>.<minor>.<patch>`, the
+/// release tag without its `v`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// One part a plugin needs, at the `<major>.<minor>` it needs (#4145).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Required {
+    /// One of [`PARTS`].
+    pub part: String,
+    pub major: u32,
+    pub minor: u32,
 }
 
 /// One press a view may send (spec 2.2 :424, 6.3).
@@ -248,6 +321,10 @@ pub struct Manifest {
     /// its errata, and a change to an interface is a whole revision
     /// (spec 2.2 :416, #3381).
     pub spec: String,
+    /// The plugin's own version line, when it names one.
+    pub version: Option<Version>,
+    /// The parts it needs, in the order of [`PARTS`].
+    pub requires: Vec<Required>,
     pub kind: Kind,
     pub runtime: Runtime,
     /// The asks as the manifest words them. A manifest asks, and is granted
@@ -258,6 +335,7 @@ pub struct Manifest {
     pub timeout: Option<u64>,
     pub actions: Vec<Action>,
     pub views: Vec<View>,
+    pub groups: Vec<Group>,
     /// The skill files, each a path under `skills/`. A skill's about and its
     /// chats are in the file's own frontmatter (#3371), read by
     /// [`super::skill::read`].
@@ -280,12 +358,6 @@ impl Refusals {
     fn say(&mut self, why: impl Into<String>) {
         self.0.push(why.into());
     }
-}
-
-/// A label: one line of 1 to 24 characters, no control character. The table
-/// says only "text", so this bound is the reader's and the schema says it.
-fn label(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
-    line(v, field, LABEL_MAX, out)
 }
 
 /// One line of 1 to `max` characters, no control character.
@@ -436,6 +508,48 @@ fn is_spec(s: &str) -> bool {
     };
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     digits(revision) && numbers.split('.').count() == 3 && numbers.split('.').all(digits)
+}
+
+/// `count` whole numbers joined by dots, each of 1 to [`DIGITS_MAX`] digits
+/// with no leading zero: a version (#4145) is written one way only, so a
+/// tag and the manifest compare as text.
+fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != count {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|p| {
+            let whole = p.len() <= DIGITS_MAX
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'));
+            whole.then(|| p.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// What [`numbers`] holds each number to, in a refusal's words.
+fn numbers_rule() -> String {
+    format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
+}
+
+/// The words as a list a person reads: `a, b or c`.
+fn either(words: &[&str]) -> String {
+    match words.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// `top` or `bottom`, an area of industry's shell (tehas-industry#2227).
+fn area(s: &str) -> Option<Area> {
+    match s {
+        "top" => Some(Area::Top),
+        "bottom" => Some(Area::Bottom),
+        _ => None,
+    }
 }
 
 /// The rule of 10.1's vetting an origin breaks, or None for an exact origin:
@@ -700,7 +814,57 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             None
         }
     });
-    let got_label = field("label").and_then(|v| label(v, "label", &mut out));
+    // The table says only "text", so the bound of a label is the reader's,
+    // and the schema says it.
+    let got_label = field("label").and_then(|v| line(v, "label", LABEL_MAX, &mut out));
+    let version = field("version").and_then(|v| {
+        let got = v.as_str().and_then(|s| numbers(s, 3));
+        if got.is_none() {
+            out.say(format!(
+                "version {v}: not <major>.<minor>.<patch>, {}",
+                numbers_rule()
+            ));
+        }
+        got.map(|n| Version {
+            major: n[0],
+            minor: n[1],
+            patch: n[2],
+        })
+    });
+    // #4145: the parts a plugin needs, read in the order of PARTS. A part
+    // tehas does not know is refused, so a need is never passed over.
+    let mut requires: Vec<Required> = Vec::new();
+    match field("requires").map(|v| v.as_object()) {
+        None => {}
+        Some(None) => out.say("requires: expected an object of part to <major>.<minor>"),
+        Some(Some(o)) => {
+            if o.is_empty() {
+                out.say("requires: names no part, so it is left out");
+            }
+            for part in o.keys().filter(|k| !PARTS.contains(&k.as_str())) {
+                out.say(format!(
+                    "requires.{part}: not a part tehas knows: {}",
+                    either(&PARTS)
+                ));
+            }
+            for part in PARTS {
+                let Some(v) = o.get(part) else {
+                    continue;
+                };
+                match v.as_str().and_then(|s| numbers(s, 2)) {
+                    Some(n) => requires.push(Required {
+                        part: part.to_string(),
+                        major: n[0],
+                        minor: n[1],
+                    }),
+                    None => out.say(format!(
+                        "requires.{part} {v}: not <major>.<minor>, {}",
+                        numbers_rule()
+                    )),
+                }
+            }
+        }
+    }
 
     let mut asks: Vec<String> = Vec::new();
     match field("asks").map(|v| v.as_array()) {
@@ -745,8 +909,11 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     let actions = field("actions")
         .map(|v| actions(v, &asks, &mut out))
         .unwrap_or_default();
+    let groups = field("groups")
+        .map(|v| groups(v, &mut out))
+        .unwrap_or_default();
     let views = field("views")
-        .map(|v| views(v, &asks, &mut out))
+        .map(|v| views(v, &groups, &asks, &mut out))
         .unwrap_or_default();
     let skills = field("skills")
         .map(|v| skills(v, &asks, &mut out))
@@ -772,12 +939,16 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     if solid.is_some() && views.is_empty() {
         out.say("solid: a solid-js version is for a compiled view, and there is none");
     }
+    if !groups.is_empty() && views.is_empty() && kind == Kind::Plugin {
+        out.say("groups: a group holds views, and there are none");
+    }
     // Part 10.1: the block is an adapter's, and an adapter has no driver
     // entry, view, skill, hook, gate, tool or schedule (:1299). It keeps its
     // modules, its origins and, alone, the http ask.
     let with_driver = [
         ("driver", !driver.is_none()),
         ("views", !views.is_empty()),
+        ("groups", !groups.is_empty()),
         ("actions", !actions.is_empty()),
         ("skills", !skills.is_empty()),
         ("hooks", !hooks.is_empty()),
@@ -813,6 +984,8 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             name,
             label,
             spec,
+            version,
+            requires,
             kind,
             runtime,
             asks,
@@ -820,6 +993,7 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             timeout,
             actions,
             views,
+            groups,
             skills,
             hooks,
             wasm,
@@ -933,9 +1107,10 @@ fn actions(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Action> {
     got
 }
 
-/// `views`: each `{id, entry, open}` (spec 2.2 :425). Each id is asked as
-/// `view:<id>`.
-fn views(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<View> {
+/// `views`: each `{id, entry, open}` (spec 2.2 :425), placed in industry's
+/// navigation by `area`, `group` and `order` (#4145). Each id is asked as
+/// `view:<id>`, and a group named is one of `groups`.
+fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Vec<View> {
     let Some(list) = v.as_array() else {
         out.say("views: expected a list");
         return Vec::new();
@@ -950,13 +1125,50 @@ fn views(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<View> {
             out.say(format!("{at}: expected an object"));
             continue;
         };
-        closed(o, &["id", "entry", "open"], &format!("{at}."), out);
+        closed(
+            o,
+            &["id", "entry", "open", "area", "group", "order"],
+            &format!("{at}."),
+            out,
+        );
         let id = need(o, "id", &at, out).and_then(|v| match v.as_str() {
             Some(id) if is_action_id(id) => Some(id.to_string()),
             _ => {
                 out.say(format!("{at}.id: expected 1 to 16 characters of a-z and -"));
                 None
             }
+        });
+        let area_ = o.get("area").and_then(|v| {
+            let got = v.as_str().and_then(area);
+            if got.is_none() {
+                out.say(format!("{at}.area: expected top or bottom"));
+            }
+            got
+        });
+        let order = o.get("order").and_then(|v| {
+            if v.as_u64().is_none() {
+                out.say(format!("{at}.order {v}: expected a whole number from 0"));
+            }
+            v.as_u64()
+        });
+        let group = o.get("group").and_then(|v| {
+            let found = v.as_str().and_then(|n| groups.iter().find(|g| g.id == n));
+            let Some(g) = found else {
+                let said = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                out.say(format!(
+                    "{at}.group {said}: no group of this plugin's groups"
+                ));
+                return None;
+            };
+            if let Some(a) = area_.filter(|a| *a != g.area) {
+                out.say(format!(
+                    "{at}.area {}: the group {} is in {}",
+                    a.word(),
+                    g.id,
+                    g.area.word()
+                ));
+            }
+            Some(g.id.clone())
         });
         let entry = need(o, "entry", &at, out)
             .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out));
@@ -985,9 +1197,114 @@ fn views(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<View> {
         if !asks.contains(&ask) {
             out.say(format!("{at}: the view {id} needs the ask {ask}"));
         }
-        got.push(View { id, entry, open });
+        got.push(View {
+            id,
+            entry,
+            open,
+            area: area_,
+            group,
+            order,
+        });
     }
     got
+}
+
+/// `groups`: each `{id, title, area, order}` with an optional parent
+/// `group` (#4145). A group and all in it are the plugin's own: a parent is
+/// a group of this list, and one that sits in no group, so a menu is two
+/// levels at most (tehas-industry#2227).
+fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
+    let Some(list) = v.as_array() else {
+        out.say("groups: expected a list");
+        return Vec::new();
+    };
+    if list.is_empty() || list.len() > GROUPS_MAX {
+        out.say(format!("groups: expected 1 to {GROUPS_MAX} groups"));
+    }
+    let mut got: Vec<(String, Group)> = Vec::new();
+    for (i, v) in list.iter().enumerate() {
+        let at = format!("groups[{i}]");
+        let Some(o) = v.as_object() else {
+            out.say(format!("{at}: expected an object"));
+            continue;
+        };
+        closed(
+            o,
+            &["id", "title", "area", "order", "group"],
+            &format!("{at}."),
+            out,
+        );
+        let id = need(o, "id", &at, out).and_then(|v| match v.as_str() {
+            Some(id) if is_action_id(id) => Some(id.to_string()),
+            _ => {
+                out.say(format!("{at}.id: expected 1 to 16 characters of a-z and -"));
+                None
+            }
+        });
+        let title = need(o, "title", &at, out)
+            .and_then(|v| line(v, &format!("{at}.title"), LABEL_MAX, out));
+        let area_ = need(o, "area", &at, out).and_then(|v| {
+            let got = v.as_str().and_then(area);
+            if got.is_none() {
+                out.say(format!("{at}.area: expected top or bottom"));
+            }
+            got
+        });
+        let order = need(o, "order", &at, out).and_then(|v| {
+            if v.as_u64().is_none() {
+                out.say(format!("{at}.order {v}: expected a whole number from 0"));
+            }
+            v.as_u64()
+        });
+        // A parent that is no name is said here; the group is kept, so a
+        // view in it is not refused a second time for the same fault.
+        let group = o.get("group").and_then(|v| {
+            if v.as_str().is_none() {
+                out.say(format!("{at}.group {v}: no group of this plugin's groups"));
+            }
+            v.as_str().map(str::to_string)
+        });
+        let (Some(id), Some(title), Some(area), Some(order)) = (id, title, area_, order) else {
+            continue;
+        };
+        if got.iter().any(|(_, g)| g.id == id) {
+            out.say(format!("{at}: the group {id} is there twice"));
+            continue;
+        }
+        got.push((
+            at,
+            Group {
+                id,
+                title,
+                area,
+                order,
+                group,
+            },
+        ));
+    }
+    // A parent may come after its child, so each is looked up once the
+    // whole list is read.
+    for (at, g) in &got {
+        let Some(name) = &g.group else {
+            continue;
+        };
+        match got.iter().map(|(_, p)| p).find(|p| &p.id == name) {
+            None => out.say(format!(
+                "{at}.group {name}: no group of this plugin's groups"
+            )),
+            Some(p) if p.group.is_some() => out.say(format!(
+                "{at}.group {name}: a group in a group holds no group, two levels at most"
+            )),
+            Some(p) if p.area != g.area => out.say(format!(
+                "{at}.area {}: the group {} is in {}",
+                g.area.word(),
+                p.id,
+                p.area.word()
+            )),
+            Some(_) => {}
+        }
+    }
+    got.into_iter().map(|(_, g)| g).collect()
 }
 
 /// `skills`: each a `.md` under `skills/` (spec 2.2 :426). Each is asked as
@@ -1537,7 +1854,10 @@ mod tests {
             super::View {
                 id: "map".into(),
                 entry: "dist/view/map/index.html".into(),
-                open: Open::Dock
+                open: Open::Dock,
+                area: None,
+                group: None,
+                order: None,
             }
         );
         assert_eq!(m.views[1].open, Open::Page);
@@ -1635,6 +1955,52 @@ mod tests {
         assert_eq!(
             s["properties"]["adapter"]["properties"]["ports"]["maxItems"],
             json!(super::PORTS_MAX)
+        );
+        // #4145: the parts `requires` may name are the reader's, each
+        // with the one grammar of `<major>.<minor>`.
+        let mut parts: Vec<&String> = s["properties"]["requires"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        parts.sort();
+        let mut known = super::PARTS.to_vec();
+        known.sort();
+        assert_eq!(parts, known);
+        assert_eq!(
+            s["properties"]["requires"]["additionalProperties"],
+            json!(false)
+        );
+        for part in super::PARTS {
+            assert_eq!(
+                s["properties"]["requires"]["properties"][part]["pattern"],
+                s["properties"]["requires"]["properties"]["tehas"]["pattern"],
+                "{part}"
+            );
+        }
+        assert_eq!(s["properties"]["groups"]["minItems"], json!(1));
+        assert_eq!(
+            s["properties"]["groups"]["maxItems"],
+            json!(super::GROUPS_MAX)
+        );
+        let group = &s["properties"]["groups"]["items"]["properties"];
+        assert_eq!(group["title"]["maxLength"], json!(super::LABEL_MAX));
+        let view = &s["properties"]["views"]["items"]["properties"];
+        assert_eq!(view["area"]["enum"], group["area"]["enum"]);
+        assert_eq!(view["area"]["enum"], json!(["top", "bottom"]));
+        assert_eq!(view["group"]["pattern"], group["id"]["pattern"]);
+        assert_eq!(view["group"]["pattern"], group["group"]["pattern"]);
+        for key in ["type", "minimum", "maximum"] {
+            assert_eq!(view["order"][key], group["order"][key], "{key}");
+        }
+        assert_eq!(view["order"]["type"], json!("integer"));
+        assert_eq!(view["order"]["minimum"], json!(0));
+        // The reader keeps an order as a u64: the schema's maximum is its
+        // largest, so a number the schema passes is one the reader keeps.
+        assert_eq!(view["order"]["maximum"], json!(u64::MAX));
+        assert_eq!(
+            s["dependentSchemas"]["groups"],
+            json!({"required": ["views"]})
         );
     }
 
@@ -2044,6 +2410,225 @@ mod tests {
                     json!({
                 "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
                 "realms": ["issues"], "ports": (1..=16).map(|i| format!("p{i}")).collect::<Vec<_>>(), "credential": "github"}),
+                ),
+                true,
+            ),
+            // #4145: the version line, what it requires, and its place.
+            ("a version", set(&bare(), "version", json!("1.2.3")), true),
+            (
+                "a version of two numbers",
+                set(&bare(), "version", json!("1.2")),
+                false,
+            ),
+            (
+                "a version with its v",
+                set(&bare(), "version", json!("v1.2.3")),
+                false,
+            ),
+            (
+                "a pre-release version",
+                set(&bare(), "version", json!("1.2.3-rc.1")),
+                false,
+            ),
+            (
+                "a version with a leading zero",
+                set(&bare(), "version", json!("1.02.3")),
+                false,
+            ),
+            (
+                "a version of nine digits",
+                set(&bare(), "version", json!("999999999.0.0")),
+                true,
+            ),
+            (
+                "a version of ten digits",
+                set(&bare(), "version", json!("1000000000.0.0")),
+                false,
+            ),
+            (
+                "a version as a number",
+                set(&bare(), "version", json!(1)),
+                false,
+            ),
+            (
+                "every part required",
+                set(
+                    &bare(),
+                    "requires",
+                    json!({"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}),
+                ),
+                true,
+            ),
+            (
+                "a part tehas does not know",
+                set(&bare(), "requires", json!({"yokoten": "1.0"})),
+                false,
+            ),
+            (
+                "a range required",
+                set(&bare(), "requires", json!({"tehas": ">=2.1"})),
+                false,
+            ),
+            (
+                "a patch required",
+                set(&bare(), "requires", json!({"tehas": "2.1.0"})),
+                false,
+            ),
+            (
+                "a major alone required",
+                set(&bare(), "requires", json!({"tehas": "2"})),
+                false,
+            ),
+            (
+                "ten digits required",
+                set(&bare(), "requires", json!({"tehas": "1000000000.0"})),
+                false,
+            ),
+            (
+                "nothing required",
+                set(&bare(), "requires", json!({})),
+                false,
+            ),
+            (
+                "requires as a list",
+                set(&bare(), "requires", json!(["tehas"])),
+                false,
+            ),
+            ("views in groups", placed(), true),
+            (
+                "a view of another area",
+                set(
+                    &full(),
+                    "views",
+                    json!([{"id": "map", "entry": "dist/view/m.html", "open": "dock", "area": "side"}]),
+                ),
+                false,
+            ),
+            (
+                "a view of a negative order",
+                set(
+                    &full(),
+                    "views",
+                    json!([{"id": "map", "entry": "dist/view/m.html", "open": "dock", "order": -1}]),
+                ),
+                false,
+            ),
+            (
+                "a view of a fractional order",
+                set(
+                    &full(),
+                    "views",
+                    json!([{"id": "map", "entry": "dist/view/m.html", "open": "dock", "order": 1.5}]),
+                ),
+                false,
+            ),
+            (
+                "a view of the largest order",
+                set(
+                    &full(),
+                    "views",
+                    json!([{"id": "map", "entry": "dist/view/m.html", "open": "dock", "order": u64::MAX}]),
+                ),
+                true,
+            ),
+            (
+                "a view's group of a capital",
+                set(
+                    &full(),
+                    "views",
+                    json!([{"id": "map", "entry": "dist/view/m.html", "open": "dock", "group": "Tools"}]),
+                ),
+                false,
+            ),
+            (
+                "groups with no view",
+                set(
+                    &bare(),
+                    "groups",
+                    json!([{"id": "tools", "title": "Tools", "area": "top", "order": 1}]),
+                ),
+                false,
+            ),
+            (
+                "no groups named",
+                set(&placed(), "groups", json!([])),
+                false,
+            ),
+            (
+                "five groups",
+                set(
+                    &full(),
+                    "groups",
+                    json!(["a", "b", "c", "d", "e"]
+                        .iter()
+                        .map(|id| json!({"id": id, "title": id, "area": "top", "order": 1}))
+                        .collect::<Vec<_>>()),
+                ),
+                false,
+            ),
+            (
+                "four groups",
+                set(
+                    &full(),
+                    "groups",
+                    json!(["a", "b", "c", "d"]
+                        .iter()
+                        .map(|id| json!({"id": id, "title": id, "area": "top", "order": 1}))
+                        .collect::<Vec<_>>()),
+                ),
+                true,
+            ),
+            (
+                "a group with no order",
+                set(
+                    &full(),
+                    "groups",
+                    json!([{"id": "tools", "title": "Tools", "area": "top"}]),
+                ),
+                false,
+            ),
+            (
+                "a group with no area",
+                set(
+                    &full(),
+                    "groups",
+                    json!([{"id": "tools", "title": "Tools", "order": 1}]),
+                ),
+                false,
+            ),
+            (
+                "a group with a field of a view",
+                set(
+                    &full(),
+                    "groups",
+                    json!([{"id": "tools", "title": "Tools", "area": "top", "order": 1, "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a group's title over 24",
+                set(
+                    &full(),
+                    "groups",
+                    json!([{"id": "tools", "title": "T".repeat(25), "area": "top", "order": 1}]),
+                ),
+                false,
+            ),
+            (
+                "an adapter with groups",
+                set(
+                    &adapter(),
+                    "groups",
+                    json!([{"id": "tools", "title": "Tools", "area": "top", "order": 1}]),
+                ),
+                false,
+            ),
+            (
+                "an adapter with a version and requires",
+                set(
+                    &set(&adapter(), "version", json!("1.0.0")),
+                    "requires",
+                    json!({"tehas": "2.1"}),
                 ),
                 true,
             ),
@@ -2786,6 +3371,15 @@ mod tests {
                 "adapter",
                 "adapter: expected an object of world, component, realms, ports and credential",
             ),
+            (
+                "version",
+                "version null: not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero",
+            ),
+            (
+                "requires",
+                "requires: expected an object of part to <major>.<minor>",
+            ),
+            ("groups", "groups: expected a list"),
         ] {
             let out = refuses(&set(&full(), field, json!(null)), want);
             assert!(
@@ -3063,5 +3657,386 @@ mod tests {
         reads(&asks(&["every:1m"]));
         reads(&asks(&["model:images", "every:1m"]));
         reads(&asks(&["model:1000", "clock:daily@06:00"]));
+    }
+
+    /// A plugin with two groups, one inside the other, and its two views
+    /// placed in them: the shape #4145 adds for industry's shell.
+    fn placed() -> String {
+        set(
+            &set(
+                &full(),
+                "groups",
+                json!([
+                    {"id": "tools", "title": "Tools", "area": "top", "order": 350},
+                    {"id": "reports", "title": "Reports", "area": "top", "order": 10,
+                     "group": "tools"}]),
+            ),
+            "views",
+            json!([
+                {"id": "map", "entry": "dist/view/map/index.html", "open": "dock",
+                 "group": "reports", "order": 20},
+                {"id": "notes", "entry": "dist/view/notes.html", "open": "page",
+                 "area": "bottom", "order": 950}]),
+        )
+    }
+
+    /// #4145: a plugin's own version line, `<major>.<minor>.<patch>`, the
+    /// tag `v<major>.<minor>.<patch>` without its `v`. It is optional, an
+    /// addition within `"plugin": 2`.
+    #[test]
+    fn a_version_is_the_plugins_own_release_line() {
+        for ok in ["0.0.0", "1.2.3", "10.20.30", "999999999.0.1"] {
+            let m = reads(&set(&bare(), "version", json!(ok)));
+            assert_eq!(m.version.map(|v| v.to_string()).as_deref(), Some(ok));
+        }
+        assert_eq!(
+            reads(&set(&bare(), "version", json!("2.10.4"))).version,
+            Some(super::Version {
+                major: 2,
+                minor: 10,
+                patch: 4
+            })
+        );
+        assert!(reads(&bare()).version.is_none(), "it is optional");
+        for bad in [
+            "1.2",
+            "+1.2.3",
+            "1.-2.3",
+            "v1.2.3",
+            "1.2.3-beta.1",
+            "1.2.3+build",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.2.3.4",
+            "1..3",
+            "1000000000.0.0",
+            "",
+        ] {
+            let out = refuses(
+                &set(&bare(), "version", json!(bad)),
+                "not <major>.<minor>.<patch>",
+            );
+            assert_eq!(
+                out,
+                [format!(
+                    "version \"{bad}\": not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero"
+                )]
+            );
+        }
+        refuses(
+            &set(&bare(), "version", json!(1)),
+            "version 1: not <major>.<minor>.<patch>",
+        );
+    }
+
+    /// #4145: `requires` names the parts a plugin needs, each at the
+    /// `<major>.<minor>` it needs, and only parts tehas knows.
+    #[test]
+    fn requires_names_known_parts_at_a_major_and_minor() {
+        let m = reads(&set(
+            &bare(),
+            "requires",
+            json!({"obeya": "1.1", "tehas": "2.1", "industry": "2.10"}),
+        ));
+        let got: Vec<(String, u32, u32)> = m
+            .requires
+            .iter()
+            .map(|r| (r.part.clone(), r.major, r.minor))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("tehas".to_string(), 2, 1),
+                ("industry".to_string(), 2, 10),
+                ("obeya".to_string(), 1, 1)
+            ],
+            "in the order of the parts"
+        );
+        assert!(reads(&bare()).requires.is_empty(), "it is optional");
+        reads(&set(&bare(), "requires", json!({"tehas": "0.0"})));
+        let out = refuses(
+            &set(
+                &bare(),
+                "requires",
+                json!({"yokoten": "1.0", "tehas": "2.1"}),
+            ),
+            "requires.yokoten",
+        );
+        assert_eq!(
+            out,
+            ["requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
+        );
+        for bad in [
+            ">=2.1",
+            "2",
+            "2.1.0",
+            "^2.1",
+            "02.1",
+            "2.01",
+            "1000000000.1",
+            "v2.1",
+        ] {
+            let out = refuses(
+                &set(&bare(), "requires", json!({"tehas": bad})),
+                "requires.tehas",
+            );
+            assert_eq!(
+                out,
+                [format!(
+                    "requires.tehas \"{bad}\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
+                )]
+            );
+        }
+        refuses(
+            &set(&bare(), "requires", json!({"tehas": 2.1})),
+            "requires.tehas 2.1: not <major>.<minor>",
+        );
+        refuses(
+            &set(&bare(), "requires", json!({})),
+            "requires: names no part, so it is left out",
+        );
+        refuses(
+            &set(&bare(), "requires", json!(["tehas"])),
+            "requires: expected an object of part to <major>.<minor>",
+        );
+    }
+
+    /// #4145 and industry's view list (tehas-industry#2227): a view takes
+    /// the navigation fields `area`, `group` and `order`, each optional.
+    #[test]
+    fn a_view_takes_its_place_in_the_navigation() {
+        let m = reads(&placed());
+        assert_eq!(m.views[0].group.as_deref(), Some("reports"));
+        assert_eq!(m.views[0].area, None, "the group's area is the view's");
+        assert_eq!(m.views[0].order, Some(20));
+        assert_eq!(m.views[1].area, Some(super::Area::Bottom));
+        assert_eq!(m.views[1].group, None);
+        assert_eq!(m.views[1].order, Some(950));
+        // None of them is needed.
+        let m = reads(&full());
+        assert_eq!(
+            (m.views[0].area, m.views[0].group.clone(), m.views[0].order),
+            (None, None, None)
+        );
+        let view = |extra: Value| {
+            let mut v = json!({"id": "map", "entry": "dist/view/map/index.html", "open": "dock"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            set(&full(), "views", json!([v]))
+        };
+        reads(&view(json!({"area": "top", "order": 0})));
+        reads(&view(json!({"order": u64::MAX})));
+        refuses(
+            &view(json!({"area": "side"})),
+            "views[0].area: expected top or bottom",
+        );
+        for bad in [json!(-1), json!(1.5), json!("350"), json!(null)] {
+            refuses(
+                &view(json!({"order": bad})),
+                &format!("views[0].order {bad}: expected a whole number from 0"),
+            );
+        }
+        refuses(
+            &view(json!({"group": "tools"})),
+            "views[0].group tools: no group of this plugin's groups",
+        );
+        // A view in a group is in the group's area: one that says another
+        // area contradicts it.
+        let mut m: Map<String, Value> = serde_json::from_str(&placed()).unwrap();
+        m["views"][0]["area"] = json!("bottom");
+        let out = value(&Value::Object(m)).unwrap_err();
+        assert_eq!(out, ["views[0].area bottom: the group reports is in top"]);
+        let mut m: Map<String, Value> = serde_json::from_str(&placed()).unwrap();
+        m["views"][0]["area"] = json!("top");
+        reads(&Value::Object(m));
+    }
+
+    /// #4145: a group is the plugin's own, `{id, title, area, order}` with
+    /// a parent `group` of the same plugin, two levels at most
+    /// (tehas-industry#2227: a nested menu always comes from one part).
+    #[test]
+    fn a_group_is_the_plugins_own_and_two_levels_at_most() {
+        let m = reads(&placed());
+        assert_eq!(
+            m.groups,
+            [
+                super::Group {
+                    id: "tools".into(),
+                    title: "Tools".into(),
+                    area: super::Area::Top,
+                    order: 350,
+                    group: None,
+                },
+                super::Group {
+                    id: "reports".into(),
+                    title: "Reports".into(),
+                    area: super::Area::Top,
+                    order: 10,
+                    group: Some("tools".into()),
+                },
+            ]
+        );
+        let groups = |g: Value| {
+            let mut m: Map<String, Value> = serde_json::from_str(&placed()).unwrap();
+            m["groups"] = g;
+            Value::Object(m)
+        };
+        let tools = json!({"id": "tools", "title": "Tools", "area": "top", "order": 350});
+        let reports = json!({"id": "reports", "title": "Reports", "area": "top", "order": 10,
+                             "group": "tools"});
+        // A parent named after its child reads: the list is read whole
+        // before a parent is looked up.
+        reads(&groups(json!([reports.clone(), tools.clone()])));
+        let out = value(&groups(json!([
+            tools.clone(),
+            reports.clone(),
+            tools.clone()
+        ])))
+        .unwrap_err();
+        assert_eq!(out, ["groups[2]: the group tools is there twice"]);
+        let mut deep = json!({"id": "deep", "title": "Deep", "area": "top", "order": 1,
+                              "group": "reports"});
+        let out = value(&groups(json!([
+            tools.clone(),
+            reports.clone(),
+            deep.clone()
+        ])))
+        .unwrap_err();
+        assert_eq!(
+            out,
+            ["groups[2].group reports: a group in a group holds no group, two levels at most"]
+        );
+        deep["group"] = json!("deep");
+        let out = value(&groups(json!([
+            tools.clone(),
+            reports.clone(),
+            deep.clone()
+        ])))
+        .unwrap_err();
+        assert_eq!(
+            out,
+            ["groups[2].group deep: a group in a group holds no group, two levels at most"]
+        );
+        deep["group"] = json!("nowhere");
+        let out = value(&groups(json!([
+            tools.clone(),
+            reports.clone(),
+            deep.clone()
+        ])))
+        .unwrap_err();
+        assert_eq!(
+            out,
+            ["groups[2].group nowhere: no group of this plugin's groups"]
+        );
+        let mut low = reports.clone();
+        low["area"] = json!("bottom");
+        let out = value(&groups(json!([tools.clone(), low]))).unwrap_err();
+        assert_eq!(out, ["groups[1].area bottom: the group tools is in top"]);
+        // Each of id, title, area and order is needed, and no other key.
+        for key in ["id", "title", "area", "order"] {
+            let mut t = tools.clone();
+            t.as_object_mut().unwrap().remove(key);
+            let out = value(&groups(json!([t, reports.clone()]))).unwrap_err();
+            assert!(
+                out.iter()
+                    .any(|w| w == &format!("groups[0].{key} is missing")),
+                "{key}: {out:?}"
+            );
+        }
+        let mut t = tools.clone();
+        t["open"] = json!("dock");
+        refuses(
+            &groups(json!([t, reports.clone()])),
+            "groups[0].open: no field of manifest version 2",
+        );
+        let mut t = tools.clone();
+        t["id"] = json!("Tools");
+        refuses(
+            &groups(json!([t])),
+            "groups[0].id: expected 1 to 16 characters of a-z and -",
+        );
+        let mut t = tools.clone();
+        t["title"] = json!("T".repeat(25));
+        refuses(
+            &groups(json!([t])),
+            "groups[0].title: expected 1 to 24 characters",
+        );
+        let mut t = tools.clone();
+        t["area"] = json!("side");
+        refuses(
+            &groups(json!([t])),
+            "groups[0].area: expected top or bottom",
+        );
+        let mut t = tools.clone();
+        t["order"] = json!(-5);
+        refuses(
+            &groups(json!([t])),
+            "groups[0].order -5: expected a whole number from 0",
+        );
+        // One to four groups.
+        refuses(&groups(json!([])), "groups: expected 1 to 4 groups");
+        let five: Vec<Value> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| json!({"id": id, "title": id, "area": "top", "order": 1}))
+            .collect();
+        refuses(&groups(json!(five)), "groups: expected 1 to 4 groups");
+        let mut four = five.clone();
+        four.pop();
+        four[0] = tools.clone();
+        four[1] = reports.clone();
+        reads(&groups(json!(four)));
+        refuses(&groups(json!({"tools": tools})), "groups: expected a list");
+        refuses(&groups(json!([1])), "groups[0]: expected an object");
+        // Groups hold views: with none there is nothing to hold.
+        refuses(
+            &set(&bare(), "groups", json!([tools])),
+            "groups: a group holds views, and there are none",
+        );
+        // An adapter draws nothing, so it has no groups.
+        let out = value(&set(
+            &adapter(),
+            "groups",
+            json!([{"id": "x", "title": "X", "area": "top", "order": 1}]),
+        ))
+        .unwrap_err();
+        assert_eq!(out, ["groups: an adapter has no groups"]);
+        // A parent that is not a name is refused as no group of the list.
+        let mut low = reports.clone();
+        low["group"] = json!(7);
+        let out = value(&groups(json!([tools.clone(), low]))).unwrap_err();
+        assert_eq!(out, ["groups[1].group 7: no group of this plugin's groups"]);
+        let mut low = reports.clone();
+        low["group"] = json!("Tools");
+        let out = value(&groups(json!([tools.clone(), low]))).unwrap_err();
+        assert_eq!(
+            out,
+            ["groups[1].group Tools: no group of this plugin's groups"]
+        );
+    }
+
+    /// #4145: the three additions are fields of version 2: a manifest of a
+    /// plugin built before them reads as it did, and one that carries them
+    /// all reads whole.
+    #[test]
+    fn the_version_line_fields_are_additions_only() {
+        let m = reads(&set(
+            &set(&placed(), "version", json!("0.3.1")),
+            "requires",
+            json!({"tehas": "2.1", "industry": "2.1"}),
+        ));
+        assert_eq!(m.version.map(|v| v.to_string()).as_deref(), Some("0.3.1"));
+        assert_eq!(m.requires.len(), 2);
+        assert_eq!(m.groups.len(), 2);
+        let m = reads(&full());
+        assert!(m.version.is_none() && m.requires.is_empty() && m.groups.is_empty());
+        let m = reads(&set(
+            &set(&adapter(), "version", json!("1.0.0")),
+            "requires",
+            json!({"tehas": "2.1"}),
+        ));
+        assert_eq!(m.kind, Kind::Adapter);
+        assert_eq!(m.requires.len(), 1);
     }
 }

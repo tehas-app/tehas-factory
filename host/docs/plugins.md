@@ -399,6 +399,20 @@ by their grammar, and names the ask it refuses:
   00:00 to 23:59. At most 4 `clock:` words and 24 times a day.
 - A plugin asks `every:` or `clock:`, not both.
 
+It reads the version fields of a version 2 manifest too, each optional:
+
+- `version` is the plugin's own version, `<major>.<minor>.<patch>`, its
+  release tag without the `v`: `0.3.1`, not `v0.3.1` or `0.3.1-rc.1`.
+- `requires` names what the plugin needs, each part at a
+  `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
+  A part tehas does not know, a range such as `>=2.1` and an empty
+  `requires` are refused. Nothing checks a need against a running version
+  yet.
+- A view's `area` (`top` or `bottom`), `group` and `order` place it in
+  industry's navigation, with the plugin's own `groups`, each
+  `{id, title, area, order}` and an optional parent `group`. A group named
+  must be one of the manifest's, and a menu is two levels at most.
+
 The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above
 comes from.

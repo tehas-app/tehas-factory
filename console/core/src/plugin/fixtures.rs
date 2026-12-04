@@ -42,7 +42,7 @@ fn names(folder: &str, suffix: &str) -> Vec<PathBuf> {
 #[test]
 fn the_valid_fixtures_read() {
     let files = names("valid", ".json");
-    assert!(files.len() >= 7, "{files:?}");
+    assert!(files.len() >= 8, "{files:?}");
     let mut read_ok = Vec::new();
     for p in &files {
         let bytes = fs::read(p).unwrap();
@@ -68,6 +68,14 @@ fn the_valid_fixtures_read() {
             assert_eq!(m.kind, super::manifest::Kind::Adapter);
             assert!(m.adapter.is_some());
         }
+        if p.file_name().unwrap() == "versioned.json" {
+            assert_eq!(m.version.map(|v| v.to_string()).as_deref(), Some("0.3.1"));
+            let parts: Vec<&str> = m.requires.iter().map(|r| r.part.as_str()).collect();
+            assert_eq!(parts, ["tehas", "industry", "obeya"]);
+            assert_eq!(m.groups.len(), 2);
+            assert_eq!(m.views[0].group.as_deref(), Some("floors"));
+            assert_eq!(m.views[1].area, Some(super::manifest::Area::Bottom));
+        }
     }
     // The counter-assertion: not one of them is silently missing from the
     // folder, and none of the invalid ones read.
@@ -80,7 +88,8 @@ fn the_valid_fixtures_read() {
             "frame.json",
             "full.json",
             "minimum.json",
-            "source-trailing.json"
+            "source-trailing.json",
+            "versioned.json"
         ]
     );
 }
