@@ -1,0 +1,12 @@
+# Written by bootstrap.sh for the instance @ID@ (@INSTANCE@). Run it again to change this file: an edit here is lost.
+# The fetch of the signed list, each 15 minutes (plugin spec 4.1 and 10.5).
+[Unit]
+Description=Tehas: the fetch of the plugin list for the instance @ID@
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=tehas-af-@ID@.service
+
+[Install]
+WantedBy=timers.target

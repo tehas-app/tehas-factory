@@ -6,12 +6,18 @@
 # another version is replaced. An npm tool counts as present only when its
 # pinned tree is installed too.
 #
-#   sudo ./bootstrap.sh root <user> [--root-only]
+#   sudo ./bootstrap.sh root <user> [--root-only] [--move <id> <path>]
 #                                     the user if missing, system packages,
 #                                     Docker on the systemd cgroup driver, the
 #                                     docker group and lingering for <user>,
-#                                     the slice, then the user part as <user>
-#                                     in the same run, unless --root-only
+#                                     the slice, the plugin part, then the user
+#                                     part as <user> in the same run, unless
+#                                     --root-only
+#   sudo ./bootstrap.sh plugins <user> [--move <id> <path>]
+#                                     the system users, directories, units and
+#                                     sudo rule that run plugins for the
+#                                     instance of <user>; --move first records
+#                                     that the instance <id> moved to <path>
 #   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
 #                                     run in, its unit and the udev rule that
 #                                     reloads systemd when memory is added
@@ -73,12 +79,24 @@ supported() {
 
 # --- root ---------------------------------------------------------------------
 do_root() {
-  local user=${1:-} only=${2:-} rc
-  [ -n "$user" ] || { echo "usage: sudo ./bootstrap.sh root <user> [--root-only]" >&2; exit 64; }
-  case "$only" in "" | --root-only) ;; *) echo "usage: sudo ./bootstrap.sh root <user> [--root-only]" >&2; exit 64 ;; esac
+  local user=${1:-} only="" move=() rc
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--move <id> <path>]"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --root-only) only=$1; shift ;;
+      --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
   [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
   [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
   supported
+  # The plugin part is checked whole before the first package is installed,
+  # and again just before it is made, after the slice.
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
   if ! id "$user" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$user" || die "could not make the user $user"
     echo "bootstrap: made the user $user"
@@ -98,6 +116,8 @@ do_root() {
     3) echo "bootstrap: run sudo ./bootstrap.sh slice once Docker uses the systemd driver" ;;
     *) exit 1 ;;
   esac
+  plugin_plan "$user"
+  plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
     return 0
@@ -160,6 +180,10 @@ reload_file=$root/host/slice/tehas-slice-reload.service
 reload_to=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-slice-reload.service
 slice_parts=("$reload_file $reload_to" "$rule_file $rule_to" "$slice_file $slice_to")
 
+# What the system manager says of a unit: unit_show <unit> -p <property>...
+# The slice and the plugin units both ask through it.
+unit_show() { systemctl show "$@" 2>/dev/null; }
+
 # The slice as systemd has it: sets slice_path and slice_max. True when it is
 # loaded from a file, has a memory limit, and the file has not changed since
 # systemd read it. A slice systemd made up for a name in use has no file and
@@ -167,7 +191,7 @@ slice_parts=("$reload_file $reload_to" "$rule_file $rule_to" "$slice_file $slice
 slice_loaded() {
   local out
   slice_path="" slice_max=""
-  out=$(systemctl show tehas.slice -p FragmentPath -p MemoryMax -p NeedDaemonReload 2>/dev/null) || return 1
+  out=$(unit_show tehas.slice -p FragmentPath -p MemoryMax -p NeedDaemonReload) || return 1
   slice_path=$(sed -n 's/^FragmentPath=//p' <<<"$out")
   slice_max=$(sed -n 's/^MemoryMax=//p' <<<"$out")
   [ -n "$slice_path" ] && [[ $slice_max =~ ^[0-9]+$ ]] && [ "$(sed -n 's/^NeedDaemonReload=//p' <<<"$out")" = no ]
@@ -422,6 +446,434 @@ do_clock() {
     rc=1
   fi
   return "$rc"
+}
+
+# --- plugins ------------------------------------------------------------------
+# The system users and units that run plugins for an instance, apart from the
+# login user (plugin spec 10.5). Every name is tehas-<role>-<id>: the role is
+# ad (the adapter host) or op (the operator), and <id> is the first 8 hex
+# digits of the sha256 of the instance directory's path, taken the first time
+# this sees the instance and kept in /etc/tehas/instances/<id>, a root-owned
+# file that holds the path. The record is what counts from then on: an id is
+# found by its path there, never by hashing again. For each instance:
+#   - the group tehas-<id>, which the login user joins; it owns the socket
+#     directory, so only that user's programs can open the adapter host's
+#     sockets
+#   - the system users tehas-ad-<id> and tehas-op-<id>, each with a group of
+#     its own name, no home and no shell
+#   - /var/lib/tehas/<id>, root's, with: view (the login user's, group
+#     tehas-op-<id>, 0750: the views the operator reads), sock (the adapter
+#     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
+#     the login user writes, the fetch-only run reads), staged (the adapter
+#     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
+#   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
+#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system
+#   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
+#     the adapter host and the operator, and start the fetch-only run, as one
+#     full literal command each, and nothing else
+# Everything is worked out and checked before the first change: the names of
+# every recorded instance, every entry that already exists, and every parent
+# of the view root and of the programs' directory. It writes nothing until all
+# of it passes, and stops naming the entry that failed. Run again, it changes
+# nothing. Root reads nothing of the login user's but the name of its
+# instance directory, and reads that as the login user.
+plugin_etc=${BOOTSTRAP_ETC:-/etc}
+plugin_records=$plugin_etc/tehas/instances
+plugin_units=$plugin_etc/systemd/system
+plugin_sudoers=$plugin_etc/sudoers.d
+plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
+plugin_templates=$root/host/plugins
+plugin_unit_names=(ad.service af.service af.timer op.service)
+# Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
+plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
+plugin_roles=(ad op)
+plug_id=""
+# The move --move asks for, made only once the whole plan holds.
+plug_move_id="" plug_move_path=""
+
+# A path that goes into a unit, a record and a sudo rule as it is: absolute,
+# and made of letters, digits, dot, dash, underscore and slash alone, with no
+# empty, dot or dot-dot part. A newline, a space, a colon, a comma, a percent
+# sign or a backslash is refused.
+plain_path() {
+  [[ $1 =~ ^(/[A-Za-z0-9_.-]+)+$ ]] || return 1
+  case "$1/" in */./* | */../*) return 1 ;; esac
+}
+
+plugin_id_of() { printf '%s' "$1" | sha256sum | cut -c1-8; }
+
+# The fields of an account or a group, or nothing when there is none.
+passwd_of() { getent passwd "$1" 2>/dev/null || true; }
+group_of() { getent group "$1" 2>/dev/null || true; }
+
+# "<uid> <gid> <octal mode>" of a path, or nothing when it is not there.
+owner_of() { [ -e "$1" ] || [ -L "$1" ] || return 0; stat -c '%u %g %a' -- "$1"; }
+
+# Reads every record into rec_ids and rec_paths. Stops on a record that is not
+# one plain path under an 8-hex name, or on two records of one path.
+plugin_read_records() {
+  local f name path
+  rec_ids=()
+  rec_paths=()
+  [ -d "$plugin_records" ] || return 0
+  for f in "$plugin_records"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name=${f##*/}
+    if ! [[ $name =~ ^[0-9a-f]{8}$ ]] || [ ! -f "$f" ] || [ -L "$f" ]; then
+      die "$f is not a record of an instance; nothing was changed"
+    fi
+    path=$(cat -- "$f")
+    if [ "$(wc -l <"$f")" != 1 ] || ! plain_path "$path"; then
+      die "the record $f does not hold one plain path; nothing was changed"
+    fi
+    case " ${rec_paths[*]-} " in
+      *" $path "*) die "two records name $path; nothing was changed" ;;
+    esac
+    rec_ids+=("$name")
+    rec_paths+=("$path")
+  done
+}
+
+# The instance directory of <user>, as its own settings name it: the first
+# line of the pointer ~/.config/tehas/instance-dir, spaces and tabs around it
+# trimmed as the settings trim them, or ~/.config/tehas. The pointer is read as
+# that user, only when it is a regular file, at most 4097 bytes of it and
+# within 10 seconds, so a link, a FIFO or a huge file cannot stall root.
+plugin_instance_of() { # <user> <home>
+  local pointer=$2/.config/tehas/instance-dir dir="" rc=0
+  # shellcheck disable=SC2016  # expanded by the shell the user runs
+  dir=$(runuser -u "$1" -- timeout 10 sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then [ -f "$1" ] || exit 3; head -c 4097 -- "$1"; fi' sh "$pointer") || rc=$?
+  case $rc in
+    0) ;;
+    3) die "$pointer is not a regular file; nothing was changed" ;;
+    *) die "could not read $pointer as $1; nothing was changed" ;;
+  esac
+  dir=${dir%%$'\n'*}
+  [ "${#dir}" -le 4096 ] || die "the first line of $pointer is longer than 4096 bytes; nothing was changed"
+  dir=${dir#"${dir%%[![:blank:]]*}"}
+  dir=${dir%"${dir##*[![:blank:]]}"}
+  # One slash at the end names the same directory, and its record has none.
+  dir=${dir%/}
+  printf '%s\n' "${dir:-$2/.config/tehas}"
+}
+
+# Whether an account other than root may change <path>: not root's, or a group
+# or other accounts may write it. A link is refused too: whoever can change a
+# link can change what it names.
+root_only() { # <path>
+  local o ou om
+  [ ! -L "$1" ] || return 1
+  o=$(owner_of "$1")
+  [ -z "$o" ] && return 0
+  read -r ou _ om <<<"$o"
+  [ "$ou" = 0 ] && (((8#$om & 8#022) == 0))
+}
+
+# Whether the plugin users could change <path>: it must be root's or the
+# login user's, others may not write it, and a group may write it only when
+# that group is root's or the login user's own.
+login_only() { # <path> <login uid> <login gid>
+  local o ou og om
+  [ ! -L "$1" ] || return 1
+  o=$(owner_of "$1")
+  [ -z "$o" ] && return 0
+  read -r ou og om <<<"$o"
+  [ "$ou" = 0 ] || [ "$ou" = "$2" ] || return 1
+  (((8#$om & 8#002) == 0)) || return 1
+  (((8#$om & 8#020) == 0)) || [ "$og" = 0 ] || [ "$og" = "$3" ]
+}
+
+# Every directory from <path> up to /, the path itself first.
+up_to_root() {
+  local p=$1
+  while [ -n "$p" ]; do
+    printf '%s\n' "$p"
+    p=${p%/*}
+  done
+  printf '/\n'
+}
+
+# The text of one unit for the instance, from its template.
+plugin_unit_text() { # <template> <id> <instance> <login> <home>
+  # ProtectHome= empties /home and /root; a home elsewhere gets a tmpfs of its own.
+  local tmpfs="/^@HOMETMPFS@\$/d"
+  case "$5" in /home/* | /root | /root/*) ;; *) tmpfs="s|^@HOMETMPFS@\$|TemporaryFileSystem=$5:ro|" ;; esac
+  sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
+    -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
+}
+
+plugin_rule_text() { # <id> <login> <instance>
+  local id=$1 verb unit
+  echo "# Written by bootstrap.sh for the instance $id ($3). Run it again to change this file: an edit here is lost."
+  echo "# $2 may start, stop and restart the plugin units of the instance, and nothing else."
+  for unit in ad-start ad-stop ad-restart op-start op-stop op-restart af-start; do
+    verb=${unit#*-}
+    echo "$2 ALL=(root) NOPASSWD: /usr/bin/systemctl $verb tehas-${unit%-*}-$id.service"
+  done
+}
+
+# The first line of every file this writes for the instance <id>.
+plugin_mark() { echo "# Written by bootstrap.sh for the instance $1 "; }
+plugin_marked() { # <file> <id>
+  local first
+  IFS= read -r first <"$1" || true
+  [[ $first == "$(plugin_mark "$2")"* ]]
+}
+
+# The one login user the rule of <id> names, or nothing.
+plugin_rule_user() { # <id>
+  local f=$plugin_sudoers/tehas-$1
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  grep -v '^#' "$f" | cut -d' ' -f1 | sort -u
+}
+
+# The directories of the instance: "<path> <owner> <group> <mode>".
+plugin_dirs() { # <id> <login>
+  local d=$plugin_var/$1
+  printf '%s\n' "$d/view $2 tehas-op-$1 750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
+}
+
+# Writes the record of <id>: one line, the path, world-readable, put in
+# place by one rename so no reader sees half of it.
+plugin_record() { # <id> <path>
+  local new=$plugin_records/.$1.new
+  printf '%s\n' "$2" >"$new" || die "could not write $new"
+  chmod 644 "$new" || die "could not set the mode of $new"
+  mv -f "$new" "$plugin_records/$1" || die "could not write $plugin_records/$1"
+}
+
+# Takes the move of an instance directory to keep the id it had (--move).
+# Nothing is written here: plugin_plan checks the move with the rest, and
+# plugin_apply writes the record once all of it holds.
+plugin_move() { # <id> <path>
+  [[ $1 =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $1"
+  plain_path "$2" || die "not a plain path: $2"
+  plug_move_id=$1 plug_move_path=$2
+}
+
+# Checks the move asked for against the records read, and puts it in them.
+plugin_plan_move() {
+  local id=$plug_move_id path=$plug_move_path i at=""
+  [ -n "$id" ] || return 0
+  [ -d "$path" ] || die "no directory at $path"
+  for i in "${!rec_ids[@]}"; do
+    [ "${rec_paths[$i]}" != "$path" ] || die "$path is the instance ${rec_ids[$i]} already; nothing was changed"
+    [ "${rec_ids[$i]}" != "$id" ] || at=$i
+  done
+  [ -n "$at" ] || die "no instance $id is recorded in $plugin_records"
+  [ ! -e "${rec_paths[$at]}" ] ||
+    die "the directory of the instance $id is still there: ${rec_paths[$at]}; nothing was changed"
+  rec_paths[at]=$path
+}
+
+# Works out the instance of <user> and checks the whole set. Sets plug_id,
+# plug_path, plug_new, plug_home and plug_login_ids. plug_id is empty when
+# the user has no instance directory yet. Changes nothing.
+plugin_plan() { # <user>
+  local user=$1 pw path i name names role f d owner group o uid gid
+  plug_id="" plug_path="" plug_new=0
+  pw=$(passwd_of "$user")
+  [ -n "$pw" ] || return 0
+  IFS=: read -r _ _ uid gid _ plug_home _ <<<"$pw"
+  plug_login_ids="$uid $gid"
+  plain_path "$plug_home" || die "the home directory of $user is not a plain path; nothing was changed"
+  path=$(plugin_instance_of "$user" "$plug_home")
+  plain_path "$path" || die "the instance directory of $user is not a plain path; nothing was changed"
+  plugin_read_records
+  plugin_plan_move
+  for i in "${!rec_ids[@]}"; do
+    [ "${rec_paths[$i]}" = "$path" ] && plug_id=${rec_ids[$i]}
+  done
+  [ -z "$plug_move_id" ] || [ "$plug_id" = "$plug_move_id" ] ||
+    die "--move names $plug_move_path, but the instance directory of $user is $path; nothing was changed"
+  if [ -z "$plug_id" ]; then
+    if [ ! -d "$path" ]; then
+      plug_path=$path
+      return 0
+    fi
+    for i in "${!rec_ids[@]}"; do
+      [ -e "${rec_paths[$i]}" ] ||
+        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or remove $plugin_records/${rec_ids[$i]} when that instance is gone for good); nothing was changed"
+    done
+    plug_id=$(plugin_id_of "$path")
+    [ ! -e "$plugin_records/$plug_id" ] ||
+      die "the id $plug_id of $path is the instance at $(cat -- "$plugin_records/$plug_id") already; nothing was changed"
+    plug_new=1
+    rec_ids+=("$plug_id")
+  fi
+  plug_path=$path
+  # The directory is the login user's, asked as that user, so no user can take
+  # another's instance, or a directory of root's, for its own.
+  if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
+    die "$path is not $user's, so it is not the instance of $user; nothing was changed"
+  fi
+  # A recorded instance whose directory is gone is taken only by the user it
+  # was made for: its rule names that user, or its view is that user's.
+  if [ ! -e "$path" ]; then
+    o=$(owner_of "$plugin_var/$plug_id/view")
+    if [ "$(plugin_rule_user "$plug_id")" != "$user" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
+      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
+    fi
+  fi
+
+  # No two entries of the whole set share a name, the login user's included.
+  names=("$user")
+  for i in "${rec_ids[@]}"; do names+=("tehas-$i" "tehas-ad-$i" "tehas-op-$i"); done
+  name=$(printf '%s\n' "${names[@]}" | sort | uniq -d | head -n 1)
+  [ -z "$name" ] || die "the name $name is taken twice; nothing was changed"
+
+  # An entry that is there already is this instance's, made by an earlier run.
+  for role in "${plugin_roles[@]}"; do
+    name=tehas-$role-$plug_id
+    pw=$(passwd_of "$name")
+    if [ -n "$pw" ]; then
+      IFS=: read -r _ _ _ gid f _ <<<"$pw"
+      if [ "$plug_new" = 1 ] || [ "$f" != "tehas $role $plug_id" ] || [ "$(group_of "$name" | cut -d: -f3)" != "$gid" ]; then
+        die "the account $name is there and is not the $role user of the instance $plug_id; nothing was changed"
+      fi
+    elif [ -n "$(group_of "$name")" ]; then
+      die "the group $name is there without its account; nothing was changed"
+    fi
+  done
+  [ -z "$(group_of "tehas-$plug_id")" ] || [ "$plug_new" = 0 ] ||
+    die "the group tehas-$plug_id is there and is not the group of $path; nothing was changed"
+  for f in "${plugin_unit_names[@]}" sudoers; do
+    if [ "$f" = sudoers ]; then f=$plugin_sudoers/tehas-$plug_id; else f=$(plugin_unit_path "$f" "$plug_id"); fi
+    [ ! -e "$f" ] && [ ! -L "$f" ] && continue
+    if [ ! -f "$f" ] || [ -L "$f" ] || ! plugin_marked "$f" "$plug_id"; then
+      die "$f is there and was not written for the instance $plug_id; nothing was changed"
+    fi
+  done
+  while read -r d owner group _; do
+    o=$(owner_of "$d")
+    [ -n "$o" ] || continue
+    [ -d "$d" ] && [ ! -L "$d" ] || die "$d is there and is not a directory; nothing was changed"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    if [ -z "$uid" ] || [ -z "$gid" ] || [ "${o% *}" != "$uid $gid" ]; then
+      die "$d is there and is not $owner:$group; nothing was changed"
+    fi
+  done < <(plugin_dirs "$plug_id" "$user")
+
+  # Neither plugin user can change the view root's parents, nor the
+  # programs' directory and its parents.
+  while read -r d; do
+    root_only "$d" || die "$d must be root's and written by no one else (a plugin user could change the views under it); nothing was changed"
+  done < <(up_to_root "$plugin_var/$plug_id")
+  d=$plug_home/tehas/libexec
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    while read -r f; do
+      # shellcheck disable=SC2086  # two numbers
+      login_only "$f" $plug_login_ids || die "$f must be root's or $user's and written by no one else (the plugin users run the programs in $d); nothing was changed"
+    done < <(up_to_root "$d")
+  fi
+  # The unit text comes from root's copy: no other account can change it.
+  while read -r f; do
+    root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
+  done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
+}
+
+# Runs the system manager on units of the instance, for three asks only:
+# is-enabled --quiet, enable --now and try-restart.
+plugin_units_do() {
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "try-restart "?*) ;; *) return 2 ;; esac
+  systemctl "$@" >/dev/null 2>&1
+}
+
+# Makes what plugin_plan worked out. Each step is skipped when its result is
+# in place, so a second run changes nothing.
+plugin_apply() { # <user>
+  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units
+  if [ -z "$id" ]; then
+    [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
+    return 0
+  fi
+  if [ -n "$plug_move_id" ]; then
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: the instance $id is at $plug_path now"
+  fi
+  if [ "$plug_new" = 1 ]; then
+    install -d -m 755 "$plugin_records" || die "could not make $plugin_records"
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: recorded the instance $id at $plug_path"
+  fi
+  [ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id" || die "could not make the group tehas-$id"
+  for role in "${plugin_roles[@]}"; do
+    [ -n "$(passwd_of "tehas-$role-$id")" ] ||
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+        --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  case ",$(group_of "tehas-$id" | cut -d: -f4)," in
+    *",$user,"*) ;;
+    *)
+      usermod -aG "tehas-$id" "$user" || die "could not add $user to the group tehas-$id"
+      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager, user@${plug_login_ids% *}.service, starts again (a reboot does it)"
+      ;;
+  esac
+  install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
+  while read -r d owner group mode; do
+    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    o=$(owner_of "$d")
+    [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
+    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+  done < <(plugin_dirs "$id" "$user")
+  tmp=$(mktemp)
+  for unit in "${plugin_unit_names[@]}"; do
+    want=$(plugin_unit_path "$unit" "$id")
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" >"$tmp" ||
+      { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
+    cmp -s "$tmp" "$want" && continue
+    # A unit that was there with other text is restarted, if it runs, once
+    # the new text is loaded.
+    [ ! -e "$want" ] || restart+=("${want##*/}")
+    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+    changed=1
+  done
+  plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
+  want=$plugin_sudoers/tehas-$id
+  if ! cmp -s "$tmp" "$want"; then
+    visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo does not accept the rule for the instance $id"; }
+    install -D -m 440 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+  fi
+  rm -f "$tmp"
+  # Loaded and enabled when a text changed or a unit is not enabled, so a run
+  # after a failed enable, or after a unit was disabled by hand, mends it.
+  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  # A unit the system manager has not read since its file changed, as after a
+  # daemon-reload that failed, is read again and restarted, as a changed one is.
+  for unit in "${units[@]}"; do
+    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    changed=1
+    case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
+  done
+  for unit in "${units[@]}"; do
+    [ "$changed" = 0 ] || break
+    plugin_units_do is-enabled --quiet "$unit" || changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    systemctl daemon-reload || die "the system manager's daemon-reload failed"
+    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
+  fi
+  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
+    die "could not restart the changed units ${restart[*]} of the instance $id"
+  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+}
+
+do_plugins() { # <user> [--move <id> <path>]
+  local user=${1:-}
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--move <id> <path>]"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  case "$#:${1:-}" in 0:) ;; 3:--move) ;; *) echo "$usage" >&2; exit 64 ;; esac
+  [ "$(id -u)" = 0 ] || die "the plugins part must run as root: sudo ./bootstrap.sh plugins $user"
+  [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
+  [ -n "$(passwd_of "$user")" ] || die "no such user: $user"
+  [ "$#" = 0 ] || plugin_move "$2" "$3"
+  plugin_plan "$user"
+  plugin_apply "$user"
 }
 
 # --- shared -------------------------------------------------------------------
@@ -861,14 +1313,15 @@ do_user() {
 }
 
 case "${1:-}" in
-  root) do_root "${2:-}" "${3:-}" ;;
+  root) shift; do_root "$@" ;;
+  plugins) shift; do_plugins "$@" ;;
   slice) shift; do_slice "$@" ;;
   user) do_user ;;
   dev) shift; do_dev "$@" ;;
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac
