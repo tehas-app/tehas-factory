@@ -1255,3 +1255,35 @@ fn a_range_of_npm_is_met_or_not() {
         assert_eq!(satisfies(range, v(ver)), met, "{range} {ver}");
     }
 }
+
+/// Every package of the pinned Pi tree carries a license: an entry
+/// without one is a package nobody checked. The root entry names the
+/// tree itself, not a package, and answers for none. A regeneration
+/// that loses the field fails here, not in a scan.
+#[test]
+fn every_package_of_the_pi_lockfile_carries_a_license() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/npm/pi/package-lock.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let packages = lock["packages"].as_object().expect("packages map");
+    let mut missing = Vec::new();
+    for (path, entry) in packages {
+        if path.is_empty() {
+            continue;
+        }
+        if entry
+            .get("license")
+            .and_then(|l| l.as_str())
+            .unwrap_or("")
+            .is_empty()
+        {
+            missing.push(path.as_str());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "{} packages of {} name no license: {missing:?}",
+        missing.len(),
+        file.display()
+    );
+}
