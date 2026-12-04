@@ -107,6 +107,10 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
                         "frontmatter.description: expected 1 to {ABOUT_MAX} characters"
                     ));
                 }
+                // A chat shows the description too.
+                if html(v) {
+                    return Err(format!("frontmatter.description: {HTML_WHY}"));
+                }
                 about = Some(v.to_string());
             }
             "chats" if chats.is_some() => return Err("frontmatter.chats: there twice".to_string()),
@@ -222,7 +226,7 @@ fn not_text(v: &str) -> bool {
 const SETEXT_WHY: &str =
     "a line is underlined as a heading with === or ---: write it as ### with #";
 
-const HTML_WHY: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;";
+const HTML_WHY: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}";
 
 const EMPTY_ITEM_WHY: &str = "a list item is empty";
 
@@ -303,11 +307,12 @@ fn text(s: &str) -> Result<String, String> {
 
 /// Whether `s` has a `<` that a letter of any script, `/`, `!` or `?`
 /// follows, anywhere, code included. Each kind of HTML, a tag, an end tag,
-/// a comment, a declaration, a processing instruction, CDATA and an
-/// autolink, opens with such a pair in CommonMark and in HTML, so with
-/// none there is no HTML for readers to end in different places. The rule
-/// reads characters, not a parser's events, so no parser is trusted with
-/// it. A skill that needs the character writes `&lt;`.
+/// a comment, a declaration, a processing instruction and CDATA, opens
+/// with such a pair in CommonMark and in HTML, so with none there is no
+/// HTML for readers to end in different places. The rule reads
+/// characters, not a parser's events, so no parser is trusted with it. A
+/// skill that needs the character writes `&lt;`, and a placeholder in
+/// braces. It holds for the frontmatter's description too.
 fn html(s: &str) -> bool {
     s.split('<')
         .skip(1)
@@ -1269,9 +1274,19 @@ mod tests {
             let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
             assert_eq!(read(s.as_bytes()), Err(why.clone()), "{v:?}");
         }
-        for v in ["a < b", "x<1 and y <= 2", "<3 hearts", "Ask {name}", "Ask &lt;name&gt;"] {
+        for v in [
+            "a < b",
+            "x<1 and y <= 2",
+            "<3 hearts",
+            "Ask {name}",
+            "Ask &lt;name&gt;",
+        ] {
             let s = format!("---\ndescription: \"{v}\"\nchats: [obeya]\n---\nAsk.\n");
-            assert_eq!(read(s.as_bytes()).map(|f| f.about), Ok(v.to_string()), "{v:?}");
+            assert_eq!(
+                read(s.as_bytes()).map(|f| f.about),
+                Ok(v.to_string()),
+                "{v:?}"
+            );
         }
     }
 
