@@ -21,12 +21,19 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
     own.min(end.saturating_duration_since(now))
 }
 
-/// `call`'s answer, or `timeout` once `limit` has passed. A call that ends
-/// with no answer, as by a panic, is `unavailable`.
+/// `call`'s answer, or `timeout` once `limit` has passed. A call with no
+/// time left answers `timeout` and never starts, so nothing it does lands
+/// after the run. A call that ends with no answer, as by a panic, is
+/// `unavailable`.
 pub(crate) fn call<R: Send + 'static>(
     limit: Duration,
     call: impl FnOnce() -> Result<R, Error> + Send + 'static,
 ) -> Result<R, Error> {
+    if limit.is_zero() {
+        return Err(Error::Timeout(
+            "the run has no time left for the call".into(),
+        ));
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("tehas-host-call".into())
