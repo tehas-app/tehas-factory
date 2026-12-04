@@ -352,7 +352,10 @@ where X.Y.Z is the `ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env`
 repository on a commit of `main` or of a `vX.Y` branch. It reads that
 branch's rules from GitHub and refuses the tag unless they block deletion and
 force pushes and require a pull request: any account that can push can create
-a branch named `vX.Y`, so the name alone proves nothing. It builds the engine
+a branch named `vX.Y`, so the name alone proves nothing. It reads the branch
+by its full name, `refs/remotes/origin/<branch>`, and refuses the tag when a
+tag or another ref has a name that reads as the same branch, as a tag named
+`origin/main` would. It builds the engine
 with the npm tree `tools/engine/`, removes standard input and output with
 WASI-Virt, and refuses an engine that imports anything but the plugin world,
 `wasi:random`, `wasi:clocks` and `wasi:io/poll`
@@ -388,7 +391,10 @@ only because the tags are restricted: a tag ruleset limits the creation,
 update and deletion of `refs/tags/engine-componentize-js-*`, only the admin
 role may bypass it, and the `engine` environment admits those tags by a tag
 policy. `scripts/check-repo-settings.py` fails when the ruleset or the
-environment is missing, and its `--bypass` run, which the owner makes, fails
+environment is missing, and when a branch ruleset reaches `vX.Y` branches by a
+pattern rather than by their names, since a pattern would protect a branch
+that any account that can push creates. Its `--bypass` run, which the owner
+makes, fails
 when another actor may bypass the ruleset or the environment holds a secret.
 With immutable releases on, a setting of the repository the owner turns on,
 the files of a published engine cannot be replaced after it is published.

@@ -17,7 +17,11 @@
 # pushed by an admin of the repository on a commit of main or of a vX.Y
 # branch whose rules block its deletion and force pushes and take every
 # change through a pull request (any account that can push can create a
-# branch named vX.Y, so the name alone proves nothing). Those checks run
+# branch named vX.Y, so the name alone proves nothing, and
+# scripts/check-repo-settings.py fails when a branch ruleset reaches vX.Y
+# branches by a pattern, which would protect such a branch at once). The
+# branch is read as refs/remotes/origin/<branch>, and a tag or branch whose
+# name reads as the same short name refuses the tag. Those checks run
 # as the tagged commit has them, so they hold because the tags are
 # restricted, not by themselves: a tag ruleset limits who may create, move
 # or delete refs/tags/engine-componentize-js-*, only the admin role may
@@ -109,10 +113,17 @@ jobs:
           }
           # A branch counts only when its rules, as GitHub reads them now,
           # block its deletion and force pushes and require a pull request.
+          # git reads a short name as a ref under refs/, a tag or a branch
+          # before a remote branch, and any account that can push may push
+          # a tag named origin/main, so the branch is read by its full name,
+          # and a name that reads two ways refuses the tag.
           on=
           for b in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/); do
             [[ $b =~ ^(main|v[0-9]+\.[0-9]+)$ ]] || continue
-            git merge-base --is-ancestor HEAD "origin/$b" || continue
+            for other in "refs/origin/$b" "refs/tags/origin/$b" "refs/heads/origin/$b"; do
+              ! git show-ref --verify -q "$other" || { echo "origin/$b is ambiguous: $other names it too" >&2; exit 1; }
+            done
+            git merge-base --is-ancestor HEAD "refs/remotes/origin/$b" || continue
             rules=$(api "rules/branches/$b?per_page=100") || { echo "the rules of $b cannot be read" >&2; exit 1; }
             missing=$(jq -r 'if type == "array" then ["deletion", "non_fast_forward", "pull_request"] - [.[].type] | join(" ")
               else error("not a list") end' <<<"$rules") || { echo "the rules of $b are not a list of rules" >&2; exit 1; }

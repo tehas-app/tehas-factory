@@ -27,6 +27,10 @@ It checks:
 - the environment `engine`, which the engine workflow publishes in,
   exists, waits for a reviewer and admits the engine tags by a tag policy
   of its own;
+- no branch ruleset, whatever its enforcement, reaches vX.Y branches by a
+  pattern rather than by their names: the engine workflow counts a vX.Y
+  branch whose rules protect it, and a pattern would protect a branch any
+  account that can push creates, at any commit;
 - with --bypass, and only then, what CI's own token cannot read: that no
   branch ruleset names a bypass actor, that the tag rulesets which cover
   the engine tags let only the admin role bypass them, and that the
@@ -104,6 +108,12 @@ ADMIN_ROLE = ("RepositoryRole", 5)
 # prefix of the engine tags' own, which hold no `?`, `[` or `{`, so a
 # prefix GitHub would read as a pattern never counts.
 PREFIX_GLOB = re.compile(r"([^*]*)(\*\*?)")
+
+# A ref pattern's glob characters, as GitHub reads them, and the fixed
+# part a pattern must leave out for it to take in no vX.Y branch: the
+# start of refs/heads/vX.Y, or a whole one.
+GLOB = re.compile(r"[*?\[{\\]")
+VXY_START = re.compile(r"refs/heads/v[0-9]*(\.[0-9]*)?")
 
 # The checks a pull request into the default branch must wait for.
 # repo-settings itself joins this list only once its workflow is on the
@@ -356,6 +366,20 @@ def covers_engine_tags(pattern):
     return stem.startswith(prefix) and (star == "**" or "/" not in stem[len(prefix):])
 
 
+def reaches_vxy_by_pattern(pattern):
+    """Whether a branch ruleset's ref pattern may take in a vX.Y branch
+    other than by its exact name: `~ALL`, a pattern whose fixed part, up to
+    its first glob character, may begin refs/heads/vX.Y, or a pattern that
+    is not text. What follows the fixed part is taken to match anything."""
+    if pattern == "~ALL" or not isinstance(pattern, str):
+        return True
+    m = GLOB.search(pattern)
+    if not m:
+        return False
+    fixed = pattern[:m.start()]
+    return "refs/heads/v".startswith(fixed) or VXY_START.fullmatch(fixed) is not None
+
+
 def engine_tag_rulesets(source, repo, tag_ids):
     """The failed checks of the engine tags, and the tag rulesets that
     cover them: active, with no exclude, and together restricting their
@@ -537,6 +561,13 @@ def check(settings, source, root, checked=None):
         for name in REQUIRED_CHECKS:
             if name not in checks_seen:
                 fails.append(f"the default branch: the check {name!r} is not required")
+
+    for r in rulesets:
+        for pattern in ref_name(r).get("include") or []:
+            if reaches_vxy_by_pattern(pattern):
+                fails.append(f"the branch ruleset {r.get('name')!r} reaches vX.Y branches by the pattern {pattern!r}, "
+                             "not by their names: a branch any account that can push creates under it, at any "
+                             "commit, would count as protected for an engine tag")
 
     fails.extend(engine_tag_rulesets(source, repo, tag_ids)[0])
     fails.extend(environment_fails(source, repo))
