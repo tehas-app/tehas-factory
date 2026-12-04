@@ -498,8 +498,9 @@ class CheckRepoSettings(unittest.TestCase):
     def test_the_engine_release_files_are_gate_paths(self):
         # The workflow that builds and publishes the plugin engine, the tree
         # it builds it with, and the check it holds the engine to.
-        for path in [".github/workflows/engine.yml", "tools/engine/*",
-                     "console/xtask/src/engine.rs"]:
+        for path in [".github/workflows/engine.yml", "console/xtask/src/engine.rs",
+                     "tools/engine/build.mjs", "tools/engine/package-lock.json",
+                     "tools/engine/package.json"]:
             self.assertIn(path, GATE)
 
     def test_the_workflow_keeps_no_credentials_in_the_checkout(self):

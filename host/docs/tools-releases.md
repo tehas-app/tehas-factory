@@ -341,6 +341,26 @@ environment. `SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes
 nothing.
 
+### The plugin engine
+
+The engine plugins run in is StarlingMonkey through componentize-js, and its
+builds are not reproducible, so `.github/workflows/engine.yml` builds it once
+for each componentize-js release and publishes it under its sha256, which the
+operator pins. It runs on the push of a tag `engine-componentize-js-X.Y.Z`,
+where X.Y.Z is the `ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env`
+(`-N` after it for a rebuild of the same release), on a commit of `main` or of
+a `vX.Y` branch, pushed by an admin of the repository. It builds the engine
+with the npm tree `tools/engine/`, removes standard input and output with
+WASI-Virt, and refuses an engine that imports anything but the plugin world,
+`wasi:random`, `wasi:clocks` and `wasi:io/poll`
+(`cargo xtask engine-check`). A job of its own makes the engine's build
+provenance through GitHub's artifact attestations, and the last job verifies
+it and publishes `tehas-engine-<sha256>.wasm`, its `.sha256` and what it
+imports (`.wit`) as the tag's GitHub prerelease. It is never the latest
+release, and `tehas update` never lists it. A pull request that changes what
+the engine is built from builds and checks it, and publishes nothing. No
+secret is used.
+
 ### Prereleases
 
 A prerelease is a release of a version before it is final: `vX.Y.Z-alpha.N`,

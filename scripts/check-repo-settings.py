@@ -60,6 +60,7 @@ GATE_PATHS = [
     "api/plugins-review-account*",
     ".github/CODEOWNERS",
     ".github/merge-train.json",
+    ".github/workflows/engine.yml",
     ".github/workflows/merge-train.yml",
     ".github/workflows/release.yml",
     ".github/workflows/repo-settings.yml",
@@ -68,6 +69,11 @@ GATE_PATHS = [
     "scripts/check_repo_settings_test.py",
     "scripts/merge-train.py",
     "scripts/merge_train_test.py",
+    # The engine every factory runs plugins in: what builds and checks it.
+    "console/xtask/src/engine.rs",
+    "tools/engine/build.mjs",
+    "tools/engine/package-lock.json",
+    "tools/engine/package.json",
 ]
 
 # The checks a pull request into the default branch must wait for.

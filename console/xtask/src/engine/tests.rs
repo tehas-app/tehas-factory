@@ -103,7 +103,10 @@ fn the_plugin_world_at_another_version_is_refused() {
     assert_eq!(got.len(), 9, "{got:?}");
     let listing = BUILT.replace("@2.0.0", "@2.1.0");
     let got = refused(&listing);
-    assert!(got.iter().any(|r| r.contains("tehas:plugin/fs@2.1.0")), "{got:?}");
+    assert!(
+        got.iter().any(|r| r.contains("tehas:plugin/fs@2.1.0")),
+        "{got:?}"
+    );
 }
 
 #[test]

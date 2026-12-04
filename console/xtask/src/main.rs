@@ -160,7 +160,7 @@ fn config_check(args: &[String]) -> ExitCode {
 fn engine_check(args: &[String]) -> ExitCode {
     match engine::check(args) {
         Ok(name) => {
-            println!("{name}");
+            tehas_core::outln!("{name}");
             ExitCode::SUCCESS
         }
         Err((code, why)) => {
