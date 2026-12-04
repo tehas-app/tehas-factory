@@ -29,17 +29,59 @@ pub fn dir(root: &Path, commit: &str, rules: &Rules) -> PathBuf {
 /// The view of `commit` in `clone`, prepared under `root` unless it is
 /// there already. Ok: its directory. Err: why not, and nothing is left.
 pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result<PathBuf, String> {
-    let _ = (
-        clone,
-        commit,
-        rules,
-        root,
-        LINK_MAX,
-        git,
-        write,
-        Blobs::open,
-    );
-    Err("not built yet".to_string())
+    if !commit_id(commit) {
+        return Err(format!("not a commit id: {commit:?}"));
+    }
+    let to = dir(root, commit, rules);
+    if to.is_dir() {
+        return Ok(to);
+    }
+    let at = format!("{commit}^{{commit}}");
+    let listed = command(&git(clone, &["ls-tree", "-r", "-z", "--full-tree", &at]))
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("git ls-tree: {e}"))?;
+    if !listed.status.success() {
+        return Err(format!("no commit {commit} in {}", clone.display()));
+    }
+    let tracked = narrow::tracked(&listed.stdout)?;
+    let mut blobs = Blobs::open(clone)?;
+    let mut targets = BTreeMap::new();
+    for link in narrow::links(&tracked, rules) {
+        let mut text = Vec::new();
+        if blobs.read(&link.object, LINK_MAX, &mut text)? {
+            if let Ok(t) = String::from_utf8(text) {
+                targets.insert(link.path.clone(), t);
+            }
+        }
+    }
+    let placed = narrow::plan(&tracked, &targets, rules);
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
+    let tmp = root.join(format!(
+        ".{}.{}",
+        name.unwrap_or_default(),
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let written = mkdir(root, true)
+        .and_then(|()| mkdir(&tmp, false))
+        .map_err(|e| format!("cannot make {}: {e}", tmp.display()))
+        .and_then(|()| placed.iter().try_for_each(|p| write(&mut blobs, &tmp, p)));
+    blobs.close();
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    match fs::rename(&tmp, &to) {
+        Ok(()) => Ok(to),
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp);
+            // Another prepare of the same view came first.
+            to.is_dir()
+                .then_some(to.clone())
+                .ok_or_else(|| format!("cannot place {}: {e}", to.display()))
+        }
+    }
 }
 
 /// git on the clone with its fixed settings, then `args`.

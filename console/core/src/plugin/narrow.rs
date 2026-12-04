@@ -75,37 +75,86 @@ impl Rules {
     /// with a `/`, a path from the root. `*` matches any run of characters
     /// within one part. Err: the first rule that is not one.
     pub fn new(added: &[String]) -> Result<Rules, String> {
-        let _ = (added, RULE_MAX);
-        Ok(Rules { added: Vec::new() })
+        let mut rules = Vec::new();
+        for a in added {
+            let parts = parts(a.trim_end_matches('/')).filter(|_| a.len() <= RULE_MAX);
+            match parts {
+                Some(p) if p.len() == 1 => rules.push(Rule::Part(p[0].to_string())),
+                Some(p) => rules.push(Rule::Path(p.iter().map(|s| s.to_string()).collect())),
+                None => return Err(format!("not a path a view can leave out: {a:?}")),
+            }
+        }
+        Ok(Rules { added: rules })
     }
 
     /// The rules as one text, the same for the same rules in any order: what
     /// names a prepared view beside its commit.
     pub fn key(&self) -> String {
-        String::new()
+        let mut words: Vec<String> = self
+            .added
+            .iter()
+            .map(|r| match r {
+                Rule::Part(p) => p.clone(),
+                Rule::Path(p) => p.join("/"),
+            })
+            .collect();
+        words.sort();
+        words.dedup();
+        words.join("\n")
     }
 
     /// Whether `path` stays out of the view: a part of it matches a default
     /// or an added pattern, or it or a directory above it is an added path.
     /// A path that is not a plain relative one stays out too.
     pub fn left_out(&self, path: &str) -> bool {
-        let _ = (path, Rule::Part(String::new()), Rule::Path(Vec::new()));
-        false
+        let Some(parts) = parts(path) else {
+            return true;
+        };
+        let part = |pattern: &str| parts.iter().any(|p| matches(pattern, p));
+        LEFT_OUT.iter().any(|d| part(d))
+            || self.added.iter().any(|r| match r {
+                Rule::Part(p) => part(p),
+                Rule::Path(rule) => {
+                    rule.len() <= parts.len() && rule.iter().zip(&parts).all(|(r, p)| matches(r, p))
+                }
+            })
     }
 }
 
 /// The parts of a plain relative path: no empty part, no `.` or `..`, no
 /// control character, no backslash. None when it is not one.
 fn parts(path: &str) -> Option<Vec<&str>> {
-    let _ = path;
-    None
+    if path.chars().any(|c| c.is_control() || c == '\\') {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let plain = parts
+        .iter()
+        .all(|p| !p.is_empty() && *p != "." && *p != "..");
+    plain.then_some(parts)
 }
 
 /// `pattern` against one part, `*` any run of characters, ASCII case
 /// folded so `.ENV` and `KEY.PEM` stay out as well.
 fn matches(pattern: &str, part: &str) -> bool {
-    let _ = (pattern, part);
-    false
+    let p = pattern.to_ascii_lowercase();
+    let s = part.to_ascii_lowercase();
+    let mut pieces = p.split('*');
+    let first = pieces.next().unwrap_or_default();
+    let Some(mut rest) = s.strip_prefix(first) else {
+        return false;
+    };
+    let pieces: Vec<&str> = pieces.collect();
+    let Some((last, middle)) = pieces.split_last() else {
+        return rest.is_empty();
+    };
+    for m in middle {
+        match rest.find(m) {
+            Some(at) => rest = &rest[at + m.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 /// The tree's entries from `git ls-tree -r -z --full-tree <commit>`:
@@ -113,14 +162,43 @@ fn matches(pattern: &str, part: &str) -> bool {
 /// is dropped, as a plugin's paths are strings. Err: a record not of that
 /// shape.
 pub fn tracked(listing: &[u8]) -> Result<Vec<Tracked>, String> {
-    let _ = listing;
-    Ok(Vec::new())
+    let mut out = Vec::new();
+    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let bad = || format!("not a tree entry: {}", String::from_utf8_lossy(record));
+        let tab = record.iter().position(|b| *b == b'\t').ok_or_else(bad)?;
+        let head = std::str::from_utf8(&record[..tab]).map_err(|_| bad())?;
+        let mut words = head.split(' ');
+        let (Some(mode), Some(_kind), Some(object), None) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
+            return Err(bad());
+        };
+        if !crate::grammar::is_hex(object, 40, 64) {
+            return Err(bad());
+        }
+        let mode = match mode {
+            "100644" => Mode::File,
+            "100755" => Mode::Exec,
+            "120000" => Mode::Link,
+            _ => Mode::Other,
+        };
+        if let Ok(path) = std::str::from_utf8(&record[tab + 1..]) {
+            out.push(Tracked {
+                path: path.to_string(),
+                mode,
+                object: object.to_string(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The links whose targets [`plan`] needs: those not left out themselves.
 pub fn links<'a>(tracked: &'a [Tracked], rules: &Rules) -> Vec<&'a Tracked> {
-    let _ = (tracked, rules);
-    Vec::new()
+    tracked
+        .iter()
+        .filter(|t| t.mode == Mode::Link && !rules.left_out(&t.path))
+        .collect()
 }
 
 /// The files of the view, in the tree's order. A file or link left out by
@@ -129,16 +207,23 @@ pub fn links<'a>(tracked: &'a [Tracked], rules: &Rules) -> Vec<&'a Tracked> {
 /// absolute, reaches a path left out, a directory or nothing, or whose
 /// target is not in `targets` (by the link's path), is left out too.
 pub fn plan(tracked: &[Tracked], targets: &BTreeMap<String, String>, rules: &Rules) -> Vec<Placed> {
-    let _ = (
-        tracked,
-        targets,
-        rules,
-        Mode::File,
-        Mode::Exec,
-        Mode::Link,
-        Mode::Other,
-    );
-    Vec::new()
+    let by_path: BTreeMap<&str, &Tracked> = tracked.iter().map(|t| (t.path.as_str(), t)).collect();
+    tracked
+        .iter()
+        .filter(|t| !rules.left_out(&t.path))
+        .filter_map(|t| {
+            let file = match t.mode {
+                Mode::File | Mode::Exec => Some(t),
+                Mode::Link => resolve(t, &by_path, targets, rules),
+                Mode::Other => None,
+            }?;
+            Some(Placed {
+                path: t.path.clone(),
+                object: file.object.clone(),
+                exec: file.mode == Mode::Exec,
+            })
+        })
+        .collect()
 }
 
 /// The file `link` resolves to, or None.
@@ -148,15 +233,41 @@ fn resolve<'a>(
     targets: &BTreeMap<String, String>,
     rules: &Rules,
 ) -> Option<&'a Tracked> {
-    let _ = (link, by_path, targets, rules);
+    let mut at = link;
+    for _ in 0..HOPS {
+        let target = targets.get(&at.path)?;
+        let path = joined(&at.path, target)?;
+        if rules.left_out(&path) {
+            return None;
+        }
+        let next = *by_path.get(path.as_str())?;
+        match next.mode {
+            Mode::File | Mode::Exec => return Some(next),
+            Mode::Link => at = next,
+            Mode::Other => return None,
+        }
+    }
     None
 }
 
 /// `target` read from the directory of the link at `link`, as a path from
 /// the root: None when it is absolute or climbs above the root.
 fn joined(link: &str, target: &str) -> Option<String> {
-    let _ = (link, target);
-    None
+    if target.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = link.split('/').collect();
+    parts.pop();
+    for p in target.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 #[cfg(test)]

@@ -238,3 +238,48 @@ fn the_view_of_an_older_commit_is_that_commits_tree() {
         "its target is gone at the second commit"
     );
 }
+
+#[test]
+fn a_replaced_object_in_the_clone_is_not_read() {
+    let t = TestDir::new("narrow-replace");
+    let (clone, head) = fixture(&t);
+    let committed = git_in(&clone, &["rev-parse", "HEAD:README.md"]);
+    put(&t, "other", "replaced\n");
+    let other = git_in(
+        &clone,
+        &["hash-object", "-w", &t.join("other").display().to_string()],
+    );
+    git_in(&clone, &["replace", &committed, &other]);
+    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    assert_eq!(
+        fs::read_to_string(view.join("README.md")).unwrap(),
+        "committed\n"
+    );
+}
+
+#[test]
+fn a_link_target_longer_than_the_most_is_left_out() {
+    let t = TestDir::new("narrow-long");
+    let (clone, _) = fixture(&t);
+    let mut added = Vec::new();
+    for (name, n) in [("long-link", 2045), ("short-link", 2043)] {
+        // `./` n times and the name: 4099 bytes, over the most, or 4095.
+        put(&t, name, &format!("{}README.md", "./".repeat(n)));
+        let blob = git_in(
+            &clone,
+            &["hash-object", "-w", &t.join(name).display().to_string()],
+        );
+        let info = format!("120000,{blob},{name}");
+        git_in(&clone, &["update-index", "--add", "--cacheinfo", &info]);
+        added.push(name);
+    }
+    git_in(&clone, &["commit", "--quiet", "-m", "links"]);
+    let head = git_in(&clone, &["rev-parse", "HEAD"]);
+    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    assert_eq!(added, ["long-link", "short-link"]);
+    assert!(!view.join("long-link").exists());
+    assert_eq!(
+        fs::read_to_string(view.join("short-link")).unwrap(),
+        "committed\n"
+    );
+}
