@@ -250,7 +250,7 @@ why = "New at T4.1. The ports are data and pure functions; the fake that comes w
 [[check]]
 id = "digest-labels"
 rule = "R1"
-what = "a ticket digest's label names (TicketDigest.labels) are read only where they are shown, never as a decision input: outside the ports and the adapter that fills them, no module reads them"
+what = "a ticket digest's label names (TicketDigest.labels) are display only, never a decision input: the check counts a line that reads digest.labels or d.labels, and such a line sits only in the ports and the adapter that fills them"
 pattern = '\b(digest|d)\.labels\b'
 files = ["console/**/*.rs"]
 allowed = [
@@ -261,7 +261,7 @@ allowed = [
 ]
 comment = "//"
 max = 0
-why = "A regex floor; the dispatch test is the pin. The pattern catches only the names `digest` and `d`, so a read through any other name passes it, and the test holds the rule. New with ports Decided 130: TicketDigest.labels is for display alone, and a caller decides on marks. A module that shows the names joins `allowed` in the pull request that adds it, with a comment saying what it shows. The 2 are the dispatcher's own test that pins the rule, console/dispatch/src/read/board.rs's the_label_names_of_a_digest_are_never_read: it writes names into a digest and finds the page decide reads unchanged. A read anywhere else is a rise."
+why = "A regex floor; the dispatch test is the pin. The pattern catches only the names `digest` and `d`, so a read through any other name passes it; that test is the_label_names_of_a_digest_are_never_read, and the digest-labels entry of docs/architecture.md says what it proves. New with ports Decided 130: TicketDigest.labels is for display alone, and a caller decides on marks. A module that shows the names joins `allowed` in the pull request that adds it, with a comment saying what it shows. A read anywhere else is a rise."
 
 # The events (T11.1): each name is written once, in the events module.
 

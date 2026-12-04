@@ -137,7 +137,10 @@ floor (above): core, dispatch, items and cycle read the rule as well.
 names, `TicketDigest.labels`, to display: a line that reads `digest.labels`
 or `d.labels` counts anywhere in `console/` but the ports and the adapter
 that fills it. A caller decides on `marks`. A module that shows the names
-joins `allowed` with a comment saying what it shows. It is 0.
+joins `allowed` with a comment saying what it shows. It is 0. The
+dispatcher's test `the_label_names_of_a_digest_are_never_read` pins the
+rule: it maps a world whose tickets carry extra label names and one
+without, and finds the page `decide` reads the same.
 
 ## Write guards
 
