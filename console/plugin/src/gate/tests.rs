@@ -1326,6 +1326,91 @@ fn a_page_is_read_as_a_browser_tokenizes_it() {
     );
 }
 
+/// Inside `<svg>` and `<math>` a browser reads the text of a `title`,
+/// `textarea`, `noscript`, `xmp` or `style` as markup, and a `meta` or an
+/// `img` there breaks out into the page: none hides a refresh or a handler.
+#[test]
+fn markup_in_svg_and_math_is_read_as_a_browser_builds_it() {
+    let refresh = "<meta http-equiv=refresh content=\"0;url=http://127.0.0.1:8792/landed.html\">";
+    for (outer, inner) in [
+        ("svg", "title"),
+        ("svg", "textarea"),
+        ("svg", "noscript"),
+        ("svg", "xmp"),
+        ("svg", "style"),
+        ("svg", "iframe"),
+        ("svg", "noembed"),
+        ("svg", "noframes"),
+        ("math", "title"),
+        ("math", "noscript"),
+        ("math", "style"),
+    ] {
+        let doc = format!("<!doctype html><{outer}><{inner}>{refresh}</{inner}></{outer}>");
+        assert_eq!(
+            csp::blocks(doc.as_bytes()),
+            Err(csp::Refused::Refresh),
+            "{doc}"
+        );
+        let doc = format!(
+            "<!doctype html><{outer}><{inner}><img src=x onerror=go()></{inner}></{outer}>"
+        );
+        assert!(
+            matches!(csp::blocks(doc.as_bytes()), Err(csp::Refused::Handler(_))),
+            "{doc}"
+        );
+    }
+    // A script inside `<svg>` runs, and its hash is of its text as the tree
+    // holds it, character references decoded.
+    let b = csp::blocks(b"<svg><script>a&amp;&amp;b()</script></svg>").unwrap();
+    assert_eq!(b.scripts, vec![csp::hash(b"a&&b()")]);
+}
+
+/// Every page the reader before this one refused stays refused: a handler
+/// or a refresh in the text of an element a browser reads as raw text, in
+/// what a browser reads as a comment, in a tag the page ends inside, and
+/// with scripting on or off.
+#[test]
+fn every_refusal_of_the_earlier_reader_holds() {
+    let handler = "<img src=x onerror=go()>";
+    let refresh = "<meta http-equiv=refresh content=0>";
+    let mut docs = Vec::new();
+    for inner in [
+        "textarea",
+        "title",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "noscript",
+        "plaintext",
+    ] {
+        docs.push((format!("<{inner}>{handler}</{inner}>"), true));
+        docs.push((format!("<{inner}>{refresh}</{inner}>"), false));
+    }
+    for wrap in ["<?", "</ ", "<!x ", "<!doctype "] {
+        docs.push((format!("<p>a</p>{wrap}{handler}"), true));
+        docs.push((format!("<p>a</p>{wrap}{refresh}"), false));
+    }
+    docs.push(("<p>a</p><img src=x onerror=go()".to_string(), true));
+    docs.push((
+        "<p>a</p><meta http-equiv=refresh content=0".to_string(),
+        false,
+    ));
+    docs.push(("<p>a</p><head onload=go()>".to_string(), true));
+    docs.push(("<p>a</p><frameset onload=go()>".to_string(), true));
+    for (doc, handler) in docs {
+        let got = csp::blocks(doc.as_bytes());
+        if handler {
+            assert!(
+                matches!(got, Err(csp::Refused::Handler(_))),
+                "{doc}: {got:?}"
+            );
+        } else {
+            assert_eq!(got, Err(csp::Refused::Refresh), "{doc}");
+        }
+    }
+}
+
 #[test]
 fn a_page_with_an_inline_handler_or_a_meta_refresh_is_refused() {
     for doc in [
