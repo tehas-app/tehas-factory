@@ -1,0 +1,430 @@
+use super::*;
+use std::path::PathBuf;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A ports crate in small: a site, one handle with a supertrait, and the
+/// shapes of type the ports use.
+const SITE: &str = r#"
+/// One realm's supplier.
+pub trait Site: Send + Sync {
+    /// The realms this site serves.
+    fn realms(&self) -> &[Realm];
+    /// A people handle.
+    fn people(&self, by: &Actor, caller: Caller) -> Got<Box<dyn People + Send>>;
+    /// Calls by caller.
+    fn meter(&self) -> Vec<MeterRow>;
+}
+"#;
+
+const PEOPLE: &str = r#"
+use crate::ids::opaque;
+
+/// What a handle met.
+pub trait Reports {
+    /// The reports since the last take.
+    fn take_reports(&mut self) -> Vec<Report>;
+}
+
+/// People, of one realm.
+pub trait People: Reports {
+    /// Who this handle acts as.
+    fn me(&mut self) -> Got<Person>;
+    /// How many people, at most.
+    fn count(&mut self, since: At) -> Got<u64>;
+    /// Whether a login names a group.
+    fn is_group(&mut self, name: &Login, also: &[Login]) -> Got<bool>;
+    /// A secret only core holds.
+    fn token(&mut self) -> Got<Token>;
+}
+
+/// A person.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Person {
+    /// Their name, folded.
+    pub login: Login,
+    /// None for a deleted account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<AccountId>,
+    /// The posts, at most.
+    pub posts: NonZeroU32,
+    /// The stars, any number.
+    pub stars: NonZeroU64,
+    /// Their kind.
+    pub r#type: Kind,
+    /// Pairs.
+    pub pairs: Vec<(Login, bool)>,
+}
+
+/// What kind of account.
+pub enum Kind {
+    /// A person.
+    Person,
+    /// The site does not say.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which realm.
+pub enum Realm {
+    /// The code host's.
+    CodeHost,
+    /// The issues'.
+    Issues,
+}
+
+/// Who a handle acts as.
+pub enum Actor {
+    /// The factory, narrowed.
+    Ours(Kind),
+    /// A person, by key.
+    Person(Login),
+    /// No credential.
+    Anonymous,
+}
+
+/// What stopped a call.
+pub enum Outcome {
+    /// Not there.
+    NotFound,
+    /// Out of budget.
+    Spent {
+        /// When it has budget again.
+        until: At,
+    },
+}
+
+/// One kind of outcome a handle met.
+pub struct Report {
+    /// What stopped them.
+    pub outcome: Outcome,
+    /// How many calls.
+    pub calls: u32,
+}
+
+/// A caller's name.
+pub struct Caller(&'static str);
+
+/// Seconds since the epoch.
+pub struct At(i64);
+
+opaque!(
+    /// A name, folded.
+    Login
+);
+
+checked!(
+    /// The supplier's stable id.
+    AccountId,
+    "account id",
+    is_account_id
+);
+
+/// A value, or the outcome that stopped it.
+pub type Got<T> = Result<T, Outcome>;
+
+/// A credential.
+pub struct Token(String);
+
+#[cfg(test)]
+mod tests {
+    /// Never in the world.
+    pub struct Hidden;
+}
+"#;
+
+const SMALL: World = World {
+    handles: &[("People", "people")],
+    site: &["realms"],
+    cores: &[("People", "token")],
+};
+
+fn small() -> String {
+    render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .unwrap()
+}
+
+/// The lines of `text` from the one that starts `from` to the first after
+/// it that is `}` at the same indent.
+fn block(text: &str, from: &str) -> String {
+    let start = text
+        .find(from)
+        .unwrap_or_else(|| panic!("no {from:?} in:\n{text}"));
+    let indent = text[..start].rsplit('\n').next().unwrap_or("").to_string();
+    let rest = &text[start..];
+    let end = rest
+        .find(&format!("\n{indent}}}"))
+        .unwrap_or_else(|| panic!("{from:?} does not close in:\n{text}"));
+    rest[..end + indent.len() + 2].to_string()
+}
+
+#[test]
+fn the_committed_adapter_wit_is_what_adapter_wit_writes() {
+    let want = generate(&root()).unwrap();
+    let have = std::fs::read_to_string(root().join(OUT)).unwrap_or_default();
+    assert!(
+        have == want,
+        "{OUT} is not what console/ports makes: run `cargo xtask adapter-wit --root .` and commit it"
+    );
+}
+
+#[test]
+fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
+    let text = small();
+    assert!(
+        text.contains(&format!("\npackage {};\n", package())),
+        "{text}"
+    );
+    assert!(package().ends_with(":adapter@2.0.0"), "{}", package());
+    assert_eq!(
+        block(&text, "world adapter {"),
+        "world adapter {\n  import outcome;\n  export site;\n}"
+    );
+}
+
+#[test]
+fn a_struct_is_a_record_with_its_docs_and_kebab_names() {
+    let text = small();
+    assert_eq!(
+        block(&text, "record person {"),
+        "record person {\n\
+         \x20   /// Their name, folded.\n\
+         \x20   login: login,\n\
+         \x20   /// None for a deleted account.\n\
+         \x20   id: option<account-id>,\n\
+         \x20   /// The posts, at most.\n\
+         \x20   posts: u32,\n\
+         \x20   /// The stars, any number.\n\
+         \x20   stars: string,\n\
+         \x20   /// Their kind.\n\
+         \x20   %type: kind,\n\
+         \x20   /// Pairs.\n\
+         \x20   pairs: list<tuple<login, bool>>,\n\
+         \x20 }"
+    );
+    assert!(
+        text.contains("  /// A person.\n  record person {"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_unit_enum_is_an_enum_and_one_that_may_grow_carries_unknown() {
+    let text = small();
+    assert_eq!(
+        block(&text, "enum kind {"),
+        "enum kind {\n\
+         \x20   /// A person.\n\
+         \x20   person,\n\
+         \x20   /// The site does not say.\n\
+         \x20   unknown,\n\
+         \x20 }"
+    );
+    assert!(text.contains("enum realm {\n    /// The code host's.\n    code-host,"));
+}
+
+#[test]
+fn an_enum_with_content_is_a_variant_and_a_case_of_fields_its_own_record() {
+    let text = small();
+    assert_eq!(
+        block(&text, "variant actor {"),
+        "variant actor {\n\
+         \x20   /// The factory, narrowed.\n\
+         \x20   ours(kind),\n\
+         \x20   /// A person, by key.\n\
+         \x20   person(login),\n\
+         \x20   /// No credential.\n\
+         \x20   anonymous,\n\
+         \x20 }"
+    );
+    assert!(text.contains("    spent(outcome-spent),\n"), "{text}");
+    assert_eq!(
+        block(&text, "record outcome-spent {"),
+        "record outcome-spent {\n\
+         \x20   /// When it has budget again.\n\
+         \x20   until: at,\n\
+         \x20 }"
+    );
+}
+
+#[test]
+fn an_id_and_a_newtype_are_aliases_of_what_they_hold() {
+    let text = small();
+    assert!(text.contains("  /// A name, folded.\n  type login = string;\n"));
+    assert!(text.contains("  /// The supplier's stable id.\n  type account-id = string;\n"));
+    assert!(text.contains("  /// Seconds since the epoch.\n  type at = s64;\n"));
+    assert!(text.contains("  /// A caller's name.\n  type caller = string;\n"));
+}
+
+#[test]
+fn no_u64_crosses_a_number_past_u32_is_its_decimal_text() {
+    let text = small();
+    assert!(!text.contains("u64"), "{text}");
+    assert!(text.contains("count: func(since: at) -> result<string, outcome>;"));
+}
+
+#[test]
+fn a_handle_is_a_resource_the_site_opens_with_its_supertraits_methods() {
+    let text = small();
+    assert_eq!(
+        block(&text, "resource people {"),
+        "resource people {\n\
+         \x20   /// A people handle.\n\
+         \x20   open: static func(by: actor, caller: caller) -> result<people, outcome>;\n\
+         \x20   /// The reports since the last take.\n\
+         \x20   take-reports: func() -> list<report>;\n\
+         \x20   /// Who this handle acts as.\n\
+         \x20   me: func() -> result<person, outcome>;\n\
+         \x20   /// How many people, at most.\n\
+         \x20   count: func(since: at) -> result<string, outcome>;\n\
+         \x20   /// Whether a login names a group.\n\
+         \x20   is-group: func(name: login, also: list<login>) -> result<bool, outcome>;\n\
+         \x20 }"
+    );
+    assert!(text.contains("  /// The realms this site serves.\n  realms: func() -> list<realm>;\n"));
+}
+
+#[test]
+fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
+    let text = small();
+    for absent in ["token", "meter", "meter-row", "hidden"] {
+        assert!(
+            !text.contains(&format!("{absent}:")) && !text.contains(&format!(" {absent} {{")),
+            "{absent} is in:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn the_site_uses_the_types_it_names_from_the_type_owner() {
+    let text = small();
+    assert!(
+        text.contains(
+            "  use outcome.{actor, at, caller, login, outcome, person, realm, report};\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_type_it_cannot_write_is_an_error_naming_it() {
+    let bad = "pub trait People: Reports {\n    /// A map.\n    fn map(&mut self) -> Got<HashMap<Login, u32>>;\n}\n";
+    let err = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace("pub trait People: Reports {", "pub trait Gone {"),
+            ),
+            ("bad.rs".to_string(), bad.to_string()),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("HashMap"), "{err}");
+    let err = render(
+        &World {
+            handles: &[("Nobody", "nobody")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("Nobody"), "{err}");
+}
+
+#[test]
+fn the_ports_world_parses_as_wit() {
+    let text = generate(&root()).unwrap();
+    wit_parser::Resolve::new()
+        .push_str(OUT, &text)
+        .unwrap_or_else(|e| panic!("{OUT} does not parse: {e:?}\n{text}"));
+    let small = small();
+    wit_parser::Resolve::new()
+        .push_str("small.wit", &small)
+        .unwrap_or_else(|e| panic!("the small world does not parse: {e:?}\n{small}"));
+}
+
+fn with(extra: &str) -> Result<String, String> {
+    render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+            ("extra.rs".to_string(), extra.to_string()),
+        ],
+    )
+}
+
+#[test]
+fn a_type_defined_twice_is_an_error_when_the_world_reaches_it() {
+    let err = with("/// Another.\npub struct Login(u32);\n").unwrap_err();
+    assert!(err.contains("Login is defined twice"), "{err}");
+    // One the world does not reach may be defined twice.
+    let text = with("pub struct MeterRow;\n").unwrap();
+    assert_eq!(text, small());
+}
+
+#[test]
+fn a_test_modules_types_are_not_the_ports() {
+    let text = with("#[cfg(test)]\nmod tests {\n    pub struct Login(u32);\n}\n").unwrap();
+    assert_eq!(text, small());
+}
+
+#[test]
+fn a_blank_doc_line_stays_a_bare_doc_line() {
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(
+                    "/// What kind of account.",
+                    "/// What kind.\n///\n/// Of account.",
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("  /// What kind.\n  ///\n  /// Of account.\n  enum kind {"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_generic_type_alone_has_no_wit() {
+    let err = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(
+                    "fn me(&mut self) -> Got<Person>;",
+                    "fn me(&mut self) -> Got<Took<Person>>;",
+                ),
+            ),
+            (
+                "took.rs".to_string(),
+                "/// Some.\npub struct Took<T> {\n    /// Them.\n    pub items: Vec<T>,\n}\n"
+                    .to_string(),
+            ),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("generic"), "{err}");
+}
