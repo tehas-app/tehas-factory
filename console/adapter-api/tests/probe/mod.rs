@@ -10,9 +10,10 @@
 mod code_host;
 mod tickets;
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::{cross, Adapter};
@@ -69,15 +70,114 @@ fn kind<'a>(resolve: &'a Resolve, ty: &Type) -> &'a TypeDefKind {
 }
 
 /// The bytes of the one buffer every tag of the aliased probe's `tags`
-/// answer points at.
+/// answer points at, where its strings are UTF-8 or latin1.
 pub const ALIASED: u32 = 1 << 20;
 
+/// The UTF-16 units of that buffer, where its strings are UTF-16: so many
+/// units of three UTF-8 bytes are just past 1 MiB, so the host's string
+/// of them, grown by doubling, holds 2 MiB, three times the 699052 bytes
+/// the adapter's memory holds.
+pub const UNITS: u32 = 349_526;
+
+/// The bit of a latin1+utf16 string's length that says it is UTF-16.
+const UTF16_TAG: u32 = 1 << 31;
+
+/// How the probe's strings are encoded in its memory (the canonical
+/// option `string-encoding`), and what its aliased buffer holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Strings {
+    /// UTF-8: `ALIASED` bytes of `a`, one byte each in UTF-8.
+    Utf8,
+    /// UTF-16: `UNITS` units of U+4E4E, three bytes each in UTF-8.
+    Utf16,
+    /// latin1+utf16, a latin1 string: `ALIASED` bytes of U+00FF, two bytes
+    /// each in UTF-8.
+    Latin1,
+    /// latin1+utf16, a UTF-16 string: as `Utf16`, its length tagged.
+    Latin1Utf16,
+}
+
+impl Strings {
+    fn encoding(self) -> wit_component::StringEncoding {
+        match self {
+            Strings::Utf8 => wit_component::StringEncoding::UTF8,
+            Strings::Utf16 => wit_component::StringEncoding::UTF16,
+            Strings::Latin1 | Strings::Latin1Utf16 => wit_component::StringEncoding::CompactUTF16,
+        }
+    }
+
+    /// The buffer's bytes, the byte it is filled with, and the length a
+    /// string of all of it, or of its first 40 characters, is given.
+    pub fn buffer(self) -> (u32, u8, u32, u32) {
+        match self {
+            Strings::Utf8 => (ALIASED, b'a', ALIASED, 40),
+            Strings::Utf16 => (2 * UNITS, 0x4E, UNITS, 40),
+            Strings::Latin1 => (ALIASED, 0xFF, ALIASED, 40),
+            Strings::Latin1Utf16 => (2 * UNITS, 0x4E, UNITS | UTF16_TAG, 40 | UTF16_TAG),
+        }
+    }
+}
+
+/// Which probe: the one that forwards each call, or one that answers or
+/// asks with aliased strings.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    /// Each export forwards to its import.
+    Forward,
+    /// `aliased_tags` in place of the forwarding `tags`, its strings
+    /// encoded so.
+    Aliased(Strings),
+    /// `aliased_numbers` in place of the forwarding `what-are`.
+    AliasedImport,
+}
+
+/// The strings the aliased import probe gives `what-are`, each the same
+/// buffer of `ALIASED` bytes.
+pub const NUMBERS: u32 = 128;
+
+/// The aliased import probe's `[method]tickets.what-are`: whatever it was
+/// asked, it asks its host's `what-are` of `NUMBERS` strings, every one
+/// the same buffer of `ALIASED` bytes of `1`, and answers what came back.
+fn aliased_numbers(
+    sizes: &SizeAlign,
+    f: &wit_parser::Function,
+    import: usize,
+    params: &[&str],
+) -> String {
+    assert_eq!(params.len(), 3, "what-are takes a handle and a list");
+    let size = sizes
+        .size(f.result.as_ref().expect("an answer"))
+        .size_wasm32();
+    format!(
+        "(param {}) (result i32) (local $r i32) (local $buf i32) (local $list i32) (local $i i32)\n\
+         \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+         \x20 (local.set $buf (call $alloc (i32.const {ALIASED})))\n\
+         \x20 (memory.fill (local.get $buf) (i32.const 49) (i32.const {ALIASED}))\n\
+         \x20 (local.set $list (call $alloc (i32.const {list})))\n\
+         \x20 (block $done (loop $each\n\
+         \x20   (br_if $done (i32.ge_u (local.get $i) (i32.const {NUMBERS})))\n\
+         \x20   (i32.store (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const 8))) (local.get $buf))\n\
+         \x20   (i32.store offset=4 (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const 8))) (i32.const {ALIASED}))\n\
+         \x20   (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+         \x20   (br $each)))\n\
+         \x20 (call $f{import} (local.get 0) (local.get $list) (i32.const {NUMBERS}) (local.get $r))\n\
+         \x20 (local.get $r)",
+        params.join(" "),
+        list = NUMBERS * 8,
+    )
+}
+
 /// The aliased probe's `[method]code-host.tags`: an answer of as many tags
-/// as the bound asks, every one of whose names is the same buffer of
-/// `ALIASED` bytes of `a` and whose commit is the first 40 of them. The
+/// as the bound asks, every one of whose names is the same buffer, encoded
+/// as `strings` says, and whose commit is its first 40 characters. The
 /// adapter's memory holds the buffer once; the host that copied each item
 /// whole would copy it once a tag.
-fn aliased_tags(resolve: &Resolve, sizes: &SizeAlign, f: &wit_parser::Function) -> String {
+fn aliased_tags(
+    resolve: &Resolve,
+    sizes: &SizeAlign,
+    f: &wit_parser::Function,
+    strings: Strings,
+) -> String {
     let answer = f.result.as_ref().expect("an answer");
     let TypeDefKind::Result(r) = kind(resolve, answer) else {
         panic!("tags answers a result")
@@ -104,19 +204,22 @@ fn aliased_tags(resolve: &Resolve, sizes: &SizeAlign, f: &wit_parser::Function) 
     let payload = sizes
         .payload_offset(wit_parser::Int::U8, [Some(ok), r.err.as_ref()])
         .size_wasm32();
+    let (bytes, fill, whole, first) = strings.buffer();
+    // Lengths past i32::MAX, a tagged one, written as the i32 of their bits.
+    let (whole, first) = (whole as i32, first as i32);
     format!(
         "(param i32 i32) (result i32) (local $r i32) (local $buf i32) (local $list i32) (local $i i32) (local $at i32)\n\
          \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-         \x20 (local.set $buf (call $alloc (i32.const {ALIASED})))\n\
-         \x20 (memory.fill (local.get $buf) (i32.const 97) (i32.const {ALIASED}))\n\
+         \x20 (local.set $buf (call $alloc (i32.const {bytes})))\n\
+         \x20 (memory.fill (local.get $buf) (i32.const {fill}) (i32.const {bytes}))\n\
          \x20 (local.set $list (call $alloc (i32.mul (local.get 1) (i32.const {item}))))\n\
          \x20 (block $done (loop $each\n\
          \x20   (br_if $done (i32.ge_u (local.get $i) (local.get 1)))\n\
          \x20   (local.set $at (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const {item}))))\n\
          \x20   (i32.store offset={name} (local.get $at) (local.get $buf))\n\
-         \x20   (i32.store offset={name_len} (local.get $at) (i32.const {ALIASED}))\n\
+         \x20   (i32.store offset={name_len} (local.get $at) (i32.const {whole}))\n\
          \x20   (i32.store offset={commit} (local.get $at) (local.get $buf))\n\
-         \x20   (i32.store offset={commit_len} (local.get $at) (i32.const 40))\n\
+         \x20   (i32.store offset={commit_len} (local.get $at) (i32.const {first}))\n\
          \x20   (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
          \x20   (br $each)))\n\
          \x20 (i32.store8 (local.get $r) (i32.const 0))\n\
@@ -129,9 +232,9 @@ fn aliased_tags(resolve: &Resolve, sizes: &SizeAlign, f: &wit_parser::Function) 
     )
 }
 
-/// The probe's core module, as WAT, from the site interface of `resolve`;
-/// `aliased`, with `aliased_tags` in place of the forwarding `tags`.
-fn module(resolve: &Resolve, aliased: bool) -> String {
+/// The probe's core module of `kind`, as WAT, from the site interface of
+/// `resolve`.
+fn module(resolve: &Resolve, kind: Kind) -> String {
     let site = resolve
         .interfaces
         .iter()
@@ -192,14 +295,17 @@ fn module(resolve: &Resolve, aliased: bool) -> String {
             _ => None,
         };
         assert!(import.retptr, "{} answers through memory", f.name);
-        if aliased && f.name == "[method]code-host.tags" {
-            writeln!(
-                funcs,
-                "(func (export \"{site_name}#{}\") {})",
-                f.name,
-                aliased_tags(resolve, &sizes, f)
-            )
-            .unwrap();
+        let aliased = match kind {
+            Kind::Aliased(strings) if f.name == "[method]code-host.tags" => {
+                Some(aliased_tags(resolve, &sizes, f, strings))
+            }
+            Kind::AliasedImport if f.name == "[method]tickets.what-are" => {
+                Some(aliased_numbers(&sizes, f, n, &params))
+            }
+            _ => None,
+        };
+        if let Some(body) = aliased {
+            writeln!(funcs, "(func (export \"{site_name}#{}\") {body})", f.name).unwrap();
             continue;
         }
         let ty = answer.expect("an answer");
@@ -258,56 +364,63 @@ fn module(resolve: &Resolve, aliased: bool) -> String {
     )
 }
 
-/// The probe, built once: its engine, its component, and the name of the
-/// interface it imports and exports; `aliased`, the aliased probe's.
-fn probe(aliased: bool) -> &'static (Engine, Component, String) {
-    static PROBE_COMPONENT: OnceLock<(Engine, Component, String)> = OnceLock::new();
-    static ALIASED_COMPONENT: OnceLock<(Engine, Component, String)> = OnceLock::new();
-    let built = if aliased {
-        &ALIASED_COMPONENT
-    } else {
-        &PROBE_COMPONENT
-    };
-    built.get_or_init(|| {
-        let mut resolve = Resolve::new();
-        resolve
-            .push_dir(dir("../../api/adapter"))
-            .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-        let (package, _) = resolve
-            .push_dir(dir("tests/probe/wit"))
-            .expect("the probe's world");
-        let world = resolve
-            .select_world(&[package], Some("probe"))
-            .expect("the probe world");
-        let site = resolve
-            .interfaces
-            .iter()
-            .find(|(_, i)| i.name.as_deref() == Some("site"))
-            .map(|(id, _)| id)
-            .expect("the world has a site");
-        let site = resolve.id_of(site).expect("the site's name");
-        let wat = module(&resolve, aliased);
-        let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
-        wit_component::embed_component_metadata(
-            &mut core,
-            &resolve,
-            world,
-            wit_component::StringEncoding::UTF8,
-            false,
-        )
-        .expect("the world embeds");
-        let bytes = wit_component::ComponentEncoder::default()
-            .module(&core)
-            .expect("the module reads")
-            .validate(true)
-            .encode()
-            .unwrap_or_else(|e| panic!("the probe does not encode: {e:?}\n{wat}"));
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        let engine = Engine::new(&config).expect("an engine");
-        let component = Component::new(&engine, bytes).expect("the probe compiles");
-        (engine, component, site)
-    })
+type Built = &'static (Engine, Component, String);
+
+/// The probe of `kind`, built once: its engine, its component, and the
+/// name of the interface it imports and exports.
+fn probe(kind: Kind) -> Built {
+    static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
+    let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
+    let made: &mut Built = built
+        .get_or_insert_with(HashMap::new)
+        .entry(kind)
+        .or_insert_with(|| Box::leak(Box::new(build(kind))));
+    made
+}
+
+/// The probe of `kind`, built.
+fn build(kind: Kind) -> (Engine, Component, String) {
+    let mut resolve = Resolve::new();
+    resolve
+        .push_dir(dir("../../api/adapter"))
+        .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
+    let (package, _) = resolve
+        .push_dir(dir("tests/probe/wit"))
+        .expect("the probe's world");
+    let world = resolve
+        .select_world(&[package], Some("probe"))
+        .expect("the probe world");
+    let site = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("site"))
+        .map(|(id, _)| id)
+        .expect("the world has a site");
+    let site = resolve.id_of(site).expect("the site's name");
+    let wat = module(&resolve, kind);
+    let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
+    wit_component::embed_component_metadata(
+        &mut core,
+        &resolve,
+        world,
+        match kind {
+            Kind::Aliased(strings) => strings.encoding(),
+            Kind::Forward | Kind::AliasedImport => wit_component::StringEncoding::UTF8,
+        },
+        false,
+    )
+    .expect("the world embeds");
+    let bytes = wit_component::ComponentEncoder::default()
+        .module(&core)
+        .expect("the module reads")
+        .validate(true)
+        .encode()
+        .unwrap_or_else(|e| panic!("the probe does not encode: {e:?}\n{wat}"));
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    let engine = Engine::new(&config).expect("an engine");
+    let component = Component::new(&engine, bytes).expect("the probe compiles");
+    (engine, component, site)
 }
 
 /// What the test's host answers in place of the fake.
@@ -624,27 +737,42 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
-    made(site, lie, held, MEMORY, false).expect("the probe answers the world")
+    made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
 }
 
-/// An adapter of one pass through the aliased probe (`aliased_tags`).
-pub fn aliased(site: impl Site + 'static) -> Adapter<Host> {
-    made(site, Lie::None, Arc::default(), MEMORY, true).expect("the probe answers the world")
+/// An adapter of one pass through the aliased probe (`aliased_tags`), its
+/// strings encoded so.
+pub fn aliased(site: impl Site + 'static, strings: Strings) -> Adapter<Host> {
+    made(
+        site,
+        Lie::None,
+        Arc::default(),
+        MEMORY,
+        Kind::Aliased(strings),
+    )
+    .expect("the probe answers the world")
+}
+
+/// An adapter of one pass through the aliased import probe
+/// (`aliased_numbers`).
+pub fn aliased_import(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, Kind::AliasedImport)
+        .expect("the probe answers the world")
 }
 
 /// The most bytes of memory the probe's store lets its instance have.
 pub const MEMORY: usize = 4 << 20;
 
-/// An adapter of one pass through the probe, or the aliased probe, over
-/// `site`, its store's memory held to `memory` bytes.
+/// An adapter of one pass through the probe of `kind` over `site`, its
+/// store's memory held to `memory` bytes.
 pub fn made(
     site: impl Site + 'static,
     lie: Lie,
     held: Arc<AtomicUsize>,
     memory: usize,
-    aliased: bool,
+    kind: Kind,
 ) -> wasmtime::Result<Adapter<Host>> {
-    let (engine, component, name) = probe(aliased);
+    let (engine, component, name) = probe(kind);
     let mut linker = Linker::new(engine);
     link(&mut linker, name).expect("the world links");
     let store = Store::new(

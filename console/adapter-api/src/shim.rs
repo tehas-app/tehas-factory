@@ -49,15 +49,26 @@ const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 /// What an answer past its bound, or past `ANSWER`, is.
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
-/// The most bytes the host copies of one answer. wasmtime counts each
+/// The most bytes the host holds of one answer as it reads it. Half of a
+/// run's memory cap (operator, part 1.4).
+const HOST: usize = 64 << 20;
+
+/// The budget of one answer, a third of `HOST`. wasmtime counts each
 /// string's bytes, and each list's items at their size in the host, as it
 /// lifts an answer, and stops the lift before the copy that would pass it
 /// (`Store::set_hostcall_fuel`, a budget of each call). Every string and
 /// list counts, though it points at bytes another did, so an answer whose
 /// items share one buffer of the adapter's memory is held to this however
 /// many times it names the buffer, and so are its items: each counts at
-/// least a byte. Half of a run's memory cap (operator, part 1.4).
-const ANSWER: usize = 64 << 20;
+/// least a byte.
+///
+/// A string counts its bytes in the adapter's own encoding, and the host
+/// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
+/// at most three, and the string grows by doubling as it is decoded, so
+/// the host holds at most three times the count, `HOST`. Read whole, an
+/// answer is then moved into the ports' types: its strings are moved, and
+/// its lists' items, counted once here, are held twice for a moment.
+const ANSWER: usize = HOST / 3;
 
 /// The most items an answer read with `window` holds.
 fn most(window: Window) -> u32 {
@@ -98,9 +109,16 @@ enum Fault {
 }
 
 impl Fault {
+    /// The budget is spent past its end either as the host reads the
+    /// answer, which is `Past`, or as it reads what the adapter gave one
+    /// of its imports, which is the adapter's own fault, a trap. wasmtime
+    /// marks a fault raised while the adapter's code runs with its frames
+    /// (`WasmBacktrace`, on in an engine unless it is configured off); the
+    /// answer is read after that code returned.
     fn of(e: &wasmtime::Error) -> Fault {
+        let running = e.downcast_ref::<wasmtime::WasmBacktrace>().is_some();
         match e.downcast_ref::<wasmtime::Trap>() {
-            Some(wasmtime::Trap::HostcallFuelExhausted) => Fault::Past,
+            Some(wasmtime::Trap::HostcallFuelExhausted) if !running => Fault::Past,
             _ => Fault::Trapped,
         }
     }
@@ -142,7 +160,9 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// `linker`, and the realms it serves, asked once. The store's data
     /// gives the limiter of its memory, which holds the instance from its
     /// start, so what the adapter holds stays within the store's limits;
-    /// what the host copies of each answer is held to `ANSWER`.
+    /// what the host copies of each answer is held to `ANSWER`. The engine
+    /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
+    /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
     pub fn new(
         mut store: Store<T>,
         component: &Component,
@@ -195,6 +215,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
                 port,
                 handle,
                 trapped: 0,
+                past: 0,
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(_) => Err(TRAPPED),
@@ -227,12 +248,14 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
 }
 
 /// A handle of the adapter's: its port, its resource in the pass's
-/// instance, and the calls of it that trapped since the last take.
+/// instance, and the calls of it that trapped, and that answered past
+/// `ANSWER`, since the last take.
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
     handle: ResourceAny,
     trapped: u32,
+    past: u32,
 }
 
 impl<T> Drop for Handle<T> {
@@ -255,11 +278,14 @@ impl<T: Send + 'static> Handle<T> {
         }
     }
 
-    /// What a call that gave no answer answers; a trap is counted.
+    /// What a call that gave no answer answers; a trap, and an answer
+    /// past `ANSWER`, is counted.
     fn failed(&mut self, fault: &Fault) -> Outcome {
-        if let Fault::Trapped = fault {
-            self.trapped += 1;
-        }
+        let count = match fault {
+            Fault::Trapped => &mut self.trapped,
+            Fault::Past => &mut self.past,
+        };
+        *count = count.saturating_add(1);
         fault.outcome()
     }
 
@@ -309,16 +335,22 @@ impl<T: Send + 'static> Handle<T> {
             .collect()
     }
 
-    /// The reports of the resource, with this handle's own of its traps.
+    /// The reports of the resource, with this handle's own of its traps
+    /// and of its answers past `ANSWER`.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
         let mut reports: Vec<Report> = match self.raw(take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             _ => Vec::new(),
         };
-        if self.trapped > 0 {
-            let mut own = Report::new(self.port, TRAPPED);
-            own.calls = std::mem::take(&mut self.trapped);
-            reports.push(own);
+        for (fault, calls) in [
+            (Fault::Trapped, std::mem::take(&mut self.trapped)),
+            (Fault::Past, std::mem::take(&mut self.past)),
+        ] {
+            if calls > 0 {
+                let mut own = Report::new(self.port, fault.outcome());
+                own.calls = calls;
+                reports.push(own);
+            }
         }
         reports
     }

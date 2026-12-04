@@ -2,17 +2,33 @@
 //! lists may all point at the same bytes of the adapter's memory, so the
 //! host that copied every item whole could copy many times the memory the
 //! adapter may have. The shim holds each answer to a budget of bytes as it
-//! is read: past it the answer is `Unread(Cut)`.
+//! is read: past it the answer is `Unread(Cut)`. wasmtime counts that
+//! budget in the adapter's own encoding of its strings, and decoding them
+//! to UTF-8 at most triples them, so the budget is a third of what the
+//! host may hold. A string an adapter gives an import past the budget is
+//! the adapter's fault: a trap.
+
+use std::num::NonZeroU64;
 
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::*;
 
-use crate::probe::{self, Lie, ALIASED, MEMORY};
+use crate::probe::{self, Kind, Lie, Strings, ALIASED, MEMORY};
 
 const C: Caller = Caller::new("test.adapter");
 
-/// The shim's budget of one answer (`ANSWER` in src/shim.rs).
-const BUDGET: usize = 64 << 20;
+/// The most bytes the host holds of one answer as it reads it (`HOST` in
+/// src/shim.rs).
+const HOST: usize = 64 << 20;
+
+/// The shim's budget of one answer, counted in the adapter's encoding
+/// (`ANSWER` in src/shim.rs).
+const BUDGET: usize = HOST / 3;
+
+const TRAPPED: Outcome = Outcome::Unavailable {
+    why: Passing::Server,
+    sent: Sent::Maybe,
+};
 
 fn b(n: u32) -> Bound {
     Bound::new(n).unwrap()
@@ -27,38 +43,80 @@ fn measured<R>(read: impl FnOnce() -> R) -> (R, usize) {
     (answer, most.saturating_sub(before))
 }
 
-#[test]
-fn an_aliased_answer_is_cut_before_the_host_copies_past_its_budget() {
+/// The aliased probe's `tags`, its strings encoded as `strings`, asked for
+/// 4096 tags: it is `Unread(Cut)`, and the host held at most `most` bytes
+/// more while it read it. The cut is counted in the handle's reports, and
+/// the instance answers no more after it, as after a trap.
+fn cut_within(strings: Strings, most: usize) {
     let w = World::new();
-    let adapter = probe::aliased(FakeSite::new(&w));
+    let adapter = probe::aliased(FakeSite::new(&w), strings);
     let mut h = adapter.code_host(&Actor::Ours(Scope::Full), C).unwrap();
     let tags: u32 = 4096;
-    let whole = tags as usize * ALIASED as usize;
-    // Copied item by item, the answer is a thousand times the memory the
+    let whole = tags as usize * strings.buffer().0 as usize;
+    // Copied item by item, the answer is hundreds of times the memory the
     // adapter may have, and far past the budget.
-    assert!(whole > 1000 * MEMORY);
-    assert!(whole > 60 * BUDGET);
+    assert!(whole > 500 * MEMORY);
+    assert!(whole > 40 * HOST);
     let (answer, copied) = measured(|| h.tags(b(tags)).map(|t| t.into_items().len()));
-    eprintln!("the host held at most {copied} bytes more while it read {whole} bytes of tags");
-    assert_eq!(answer, Err(Outcome::Unread(Unread::Cut)));
+    eprintln!(
+        "{strings:?}: the host held at most {copied} bytes more while it read {whole} bytes of tags"
+    );
+    assert_eq!(answer, Err(Outcome::Unread(Unread::Cut)), "{strings:?}");
     assert!(
-        copied <= BUDGET,
-        "{copied} bytes copied, the budget is {BUDGET}"
+        copied <= most,
+        "{strings:?}: {copied} bytes copied, at most {most} may be"
     );
     // The cut leaves the instance, as a trap does: it answers no more.
-    assert_eq!(
-        h.facts().map(|_| ()),
-        Err(Outcome::Unavailable {
-            why: Passing::Server,
-            sent: Sent::Maybe,
-        })
-    );
+    assert_eq!(h.facts().map(|_| ()), Err(TRAPPED));
+    let mut trapped = Report::new(PortName::CodeHost, TRAPPED);
+    trapped.calls = 1;
+    let mut cut = Report::new(PortName::CodeHost, Outcome::Unread(Unread::Cut));
+    cut.calls = 1;
+    assert_eq!(h.take_reports(), vec![trapped, cut], "{strings:?}");
+}
+
+#[test]
+fn an_aliased_answer_is_cut_before_the_host_copies_past_its_budget() {
+    // UTF-8 is copied as it is: the host holds no more than the budget.
+    cut_within(Strings::Utf8, BUDGET);
+}
+
+#[test]
+fn an_aliased_utf16_answer_is_cut_before_the_host_holds_past_its_bound() {
+    // Each unit is three bytes in UTF-8, the string grown to 2 MiB.
+    cut_within(Strings::Utf16, HOST);
+}
+
+#[test]
+fn an_aliased_latin1_answer_is_cut_before_the_host_holds_past_its_bound() {
+    // Each byte past ASCII is two in UTF-8.
+    cut_within(Strings::Latin1, HOST);
+}
+
+#[test]
+fn an_aliased_latin1_utf16_answer_is_cut_before_the_host_holds_past_its_bound() {
+    cut_within(Strings::Latin1Utf16, HOST);
+}
+
+#[test]
+fn an_import_given_past_the_budget_is_a_trap_and_its_report() {
+    let w = World::new();
+    let adapter = probe::aliased_import(FakeSite::new(&w));
+    let mut h = adapter.tickets(&Actor::Ours(Scope::Full), C).unwrap();
+    assert!(probe::NUMBERS as usize * ALIASED as usize > HOST);
+    let n = NonZeroU64::new(1).unwrap();
+    // The adapter asked past the budget of its own accord: its fault, not
+    // an answer cut.
+    assert_eq!(h.what_are(&[n]), vec![(n, Err(TRAPPED))]);
+    let mut want = Report::new(PortName::Tickets, TRAPPED);
+    want.calls = 1;
+    assert_eq!(h.take_reports(), vec![want]);
 }
 
 #[test]
 fn an_aliased_answer_within_the_budget_is_read_whole() {
     let w = World::new();
-    let adapter = probe::aliased(FakeSite::new(&w));
+    let adapter = probe::aliased(FakeSite::new(&w), Strings::Utf8);
     let mut h = adapter.code_host(&Actor::Ours(Scope::Full), C).unwrap();
     let tags = h.tags(b(8)).unwrap().into_items();
     assert_eq!(tags.len(), 8);
@@ -77,7 +135,7 @@ fn an_adapter_is_made_under_its_stores_memory_limit() {
             Lie::None,
             Default::default(),
             memory,
-            false,
+            Kind::Forward,
         )
         .map(|_| ())
     };
