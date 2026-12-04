@@ -150,8 +150,8 @@ mod tests {
 
     const PLUGIN: &str = "guard";
 
-    fn returned(v: &Value) -> Gated {
-        gated(Reply::Returned(v.to_string().as_bytes()))
+    fn returned(json: &str) -> Gated {
+        gated(Reply::Returned(json.as_bytes()))
     }
 
     fn garbage() -> Gated {
@@ -201,7 +201,7 @@ mod tests {
             json!({"api": 1, "answer": "allow"}),
             json!({"api": 1, "answer": "allow", "why": "on time"}),
         ] {
-            let gate = returned(&v);
+            let gate = returned(&v.to_string());
             assert_eq!(gate, Gated::Allow, "{v}");
             assert!(!gate.holds());
             assert_eq!(gate.text(PLUGIN), None);
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_refusal_holds_and_says_why() {
-        let gate = returned(&json!({"api": 1, "answer": "refuse", "why": "the disk is full"}));
+        let gate = returned(r#"{"api":1,"answer":"refuse","why":"the disk is full"}"#);
         assert_eq!(gate, Gated::Refused(Why::new("the disk is full").unwrap()));
         assert!(gate.holds());
         assert_eq!(
@@ -223,15 +223,17 @@ mod tests {
         );
     }
 
-    /// A refusal's why is the plugin's own text: a marker in it is broken,
-    /// as in every text a host writes of foreign words.
+    /// A refusal's why is the plugin's own text: a marker of any kind in
+    /// it is broken, as in every text a host writes of foreign words.
     #[test]
     fn a_refusals_why_is_disarmed() {
-        let gate =
-            returned(&json!({"api": 1, "answer": "refuse", "why": "<!-- tehas:question -->"}));
-        let text = gate.text(PLUGIN).expect("held");
-        assert!(!crate::text::has_marker(&text), "{text}");
-        assert!(text.starts_with("plugin guard refused: "), "{text}");
+        for kind in crate::text::tables::kinds() {
+            let why = format!("{} -->", crate::text::tables::opener(kind));
+            let answer = json!({"api": 1, "answer": "refuse", "why": why});
+            let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
+            assert!(!crate::text::has_marker(&text), "{text}");
+            assert!(text.starts_with("plugin guard refused: "), "{text}");
+        }
     }
 
     /// What the run returns that is not a gate answer of this api holds:
@@ -273,7 +275,7 @@ mod tests {
             json!({"api": 1, "answer": "allow", "data": {"answer": "allow"}}),
         ];
         for v in values {
-            assert_eq!(returned(&v), garbage(), "{v}");
+            assert_eq!(returned(&v.to_string()), garbage(), "{v}");
         }
     }
 

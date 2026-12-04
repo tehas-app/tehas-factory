@@ -17,8 +17,9 @@ const BOOM: &str = r#"(component
   (core module $M (func (export "boom") unreachable))
   (core instance $m (instantiate $M))
   (func (export "boom") (canon lift (core func $m "boom"))))"#;
+/// A component that imports an instance outside the world.
 const UNLINKED: &str = r#"(component
-  (import "tehas:plugin/nothing@2.0.0" (instance
+  (import "other:plugin/nothing@1.0.0" (instance
     (export "nothing" (func)))))"#;
 
 fn limits() -> Limits {
