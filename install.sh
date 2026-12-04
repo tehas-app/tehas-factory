@@ -1308,8 +1308,10 @@ report_login() {
 # through the instance's sudo rule, never enabled as a user unit. An instance
 # without them goes on: nothing uses them while the built-in adapter is the one
 # in use. The instance's id is the one its record names, found by its path.
+# The units run the programs in ~/tehas/libexec, the one place root binds into
+# them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog
+  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog lib=$HOME/tehas/libexec
   for rec in "$etc"/tehas/instances/*; do
     [ -f "$rec" ] || continue
     IFS= read -r path <"$rec" || continue
@@ -1318,7 +1320,12 @@ plugin_units() {
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
     unit=tehas-${unit%%:*}-$rid.service
-    [ -x "$TEHAS_HOME/libexec/$prog" ] || continue
+    if [ "$TEHAS_HOME/libexec" -ef "$lib" ] || [ ! -x "$TEHAS_HOME/libexec/$prog" ]; then
+      [ -x "$lib/$prog" ] || continue
+    else
+      echo "later: the plugin units run the programs in $lib, not $TEHAS_HOME/libexec   (install with the default TEHAS_HOME before the plugin adapter is used)"
+      return 0
+    fi
     if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
       echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un)   (this instance has no plugin units yet; the built-in adapter needs none)"
       return 0

@@ -54,4 +54,18 @@ t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "later: restart tehas-op-0a1b2c3d.service through the instance's sudo rule"
 
+t_case "a TEHAS_HOME elsewhere restarts nothing and says the units run the programs in ~/tehas/libexec"
+fresh
+instance
+plugin_host none yes
+other=$T/other-home
+rm -rf "$other"
+mkdir -p "$other/libexec"
+echo '#!/bin/sh' >"$other/libexec/tehas-adapter"
+chmod +x "$other/libexec/tehas-adapter"
+t_run "TEHAS_HOME='$other' '$install'"
+t_eq "$t_rc" 0
+t_eq "$(t_calls sudo)" ""
+t_contains "$t_out" "later: the plugin units run the programs in $home/tehas/libexec, not $other/libexec"
+
 t_done
