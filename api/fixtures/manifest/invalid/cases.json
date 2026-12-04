@@ -80,6 +80,10 @@
   "plugin-1.json": [
     "plugin is 1: this tehas reads manifest version 2"
   ],
+  "realm-unknown.json": [
+    "adapter.realms: forge is no realm: expected code-host, issues or tickets",
+    "adapter is missing: kind adapter is part 10's adapter"
+  ],
   "schedule-both.json": [
     "asks: every: and clock: together, and a plugin holds one schedule kind"
   ],
