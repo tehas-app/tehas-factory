@@ -294,13 +294,17 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
         ("label", json!(null)),
         ("chats", json!([])),
         ("sha256", json!("abc")),
-        ("text", json!("x".repeat(2049))),
+        ("text", json!("x".repeat(8193))),
     ];
     for (field, v) in broken {
         let mut b = sample.clone();
         b["skills"][0][field] = v;
         assert!(!fits(&b, &s), "{field}");
     }
+    // A skill's text may be as long as a skill's file.
+    let mut long = sample.clone();
+    long["skills"][0]["text"] = json!("x".repeat(8192));
+    assert!(fits(&long, &s));
     // A skill may name every chat the host has.
     let mut every = sample.clone();
     every["skills"][0]["chats"] = json!(super::manifest::CHATS);
