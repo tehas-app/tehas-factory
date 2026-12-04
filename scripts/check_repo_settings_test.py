@@ -495,6 +495,13 @@ class CheckRepoSettings(unittest.TestCase):
                      "scripts/merge-train.py", "scripts/merge_train_test.py"]:
             self.assertIn(path, GATE)
 
+    def test_the_engine_release_files_are_gate_paths(self):
+        # The workflow that builds and publishes the plugin engine, the tree
+        # it builds it with, and the check it holds the engine to.
+        for path in [".github/workflows/engine.yml", "tools/engine/*",
+                     "console/xtask/src/engine.rs"]:
+            self.assertIn(path, GATE)
+
     def test_the_workflow_keeps_no_credentials_in_the_checkout(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, ".github", "workflows", "repo-settings.yml"), encoding="utf-8") as f:

@@ -15,6 +15,7 @@
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask gen-text-fixtures --out <fixtures dir>
+//!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -32,7 +33,8 @@
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
-//! src/gen.rs.
+//! src/gen.rs. engine-check is the check .github/workflows/engine.yml runs
+//! on the plugin engine it built: src/engine.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -42,6 +44,7 @@ use std::process::ExitCode;
 
 mod changelog;
 mod deploy;
+mod engine;
 mod gen;
 mod kani;
 mod lean;
@@ -75,6 +78,7 @@ fn main() -> ExitCode {
         Some("config-check") => config_check(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
+        Some("engine-check") => engine_check(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -90,6 +94,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
+            eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
             ExitCode::from(64)
         }
     }
@@ -150,6 +155,21 @@ fn config_check(args: &[String]) -> ExitCode {
 }
 
 /// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
+/// `engine-check`: src/engine.rs. Prints the name the engine is published
+/// under; 1 with each refusal on stderr; 64 usage.
+fn engine_check(args: &[String]) -> ExitCode {
+    match engine::check(args) {
+        Ok(name) => {
+            println!("{name}");
+            ExitCode::SUCCESS
+        }
+        Err((code, why)) => {
+            eprintln!("{why}");
+            ExitCode::from(code)
+        }
+    }
+}
+
 fn plugin_types(args: &[String]) -> ExitCode {
     let [flag, root] = args else {
         eprintln!("xtask: usage: xtask plugin-types --root <dir>");
