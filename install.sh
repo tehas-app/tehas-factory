@@ -1303,6 +1303,31 @@ report_login() {
   fi
 }
 
+# The plugin units of this instance, which root installs with bootstrap.sh
+# (plugin spec 10.5): once a program they run is installed, each is restarted
+# through the instance's sudo rule, never enabled as a user unit. An instance
+# without them goes on: nothing uses them while the built-in adapter is the one
+# in use. The instance's id is the one its record names, found by its path.
+plugin_units() {
+  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog
+  for rec in "$etc"/tehas/instances/*; do
+    [ -f "$rec" ] || continue
+    IFS= read -r path <"$rec" || continue
+    [ "$path" != "${instance%/}" ] || rid=${rec##*/}
+  done
+  for unit in ad:tehas-adapter op:tehas-operator; do
+    prog=${unit#*:}
+    unit=tehas-${unit%%:*}-$rid.service
+    [ -x "$TEHAS_HOME/libexec/$prog" ] || continue
+    if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
+      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un)   (this instance has no plugin units yet; the built-in adapter needs none)"
+      return 0
+    fi
+    sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||
+      echo "later: sudo /usr/bin/systemctl restart $unit   (the restart through the instance's rule failed)"
+  done
+}
+
 # A trigger is stopped before its files go, so systemd holds no timer or path
 # unit whose file is gone, and so is a service none starts. A unit systemd
 # cannot let go of is left, and the next run tries again. Triggers come first
@@ -1416,6 +1441,7 @@ dispatch_release
 [ -z "$retire_later" ] || echo "later: ./install.sh again $retire_later"
 reset_failed_units
 first_install
+plugin_units
 report_login
 first_index
 exit 0
