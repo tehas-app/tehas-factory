@@ -296,8 +296,9 @@ tehas console 7 --json       # the same tail as one object
 The tail of the console file of one issue: the same file the screen above
 shows one tail of, and by the same rule. The cycle rows of
 `~/tehas/live/running.json` name the file of the issue; with no row of its
-own the issue falls back to `console-<issue>.txt`. The bytes are sanitized
-and the last 200 non-empty lines are kept. Without `--json` the lines print
+own the issue falls back to `console-<issue>.txt`. The bytes are sanitized,
+each kept line is masked as a log is (`DB_PASSWORD=***`), and the last 200
+non-empty lines are kept. Without `--json` the lines print
 one per line. The object, its fields and the samples stand in
 [`api/console.schema.json`](/api#tehas-console) and
 [api.md](/api#tehas-console); the command loads no settings, as `tehas top`
