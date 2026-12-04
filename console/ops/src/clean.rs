@@ -901,7 +901,7 @@ fn bytes_within(p: &Path, max: usize, deadline: Instant) -> Size {
 /// `rm -rf`: true when nothing is left at the path. A tree the walk cannot
 /// enter or empty, such as a mode-0 directory a product's test left, is opened
 /// up and tried once more.
-fn remove(p: &Path) -> bool {
+pub fn remove(p: &Path) -> bool {
     let r = match fs::symlink_metadata(p) {
         Err(e) => return e.kind() == io::ErrorKind::NotFound,
         Ok(m) if m.is_dir() => fs::remove_dir_all(p).or_else(|_| {

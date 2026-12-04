@@ -1777,3 +1777,428 @@ fn a_lock_that_is_not_free_in_time_starts_no_session_and_says_who_holds_it() {
     );
     h.release();
 }
+
+// --- A disposable session: a fresh clone, removed with it -------------------
+
+/// As `docker`, and what the session found in place when its container
+/// started: the clone, its marker, and a file an earlier session left.
+fn seeing(d: &Dev, name: &str, rc: u8) -> String {
+    let tree = d.devs.join(name);
+    let marker = d.devs.join(format!("{name}.disposable"));
+    format!(
+        "{}\n[ ! -d '{tree}/.git' ] || echo clone >>\"$T/calls/docker.seen\"\n\
+         [ ! -e '{marker}' ] || echo marked >>\"$T/calls/docker.seen\"\n\
+         [ ! -e '{tree}/left.txt' ] || echo left >>\"$T/calls/docker.seen\"\n\
+         [ ! -e '{tree}.state/sessions/old.jsonl' ] || echo old >>\"$T/calls/docker.seen\"\n\
+         exit {rc}",
+        docker(),
+        tree = tree.display(),
+        marker = marker.display(),
+    )
+}
+
+#[test]
+fn a_disposable_session_starts_in_a_fresh_clone_and_leaves_nothing_of_its_name() {
+    let d = Dev::new("disposable");
+    d.w.stub(DOCKER_BIN, &seeing(&d, "p-alice", 0));
+    let r = d.dev(&[
+        "p-alice",
+        "--disposable",
+        "--author",
+        "Alice <alice@example.com>",
+    ]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    assert_eq!(read(d.t().join("calls/docker.seen")), "clone\nmarked\n");
+    let tree = d.devs.join("p-alice");
+    has(
+        &d.session_args().join("\n"),
+        &format!("{}:{}", tree.display(), tree.display()),
+    );
+    assert_eq!(d.passed("GIT_CONFIG_VALUE_2"), "Alice");
+    // The clone, its state, its marker and its author are gone with it.
+    assert_eq!(d.devs_with("p-alice"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    has(&r.out, "removed");
+}
+
+#[test]
+fn a_disposable_session_passes_on_its_status_and_is_removed_all_the_same() {
+    let d = Dev::new("disposable-exit");
+    d.w.stub(DOCKER_BIN, &seeing(&d, "p-bob", 7));
+    let r = d.dev(&["p-bob", "--disposable"]);
+    assert_eq!(r.rc, 7, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.seen")), "clone\nmarked\n");
+    assert_eq!(d.devs_with("p-bob"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_session_reads_no_stored_author_and_stores_none() {
+    let d = Dev::new("disposable-author");
+    write(d.devs.join("p-carol.author"), "Mallory <m@example.com>\n");
+    let r = d.dev(&["p-carol", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.passed("GIT_CONFIG_VALUE_2"), "Test Bot");
+    // An author file it did not write is not its own to remove.
+    assert_eq!(
+        read(d.devs.join("p-carol.author")),
+        "Mallory <m@example.com>\n"
+    );
+    fs::remove_file(d.devs.join("p-carol.author")).unwrap();
+    d.again();
+    let r = d.dev(&[
+        "p-carol",
+        "--disposable",
+        "--author",
+        "Carol <c@example.com>",
+    ]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.passed("GIT_CONFIG_VALUE_2"), "Carol");
+    assert!(!d.devs.join("p-carol.author").exists());
+}
+
+#[test]
+fn a_disposable_session_never_takes_a_kept_clone() {
+    let (d, _) = Dev::first("disposable-kept");
+    write(d.clone.join("mine.txt"), "mine\n");
+    write(d.state.join("sessions/one.jsonl"), "mine\n");
+    d.again();
+    let r = d.dev(&["main", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is a kept clone");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(read(d.clone.join("mine.txt")), "mine\n");
+    assert_eq!(read(d.state.join("sessions/one.jsonl")), "mine\n");
+    assert!(!d.devs.join("main.disposable").exists());
+    // Nor a directory that is no clone at all.
+    let file = d.devs.join("notes/file.txt");
+    write(&file, "keep\n");
+    let r = d.dev(&["notes", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert_eq!(read(&file), "keep\n");
+    assert_eq!(d.containers(), 0);
+}
+
+#[test]
+fn a_kept_session_does_not_start_in_what_a_disposable_one_left() {
+    let d = Dev::new("disposable-left-kept");
+    write(d.devs.join("p-dan/left.txt"), "left\n");
+    fs::create_dir_all(d.devs.join("p-dan/.git")).unwrap();
+    write(d.devs.join("p-dan.disposable"), "");
+    let r = d.dev(&["p-dan"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "--disposable");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(read(d.devs.join("p-dan/left.txt")), "left\n");
+}
+
+#[test]
+fn what_a_disposable_session_left_is_removed_before_the_next_one_starts() {
+    let d = Dev::new("disposable-left");
+    // A session whose command was killed: its marker, a clone with work in
+    // it, and its state.
+    write(d.devs.join("p-erin/left.txt"), "left\n");
+    fs::create_dir_all(d.devs.join("p-erin/.git")).unwrap();
+    write(d.devs.join("p-erin.state/sessions/old.jsonl"), "old\n");
+    write(d.devs.join("p-erin.disposable"), "");
+    // A directory the container left without its write bit.
+    let locked = d.devs.join("p-erin/locked");
+    write(locked.join("f"), "x\n");
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    d.w.stub(DOCKER_BIN, &seeing(&d, "p-erin", 0));
+    let r = d.dev(&["p-erin", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.seen")), "clone\nmarked\n");
+    assert_eq!(d.devs_with("p-erin"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_clone_that_could_not_be_made_leaves_nothing() {
+    let d = Dev::new("disposable-unfinished");
+    let out = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    d.w.stub(
+        GIT_BIN,
+        &format!(r#"case " $* " in *'.p-fay.making fetch '*) exit 1 ;; esac; exec {real} "$@""#),
+    );
+    let r = d.dev(&["p-fay", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "could not make the clone");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-fay"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+}
+
+#[test]
+fn what_could_not_be_removed_is_named_with_74_and_its_marker_stays() {
+    if id("-u") == "0" {
+        // root writes where the mode says no, so nothing here can fail.
+        return;
+    }
+    let d = Dev::new("disposable-stays");
+    // The session leaves the directory of clones without its write bit, so
+    // nothing in it can be removed.
+    let devs = d.devs.display().to_string();
+    d.w.stub(
+        DOCKER_BIN,
+        &format!("{}\nchmod 555 '{devs}'\nexit 0", docker()),
+    );
+    let r = d.dev(&["p-gus", "--disposable"]);
+    let open = || fs::set_permissions(&d.devs, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    open().unwrap();
+    assert_eq!(r.rc, 74, "{}", r.out);
+    has(&r.out, &d.devs.join("p-gus").display().to_string());
+    assert!(d.devs.join("p-gus.disposable").exists());
+    // The next start of the name removes it.
+    d.again();
+    d.w.stub(DOCKER_BIN, &docker());
+    let r = d.dev(&["p-gus", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.devs_with("p-gus"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_session_with_an_issue_has_its_images_removed_with_it() {
+    let d = Dev::new("disposable-images");
+    d.attach_on();
+    d.net(&format!("{ASSETS}/1111"), PNG);
+    d.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "OWNER");
+    d.w.fx("image.label", &format!("{}|1\n", "a".repeat(40)));
+    let r = d.dev(&["--disposable", "--issue", "7"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    let imgs = d.images_dir();
+    has(
+        &d.session_args().join("\n"),
+        &format!("{}:{}:ro", imgs.display(), imgs.display()),
+    );
+    assert!(!imgs.exists());
+    assert_eq!(d.devs_with("main"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_session_holds_the_lock_of_its_name_for_its_life() {
+    let d = Dev::new("disposable-lock");
+    let lock = d.w.at().dev_lock("p-hal");
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}\nflock -n '{}' true || echo held >\"$T/calls/docker.lock\"",
+            docker(),
+            lock.display()
+        ),
+    );
+    let r = d.dev(&["p-hal", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.lock")).trim_end(), "held");
+    assert_eq!(d.devs_with("p-hal"), Vec::<String>::new());
+}
+
+/// As `docker`, and the commit the clone was at when the container started.
+fn seeing_head(d: &Dev, name: &str) -> String {
+    format!(
+        "{}\ngit -C '{}' rev-parse HEAD >\"$T/calls/docker.head\"\nexit 0",
+        docker(),
+        d.devs.join(name).display(),
+    )
+}
+
+/// A commit on the product's remote that the checkout has not fetched.
+fn ahead(d: &Dev) -> String {
+    git(
+        &d.upstream,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "second",
+        ],
+    );
+    git(&d.upstream, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_disposable_session_starts_at_the_tip_the_product_remote_has_now() {
+    let d = Dev::new("disposable-fresh");
+    let before = git(&d.checkout, &["rev-parse", "origin/main"]);
+    let tip = ahead(&d);
+    assert_ne!(before, tip);
+    d.w.stub(DOCKER_BIN, &seeing_head(&d, "p-ida"));
+    let r = d.dev(&["p-ida", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), tip);
+    // The fetch is bounded, as the clone's own is.
+    has(&read(d.t().join("calls/timeout")), "fetch");
+    assert_eq!(git(&d.checkout, &["rev-parse", "origin/main"]), tip);
+    assert_eq!(d.devs_with("p-ida"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_start_whose_fetch_fails_refuses_with_1_and_makes_nothing() {
+    let d = Dev::new("disposable-unreachable");
+    // The product's address, at a place nothing answers.
+    let gone = d.t().join("gone/acme/widget");
+    git(
+        &d.checkout,
+        &["remote", "set-url", "origin", &gone.to_string_lossy()],
+    );
+    let r = d.dev(&["p-jo", "--disposable"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not fetch");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-jo"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    // What an earlier session of the name left stays as it was.
+    write(d.devs.join("p-kim/left.txt"), "left\n");
+    fs::create_dir_all(d.devs.join("p-kim/.git")).unwrap();
+    write(d.devs.join("p-kim.disposable"), "");
+    let r = d.dev(&["p-kim", "--disposable"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    assert_eq!(read(d.devs.join("p-kim/left.txt")), "left\n");
+    assert!(d.devs.join("p-kim.disposable").exists());
+    assert_eq!(d.containers(), 0);
+}
+
+#[test]
+fn a_kept_session_starts_from_what_the_checkout_last_fetched_and_fetches_nothing() {
+    let d = Dev::new("kept-no-fetch");
+    let before = git(&d.checkout, &["rev-parse", "origin/main"]);
+    ahead(&d);
+    // The product's address, at a place nothing answers.
+    let gone = d.t().join("gone/acme/widget");
+    git(
+        &d.checkout,
+        &["remote", "set-url", "origin", &gone.to_string_lossy()],
+    );
+    d.w.stub(DOCKER_BIN, &seeing_head(&d, "main"));
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), before);
+}
+
+#[test]
+fn a_kept_clone_made_while_a_disposable_start_waits_on_the_lock_is_not_taken() {
+    let d = Dev::new("disposable-race");
+    let lock = d.w.at().dev_lock("p-lee");
+    // A kept session of the name holds the lock and makes its clone while the
+    // disposable start waits: the start saw no clone before the wait, and
+    // there is one when the lock comes free.
+    let h = Arc::new(hold(&lock));
+    let target = d.devs.join("p-lee.state/target");
+    let tree = d.devs.join("p-lee");
+    let held = Arc::clone(&h);
+    let kept = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if target.is_dir() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        fs::create_dir_all(tree.join(".git")).unwrap();
+        write(tree.join("mine.txt"), "mine\n");
+        held.release();
+    });
+    let r = d.dev(&["p-lee", "--disposable"]);
+    kept.join().unwrap();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is a kept clone");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(read(d.devs.join("p-lee/mine.txt")), "mine\n");
+    assert!(d.devs.join("p-lee/.git").is_dir());
+    assert!(!d.devs.join("p-lee.disposable").exists());
+    h.release();
+}
+
+#[test]
+fn a_disposable_session_refused_after_its_clone_is_made_leaves_nothing() {
+    let d = Dev::new("disposable-late-refusal");
+    let out = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    // The sandbox cannot be prepared: where its cache directory goes, a file.
+    let state = d.devs.join("p-max.state");
+    d.w.stub(
+        GIT_BIN,
+        &format!(
+            "{real} \"$@\"\nrc=$?\n[ ! -d '{s}' ] || [ -e '{s}/cache' ] || : >'{s}/cache'\nexit $rc",
+            s = state.display()
+        ),
+    );
+    let r = d.dev(&["p-max", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "could not prepare the sandbox");
+    has(&r.out, "made ");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-max"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    // The network cannot be given: the egress proxy is asked for and this
+    // host has no program to run it.
+    d.again();
+    d.w.stub(GIT_BIN, &format!("exec {real} \"$@\""));
+    d.w.minimal(&[ALIAS, "TEHAS_EGRESS=1"]);
+    let r = d.dev(&["p-ned", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "tehas-mcp: run install.sh, not starting a session");
+    has(&r.out, "made ");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-ned"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_session_whose_command_is_hung_up_on_or_terminated_is_still_removed() {
+    for (name, sig) in [("p-oz", "HUP"), ("p-pat", "TERM")] {
+        let d = Dev::new(&format!("disposable-{sig}"));
+        // The terminal closes, or the command is told to stop: the command is
+        // sent the signal while its container runs, and the container ends.
+        d.w.stub(
+            DOCKER_BIN,
+            &format!(
+                "{}\nif [ \"$1\" = run ]; then kill -{sig} \"$PPID\"; sleep 1; fi\nexit 0",
+                docker()
+            ),
+        );
+        let r = d.dev(&[name, "--disposable"]);
+        assert_eq!(r.rc, 0, "{sig}: {}", r.out);
+        assert_eq!(d.containers(), 1);
+        has(&r.out, "removed");
+        assert_eq!(d.devs_with(name), Vec::<String>::new(), "{sig}");
+    }
+}
+
+#[test]
+fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
+    let d = Dev::new("disposable-planted");
+    // A link at the marker's name, to a file of someone's.
+    let theirs = d.t().join("theirs.txt");
+    write(&theirs, "theirs\n");
+    fs::create_dir_all(&d.devs).unwrap();
+    symlink(&theirs, d.devs.join("p-quin.disposable")).unwrap();
+    let r = d.dev(&["p-quin", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "p-quin.disposable is not a file this command wrote");
+    assert_eq!(read(&theirs), "theirs\n");
+    assert!(d.devs.join("p-quin.disposable").is_symlink());
+    assert_eq!(d.containers(), 0);
+    assert!(!d.devs.join("p-quin").exists());
+    // A directory at its name, with a clone beside it.
+    fs::create_dir_all(d.devs.join("p-rex.disposable")).unwrap();
+    write(d.devs.join("p-rex/mine.txt"), "mine\n");
+    fs::create_dir_all(d.devs.join("p-rex/.git")).unwrap();
+    let r = d.dev(&["p-rex", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "p-rex.disposable is not a file this command wrote");
+    assert_eq!(read(d.devs.join("p-rex/mine.txt")), "mine\n");
+    assert!(d.devs.join("p-rex.disposable").is_dir());
+    assert_eq!(d.containers(), 0);
+}
