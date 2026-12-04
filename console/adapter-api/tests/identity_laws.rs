@@ -272,3 +272,30 @@ fn what_core_answers_never_crosses() {
     // The host traps on every call it is asked: none of these was asked.
     assert_eq!(h.take_reports(), Vec::new());
 }
+
+#[test]
+fn a_handle_the_site_could_not_open_for_a_trap_is_the_ports_failure() {
+    let w = World::new();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::TrapOpen);
+    assert_eq!(
+        adapter.identity(&full(), C).map(|_| ()),
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        })
+    );
+}
+
+#[test]
+fn a_dropped_handle_is_dropped_in_the_adapter_too() {
+    let w = World::new();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let adapter = probe::counted(FakeSite::new(&w), Lie::None, held.clone());
+    let one = adapter.identity(&full(), C).unwrap();
+    let two = adapter.identity(&full(), C).unwrap();
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 2);
+    drop(one);
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(two);
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

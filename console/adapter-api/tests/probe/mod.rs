@@ -8,6 +8,7 @@
 //! lost on the way.
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
@@ -225,6 +226,8 @@ pub enum Lie {
     Me(Outcome),
     /// Every call of a handle traps.
     Trap,
+    /// Making a handle traps.
+    TrapOpen,
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -232,6 +235,8 @@ pub struct Host {
     site: Arc<dyn Site>,
     lie: Lie,
     table: ResourceTable,
+    /// The handles made and not yet dropped.
+    held: Arc<AtomicUsize>,
 }
 
 /// The host's identity handle, as the probe holds it.
@@ -267,9 +272,9 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         "identity",
         ResourceType::host::<Held>(),
         |mut s: Ctx<'_>, rep| {
-            s.data_mut()
-                .table
-                .delete(Resource::<Handles>::new_own(rep))?;
+            let host = s.data_mut();
+            host.table.delete(Resource::<Handles>::new_own(rep))?;
+            host.held.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         },
     )?;
@@ -288,8 +293,14 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
             let caller = Caller::new(Box::leak(caller.into_boxed_str()));
             let host = s.data_mut();
+            if matches!(host.lie, Lie::TrapOpen) {
+                return Err(wasmtime::format_err!("the probe's host traps"));
+            }
             let opened = match host.site.identity(&cross::from::actor(by), caller) {
-                Ok(h) => Ok(Resource::<Held>::new_own(host.table.push(h)?.rep())),
+                Ok(h) => {
+                    host.held.fetch_add(1, Ordering::SeqCst);
+                    Ok(Resource::<Held>::new_own(host.table.push(h)?.rep()))
+                }
                 Err(o) => Err(cross::to::outcome(&o)),
             };
             Ok((opened,))
@@ -371,6 +382,11 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
 
 /// An adapter of one pass, through the probe, over `site`.
 pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
+    counted(site, lie, Arc::default())
+}
+
+/// `adapter`, counting in `held` the handles its host holds.
+pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
     let (engine, component, name) = probe();
     let mut linker = Linker::new(engine);
     link(&mut linker, name).expect("the world links");
@@ -380,6 +396,7 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
             site: Arc::new(site),
             lie,
             table: ResourceTable::new(),
+            held,
         },
     );
     let instance = linker

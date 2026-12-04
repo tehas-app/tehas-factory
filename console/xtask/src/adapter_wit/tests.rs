@@ -356,3 +356,75 @@ fn the_ports_world_parses_as_wit() {
         .push_str("small.wit", &small)
         .unwrap_or_else(|e| panic!("the small world does not parse: {e:?}\n{small}"));
 }
+
+fn with(extra: &str) -> Result<String, String> {
+    render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+            ("extra.rs".to_string(), extra.to_string()),
+        ],
+    )
+}
+
+#[test]
+fn a_type_defined_twice_is_an_error_when_the_world_reaches_it() {
+    let err = with("/// Another.\npub struct Login(u32);\n").unwrap_err();
+    assert!(err.contains("Login is defined twice"), "{err}");
+    // One the world does not reach may be defined twice.
+    let text = with("pub struct MeterRow;\n").unwrap();
+    assert_eq!(text, small());
+}
+
+#[test]
+fn a_test_modules_types_are_not_the_ports() {
+    let text = with("#[cfg(test)]\nmod tests {\n    pub struct Login(u32);\n}\n").unwrap();
+    assert_eq!(text, small());
+}
+
+#[test]
+fn a_blank_doc_line_stays_a_bare_doc_line() {
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(
+                    "/// What kind of account.",
+                    "/// What kind.\n///\n/// Of account.",
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("  /// What kind.\n  ///\n  /// Of account.\n  enum kind {"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_generic_type_alone_has_no_wit() {
+    let err = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(
+                    "fn me(&mut self) -> Got<Person>;",
+                    "fn me(&mut self) -> Got<Took<Person>>;",
+                ),
+            ),
+            (
+                "took.rs".to_string(),
+                "/// Some.\npub struct Took<T> {\n    /// Them.\n    pub items: Vec<T>,\n}\n"
+                    .to_string(),
+            ),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("generic"), "{err}");
+}

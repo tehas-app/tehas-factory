@@ -292,3 +292,75 @@ pub mod from {
         p::WebLink::new(text).map_err(|_| MALFORMED)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{from, to};
+    use tehas_ports as p;
+
+    /// Each case of a port type crosses to the world's and back as itself.
+    #[test]
+    fn every_case_crosses_both_ways_as_itself() {
+        let scopes = [
+            p::Scope::Full,
+            p::Scope::Cycle,
+            p::Scope::CycleMerge,
+            p::Scope::Session,
+            p::Scope::Read,
+            p::Scope::Files,
+            p::Scope::Agent,
+            p::Scope::Unknown,
+        ];
+        for s in scopes {
+            assert_eq!(from::scope(to::scope(s)), s);
+        }
+        let key = || p::PersonKey::new("k1");
+        let mut actors: Vec<p::Actor> = scopes.iter().map(|s| p::Actor::Ours(*s)).collect();
+        actors.extend([
+            p::Actor::Person(key()),
+            p::Actor::Operator,
+            p::Actor::Deploy(key()),
+            p::Actor::Given(key()),
+            p::Actor::Anonymous,
+        ]);
+        for a in actors {
+            assert_eq!(from::actor(to::actor(&a)), a);
+        }
+        for r in [p::Realm::CodeHost, p::Realm::Issues, p::Realm::Tickets] {
+            assert_eq!(from::realm(to::realm(r)), r);
+        }
+        for k in [
+            p::AccountKind::Ours,
+            p::AccountKind::Bot,
+            p::AccountKind::Person,
+            p::AccountKind::Unknown,
+        ] {
+            let mut a = p::Account::new(p::Realm::Issues, p::Login::new("a"), k);
+            assert_eq!(from::account(to::account(&a)), a);
+            a.id = Some(p::AccountId::new("1"));
+            assert_eq!(from::account(to::account(&a)), a);
+        }
+        for s in [
+            p::Standing::None,
+            p::Standing::Read,
+            p::Standing::Triage,
+            p::Standing::Write,
+            p::Standing::Maintain,
+            p::Standing::Admin,
+        ] {
+            assert_eq!(from::standing(to::standing(s)), s);
+        }
+        for n in [
+            p::PortName::Tickets,
+            p::PortName::Blueprints,
+            p::PortName::CodeHost,
+            p::PortName::Identity,
+            p::PortName::Board,
+            p::PortName::Unknown,
+        ] {
+            let mut r = p::Report::new(n, p::Outcome::NotFound);
+            r.calls = 3;
+            assert_eq!(from::report(to::report(&r)), r);
+        }
+    }
+}

@@ -233,7 +233,14 @@ fn docs(attrs: &[Attribute], indent: &str) -> String {
                 ..
             }) = &nv.value
             {
-                for line in s.value().lines() {
+                let text = s.value();
+                // A bare `///` is one empty line, which `lines` gives none of.
+                let lines: Vec<&str> = if text.is_empty() {
+                    vec![""]
+                } else {
+                    text.lines().collect()
+                };
+                for line in lines {
                     let line = line.strip_prefix(' ').unwrap_or(line).trim_end();
                     if line.is_empty() {
                         out.push_str(&format!("{indent}///\n"));
@@ -504,13 +511,7 @@ impl Writer<'_> {
             self.methods(handle, "    ", &mut body)?;
             body.push_str("  }\n");
         }
-        let used: Vec<String> = self
-            .used
-            .borrow()
-            .iter()
-            .filter(|u| !self.world.handles.iter().any(|(h, _)| kebab(h) == **u))
-            .cloned()
-            .collect();
+        let used: Vec<String> = self.used.borrow().iter().cloned().collect();
         Ok(format!(
             "/// What an adapter implements: the site's own answers, and one\n\
              /// resource for each handle it makes.\n\
