@@ -24,12 +24,14 @@ It checks:
   update and deletion: the engine workflow runs as the tagged commit has
   it, so its own checks of who tagged hold only when the tag itself is
   restricted;
-- the environment `release`, which the engine workflow publishes in,
-  waits for a reviewer and admits the engine tags by a tag policy;
-- with --bypass, and only then, that no branch ruleset names a bypass
-  actor. CI's own token cannot read that list, so the owner runs this
-  with their own login before a release. The default run says it did not
-  check it.
+- the environment `engine`, which the engine workflow publishes in,
+  exists, waits for a reviewer and admits the engine tags by a tag policy
+  of its own;
+- with --bypass, and only then, what CI's own token cannot read: that no
+  branch ruleset names a bypass actor, that the tag rulesets which cover
+  the engine tags let only the admin role bypass them, and that the
+  environment `engine` holds no secret. The owner runs this with their
+  own login before a release. The default run says it did not check them.
 
 What review a merge needs is the owner's and the PM's call. This check
 never demands a code-owner or approving-review ruleset, and says nothing
@@ -41,8 +43,9 @@ Usage: check-repo-settings.py [--repo owner/name] [--base-url URL]
   --base-url  the code host's API, default https://api.github.com.
   --fixtures  read each answer from DIR/<path with / as _>.json instead of
               the network; for the tests, never on a host.
-  --bypass    check only the bypass actor lists, failing closed when one
-              is missing. The owner runs it before a release, with
+  --bypass    check only the bypass actor lists and the secrets of the
+              environment `engine`, failing closed when one cannot be
+              read. The owner runs it before a release, with
               GITHUB_TOKEN from their own gh login (README).
 
 A token from GITHUB_TOKEN is sent when set. Exit 0 when every check holds,
@@ -88,8 +91,19 @@ GATE_PATHS = [
 ENGINE_TAGS = "refs/tags/engine-componentize-js-*"
 ENGINE_TAG_SAMPLES = ["engine-componentize-js-0.23.0", "engine-componentize-js-0.23.0-1"]
 
-# The environment the engine and the release of tehas publish in.
-RELEASE_ENVIRONMENT = "release"
+# The environment the engine publishes in: a person approves the run, and
+# it holds no secret. The release of tehas has an environment of its own,
+# which holds the signing key.
+ENGINE_ENVIRONMENT = "engine"
+
+# The only actor that may bypass a tag ruleset of the engine tags: the
+# repository's admin role.
+ADMIN_ROLE = ("RepositoryRole", 5)
+
+# A ref pattern of some prefix and then `*` or `**`. The prefix must be a
+# prefix of the engine tags' own, which hold no `?`, `[` or `{`, so a
+# prefix GitHub would read as a pattern never counts.
+PREFIX_GLOB = re.compile(r"([^*]*)(\*\*?)")
 
 # The checks a pull request into the default branch must wait for.
 # repo-settings itself joins this list only once its workflow is on the
@@ -326,13 +340,26 @@ def well_formed(ruleset, rid):
 
 
 def covers_engine_tags(pattern):
-    """Whether a ruleset's ref pattern takes in every engine tag."""
-    return pattern == "~ALL" or fnmatch.fnmatchcase(ENGINE_TAGS, pattern)
+    """Whether a ruleset's ref pattern takes in every engine tag.
+
+    Only `~ALL`, or a fixed prefix of refs/tags/engine-componentize-js-
+    followed by `*` or `**`: GitHub reads `?`, `[...]` and a `*` that
+    stops at a slash otherwise than fnmatch does, so any other pattern is
+    not shown to cover them."""
+    if pattern == "~ALL":
+        return True
+    m = PREFIX_GLOB.fullmatch(pattern) if isinstance(pattern, str) else None
+    if not m:
+        return False
+    prefix, star = m.groups()
+    stem = ENGINE_TAGS[:-1]
+    return stem.startswith(prefix) and (star == "**" or "/" not in stem[len(prefix):])
 
 
-def engine_tag_fails(source, repo, tag_ids):
-    """The active tag rulesets with no exclude that cover the engine tags,
-    together, restrict their creation, update and deletion."""
+def engine_tag_rulesets(source, repo, tag_ids):
+    """The failed checks of the engine tags, and the tag rulesets that
+    cover them: active, with no exclude, and together restricting their
+    creation, update and deletion."""
     covering = []
     try:
         for rid in tag_ids:
@@ -344,21 +371,50 @@ def engine_tag_fails(source, repo, tag_ids):
                     and any(covers_engine_tags(p) for p in ref_name(full).get("include") or [])):
                 covering.append(full)
     except (Unreadable, KeyError, TypeError, AttributeError) as e:
-        return [f"the tag rules cannot be read: {e}"]
+        return [f"the tag rules cannot be read: {e}"], []
     if not covering:
-        return [f"no active tag ruleset covers {ENGINE_TAGS}: any account that can push could cut an engine tag"]
+        return [f"no active tag ruleset covers {ENGINE_TAGS}: any account that can push could cut an engine tag"], []
     union = {x.get("type") for r in covering for x in r.get("rules") or []}
     return [f"the engine tags {ENGINE_TAGS}: their {kind} is not restricted"
-            for kind in ("creation", "update", "deletion") if kind not in union]
+            for kind in ("creation", "update", "deletion") if kind not in union], covering
+
+
+def admin_only_fails(ruleset):
+    """A tag ruleset of the engine tags lets only the admin role bypass it."""
+    who = f"the engine tags' ruleset {ruleset.get('name')!r}"
+    actors = ruleset.get("bypass_actors")
+    if not isinstance(actors, list) or not all(isinstance(a, dict) for a in actors):
+        return [f"{who}: the bypass actor list is not readable"]
+    others = [a for a in actors if (a.get("actor_type"), a.get("actor_id")) != ADMIN_ROLE]
+    return [f"{who}: bypass actors other than the admin role: {others}"] if others else []
+
+
+def engine_secret_fails(source, repo):
+    """The environment `engine` holds no secret: no engine run reads one."""
+    where = f"the environment {ENGINE_ENVIRONMENT!r}"
+    try:
+        listed = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}/secrets", {"per_page": PAGE_SIZE})
+        secrets = listed.get("secrets") if isinstance(listed, dict) else None
+        if not isinstance(secrets, list) or not isinstance(listed.get("total_count"), int):
+            raise Unreadable(f"{where}: its secrets are not a list")
+    except (Unreadable, TypeError, AttributeError) as e:
+        return [f"the secrets of the environment cannot be read: {e}"]
+    if listed["total_count"] or secrets:
+        names = [s.get("name") if isinstance(s, dict) else s for s in secrets]
+        return [f"{where} holds {listed['total_count']} secrets, and no engine run needs one: {names}"]
+    return []
 
 
 def environment_fails(source, repo):
-    """The environment `release` waits for a reviewer and admits the
-    engine tags by a tag policy of its own."""
-    where = f"the environment {RELEASE_ENVIRONMENT!r}"
+    """The environment `engine` exists, waits for a reviewer and admits
+    the engine tags by a tag policy of its own."""
+    where = f"the environment {ENGINE_ENVIRONMENT!r}"
     fails = []
     try:
-        env = source.get(f"/repos/{repo}/environments/{RELEASE_ENVIRONMENT}")
+        try:
+            env = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}")
+        except Unreadable as e:
+            raise Unreadable(f"{where} is missing or unread: {e}") from e
         if not isinstance(env, dict):
             raise Unreadable(f"{where} is not an object")
         rules = env.get("protection_rules") or []
@@ -369,7 +425,7 @@ def environment_fails(source, repo):
         policy = env.get("deployment_branch_policy")
         if not isinstance(policy, dict) or not policy.get("custom_branch_policies"):
             return fails + [f"{where} has no tag policy of its own, so it does not admit the engine tags as such"]
-        listed = source.get(f"/repos/{repo}/environments/{RELEASE_ENVIRONMENT}/deployment-branch-policies",
+        listed = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}/deployment-branch-policies",
                             {"per_page": PAGE_SIZE})
         policies = listed.get("branch_policies") if isinstance(listed, dict) else None
         if not isinstance(policies, list) or not all(isinstance(p, dict) for p in policies):
@@ -449,6 +505,11 @@ def check(settings, source, root, checked=None):
             bypass_free(r, f"ruleset {r.get('name')!r}")
             if checked is not None:
                 checked.append(r.get("name"))
+        tag_fails, covering = engine_tag_rulesets(source, repo, tag_ids)
+        fails.extend(tag_fails)
+        for r in covering:
+            fails.extend(admin_only_fails(r))
+        fails.extend(engine_secret_fails(source, repo))
         return fails
 
     active = [r for r in mine if r.get("enforcement") == "active"]
@@ -477,7 +538,7 @@ def check(settings, source, root, checked=None):
             if name not in checks_seen:
                 fails.append(f"the default branch: the check {name!r} is not required")
 
-    fails.extend(engine_tag_fails(source, repo, tag_ids))
+    fails.extend(engine_tag_rulesets(source, repo, tag_ids)[0])
     fails.extend(environment_fails(source, repo))
 
     try:
@@ -527,11 +588,13 @@ def main(argv=None):
     if fails:
         return 1
     if args.bypass:
-        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets of {args.repo} names a bypass actor: {checked}")
+        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets of {args.repo} names a bypass actor: {checked}; "
+              f"only the admin role bypasses the engine tags' rulesets; the environment {ENGINE_ENVIRONMENT!r} holds no secret")
         return 0
-    print("note  bypass actors: not checked here; the owner checks them before a release (--bypass)")
+    print(f"note  bypass actors and the secrets of the environment {ENGINE_ENVIRONMENT!r}: not checked here; "
+          "the owner checks them before a release (--bypass)")
     print(f"ok    repo-settings: {args.repo}: the default branch, the engine tags, the environment "
-          f"{RELEASE_ENVIRONMENT!r} and {len(GATE_PATHS)} gate paths hold their rules")
+          f"{ENGINE_ENVIRONMENT!r} and {len(GATE_PATHS)} gate paths hold their rules")
     return 0
 
 
