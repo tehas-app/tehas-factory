@@ -676,6 +676,49 @@ mod tests {
         }
     }
 
+    fn refused(code: &str) -> bool {
+        read(code).map_or(true, |f| !f.refusals.is_empty())
+    }
+
+    /// A `/` read the wrong way, as a regular expression or a division,
+    /// could hide `eval`, an `import()` or a use of `tehas` in what the
+    /// lexer takes for a string or a pattern. Each of these hides one so.
+    #[test]
+    fn a_slash_that_could_hide_code_is_refused() {
+        for code in [
+            "let of = 2;\nlet y = of / 1; eval(\"1\"); let z = y / 1;\n",
+            "if (a) {}\n/\"/.test(b); eval(c) //\"\n",
+            "if (a) /\"/.test(b); eval(c) //\"\n",
+            "import t from 'tehas';\nif (a) {}\n/'/.test(b); t.git.head(); import(x) //'\n",
+            "let a = 1;\na++ / 1; eval(x); let z = a / 1;\n",
+            "export default /\"/; eval(x) //\"\n",
+            "for (;;) { break\n/\"/.test(b); eval(x) //\"\n}\n",
+            "while (a) /\"/.test(b); eval(x) //\"\n",
+            "let yield_ = 1, await_ = 2;\nfunction* g() { yield /\"/; eval(x) //\"\n}\n",
+        ] {
+            assert!(refused(code), "{code}: {:?}", read(code));
+        }
+    }
+
+    /// Where what comes before a `/` settles it, the file is read.
+    #[test]
+    fn a_slash_settled_by_what_comes_before_it_is_read() {
+        for code in [
+            "const r = a.of / 2 + b.return / 2 + c.in / 2;\n",
+            "for (const x of [1]) { y(x / 2); }\n",
+            "if (a) /re/.test(b);\n",
+            "let a = 1;\na++ / 2;\nconst b = a + +/1/.source;\n",
+            "const t = `${a}` / 2;\n",
+            "x = typeof /re/;\n",
+        ] {
+            let f = read(code);
+            assert!(
+                f.as_ref().is_ok_and(|f| f.refusals.is_empty()),
+                "{code}: {f:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_hashbang_and_private_names_are_read() {
         let f =

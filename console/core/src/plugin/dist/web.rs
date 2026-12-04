@@ -207,10 +207,10 @@ mod tests {
         assert_eq!(
             urls(&r),
             [
-                ("theme.css", 3, false),
+                ("theme.css", 3, true),
                 ("host.js", 4, true),
                 ("icon.svg", 6, false),
-                ("#top", 6, false),
+                ("#top", 6, true),
                 ("bg.css", 7, false),
             ]
         );
@@ -239,14 +239,145 @@ mod tests {
         assert_eq!(
             urls(&r),
             [
-                ("base.css", 1, false),
-                ("more.css", 2, false),
+                ("base.css", 1, true),
+                ("more.css", 2, true),
                 ("a.png", 4, false)
             ]
         );
         assert!(r.refusals.is_empty(), "{:?}", r.refusals);
         let r = css(".a{}\n/*# sourceMappingURL=a.css.map */\n");
         assert_eq!(r.refusals, ["line 2: a source map"]);
+    }
+
+    /// An event handler is script written into the page, as a `<script>`
+    /// body is.
+    #[test]
+    fn an_event_handler_is_a_script_written_into_the_page() {
+        let r = html("<img src=a.png onerror=\"alert(1)\">\n<body ONLOAD=go()>\n<p on=1>");
+        assert_eq!(
+            r.refusals,
+            [
+                "line 1: a script written into the page: onerror",
+                "line 2: a script written into the page: onload",
+                "line 3: a script written into the page: on",
+            ]
+        );
+    }
+
+    /// Each attribute that loads an address is read, not only `src` and
+    /// `href`.
+    #[test]
+    fn every_attribute_that_loads_is_read() {
+        let r = html(
+            "<img srcset=\"a.png 1x, https://x.example/b.png 2x\">\n\
+             <object data=\"https://x.example/o\"></object>\n\
+             <form action=\"https://x.example/f\"><button formaction=\"//x.example/g\">g</button></form>\n\
+             <video poster=\"p.png\"></video>\n\
+             <meta http-equiv=\"Refresh\" content=\"0; URL='https://x.example/r'\">\n\
+             <svg><image xlink:href=\"https://x.example/i.svg\"/></svg>\n\
+             <a ping=\"https://x.example/p a.png\" href=\"#\">p</a>\n\
+             <div style=\"background: url(https://x.example/s.png)\"></div>\n\
+             <link rel=preload as=image imagesrcset=\"https://x.example/l.png 1x\">\n\
+             <iframe srcdoc=\"<script src='https://x.example/d.js'></script>\"></iframe>\n\
+             <meta http-equiv=refresh content=\"5;https://x.example/t\">\n\
+             <meta http-equiv=refresh content=\"5\">\n",
+        );
+        assert_eq!(
+            urls(&r),
+            [
+                ("a.png", 1, false),
+                ("https://x.example/b.png", 1, false),
+                ("https://x.example/o", 2, true),
+                ("https://x.example/f", 3, true),
+                ("//x.example/g", 3, true),
+                ("p.png", 4, false),
+                ("https://x.example/r", 5, true),
+                ("https://x.example/i.svg", 6, false),
+                ("https://x.example/p", 7, true),
+                ("a.png", 7, true),
+                ("#", 7, true),
+                ("https://x.example/s.png", 8, false),
+                ("https://x.example/l.png", 9, true),
+                ("https://x.example/d.js", 10, true),
+                ("https://x.example/t", 11, true),
+            ]
+        );
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    }
+
+    /// A page in `srcdoc` is held to the rules of a page.
+    #[test]
+    fn a_page_in_srcdoc_keeps_the_rules_of_a_page() {
+        let r = html("<iframe srcdoc=\"<p onclick=go()>x</p>\"></iframe>");
+        assert_eq!(
+            r.refusals,
+            ["line 1: a script written into the page: onclick"]
+        );
+        let r = html("<iframe srcdoc='<script>go()</script>'></iframe>");
+        assert_eq!(r.refusals, ["line 1: a script written into the page"]);
+    }
+
+    /// A character reference could spell any address, and a `<base>` would
+    /// change what every other one names: both are refused, not decoded.
+    #[test]
+    fn a_character_reference_in_an_address_and_a_base_are_refused() {
+        let r = html(
+            "<script type=module src=\"https&colon;//evil.example/x.js\"></script>\n\
+             <iframe srcdoc=\"&lt;script&gt;go()&lt;/script&gt;\"></iframe>\n\
+             <div style=\"background: url(https&#58;//evil.example/a.png)\"></div>\n\
+             <base href=\"./\">\n",
+        );
+        assert!(r.refs.is_empty(), "{:?}", r.refs);
+        assert_eq!(
+            r.refusals,
+            [
+                "line 1: src holds a character reference (&), which vetting does not decode",
+                "line 2: srcdoc holds a character reference (&), which vetting does not decode",
+                "line 3: style holds a character reference (&), which vetting does not decode",
+                "line 4: a <base>, which would change what every other address names",
+            ]
+        );
+    }
+
+    /// A tag that only starts with `</script` does not end a script, and a
+    /// style tag holds no markup, which inside an `<svg>` would be read as
+    /// tags.
+    #[test]
+    fn a_script_or_a_style_ends_only_at_its_own_closing_tag() {
+        let r = html("<script></scripty>go()</script>");
+        assert_eq!(r.refusals, ["line 1: a script written into the page"]);
+        let r = html("<svg><style><img src=x onerror=go()></style></svg>");
+        assert_eq!(r.refusals, ["line 1: markup in a style tag"]);
+        let r = html("<style>a > b { color: red }</style\n><script src=a.js></script >");
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    }
+
+    /// A sheet's escapes are read as the browser reads them, an `@import`
+    /// in any case and past a comment, and the strings of `image-set()`
+    /// and `src()` as addresses.
+    #[test]
+    fn a_sheet_is_read_through_its_escapes_and_comments() {
+        let r = css("@IMPORT \"https://x.example/a.css\";\n\
+             @import/**/'https://x.example/b.css';\n\
+             .a { background: \\75 rl(https://x.example/c.png) }\n\
+             .b { background: url(https\\:\\/\\/x.example/d.png) }\n\
+             .c { background: image-set(\"https://x.example/e.png\" 1x, url(f.png) 2x) }\n\
+             @font-face { src: src(\"https://x.example/g.woff\") }\n\
+             .md\\:flex, .\\32xl { content: \"\\201C\" }\n\
+             .d { background: url\\(not-a-load.png) }\n");
+        assert_eq!(
+            urls(&r),
+            [
+                ("https://x.example/a.css", 1, true),
+                ("https://x.example/b.css", 2, true),
+                ("https://x.example/c.png", 3, false),
+                ("https://x.example/d.png", 4, false),
+                ("https://x.example/e.png", 5, false),
+                ("f.png", 5, false),
+                ("https://x.example/g.woff", 6, false),
+            ]
+        );
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
     }
 
     /// Text that is not ASCII is read past, not cut inside a character.

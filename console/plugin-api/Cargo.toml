@@ -20,5 +20,8 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 # Reads api/plugin-manifest.schema.json's major (tests/wit_laws.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# What the vetting of a plugin's dist/ says a call needs, which
+# tests/dist_fit.rs holds to the grants of a run.
+tehas-core = { path = "../core", features = ["mask"] }
 # Parses and resolves api/wit as the bindings will.
 wit-parser = { version = "0.263", default-features = false, features = ["std"] }

@@ -515,6 +515,14 @@ fn camel(kebab: &str) -> String {
     out
 }
 
+/// Whether the asks of `m` cover a call of `interface.function`, by WIT's
+/// names: what vetting holds each use of the API to. A law of
+/// `tehas-plugin-api` (`tests/dist_fit.rs`) holds it to the grants a run
+/// is given.
+pub fn covers(m: &Manifest, interface: &str, function: &str) -> bool {
+    Need::of(interface, &camel(function)).is_none_or(|n| n.met(m))
+}
+
 /// Why a use of the API does not fit the asks: a function the world does
 /// not have, or a grant the asks do not hold.
 fn fit(m: &Manifest, u: &js::Use) -> Option<String> {
@@ -664,8 +672,15 @@ mod tests {
             ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
             ("dist/wasm/other.wasm", "a .wasm the manifest's wasm and view_wasm do not list"),
             ("dist/view/_kit/island.js", "the kit's place, which the gate serves"),
-            ("dist/a\nb.js", "a name vetting cannot list: a control character or a backslash"),
-            ("dist/a\\b.js", "a name vetting cannot list: a control character or a backslash"),
+            ("dist/a\nb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a\\b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a\"b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a%2eb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/x/../a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/./a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist//a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/\u{e4}.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
         ] {
             let got = with(ok.clone(), path, b"x".to_vec());
             assert_eq!(refused(&m, &got), [format!("{path}: {why}")], "{path}");
@@ -924,17 +939,80 @@ mod tests {
         );
     }
 
+    /// A `data:` address names no file of `dist/`: kept for an image, and
+    /// refused where it is a document, a sheet or code.
+    #[test]
+    fn a_data_address_is_kept_only_for_an_image() {
+        let m = manifest(json!({}));
+        let page = "<iframe src=\"data:text/html,x\"></iframe>\n\
+                    <link rel=\"stylesheet\" href=\"data:text/css,x\">\n\
+                    <img src=\"data:image/png;base64,AAAA\">\n";
+        let sheet =
+            "@import url(data:text/css,x);\n.a { background: url(data:image/png;base64,AAAA) }\n";
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/view/index.html", page),
+            ("dist/view/a.css", sheet),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/a.css: line 1: loads data:text/css,x, an outside URL",
+                "dist/view/index.html: line 1: loads data:text/html,x, an outside URL",
+                "dist/view/index.html: line 2: loads data:text/css,x, an outside URL",
+            ]
+        );
+    }
+
+    /// A browser reads `%2e%2e` as `..`: a file named so is refused, and
+    /// an address through it names no file vetting knows.
+    #[test]
+    fn a_percent_escape_cannot_name_a_file_past_its_folder() {
+        let m = manifest(json!({}));
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/index.html",
+                "<script type=module src=\"./%2e%2e/%2e%2e/y.js\"></script>\n",
+            ),
+            ("dist/view/%2e%2e/%2e%2e/y.js", "1;\n"),
+        ]);
+        let name = "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part";
+        assert_eq!(
+            refused(&m, &got),
+            [
+                format!("dist/view/%2e%2e/%2e%2e/y.js: {name}"),
+                "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, which is not in dist/"
+                    .to_string(),
+            ]
+        );
+    }
+
+    /// Each use of an interface the world lacks is said once, however its
+    /// uses are ordered.
+    #[test]
+    fn an_unknown_interface_is_said_once() {
+        let m = manifest(json!({}));
+        let code = "import { http, fs } from \"tehas\";\nhttp.a();\nfs.write(\"/out/a\", 1);\nhttp.b();\nkeep(http);\n";
+        let got = files(&[("dist/driver/main.js", code)]);
+        assert_eq!(
+            refused(&m, &got),
+            [format!(
+                "dist/driver/main.js: uses http, which {} does not have",
+                world()
+            )]
+        );
+    }
+
     #[test]
     fn the_calls_fit_the_asks() {
         let main = |code: &str| files(&[("dist/driver/main.js", code)]);
         let cases: [(&str, Value, Vec<&str>); 11] = [
-            ("import { fs } from \"tehas\";\nfs.stat(\"/product/a\");\n", json!([]),
-             vec!["dist/driver/main.js: uses fs.stat, which needs a grant that gives an input: product, history, files, cycles, issues, pages, keep, feed:, live: or industry:"]),
+            ("import { fs } from \"tehas\";\nfs.stat(\"/out/a\");\n", json!([]), vec![]),
             ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!([]),
              vec!["dist/driver/main.js: uses git.diff, which needs product or history"]),
             ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!(["history"]), vec![]),
-            ("import { fs } from \"tehas\";\nfs.read(\"/product/a\");\n", json!([]),
-             vec!["dist/driver/main.js: uses fs.read, which needs a grant that gives an input: product, history, files, cycles, issues, pages, keep, feed:, live: or industry:"]),
+            ("import { fs } from \"tehas\";\nfs.read(\"/out/a\");\nfs.list(\"/out\");\n", json!(["cycles"]), vec![]),
             ("import { fs } from \"tehas\";\nfs.read(\"/feed/host.json\");\n", json!(["feed:host"]), vec![]),
             ("import { fs } from \"tehas\";\nfs.write(\"/out/a\", b);\nfs.remove(\"/out/a\");\n", json!([]), vec![]),
             ("import { model } from \"tehas\";\nmodel.chat({});\n", json!(["model:images"]),

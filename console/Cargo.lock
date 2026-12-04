@@ -2511,6 +2511,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tehas-core",
  "wasmtime",
  "wit-parser 0.263.0",
 ]
