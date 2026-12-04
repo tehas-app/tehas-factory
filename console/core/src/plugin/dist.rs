@@ -895,9 +895,10 @@ mod tests {
         );
     }
 
-    /// A listed library keeps its exemption from the readable-code rules,
-    /// is read as a classic script where it is no module, and keeps the
-    /// rules of imports: its own listed files, Solid, nothing else.
+    /// A listed library the plugin imports keeps its exemption from the
+    /// readable-code rules but `eval`, is read as a classic script where it
+    /// is no module, and keeps the rules of imports: its own listed files,
+    /// Solid, nothing else.
     #[test]
     fn a_listed_library_is_read_for_its_imports() {
         let script = "var self = this; with (self) { eval(\"1\"); }\nimport(\"./b.js\");\n";
@@ -909,8 +910,9 @@ mod tests {
                 "m.js": crate::sum::sha256_hex(module.as_bytes())
             }
         }}}));
+        let main = "import \"../vendor/lib/m.js\";\nexport function run(ctx) { return ctx; }\n";
         let got = files(&[
-            ("dist/driver/main.js", MAIN),
+            ("dist/driver/main.js", main),
             ("dist/vendor/lib/a.js", script),
             ("dist/vendor/lib/m.js", module),
             ("dist/view/v.js", "export {};\n"),
@@ -918,6 +920,7 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
+                "dist/vendor/lib/a.js: line 1: eval",
                 "dist/vendor/lib/a.js: line 2: imports ./b.js, not a file the manifest's vendor lists",
                 "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
             ]
@@ -941,11 +944,19 @@ mod tests {
             resolve("dist/view/a.html", " ./c.js "),
             Ok("dist/view/c.js".to_string())
         );
-        // A browser reads the page's own scheme with no slashes as a path.
-        assert_eq!(
-            resolve("dist/view/a.html", "https:b.js"),
-            Ok("dist/view/b.js".to_string())
-        );
+        // A browser reads the page's own scheme with no slashes as a path,
+        // and another's as a host: any scheme is refused.
+        for spec in [
+            "https:b.js",
+            "https://plugin.invalid/dist/view/b.js",
+            "https:/dist/view/b.js",
+        ] {
+            assert_eq!(
+                resolve("dist/view/a.html", spec),
+                Err("an outside URL".to_string()),
+                "{spec}"
+            );
+        }
         assert_eq!(
             resolve("dist/view/a.html", "../../../x.js"),
             Err("outside dist/".to_string())

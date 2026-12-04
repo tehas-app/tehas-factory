@@ -2330,3 +2330,38 @@ fn a_1_x_view_s_page_is_served_without_the_import_map() {
     ));
     assert!(!catalog::spec_2(&two, &["mapx.html".to_string()]));
 }
+
+/// A page nested past the 512 levels a browser builds gets no policy, a
+/// page of 43,000 foster-parented tables (504 KiB) gets one, and neither
+/// overflows a thread of the default 2 MiB stack, as the gate's own
+/// threads are, or takes more than bounded time: the gate works the policy
+/// out on every request.
+#[test]
+fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
+    let deep = format!("<!doctype html><title>x</title>{}", "<div>".repeat(20_000));
+    let fine = format!("<!doctype html><title>x</title>{}", "<div>".repeat(500));
+    let wide = format!(
+        "<!doctype html><title>x</title>{}",
+        "<table>a<br>".repeat(43_000)
+    );
+    let (deep, fine, wide, took) = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let deep = csp::of(deep.as_bytes(), "https://tehas.test");
+            let fine = csp::of(fine.as_bytes(), "https://tehas.test");
+            let wide = csp::of(wide.as_bytes(), "https://tehas.test");
+            (deep, fine, wide, start.elapsed())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        deep.as_ref()
+            .is_err_and(|r| r.why() == "it nests elements deeper than 512"),
+        "{deep:?}"
+    );
+    assert!(fine.is_ok(), "{fine:?}");
+    assert!(wide.is_ok(), "{wide:?}");
+    assert!(took.as_secs() < 20, "{took:?}");
+}
