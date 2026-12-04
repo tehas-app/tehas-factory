@@ -196,24 +196,27 @@ chats: [obeya, wizard]
   plugin at `tehas update`, and the reason names the field.
 
 A chat gets only the text after the frontmatter, and the chats hold at
-most 8192 bytes of skills in all. tehas reads that text as CommonMark
-does. It has no HTML comment outside code. A chat's own sections are `#`
-and `##` headings, so a skill's headings move down when the chat gets
-it: the shallowest heading becomes `###`, and each other one moves down
-as many levels, at most to `######`. A heading in a list item or a
-blockquote, such as `- # Steps` or `> ## Note`, moves down too, at any
-depth. Code is kept as written. A skill whose headings start at `###` or
-deeper is kept as written. After the move the text is still at most 8192
-bytes. A heading underlined with `===` or `---` is refused, in a list
-item or a blockquote too: write it with `#`.
+most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
+letter, `/`, `!` or `?` right after it is refused anywhere, in code too,
+so `<name>`, `<b>`, `</p>`, `<!--` and `<https://example.com>` are
+refused. Write `&lt;` outside code, or a placeholder without the pair in
+code, such as `NAME` or `< name>`. A `<` before a space, a digit or `=`
+is kept.
 
-HTML in a skill may not hold a heading tag, `<h1>` to `<h6>`, or a line
-that reads as a heading, since chats differ on where some HTML ends. A
-few shapes that readers of Markdown read in different ways are refused
-too: an end tag of `pre`, `script`, `style` or `textarea` outside an HTML
-block, a list item with nothing in it after a marker on a line of its
-own, and a `---` or `===` line right under a link reference definition. A
-link reference definition may not hold `<!--`. The reason names the rule.
+tehas reads the rest of the text as CommonMark does. A chat's own
+sections are `#` and `##` headings, so a skill's headings move down when
+the chat gets it: the shallowest heading becomes `###`, and each other
+one moves down as many levels, at most to `######`. A heading in a list
+item or a blockquote, such as `- # Steps` or `> ## Note`, moves down
+too, at any depth. Code is kept as written. A skill whose headings start
+at `###` or deeper is kept as written. After the move the text is still
+at most 8192 bytes. A heading underlined with `===` or `---` is refused,
+in a list item or a blockquote too: write it with `#`.
+
+Two shapes that readers of Markdown read in different ways are refused
+too: a list item with nothing in it after a marker on a line of its
+own, and a `---` or `===` line right under a link reference definition.
+The reason names the rule.
 
 ### The build
 
