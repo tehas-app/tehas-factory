@@ -26,7 +26,7 @@ use tehas_ports::{
 /// board read handle.
 pub type MakeRunner = Arc<dyn Fn(&Actor) -> Got<Box<dyn GhRunner>> + Send + Sync>;
 
-/// GitHub as a `Site`: the code host and its own tracker, both realms.
+/// GitHub as a `Site`: the code host and its own tracker, all three realms.
 #[derive(Clone)]
 pub struct GitHubSite {
     repo: String,
@@ -211,8 +211,9 @@ impl GhRunner for NoCalls {
     }
 }
 
-/// The realms GitHub serves: issues are its own tracker's tickets.
-const REALMS: [Realm; 2] = [Realm::CodeHost, Realm::Tickets];
+/// The realms GitHub serves: its own issues are the blueprints and the
+/// tickets.
+const REALMS: [Realm; 3] = [Realm::CodeHost, Realm::Issues, Realm::Tickets];
 
 impl Site for GitHubSite {
     fn realms(&self) -> &[Realm] {
