@@ -12,12 +12,16 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tehas_core::grammar::commit_id;
 use tehas_core::plugin::narrow::{self, Rules};
 use tehas_core::sum::sha256_hex;
 
 /// The longest symlink target read: a longer one is left out.
 const LINK_MAX: u64 = 4096;
+
+/// Tells apart the work directories of two prepares in one process.
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// The directory of the view of `commit` under `rules`: one per commit and
 /// set of rules, so a view a run reads is never changed under it.
@@ -57,8 +61,9 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
     }
     let placed = narrow::plan(&tracked, &targets, rules);
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = root.join(format!(
-        ".{}.{}",
+        ".{}.{}.{n}",
         name.unwrap_or_default(),
         std::process::id()
     ));
@@ -67,7 +72,7 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
         .and_then(|()| mkdir(&tmp, false))
         .map_err(|e| format!("cannot make {}: {e}", tmp.display()))
         .and_then(|()| placed.iter().try_for_each(|p| write(&mut blobs, &tmp, p)));
-    blobs.close();
+    drop(blobs);
     if let Err(e) = written {
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
@@ -192,8 +197,10 @@ impl Blobs {
         }
         Ok(kept)
     }
+}
 
-    fn close(mut self) {
+impl Drop for Blobs {
+    fn drop(&mut self) {
         drop(self.input.take());
         let _ = self.child.kill();
         let _ = self.child.wait();

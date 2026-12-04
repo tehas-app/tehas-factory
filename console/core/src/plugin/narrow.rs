@@ -1,6 +1,6 @@
 //! The narrow repository view (plugin spec 2.0.0, part 1.5 H1 and part 5):
 //! what of the product a plugin's `product` and `history` may read. Tracked
-//! files at one commit, the left-out paths gone, symlinks resolved. This
+//! files at one commit, the files left out gone, symlinks resolved. This
 //! decides; `tehas_ops::plugin::narrow` reads the clone and writes the view.
 
 use std::collections::BTreeMap;
@@ -159,7 +159,7 @@ fn matches(pattern: &str, part: &str) -> bool {
 
 /// The tree's entries from `git ls-tree -r -z --full-tree <commit>`:
 /// `<mode> <type> <object>\t<path>` ended by NUL. A path that is not UTF-8
-/// is dropped, as a plugin's paths are strings. Err: a record not of that
+/// is dropped, as a plugin names its files by strings. Err: a record not of that
 /// shape.
 pub fn tracked(listing: &[u8]) -> Result<Vec<Tracked>, String> {
     let mut out = Vec::new();
@@ -290,7 +290,7 @@ mod tests {
         Rules::new(&added.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
     }
 
-    fn paths(placed: &[Placed]) -> Vec<&str> {
+    fn names(placed: &[Placed]) -> Vec<&str> {
         placed.iter().map(|p| p.path.as_str()).collect()
     }
 
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_paths_stay_and_near_names_are_not_taken_for_secrets() {
+    fn ordinary_files_stay_and_near_names_are_not_taken_for_secrets() {
         let r = rules(&[]);
         for p in [
             "README.md",
@@ -371,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_adds_parts_and_paths_and_never_removes_a_default() {
+    fn a_repository_adds_parts_and_trees_and_never_removes_a_default() {
         let r = rules(&["secrets.yml", "config/prod", "data/*.sql"]);
         assert!(r.left_out("secrets.yml"));
         assert!(r.left_out("deep/secrets.yml"));
@@ -537,7 +537,7 @@ mod tests {
             ("ok", "a.md"),
         ]);
         let got = plan(&t, &targets, &rules(&[]));
-        assert_eq!(paths(&got), vec!["a.md", "dir/x.md", "ok"]);
+        assert_eq!(names(&got), vec!["a.md", "dir/x.md", "ok"]);
     }
 
     #[test]
