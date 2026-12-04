@@ -229,20 +229,30 @@ pub fn world_in(home: TestDir, h: &mut Fake, asks: &str, grants: &str) -> World 
     } else {
         manifest(asks)
     };
-    h.x.on(
-        &format!("ls-tree -r -z --name-only {C}"),
-        ok("tehas-plugin.json\0"),
-    );
-    let path = "tehas-plugin.json";
-    h.x.on(
-        &format!("ls-tree -z {C} -- {path}"),
-        ok(&format!("100644 blob {}\t{path}\0", "e".repeat(40))),
-    );
-    h.x.on(
-        &format!("cat-file -s {C}:{path}"),
-        ok(&format!("{}\n", m.len())),
-    );
-    h.x.on(&format!("cat-file blob {C}:{path}"), ok(&m));
+    // The manifest, and each file of dist/ it names: an empty module.
+    let mut files = vec![("tehas-plugin.json".to_string(), m.clone())];
+    for entry in [
+        "dist/driver/main.js",
+        "dist/hook/main.js",
+        "dist/view/map.js",
+    ] {
+        if m.contains(entry) {
+            files.push((entry.to_string(), "export {};\n".to_string()));
+        }
+    }
+    let names: String = files.iter().map(|(p, _)| format!("{p}\0")).collect();
+    h.x.on(&format!("ls-tree -r -z --name-only {C}"), ok(&names));
+    for (path, text) in &files {
+        h.x.on(
+            &format!("ls-tree -z {C} -- {path}"),
+            ok(&format!("100644 blob {}\t{path}\0", "e".repeat(40))),
+        );
+        h.x.on(
+            &format!("cat-file -s {C}:{path}"),
+            ok(&format!("{}\n", text.len())),
+        );
+        h.x.on(&format!("cat-file blob {C}:{path}"), ok(text));
+    }
     h.x.on("refs/remotes/origin/main^{commit}", ok(&format!("{H}\n")));
     h.x.on("rev-parse HEAD", ok(&format!("{H}\n")));
     let r = prepare::read(&mut h.x, &home, "demo", C).unwrap();

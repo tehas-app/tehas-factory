@@ -601,11 +601,11 @@ mod tests {
     #[test]
     fn named_imports_of_tehas_give_their_functions() {
         let f = read(
-            "import { fs, log as say, git } from \"tehas\";\n\
+            "import { fs, log as say, model } from \"tehas\";\n\
              const b = fs.read(\"/feed/host.json\");\n\
              fs.write(\"/out/x\", b);\n\
              say(\"done\");\n\
-             const g = git;\n\
+             const g = model;\n\
              obj.fs.list(\"/x\");\n",
         )
         .unwrap();
@@ -615,8 +615,8 @@ mod tests {
             [
                 (Some("fs"), Some("read")),
                 (Some("fs"), Some("write")),
-                (Some("git"), None),
                 (Some("log"), None),
+                (Some("model"), None),
             ]
         );
     }

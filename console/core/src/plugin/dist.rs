@@ -39,12 +39,20 @@ pub const LEFT: [&str; 4] = [
 /// The longest line of a plugin's own code, in characters.
 const LINE_MAX: usize = 1000;
 
-/// The functions of `tehas:plugin@2.0.0`, one per line, which a test holds
+/// The functions of the plugin world, one per line, which a test holds
 /// the WIT to (`console/plugin-api/tests/wit_laws.rs`).
 const FUNCTIONS: &str = include_str!("../../../../api/wit/functions.txt");
 
-/// The world those functions are of.
-const WORLD: &str = "tehas:plugin@2.0.0";
+/// The WIT the functions are of, whose `package` line names the world and
+/// its version.
+const WIT: &str = include_str!("../../../../api/wit/plugin.wit");
+
+/// The world and its version, as the WIT's `package` line names them.
+fn world() -> &'static str {
+    WIT.lines()
+        .find_map(|l| l.trim().strip_prefix("package "))
+        .map_or("the plugin world", |p| p.trim_end_matches(';'))
+}
 
 /// The modules a view may import by name: the kit's Solid, through the
 /// import map the gate writes (floating 6).
@@ -424,15 +432,25 @@ enum Need {
     Module,
 }
 
+/// What each call needs, by the floating file's part 5 table: a function
+/// as `<interface>.<function>`, or a whole interface as `<interface>.*`.
+const NEEDS: [(&str, Need); 6] = [
+    ("fs.read", Need::Input),
+    ("fs.list", Need::Input),
+    ("fs.stat", Need::Input),
+    ("git.*", Need::Git),
+    ("model.*", Need::Model),
+    ("wasm.load", Need::Module),
+];
+
 impl Need {
     fn of(interface: &str, function: &str) -> Option<Need> {
-        match (interface, function) {
-            ("fs", "read" | "list" | "stat") => Some(Need::Input),
-            ("git", _) => Some(Need::Git),
-            ("model", _) => Some(Need::Model),
-            ("wasm", "load") => Some(Need::Module),
-            _ => None,
-        }
+        let whole = format!("{interface}.*");
+        let one = format!("{interface}.{function}");
+        NEEDS
+            .iter()
+            .find(|(at, _)| *at == whole || *at == one)
+            .map(|(_, n)| *n)
     }
 
     fn met(self, m: &Manifest) -> bool {
@@ -500,22 +518,22 @@ fn camel(kebab: &str) -> String {
 /// Why a use of the API does not fit the asks: a function the world does
 /// not have, or a grant the asks do not hold.
 fn fit(m: &Manifest, u: &js::Use) -> Option<String> {
-    let world = functions();
+    let known = functions();
     let (named, needs): (String, BTreeSet<Need>) = match (&u.interface, &u.function) {
         (None, _) => (
             format!("the whole {} API", js::TEHAS),
-            world
+            known
                 .iter()
                 .flat_map(|(i, fs)| fs.iter().filter_map(|f| Need::of(i, f)))
                 .collect(),
         ),
         (Some(i), f) => {
-            let Some(fs) = world.get(i.as_str()) else {
-                return Some(format!("uses {i}, which {WORLD} does not have"));
+            let Some(fs) = known.get(i.as_str()) else {
+                return Some(format!("uses {i}, which {} does not have", world()));
             };
             match f {
                 Some(f) if !fs.contains(f) => {
-                    return Some(format!("uses {i}.{f}, which {WORLD} does not have"))
+                    return Some(format!("uses {i}.{f}, which {} does not have", world()))
                 }
                 Some(f) => (format!("{i}.{f}"), Need::of(i, f).into_iter().collect()),
                 None => (
@@ -537,7 +555,9 @@ mod tests {
     use crate::plugin::manifest;
     use serde_json::{json, Value};
 
-    fn manifest(extra: Value) -> Manifest {
+    /// The manifest of a driver, with `extra`'s fields over it.
+    fn manifest(extra: impl serde::Serialize) -> Manifest {
+        let extra = serde_json::to_value(extra).unwrap();
         let mut m = json!({
             "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
             "asks": [], "timeout": 60, "driver": "dist/driver/main.js"
@@ -923,8 +943,8 @@ mod tests {
              vec!["dist/driver/main.js: uses wasm.load, which needs a module the manifest's wasm lists"]),
             ("import { fs, http } from \"tehas\";\nfs.readAll(\"/out\");\nhttp.request({});\nhttp.fetch(1);\nkeep(http);\n", json!([]),
              vec![
-                 "dist/driver/main.js: uses fs.readAll, which tehas:plugin@2.0.0 does not have",
-                 "dist/driver/main.js: uses http, which tehas:plugin@2.0.0 does not have",
+                 "dist/driver/main.js: uses fs.readAll, which WORLD does not have",
+                 "dist/driver/main.js: uses http, which WORLD does not have",
              ]),
             ("import * as t from \"tehas\";\nhelp(t);\n", json!(["product", "model:100"]),
              vec!["dist/driver/main.js: uses the whole tehas API, which needs a module the manifest's wasm lists"]),
@@ -932,8 +952,16 @@ mod tests {
         ];
         for (code, asks, want) in cases {
             let m = manifest(json!({"asks": asks}));
+            let want: Vec<String> = want.iter().map(|w| w.replace("WORLD", world())).collect();
             assert_eq!(refused(&m, &main(code)), want, "{code} with {asks}");
         }
+    }
+
+    /// The world is the WIT's package, the one the functions are of.
+    #[test]
+    fn the_world_is_the_wit_s_package() {
+        assert!(world().ends_with("plugin@2.0.0"), "{}", world());
+        assert!(functions().contains_key("fs"));
     }
 
     #[test]
