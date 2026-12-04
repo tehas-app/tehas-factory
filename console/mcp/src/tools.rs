@@ -1686,7 +1686,7 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
         _ => &text,
     };
     let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let masked: String = mask_lines(&lines).join("\n");
+    let masked: String = mask_lines(&lines).0.join("\n");
     let start = masked
         .len()
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));

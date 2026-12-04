@@ -309,7 +309,7 @@ mod tests {
         // with the line rule itself.
         assert!(!file.contains('\r'));
         let lines: Vec<String> = file.lines().map(str::to_string).collect();
-        let out = tehas_core::mask::mask_lines(&lines).join("\n");
+        let out = tehas_core::mask::mask_lines(&lines).0.join("\n");
         assert!(!out.contains("MHcCAQEE"), "{out}");
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
         assert!(
@@ -324,7 +324,7 @@ mod tests {
             .chain(after.lines())
             .map(str::to_string)
             .collect();
-        let out = tehas_core::mask::mask_lines(&lines);
+        let out = tehas_core::mask::mask_lines(&lines).0;
         assert_eq!(
             out.last().expect("lines"),
             "00:00:03 agent      the cycle is running"
@@ -357,7 +357,7 @@ mod tests {
         }
         let lines: Vec<String> = file.lines().map(str::to_string).collect();
         assert_eq!(lines.len(), 201);
-        let masked = tehas_core::mask::mask_lines(&lines);
+        let masked = tehas_core::mask::mask_lines(&lines).0;
         let kept: Vec<String> = masked
             .into_iter()
             .filter(|l| !l.is_empty())
@@ -404,7 +404,7 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert!(window[0].starts_with("00:00:01 agent"), "{}", window[0]);
-        let out = tehas_core::mask::mask_lines(&window).join("\n");
+        let out = tehas_core::mask::mask_lines(&window).0.join("\n");
         assert!(!out.contains("MHcCAQEE"), "{out}");
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
     }
@@ -422,7 +422,7 @@ mod tests {
             "{entry}"
         );
         let lines: Vec<String> = entry.lines().map(str::to_string).collect();
-        let out = tehas_core::mask::mask_lines(&lines);
+        let out = tehas_core::mask::mask_lines(&lines).0;
         assert!(out.iter().all(|l| l == "***"), "{out:?}");
     }
 
@@ -459,7 +459,7 @@ mod tests {
         file += &format(&body[0], 0);
         let lines: Vec<String> = file.lines().map(str::to_string).collect();
         assert!(lines[1].starts_with("00:00:09 agent      "), "{lines:?}");
-        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        let out = tehas_core::mask::mask_lines(&lines[1..]).0.join("\n");
         assert!(!out.contains("MHcCAQEE"), "{out}");
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
         assert_eq!(out, "***\n***");
@@ -498,7 +498,7 @@ mod tests {
             b' ',
             "{lines:?}"
         );
-        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        let out = tehas_core::mask::mask_lines(&lines[1..]).0.join("\n");
         assert!(!out.contains("MHcCAQEE"), "{out}");
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
         assert_eq!(out, "***\n***");
@@ -535,7 +535,7 @@ mod tests {
             b' ',
             "{lines:?}"
         );
-        let out = tehas_core::mask::mask_lines(&lines[1..]).join("\n");
+        let out = tehas_core::mask::mask_lines(&lines[1..]).0.join("\n");
         assert!(!out.contains("MHcCAQEE"), "{out}");
         assert!(!out.contains("dGVzdGluZ2xpbmVz"), "{out}");
         assert_eq!(out, "***\n***");
@@ -566,7 +566,7 @@ mod tests {
         let mut file = format(&head[0], 0);
         file += &format(&call[0], 0);
         let lines: Vec<String> = file.lines().map(str::to_string).collect();
-        let out = tehas_core::mask::mask_lines(&lines);
+        let out = tehas_core::mask::mask_lines(&lines).0;
         assert!(!out.join("\n").contains("MHcCAQEE"), "{out:?}");
         assert_eq!(out[1], "***", "{out:?}");
     }
@@ -598,7 +598,7 @@ mod tests {
         let mut file = format(&head[0], 0);
         file += &format(&err[0], 0);
         let lines: Vec<String> = file.lines().map(str::to_string).collect();
-        let out = tehas_core::mask::mask_lines(&lines);
+        let out = tehas_core::mask::mask_lines(&lines).0;
         assert!(!out.join("\n").contains("MHcCAQEE"), "{out:?}");
         assert_eq!(out[1], "***", "{out:?}");
     }
@@ -656,7 +656,7 @@ mod tests {
             "{}",
             window[0]
         );
-        let out = tehas_core::mask::mask_lines(&window);
+        let out = tehas_core::mask::mask_lines(&window).0;
         let joined = out.join("\n");
         assert!(!joined.contains("MHcCAQEE"), "{joined}");
         assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
