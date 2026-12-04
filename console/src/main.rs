@@ -513,6 +513,18 @@ mod wiring {
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
+    /// The gh of the release read: the host's, handed the release read's own
+    /// token when the instance has one (`github::release_token`, Contents
+    /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of
+    /// none of its calls.
+    fn release_gh(bound: Duration, token: Option<String>) -> tehas_github::MakeRunner {
+        std::sync::Arc::new(move |_| {
+            let mut runner = Bounded::new(host_gh(), bound);
+            runner.token.clone_from(&token);
+            Ok(Box::new(runner) as Box<dyn tehas_core::forge::GhRunner>)
+        })
+    }
+
     /// The runner maker of one bound's calls on `gh`: the one place of this
     /// wiring the program's own reads name that program, so a caller asks
     /// for a bound and never names it.
@@ -570,12 +582,13 @@ mod wiring {
         caller: &'static str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Caller, Site};
-        let make = gh_make(bound);
-        let site = tehas_github::GitHubSite::new(repo, "", None, make);
         let caller = Caller::new(caller);
         if *by != Actor::Anonymous {
+            let make = release_gh(bound, tehas_ops::github::release_token());
+            let site = tehas_github::GitHubSite::new(repo, "", None, make);
             return site.code_host(by, caller);
         }
+        let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
         anonymous(site, caller)
     }
 

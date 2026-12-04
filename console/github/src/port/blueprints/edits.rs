@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use super::{editor, is_node_id, time, Actor};
+use crate::corpus::Vars;
 use crate::port::blueprint_writes::comment_issue;
 use crate::tickets::Bot;
 use crate::{markers, GitHub};
@@ -27,20 +28,20 @@ use serde::Deserialize;
 use serde_json::Value;
 use tehas_ports::{At, BlueprintNo, Bound, CommentId, Edit, Got, Outcome, Unread, Whole};
 
-/// The most items one question asks of, as `COMMENT_EDIT_CHUNK` today.
+/// The most comments one question asks of, as `COMMENT_EDIT_CHUNK` today.
 pub(super) const CHUNK: usize = 20;
+
+/// The most bodies one question asks of: its slots.
+pub(super) const BODIES: usize = crate::corpus::SLOTS;
 
 /// The most versions GitHub gives of one connection, the text as created
 /// among them. A text with more, edited 100 times or more, is
 /// `Unread(Cut)` whatever the bound: no read pages a history.
 const VERSIONS_MAX: u32 = 100;
 
-/// The fields of a text's history, its versions newest first.
-fn history_fields(first: u32) -> String {
-    format!(
-        "createdAt lastEditedAt userContentEdits(first: {first}) {{ totalCount nodes {{ editedAt deletedAt diff editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }}"
-    )
-}
+/// The fields of a text's history, its versions newest first, `$first`
+/// of them.
+const HISTORY: &str = "createdAt lastEditedAt userContentEdits(first: $first) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } }";
 
 /// The versions one question asks of each item: the bound's edits and the
 /// text as created, to check its stamp.
@@ -48,29 +49,33 @@ fn versions(bound: Bound) -> u32 {
     bound.get().saturating_add(1).min(VERSIONS_MAX)
 }
 
-/// The question of the body histories of `nos`, `i<n>` answering issue n.
-fn bodies_question(nos: &[BlueprintNo], bound: Bound) -> String {
-    let fields = history_fields(versions(bound));
-    let mut q = String::from(
-        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {",
-    );
-    for no in nos {
-        let n = no.get();
-        q.push_str(&format!(" i{n}: issue(number: {n}) {{ number {fields} }}"));
-    }
-    q.push_str(" } }");
-    q
+/// The question of the body histories of the issues in its slots.
+fn bodies_question() -> String {
+    format!(
+        "query BodiesHistory($owner: String!, $name: String!, $first: Int!{}) {{ repository(owner: $owner, name: $name) {{{} }} }}",
+        crate::corpus::slot_vars(),
+        crate::corpus::slotted("issue", &format!("number {HISTORY}"))
+    )
 }
 
-/// The question of the comment histories of `nodes`, by node id. It names
+/// The question of the comment histories of `$ids`, by node id. It names
 /// the repository because every question of the adapter's gives it.
-fn comments_question(nodes: &[String], bound: Bound) -> String {
-    let ids: Vec<String> = nodes.iter().map(|n| format!("\"{n}\"")).collect();
+fn comments_question() -> String {
     format!(
-        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: [{}]) {{ __typename ...on IssueComment {{ id databaseId url {} }} }} }}",
-        ids.join(", "),
-        history_fields(versions(bound))
+        "query CommentsHistory($owner: String!, $name: String!, $ids: [ID!]!, $first: Int!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: $ids) {{ __typename ...on IssueComment {{ id databaseId url {HISTORY} }} }} }}"
     )
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![bodies_question(), comments_question()]
+}
+
+/// The fields of the versions asked, `$first`.
+fn first(bound: Bound) -> Vars {
+    let mut vars = Vars::default();
+    vars.typed("first", &versions(bound).to_string());
+    vars
 }
 
 /// Each body's history, and the first failure of a whole question.
@@ -204,12 +209,15 @@ impl GitHub {
         let asked = once(nos.iter().copied());
         let mut got: HashMap<BlueprintNo, Got<Whole<Edit>>> = HashMap::new();
         let mut whole = None;
-        for chunk in asked.chunks(CHUNK) {
-            let aliases: Vec<String> = chunk.iter().map(|no| format!("i{}", no.get())).collect();
+        for chunk in asked.chunks(BODIES) {
+            let numbers: Vec<u64> = chunk.iter().map(|no| no.get()).collect();
+            let mut vars = first(bound);
+            vars.extend(&crate::corpus::fill(&numbers));
             let answer = self.ask_aliased_beside::<IssueNode>(
                 "the issues' edits",
-                &bodies_question(chunk, bound),
-                &aliases,
+                &bodies_question(),
+                &crate::corpus::slots(chunk.len()),
+                &vars,
             );
             if let Some(o) = answer.whole {
                 whole.get_or_insert(o);
@@ -259,10 +267,13 @@ impl GitHub {
         }
         for chunk in asked.chunks(CHUNK) {
             let nodes: Vec<String> = chunk.iter().map(|(_, _, (node, _))| node.clone()).collect();
+            let mut vars = first(bound);
+            vars.list("ids", &nodes);
             let parts = self.ask_nodes::<CommentNode>(
                 "the comments' edits",
-                &comments_question(&nodes, bound),
+                &comments_question(),
                 chunk.len(),
+                &vars,
             );
             for ((id, n, kept), part) in chunk.iter().zip(parts) {
                 let read = part.and_then(|v| self.comment_edits_from(v, *n, kept, bound));

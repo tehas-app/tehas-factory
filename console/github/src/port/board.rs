@@ -46,10 +46,10 @@ const LABELS_MAX: usize = 100;
 /// The fields of an account, as the forge's other GraphQL questions ask.
 const ACCOUNT: &str = "__typename login ...on User { databaseId } ...on Bot { databaseId }";
 
-/// One page of the changes a filter takes. `{STATES}`, `{HEAD_VAR}`,
-/// `{HEAD}`, `{FILES}` and the page size are filled in by
+/// One page of the changes in `$states`, from the branch `$head` alone
+/// when given. `{NAME}`, `{FILES}` and the page size are filled in by
 /// [`changes_query`], `{PULL}` by [`pull_fields`].
-const CHANGES: &str = "query($owner: String!, $name: String!, $cursor: String{HEAD_VAR}) { repository(owner: $owner, name: $name) { databaseId pullRequests(states: [{STATES}], first: {PULL_PAGE}, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC}{HEAD}) { totalCount pageInfo { hasNextPage endCursor } nodes { {PULL}{FILES} } } } }";
+const CHANGES: &str = "query {NAME}($owner: String!, $name: String!, $cursor: String, $states: [PullRequestState!]!, $head: String) { repository(owner: $owner, name: $name) { databaseId pullRequests(states: $states, first: {PULL_PAGE}, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC}, headRefName: $head) { totalCount pageInfo { hasNextPage endCursor } nodes { {PULL}{FILES} } } } }";
 
 /// What a change's digest is read from, a [`Pull`]: `{ACCOUNT}`, the
 /// bounds and what a [`PullAsk`] adds are filled in by [`pull_fields_of`].
@@ -123,38 +123,50 @@ pub(super) fn pull_fields_of(ask: PullAsk) -> String {
 const FILES: &str = "files(first: {FILE_PAGE}, after: $files) { totalCount pageInfo { hasNextPage endCursor } nodes { path additions deletions } }";
 
 /// The files of one change after the page [`CHANGES`] gave.
-const MORE_FILES: &str = "query($owner: String!, $name: String!, $number: Int!, $files: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { {FILES} } } }";
+const MORE_FILES: &str = "query BoardMoreFiles($owner: String!, $name: String!, $number: Int!, $files: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { {FILES} } } }";
 
 fn files_field() -> String {
     FILES.replace("{FILE_PAGE}", &FILE_PAGE.to_string())
 }
 
-/// The question of one page of changes in `states`, from `head` alone when
-/// given, with each change's first page of files when `files`.
-fn changes_query(states: ChangeStates, head: bool, files: bool) -> String {
-    let states = match states {
-        ChangeStates::Open => "OPEN",
-        ChangeStates::Merged => "MERGED",
-        ChangeStates::Closed => "CLOSED",
-        ChangeStates::All => "OPEN, MERGED, CLOSED",
-    };
-    let (head_var, head_arg) = if head {
-        (", $head: String!", ", headRefName: $head")
+/// The question of one page of changes, with each change's first page of
+/// files when `files`.
+fn changes_query(files: bool) -> String {
+    let (name, files) = if files {
+        (
+            "BoardPullsFiles",
+            format!(" {}", files_field().replace(", after: $files", "")),
+        )
     } else {
-        ("", "")
-    };
-    let files = if files {
-        format!(" {}", files_field().replace(", after: $files", ""))
-    } else {
-        String::new()
+        ("BoardPulls", String::new())
     };
     CHANGES
-        .replace("{HEAD_VAR}", head_var)
-        .replace("{HEAD}", head_arg)
-        .replace("{STATES}", states)
+        .replace("{NAME}", name)
         .replace("{FILES}", &files)
         .replace("{PULL_PAGE}", &PULL_PAGE.to_string())
         .replace("{PULL}", &pull_fields())
+}
+
+/// GitHub's states of pull requests `states` names: `$states`.
+pub(super) fn pull_states(states: ChangeStates) -> &'static [&'static str] {
+    match states {
+        ChangeStates::Open => &["OPEN"],
+        ChangeStates::Merged => &["MERGED"],
+        ChangeStates::Closed => &["CLOSED"],
+        ChangeStates::All => &["OPEN", "MERGED", "CLOSED"],
+    }
+}
+
+/// The documents this module and its parts send.
+pub(super) fn corpus() -> Vec<String> {
+    let mut all = vec![
+        changes_query(false),
+        changes_query(true),
+        more_files_query(),
+    ];
+    all.extend(numbers::corpus());
+    all.extend(work::corpus());
+    all
 }
 
 fn more_files_query() -> String {
@@ -306,20 +318,23 @@ impl GitHub {
         bound: Bound,
     ) -> Got<Vec<(ChangeDigest, Option<FileConn>)>> {
         let (owner, name) = self.owner_name();
-        let query = format!(
-            "query={}",
-            changes_query(filter.states, filter.head.is_some(), files)
-        );
-        let head = filter.head.as_ref().map(|b| format!("head={}", b.as_str()));
+        let query = format!("query={}", changes_query(files));
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("states", pull_states(filter.states));
+        if let Some(head) = &filter.head {
+            vars.text("head", head.as_str());
+        }
         let mut read = Vec::new();
         let mut total = None;
         let mut cursor: Option<String> = None;
         let mut seen = HashSet::new();
         for _ in 0..PULL_PAGES {
             let at = cursor.as_ref().map(|c| format!("cursor={c}"));
-            let mut args = vec!["api", "graphql", "-F", &owner, "-F", &name, "-f", &query];
-            for field in [&head, &at].into_iter().flatten() {
-                args.extend(["-f", field.as_str()]);
+            let mut args = vec!["api", "graphql", "-F", &owner, "-F", &name];
+            args.extend(vars.words());
+            args.extend(["-f", &query]);
+            if let Some(at) = &at {
+                args.extend(["-f", at.as_str()]);
             }
             let out = self
                 .call("the open changes", &args)

@@ -11,7 +11,7 @@ real_console
 t_case "labels that cannot be made leave the first install owed, and the next run does it"
 fresh
 instance
-t_stub gh 'case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) [ "$1" != label ] || exit 1 ;; esac'
+t_stub gh 'case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"s0\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) [ "$1" != label ] || exit 1 ;; esac'
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "later: ./install.sh again   (the first install's labels or units are not done: tehas labels failed)"
@@ -52,7 +52,7 @@ t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"
 # The carry runs signed out, before the ids are recorded: this stub answers
 # a read only to a gh that holds a token, as the real gh of a signed-out
 # host does. The console gives its gh the app's token, the one owner below.
-t_stub gh 'if [ -z "${GH_TOKEN:-}" ]; then echo "gh: not logged in" >&2; exit 4; fi; case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"n1\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *"api users/alice"*) printf "%s\n" "$GH_TOKEN" >"$T/gh-token" ;; esac'
+t_stub gh 'if [ -z "${GH_TOKEN:-}" ]; then echo "gh: not logged in" >&2; exit 4; fi; case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"s0\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *"api users/alice"*) printf "%s\n" "$GH_TOKEN" >"$T/gh-token" ;; esac'
 rm -f "$T/gh-token"
 t_run "$install"
 t_eq "$(cat "$th/state/account-ids")" "code-host alice $(t_uid alice)"

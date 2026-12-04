@@ -96,12 +96,19 @@ app.
 tehasbot github-token           # print the app's token
 tehasbot github-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
 tehasbot github-token --session # the same body, for a planning turn or a manual session
+tehasbot github-token --access  # Metadata read on TEHAS_REPO, for the plugin gate
+tehasbot github-token --release # Contents read on TEHAS_RELEASE_REPO, for the update
 ```
 
 What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas github check](#tehas-github-check).
 
-Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`.
+Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`,
+narrowed to the repository of `TEHAS_REPO` alone and the permissions the
+app's manifest asks: Contents, Issues, Pull requests and Commit statuses
+write, Metadata, Actions and Checks read. Every token the host makes names
+one repository; none asks for all the installation has. An installation
+that has not accepted all of those permissions gets no token.
 The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
 with the app's key and kept in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again
@@ -136,6 +143,15 @@ turn and a manual session get a token of the same body, made when the command
 starts and kept in `~/tehas/state/github-session` (`--session`). The command
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
+
+`--access` makes a token of Metadata read on `TEHAS_REPO` alone, kept in
+`~/tehas/state/github-access`. `--release` makes a token of Contents read on
+the release repository alone (`TEHAS_RELEASE_REPO`, else the one built in), kept in
+`~/tehas/state/github-release` with that repository's own installation and
+login; `tehas update` reads a private release repository with it.
+`tehas setup` with another app or key drops the tokens kept in
+`~/tehas/state/github`, `~/tehas/state/github-access` and
+`~/tehas/state/github-release`.
 
 With an app named, the host acts as the app. `env.sh` puts `~/tehas/shim`
 first on `PATH`: its `gh` takes a token from `tehasbot github-token` at every

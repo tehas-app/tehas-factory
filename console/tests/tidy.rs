@@ -175,12 +175,13 @@ fn tidy_gh() -> String {
     query=""
     for a in "$@"; do case $a in query=*) query=${{a#query=}} ;; esac; done
     nodes=""
-    for n in $(printf "%s" "$query" | grep -o "issue(number: [0-9]*)" | tr -dc "0-9\n"); do
+    for kn in $(for a in "$@"; do case "$a" in use*=true) k=${{a#use}}; k=${{k%=true}}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${{b#n"$k"=}}" ;; esac; done ;; esac; done); do
+      k=${{kn%%:*}}; n=${{kn#*:}}
       if [ ! -e "$T/fx/closer-$n.json" ]; then
         echo "no closer file for issue $n" >&2
         exit 1
       fi
-      nodes=$nodes,\"i$n\":$(cat "$T/fx/closer-$n.json")
+      nodes=$nodes,\"s$k\":$(cat "$T/fx/closer-$n.json")
     done
     echo "{{\"data\":{{\"repository\":{{\"databaseId\":7001$nodes}}}}}}" ;;
 esac"#,
@@ -468,8 +469,8 @@ fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
     );
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, "i7: issue(number: 7)");
-    lacks(&reads, "issue(number: 8)");
+    has(&reads, " -F n0=7 -F use0=true -F n1=0 -F use1=false ");
+    lacks(&reads, "=8 ");
 }
 
 #[test]
@@ -528,8 +529,8 @@ fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
     );
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, "i45: issue(number: 45)");
-    lacks(&reads, "issue(number: 46)");
+    has(&reads, " -F n0=45 -F use0=true -F n1=0 -F use1=false ");
+    lacks(&reads, "=46 ");
     assert_eq!(count_lines(&r.out, "was not added"), 0);
 }
 
@@ -595,9 +596,10 @@ fn a_closed_issue_whose_cycle_still_holds_its_lock_waits_for_the_cycle() {
     // The issue that waits for its cycle is not asked about at all.
     let reads = reads(&w);
     assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, "-F owner=acme -F name=widget -f query=");
-    has(&reads, "i12: issue(number: 12)");
-    lacks(&reads, "issue(number: 11)");
+    has(&reads, "-F owner=acme -F name=widget -F n0=");
+    has(&reads, " -F use9=false -f query=query IssuesWithClosers(");
+    has(&reads, " -F n0=12 -F use0=true -F n1=0 -F use1=false ");
+    lacks(&reads, "=11 ");
     has(&reads, "first: 100");
 }
 
@@ -621,8 +623,9 @@ fn the_labels_come_off_an_issue_when_the_closer_was_merged() {
     );
     has(
         &reads(&w),
-        r#"repository(owner: $owner, name: $name) { databaseId i13: issue(number: 13)"#,
+        r#"repository(owner: $owner, name: $name) { databaseId s0: issue(number: $n0) @include(if: $use0)"#,
     );
+    has(&reads(&w), " -F n0=13 -F use0=true ");
 }
 
 #[test]
@@ -922,19 +925,23 @@ fn the_candidates_past_the_page_of_the_read_are_left_to_a_later_poll() {
     w.fx("fx/closed.json", &closed_answer(&rows));
     let r = tidy(&w, "");
     rc(&r, 0);
-    // The read is asked in questions of fifty, the ceiling the adapter
-    // keeps so one question is an argument the stub can be told.
+    // The read is asked in questions of ten, the slots of the adapter's
+    // one fixed question.
     let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 2, "{reads}");
+    assert_eq!(
+        reads.lines().count(),
+        (page as usize).div_ceil(10),
+        "{reads}"
+    );
     assert_eq!(
         count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label", shipped()]),
         page as usize
     );
-    has(&reads, "i100: issue(number: 100)");
+    has(&reads, " -F n0=100 -F use0=true ");
     // The candidates past the page were not named: a list past the ceiling
     // of a read is bounded, so a longer one is left to later polls rather
     // than asked.
-    lacks(&reads, &format!("issue(number: {last})"));
+    lacks(&reads, &format!("={last} "));
     assert_eq!(edits(&w).lines().count(), (last - 100 + 1) as usize);
 }
 

@@ -60,7 +60,7 @@ enum Fail {
 use tehas_core::home::{Home, TokenDir};
 use Fail::{Bad, Die, Stop};
 
-mod manifest;
+pub(crate) mod manifest;
 mod product;
 
 fn say(what: &str) {
@@ -640,9 +640,11 @@ fn check_app(
     let installation = app
         .installation(repo, scratch)
         .ok_or_else(|| Die(format!("the app cannot act on {repo}; {after}")))?;
+    let narrowing = github::Narrowing::of(repo, github::Caller::Writer, false)
+        .ok_or_else(|| Die(format!("{repo} is not <owner>/<name>; {after}")))?;
     let mint = app
-        .mint(&installation, None)
-        .ok_or_else(|| Die(format!("the app's key could not make a token; {after}")))?;
+        .mint(&installation, &narrowing)
+        .ok_or_else(|| Die(format!("the app's key could not make a token on {repo} with the permissions the factory needs; {after}")))?;
     let mint: Value = serde_json::from_slice(&mint).unwrap_or_default();
     let token = mint["token"].as_str().unwrap_or_default().to_string();
     if token.is_empty() {
@@ -1095,9 +1097,13 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             ));
         }
     }
-    // What was kept for another app, or made with the key before this one.
-    for name in stale {
-        let _ = fs::remove_file(lookups.join(name));
+    // What was kept for another app, or made with the key before this one,
+    // in the app's own place and in the places of its narrowed reads.
+    for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        let kept = Home::new(&tehas_home).token_dir(dir);
+        for name in stale {
+            let _ = fs::remove_file(kept.join(name));
+        }
     }
     set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     // The first poll knows the bot from this file.
