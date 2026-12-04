@@ -1,23 +1,35 @@
-;; Calls the stub host functions the tests define (tests/limits.rs): `wait`
-;; answers the world's result with its named error, `hold` blocks until the
-;; test lets it go. `after` shows the run goes on after a call.
+;; Calls host functions of the world through the operator's imports
+;; (tests/limits.rs): `wait` answers `git.head`'s result with its named
+;; error, `hold` calls `git.default-branch`, which the tests make block
+;; until they let it go, and `log` writes one line through `log.log`, which
+;; answers nothing. `after` shows the run goes on after a call.
 
 (component
-  (type $e0 (variant
-    (case "not-granted" string)
-    (case "refused" string)
-    (case "missing" string)
-    (case "budget" string)
-    (case "too-large" string)
-    (case "timeout" string)
-    (case "unavailable" string)))
-  (import "error" (type $e (eq $e0)))
-  (import "wait" (func $wait (result (result (error $e)))))
-  (import "hold" (func $hold))
+  (import "tehas:plugin/types@2.0.0" (instance $types
+    (type $e (variant
+      (case "not-granted" string)
+      (case "refused" string)
+      (case "missing" string)
+      (case "budget" string)
+      (case "too-large" string)
+      (case "timeout" string)
+      (case "unavailable" string)))
+    (export "error" (type (eq $e)))))
+  (alias export $types "error" (type $error))
+
+  (import "tehas:plugin/git@2.0.0" (instance $git
+    (alias outer 1 $error (type $e0))
+    (export "error" (type $e (eq $e0)))
+    (export "head" (func (result (result string (error $e)))))
+    (export "default-branch" (func (result (result string (error $e)))))))
+
+  (import "tehas:plugin/log@2.0.0" (instance $log
+    (export "log" (func (param "line" string)))))
 
   ;; The memory, and a bump allocator that never frees: a run is short.
   (core module $Libc
     (memory (export "memory") 1)
+    (data (i32.const 512) "a line")
     (global $next (mut i32) (i32.const 1024))
     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
       (local $at i32)
@@ -31,22 +43,28 @@
   (alias core export $libc "memory" (core memory $mem))
   (alias core export $libc "realloc" (core func $realloc))
 
-  (core func $wait.lower (canon lower (func $wait) (memory $mem) (realloc $realloc)))
-  (core func $hold.lower (canon lower (func $hold)))
+  (core func $head (canon lower (func $git "head") (memory $mem) (realloc $realloc)))
+  (core func $branch
+    (canon lower (func $git "default-branch") (memory $mem) (realloc $realloc)))
+  (core func $line (canon lower (func $log "log") (memory $mem)))
 
   (core module $Stub
-    (import "host" "wait" (func $wait (param i32)))
-    (import "host" "hold" (func $hold))
+    (import "host" "head" (func $head (param i32)))
+    (import "host" "branch" (func $branch (param i32)))
+    (import "host" "log" (func $log (param i32 i32)))
     (func (export "wait") (result i32)
-      (call $wait (i32.const 16)) (i32.const 16))
-    (func (export "hold") (call $hold))
+      (call $head (i32.const 16)) (i32.const 16))
+    (func (export "hold") (call $branch (i32.const 32)))
+    (func (export "log") (call $log (i32.const 512) (i32.const 6)))
     (func (export "after") (result i32) (i32.const 7)))
   (core instance $stub (instantiate $Stub
     (with "host" (instance
-      (export "wait" (func $wait.lower))
-      (export "hold" (func $hold.lower))))))
+      (export "head" (func $head))
+      (export "branch" (func $branch))
+      (export "log" (func $line))))))
 
-  (func (export "wait") (result (result (error $e)))
+  (func (export "wait") (result (result string (error $error)))
     (canon lift (core func $stub "wait") (memory $mem)))
   (func (export "hold") (canon lift (core func $stub "hold")))
+  (func (export "log") (canon lift (core func $stub "log")))
   (func (export "after") (result s32) (canon lift (core func $stub "after"))))
