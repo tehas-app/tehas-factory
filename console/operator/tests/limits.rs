@@ -405,7 +405,7 @@ fn instantiate(wat: &str) -> Result<(), Ended> {
 
 // Each memory reserves gigabytes of address space however small it is, so
 // a run of thousands of empty memories took the address space the other
-// runs need (the reviewers' probe: 1,000 instances of ten 0-page memories).
+// runs need (a probe: 1,000 instances of ten 0-page memories).
 #[test]
 fn thousands_of_empty_memories_trap_naming_memory() {
     assert_eq!(cause(instantiate(&empty_parts(1000, 10, 0))), Cause::Memory);
