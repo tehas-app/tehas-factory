@@ -2,16 +2,19 @@
 //! host puts in its instructions once a person has read and granted it
 //! (docs/specs/2026-11-21-plugins-v2-chats.md, "Skills"). tehas reads it from
 //! the pinned commit, never from what a run wrote, so the text a person read
-//! is the text a chat gets. The file opens with a frontmatter that says the
-//! line a chat shows for the skill and the chats it shows in (#3371); the
-//! text a chat gets is what follows it, with its headings moved down to
-//! start at `###` (#3544). Here is only the check of the bytes.
+//! is the text a chat gets, but for the levels of its headings. The file
+//! opens with a frontmatter that says the line a chat shows for the skill
+//! and the chats it shows in (#3371); the text a chat gets is what follows
+//! it, with its headings moved down to start at `###` (#3544). Here is only
+//! the check of the bytes.
 
 use super::manifest::{ABOUT_MAX, CHATS};
 
 /// The most bytes of one skill's file, its frontmatter included, and of
-/// the text a chat gets of it. The same as the chats' total, so a skill a
-/// chat could hold is not refused for its size alone.
+/// the text a chat gets of it. The same as the chats' total of 8192 bytes,
+/// the default of the spec's `TEHAS_PLUGIN_SKILLS_MAX`, so at that total a
+/// skill a chat could hold is not refused for its size alone. A lower total
+/// leaves out a plugin whose skills pass it, as for any plugin.
 pub const BYTES_MAX: usize = 8192;
 
 /// A skill's file as read.
@@ -225,15 +228,19 @@ const DEEPEST: usize = 6;
 /// host's own sections are `#` and `##` headings, so a skill's ATX headings
 /// outside a fence move down until the shallowest is `###`, each by as many
 /// levels and at most to `######`; a skill already at `###` or deeper is
-/// kept as written. A setext heading is refused, since a reader cannot tell
-/// its `---` from a rule. Fences are found as CommonMark finds them.
+/// kept as written. A heading in a list item or a blockquote is one too. A
+/// setext heading is refused, since a reader cannot tell its `---` from a
+/// rule. Fences are found as CommonMark finds them.
 fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
     }
-    // Each ATX heading outside a fence: its line and its level.
-    let mut headings: Vec<(usize, usize)> = Vec::new();
+    // Each ATX heading outside a fence: its line, its level and the bytes
+    // before its `#` run.
+    let mut headings: Vec<(usize, usize, usize)> = Vec::new();
     let mut open: Option<(char, usize)> = None;
+    // A fence opened in a list item or a blockquote.
+    let mut inner: Option<(char, usize)> = None;
     // The line before was text a setext underline would make a heading.
     let mut para = false;
     for (i, l) in s.lines().enumerate() {
@@ -247,31 +254,57 @@ fn text(s: &str) -> Result<String, String> {
             para = false;
             continue;
         }
+        if let Some((c, n)) = inner {
+            // The fence's container goes on while a line is blank or starts
+            // with a space or a `>`; a line that does not ends it, and the
+            // fence with it, and is read as any other line.
+            if l.is_empty() || l.starts_with([' ', '>']) {
+                let u = l.trim_start_matches([' ', '>']);
+                if fence(u).is_some_and(|(d, m, rest)| {
+                    d == c && m >= n && rest.trim_end_matches(' ').is_empty()
+                }) {
+                    inner = None;
+                }
+                para = false;
+                continue;
+            }
+            inner = None;
+        }
         // A backtick fence's info string holds no backtick.
-        if let Some((c, n, _)) = f.filter(|&(c, _, info)| c == '~' || !info.contains('`')) {
-            open = Some((c, n));
+        let opens = |f: Option<(char, usize, &str)>| {
+            f.filter(|&(c, _, info)| c == '~' || !info.contains('`'))
+                .map(|(c, n, _)| (c, n))
+        };
+        if let Some(o) = opens(f) {
+            open = Some(o);
             para = false;
             continue;
         }
         if l.contains("<!--") {
             return Err("a line opens an HTML comment".to_string());
         }
+        let rest = container(l);
+        if let Some(o) = opens(fence(rest)) {
+            inner = Some(o);
+            para = false;
+            continue;
+        }
+        if let Some((t, level)) = indented(rest).and_then(|t| atx(t).map(|n| (t, n))) {
+            headings.push((i, level, l.len() - t.len()));
+            para = false;
+            continue;
+        }
         let Some(t) = indented(l) else {
             para = !l.trim().is_empty();
             continue;
         };
-        if let Some(level) = atx(t) {
-            headings.push((i, level));
-            para = false;
-            continue;
-        }
         let u = t.trim_end_matches(' ');
         if para && !u.is_empty() && (u.bytes().all(|b| b == b'=') || u.bytes().all(|b| b == b'-')) {
             return Err(SETEXT_WHY.to_string());
         }
         para = !t.trim().is_empty();
     }
-    let top = headings.iter().map(|&(_, n)| n).min().unwrap_or(3);
+    let top = headings.iter().map(|&(_, n, _)| n).min().unwrap_or(3);
     let by = 3usize.saturating_sub(top);
     if by == 0 {
         return Ok(s.to_string());
@@ -279,12 +312,11 @@ fn text(s: &str) -> Result<String, String> {
     let mut at = headings.iter().peekable();
     let mut out = String::with_capacity(s.len() + 2 * headings.len());
     for (i, l) in s.split_inclusive('\n').enumerate() {
-        match at.next_if(|&&(h, _)| h == i) {
-            Some(&(_, n)) => {
-                let t = l.trim_start_matches(' ');
-                out.push_str(&l[..l.len() - t.len()]);
+        match at.next_if(|&&(h, _, _)| h == i) {
+            Some(&(_, n, p)) => {
+                out.push_str(&l[..p]);
                 out.push_str(&"#".repeat((n + by).min(DEEPEST)));
-                out.push_str(&t[n..]);
+                out.push_str(&l[p + n..]);
             }
             None => out.push_str(l),
         }
@@ -298,6 +330,31 @@ fn atx(t: &str) -> Option<usize> {
     let n = t.len() - t.trim_start_matches('#').len();
     let rest = &t[n..];
     ((1..=DEEPEST).contains(&n) && (rest.is_empty() || rest.starts_with(' '))).then_some(n)
+}
+
+/// A line after the markers that open its list items and blockquotes. A
+/// blockquote is `>` and an optional space; a list item is `-`,
+/// `*`, `+`, or 1 to 9 digits and `.` or `)`, then a space. Each may have
+/// 0 to 3 spaces before it, and they nest.
+fn container(l: &str) -> &str {
+    let mut rest = l;
+    while let Some(t) = indented(rest) {
+        if let Some(after) = t.strip_prefix('>') {
+            rest = after.strip_prefix(' ').unwrap_or(after);
+            continue;
+        }
+        let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let marker = match digits {
+            0 => t.starts_with(['-', '*', '+']).then_some(1),
+            1..=9 => t[digits..].starts_with(['.', ')']).then_some(digits + 1),
+            _ => None,
+        };
+        match marker.and_then(|m| t[m..].strip_prefix(' ')) {
+            Some(after) => rest = after,
+            None => break,
+        }
+    }
+    rest
 }
 
 /// The line after 0 to 3 leading spaces, or None if it has more.
@@ -371,8 +428,8 @@ mod tests {
     }
 
     /// The cap is 8192 bytes, the file with its frontmatter, the same as
-    /// the chats' total, so a skill a chat could hold at all is not refused
-    /// for its size alone.
+    /// the chats' default total, so at that total a skill a chat could hold
+    /// at all is not refused for its size alone.
     #[test]
     fn a_skill_file_is_at_most_8192_bytes() {
         assert_eq!(BYTES_MAX, 8192);
@@ -453,16 +510,31 @@ mod tests {
             (">     # code\n# A\n", ">     # code\n### A\n"),
             ("1234567890. # x\n# A\n", "1234567890. # x\n### A\n"),
             ("* * *\n# A\n", "* * *\n### A\n"),
-            (
-                "> ```\n> # x\n> ```\n# A\n",
-                "> ```\n> # x\n> ```\n### A\n",
-            ),
+            ("> ```\n> # x\n> ```\n# A\n", "> ```\n> # x\n> ```\n### A\n"),
             (
                 "- ```\n  # x\n\n  ```\n# A\n",
                 "- ```\n  # x\n\n  ```\n### A\n",
             ),
             ("> ```\n# A\n", "> ```\n### A\n"),
+            ("> ```\n# A\n> # B\n", "> ```\n### A\n> ### B\n"),
+            (">    # x\n", ">    ### x\n"),
             ("- ~~~\n## A\n", "- ~~~\n### A\n"),
+            (
+                "> ```\n> # x\n> ```\n> # B\n",
+                "> ```\n> # x\n> ```\n> ### B\n",
+            ),
+            (
+                "- ```\n  # x\n  ```\n  # y\n",
+                "- ```\n  # x\n  ```\n  ### y\n",
+            ),
+            (
+                "> ~~~\n> ```\n> # x\n> ~~~\n> # B\n",
+                "> ~~~\n> ```\n> # x\n> ~~~\n> ### B\n",
+            ),
+            (
+                "> ```\n> ``` x\n> # x\n> ```\n# A\n",
+                "> ```\n> ``` x\n> # x\n> ```\n### A\n",
+            ),
         ] {
             assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
         }

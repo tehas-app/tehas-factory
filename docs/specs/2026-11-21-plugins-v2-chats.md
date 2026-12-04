@@ -61,7 +61,7 @@ well-meant. None of them adds a step to the path above.
 | --- | --- |
 | `id` | `a-z` and `-`, 1 to 16, unique in the plugin |
 | `about` | One line, 1 to 120 characters, control characters refused |
-| `path` | A Markdown file in the repository at the pinned commit, no `..`, at most 2 KiB |
+| `path` | A Markdown file in the repository at the pinned commit, no `..`, at most 8 KiB (1.7.1) |
 | `chats` | 1 or more of `obeya`, `wizard`, `assistant` |
 | `entry` | Optional (1.6.0). A label of 1 to 32 characters, one line, control characters refused. A skill with an entry reaches only a chat the person opened from that entry. Skills of one plugin with the same `entry` are one entry |
 
@@ -75,13 +75,22 @@ skill beside it is not, so a person weighs the two together.
 - A skill's text is read from the git tree at the pinned commit, `git
   cat-file blob <commit>:<path>` (no textconv), in `~/tehas/plugins/<name>/repo.git`, which the update
   already fetches. No run makes it, so no run can change it: the text
-  `tehas plugin review` shows is the text the grant pins and the text a chat
-  gets. What a run writes is never instructions.
-- Each file is UTF-8, at most 2 KiB, with no control character but newline,
-  no line starting with `<!--`, and no `#` or `##` heading outside a fenced
-  block: those are the hosts' own sections, so a skill's headings start at
-  `###`. A fenced block, such as a template, may hold any line. A file that
-  breaks a rule refuses the plugin, naming the file.
+  `tehas plugin review` shows is the text the grant pins. A chat gets that
+  text with its headings moved down as the next point says, and with no
+  other change. What a run writes is never instructions.
+- Each file is UTF-8, at most 8 KiB (8192 bytes, the whole file),
+  with no control character but newline, no line starting with `<!--`, and
+  no heading underlined with `===` or `---`. `#` and `##` are the hosts' own
+  sections, so a skill's headings start at `###` when a chat gets it
+  (1.7.1): outside a fenced block, the shallowest ATX heading becomes `###`
+  and each other one moves down as many levels, at most to `######`. A
+  heading in a list item or a blockquote, such as `- # Steps` or
+  `> ## Note`, is a heading and moves too. A skill whose headings already
+  start at `###` or deeper is kept byte for byte. The moved text is what a
+  chat gets, what `tehas plugin skills` lists with its sha256, and it is
+  held to 8192 bytes too. A fenced block, such as a template, may hold any
+  line and is never changed. A file that breaks a rule refuses the plugin,
+  naming the file.
 - `tehas plugin review <name>` prints every skill's full text and its sha256,
   and the grant line to write.
 - `TEHAS_PLUGIN_SKILLS_MAX`, 8192 bytes by default, bounds the granted text of

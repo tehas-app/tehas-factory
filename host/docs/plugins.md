@@ -200,7 +200,8 @@ most 8192 bytes of skills in all. That text has no HTML comment outside
 a fenced block. A chat's own sections are `#` and `##` headings, so a
 skill's headings move down when the chat gets it: the shallowest heading
 outside a fenced block becomes `###`, and each other one moves down as
-many levels, at most to `######`. A skill whose headings start at `###`
+many levels, at most to `######`. A heading in a list item or a
+blockquote, such as `- # Steps` or `> ## Note`, moves down too. A skill whose headings start at `###`
 or deeper is kept as written. After the move the text is still at most
 8192 bytes. A heading underlined with `===` or `---` is refused: write
 it with `#`.
