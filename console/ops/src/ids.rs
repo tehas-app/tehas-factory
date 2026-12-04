@@ -283,13 +283,9 @@ pub fn record_here(accept: &[String]) -> u8 {
     if let Err(code) = loaded(Path::new(&home)) {
         return code;
     }
-    if env::var("GH_TOKEN").unwrap_or_default().is_empty() {
-        let Ok(token) = crate::github::token_env() else {
-            eprintln!("tehas: ids record: no GitHub token for the app, so no user id was recorded");
-            return 78;
-        };
-        env::set_var("GH_TOKEN", &token);
-        env::set_var("TEHAS_GH_TOKEN", &token);
+    if crate::github::give_gh_the_app().is_err() {
+        eprintln!("tehas: ids record: no GitHub token for the app, so no user id was recorded");
+        return 78;
     }
     // gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
     // first, and an install from a checkout has the person's own.

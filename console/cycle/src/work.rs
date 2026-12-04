@@ -369,6 +369,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// What a start does with a caps wait it cannot read: refuse with 78,
+/// naming the setting and the shape. The value itself belongs to the core.
+fn caps_wait_or_refuse() -> Result<u64, i32> {
+    sandbox::caps_wait().map_err(|shape| {
+        eprintln!("tehas work: TEHAS_CAPS_WAIT must be {shape}, not starting a cycle");
+        78
+    })
+}
+
 /// A wait a test may set, one to four digits and not 0, else the default.
 fn short_wait(name: &str, default: u64) -> u64 {
     let v = env(name);
@@ -571,16 +580,19 @@ fn reap(mut child: Child) {
     let _ = child.wait();
 }
 
+/// The label a person applies to start an issue again, as the refusals name it.
+const READY: &str = "`tehas:ready`";
+
 /// The comment of a start that could not get the issue's images.
 /// `why` can quote what an issue links, so a marker in it is broken.
 fn images_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. This instance gives a cycle the images an issue links, and a cycle that works without one of them may build the wrong thing. To retry, apply {READY}.", disarm(why))
 }
 
 /// The comment of a start whose plugin's files are not the ones a person
 /// filed: a retry gives the same files, so a person files them again.
 fn files_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. A plugin's files reach a cycle only as they were when a person filed the issue that links them. File them again from the plugin, then apply {READY}.", disarm(why))
 }
 
 /// The words of the comment on a start the issue's files refused.
@@ -602,7 +614,7 @@ fn note_refusal(home: &Path, issue: u64, why: &str) {
 
 /// The comment of a retry that could not get the issue's comments.
 fn comments_refused(why: &str) -> String {
-    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply `tehas:ready`.", disarm(why))
+    format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
 }
 
 /// A comment on the issue, bounded. Its failure is said, never a stop.
@@ -669,6 +681,8 @@ struct Files<'a> {
     inside: &'a str,
     kept: &'a Path,
     text_wait: u64,
+    /// The ids `state/account-ids` records, read once as the start began.
+    ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
 }
@@ -701,7 +715,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
-                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer))
+                .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer, f.ids))
         }
     };
     if let Err(why) = ok {
@@ -812,6 +826,12 @@ fn git_email() -> String {
 
 /// One cycle of tehas work. Its exit status.
 pub fn run(home: &Path, g: &Given) -> i32 {
+    // The start's caps probe waits by the setting, so one it cannot read
+    // starts nothing, before the store, the settings and any call.
+    let caps_wait = match caps_wait_or_refuse() {
+        Ok(s) => s,
+        Err(rc) => return rc,
+    };
     let stop = Stop::default();
     for sig in [
         signal_hook::consts::SIGTERM,
@@ -868,7 +888,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The manifest of the last fetch, kept.
     let kept = Home::new(home).cycle_note(n, Note::Manifest);
     let number = |name: &str, default: u64| env(name).parse().unwrap_or(default);
-    let caps_wait = short_wait("TEHAS_CAPS_WAIT", 120);
     let text_wait = short_wait("TEHAS_TEXT_WAIT", 60);
     let stop_wait = number("TEHAS_STOP_WAIT", 60);
     let grace = env("TEHAS_WORK_GRACE")
@@ -887,10 +906,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         eprintln!("tehas work: TEHAS_WORK_TIMEOUT and TEHAS_WORK_STALL are not whole seconds, not starting a cycle");
         return 78;
     };
-    let rc = github_token(&console);
-    if rc != 0 {
-        return rc;
-    }
     let made = fs::create_dir_all(home.join("logs"))
         .and_then(|()| fs::create_dir_all(Home::new(home).cycles_dir()));
     if made.is_err() {
@@ -918,6 +933,29 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     });
     if stop.came() {
         return STOPPED;
+    }
+    // The ids a plugin's filed files are checked against. A file that is there
+    // and cannot be read stops a start with an approval before GitHub is asked.
+    let ids = if start::is_record(&record) {
+        match tehas_core::accounts::read_checked(home) {
+            Ok(ids) => ids,
+            Err(u) => {
+                let line = u.says(tehas_core::accounts::FILE);
+                eprintln!(
+                    "tehas work: {}, not starting a cycle",
+                    line.trim_start_matches("tehas: ")
+                );
+                let note = Home::new(home).cycle_note(n, Note::Refused);
+                let _ = fs::write(note, format!("{}\n", prepare::IDS_UNREADABLE));
+                return 78;
+            }
+        }
+    } else {
+        Default::default()
+    };
+    let rc = github_token(&console);
+    if rc != 0 {
+        return rc;
     }
 
     // The images' directory, given to the container when the instance gives
@@ -992,6 +1030,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            ids: &ids,
             handles: g.handles,
         };
         image_opts = match comments_alone(&f) {
@@ -1008,6 +1047,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             inside: &images_inside,
             kept: &kept,
             text_wait,
+            ids: &ids,
             handles: g.handles,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
@@ -1426,5 +1466,18 @@ mod tests {
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 7);
         std::env::remove_var("TEHAS_TEST_SHORT_WAIT");
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 60);
+    }
+
+    /// A caps wait the start cannot read stops it with 78, before the
+    /// store, the settings and any call: a valid value gives its seconds,
+    /// an unset one the default.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_start_before_any_call() {
+        std::env::set_var("TEHAS_CAPS_WAIT", "0");
+        assert_eq!(caps_wait_or_refuse(), Err(78), "zero is no wait");
+        std::env::set_var("TEHAS_CAPS_WAIT", "5");
+        assert_eq!(caps_wait_or_refuse(), Ok(5));
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
     }
 }

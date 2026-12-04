@@ -170,7 +170,7 @@ about the containers on the host, leaves every image where it is: an unknown is
 never a reason to take an image away.
 
 `tehas-clean.timer` runs it once an hour, the first time 15 minutes after boot.
-It starts no work, so the pause label does not hold it. One run at a time: a
+It starts no work, so the pause flag does not hold it. One run at a time: a
 second one that finds the first working leaves it to that one and exits 3.
 Exit 0 when every step worked; 1 when a step failed (what could be removed was
 removed); 3 when another run holds the lock, which changes nothing; 64 on an

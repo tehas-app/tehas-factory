@@ -293,10 +293,15 @@ fn the_manual_names_every_field_of_the_schema() {
     let mut unnamed = String::new();
     for path in schema_paths() {
         // paused has a row for each of its fields and none of its own; limit,
-        // order, running and planning have one row that names their fields.
+        // order, running, planning, last and starts have one row that names
+        // their fields.
         let word = match path.split_once('.') {
             _ if path == "paused" => continue,
-            Some((head, _)) if ["limit", "order", "running", "planning"].contains(&head) => head,
+            Some((head, _))
+                if ["limit", "order", "running", "planning", "last", "starts"].contains(&head) =>
+            {
+                head
+            }
             _ => path.as_str(),
         };
         if !manual.contains(&format!("| `{word}` |")) {
@@ -305,6 +310,39 @@ fn the_manual_names_every_field_of_the_schema() {
         }
     }
     assert_eq!(unnamed, "");
+}
+
+#[test]
+fn the_manual_names_every_hold_why_word() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|line| line.starts_with("| `hold.why` |"))
+        .expect("api.md has no hold.why row");
+    let mut missing = String::new();
+    for why in tehas_core::hold::Why::ALL {
+        let word = format!("`{}`", why.as_str());
+        if !row.contains(&word) {
+            missing.push(' ');
+            missing.push_str(why.as_str());
+        }
+    }
+    assert_eq!(missing, "");
+}
+
+#[test]
+fn the_manual_names_every_word_a_start_how_carries() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|l| l.starts_with("| `starts` |"))
+        .expect("api.md has a starts row");
+    for how in tehas_core::read_only::HOWS {
+        assert!(
+            row.contains(&format!("`{how}`")),
+            "the starts row omits {how}"
+        );
+    }
 }
 
 #[test]
