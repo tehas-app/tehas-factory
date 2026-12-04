@@ -19,6 +19,17 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.0.1 (2026-12-03)
+
+### Changes
+
+- The `factory_events` answer no longer shows the body of a private key: the block is carried from line to line, so the lines between a key's header and its footer are not answered, and neither are those of a read that starts inside one (#4110).
+- The key mask now knows an armored PGP private key: a `-----BEGIN PGP PRIVATE KEY BLOCK-----` block is hidden whole like any other private key block, the old armor that says `SECRET KEY BLOCK` as well, and a public block stays in plain text (#4111).
+
+### Adopter action
+
+- Both fixes close ways a private key could be read, from the logs at write time and from `factory_events` at answer time. Rotate any private key your logs printed since you last checked them, and keep key material out of anything whose output reaches a log.
+
 ## v2.0.0 (2026-12-02)
 
 tehas 2.0 makes pause the host flag alone, makes approvals carry proof, and stops a step whose read fails.
