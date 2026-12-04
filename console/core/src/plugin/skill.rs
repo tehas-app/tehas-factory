@@ -222,37 +222,31 @@ fn not_text(v: &str) -> bool {
 const SETEXT_WHY: &str =
     "a line is underlined as a heading with === or ---: write it as ### with #";
 
-const COMMENT_WHY: &str = "a line opens an HTML comment";
-
-const HTML_HEADING_WHY: &str = "HTML holds a heading or a line that reads as one";
-
-const END_TAG_WHY: &str = "an end tag of pre, script, style or textarea outside an HTML block";
+const HTML_WHY: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;";
 
 const EMPTY_ITEM_WHY: &str = "a list item is empty";
 
 /// The deepest heading Markdown has.
 const DEEPEST: usize = 6;
 
-/// The text a chat gets: not blank, with no HTML comment, which a chat
-/// would not show and a model would still read. It is read as CommonMark
-/// reads it. A host's own sections are `#` and `##` headings, so a skill's
-/// ATX headings move down until the shallowest is `###`, each by as many
-/// levels and at most to `######`, at any depth of list items and
-/// blockquotes; a skill already at `###` or deeper is kept as written. A
-/// setext heading is refused, since a reader cannot tell its `---` from a
-/// rule. HTML that holds a heading tag, or a line that reads as an ATX
-/// heading or a setext underline, is refused (see [`html_heading`]), and
-/// so is a comment opener in text the parser gives no event for, such as
-/// a link reference definition, which renders as nothing.
+/// The text a chat gets: not blank, with no HTML (see [`html`]), which
+/// readers of Markdown end in different places and which may hide text a
+/// model still reads. It is read as CommonMark reads it. A host's own
+/// sections are `#` and `##` headings, so a skill's ATX headings move down
+/// until the shallowest is `###`, each by as many levels and at most to
+/// `######`, at any depth of list items and blockquotes; a skill already at
+/// `###` or deeper is kept as written. A setext heading is refused, since a
+/// reader cannot tell its `---` from a rule.
 fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
     }
+    // Before any parser: with no HTML, every reader's HTML rules are moot.
+    if html(s) {
+        return Err(HTML_WHY.to_string());
+    }
     // Each ATX heading: the byte its `#` run starts at and its level.
     let mut headings: Vec<(usize, usize)> = Vec::new();
-    let mut code = false;
-    // The text since the last other event: the parser cuts `<!--` up.
-    let mut words = String::new();
     // The bytes some event other than a container's holds.
     let mut shown = vec![false; s.len()];
     let mut item = false;
@@ -271,50 +265,16 @@ fn text(s: &str) -> Result<String, String> {
         ) {
             shown[at.clone()].fill(true);
         }
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                let n = level as usize;
-                // A setext heading spans its text and its underline; its
-                // text may start with `#` after a link reference definition.
-                let lines = s[at.clone()].trim_end_matches('\n').contains('\n');
-                if lines || atx(&s[at.start..]) != Some(n) {
-                    return Err(SETEXT_WHY.to_string());
-                }
-                headings.push((at.start, n));
+        if let Event::Start(Tag::Heading { level, .. }) = event {
+            let n = level as usize;
+            // A setext heading spans its text and its underline; its text
+            // may start with `#` after a link reference definition.
+            let lines = s[at.clone()].trim_end_matches('\n').contains('\n');
+            if lines || atx(&s[at.start..]) != Some(n) {
+                return Err(SETEXT_WHY.to_string());
             }
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::End(TagEnd::CodeBlock) => code = false,
-            Event::Html(h) | Event::InlineHtml(h) if h.contains("<!--") => {
-                return Err(COMMENT_WHY.to_string())
-            }
-            Event::Html(h) | Event::InlineHtml(h) if html_heading(&h) => {
-                return Err(HTML_HEADING_WHY.to_string())
-            }
-            // An end tag of these four starts no HTML block, but comrak 0.28
-            // starts one at it on a line of its own, which may then hide a
-            // comment the parser reads as code.
-            Event::InlineHtml(h) if end_tag(&h) => return Err(END_TAG_WHY.to_string()),
-            Event::Text(t) if !code => {
-                words.push_str(&t);
-                if words.contains("<!--") {
-                    return Err(COMMENT_WHY.to_string());
-                }
-                continue;
-            }
-            _ => {}
+            headings.push((at.start, n));
         }
-        words.clear();
-    }
-    // The parser keeps a link reference definition out of its events, and
-    // one whose label came before out of its list of definitions too.
-    let hidden: Vec<u8> = s
-        .bytes()
-        .zip(&shown)
-        .filter(|&(_, &shown)| !shown)
-        .map(|(b, _)| b)
-        .collect();
-    if hidden.windows(4).any(|w| w == b"<!--") {
-        return Err(COMMENT_WHY.to_string());
     }
     // comrak 0.28 reads a `---` or `===` line right under a link reference
     // definition as the underline of a setext heading, or as the text of
@@ -341,6 +301,19 @@ fn text(s: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether `s` has a `<` that a letter of any script, `/`, `!` or `?`
+/// follows, anywhere, code included. Each kind of HTML, a tag, an end tag,
+/// a comment, a declaration, a processing instruction, CDATA and an
+/// autolink, opens with such a pair in CommonMark and in HTML, so with
+/// none there is no HTML for readers to end in different places. The rule
+/// reads characters, not a parser's events, so no parser is trusted with
+/// it. A skill that needs the character writes `&lt;`.
+fn html(s: &str) -> bool {
+    s.split('<')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_alphabetic() || matches!(c, '/' | '!' | '?')))
+}
+
 /// Whether the lines right above the line of byte `at`, up to a blank
 /// line or one the parser shows, hold a link reference definition: text
 /// no event holds (`shown` is false) with a `[`, which no marker of a
@@ -361,52 +334,6 @@ fn defined(s: &str, shown: &[bool], at: usize) -> bool {
     false
 }
 
-/// Whether HTML of the parser's holds a heading tag, `<h1>` to `<h6>` in
-/// any case, or a line that, after the markers of any blockquote or list
-/// item it starts, reads as an ATX heading or a setext underline. The
-/// parser ends an HTML block that opens with `<pre`, `<script`, `<style`
-/// or `<textarea` only at its own end tag in lower case, where CommonMark
-/// 0.31.2 (4.6) ends it at any of the four in any case, so the lines after
-/// such an end tag reach a chat as Markdown; this holds whatever the
-/// parser takes the end of the block to be.
-fn html_heading(h: &str) -> bool {
-    let lower = h.to_ascii_lowercase();
-    let tag = lower.match_indices("<h").any(|(i, _)| {
-        let rest = &lower.as_bytes()[i + 2..];
-        matches!(rest.first(), Some(b'1'..=b'6'))
-            && rest
-                .get(1)
-                .is_none_or(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
-    });
-    tag || h
-        .lines()
-        .any(|line| reads_as(line, |t| atx(t).is_some() || underline(t)))
-}
-
-/// Whether `line`, or what is left of it after each marker of a blockquote
-/// or a list item it starts, and its indent, is `shape`.
-fn reads_as(line: &str, shape: impl Fn(&str) -> bool) -> bool {
-    let mut t = line;
-    loop {
-        t = t.trim_start_matches(' ');
-        if shape(t) {
-            return true;
-        }
-        let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let marker = match t.as_bytes().first() {
-            Some(b'>') => 1,
-            Some(b'-' | b'*' | b'+') => 1,
-            Some(b'0'..=b'9') if digits <= 9 && t[digits..].starts_with(['.', ')']) => digits + 1,
-            _ => return false,
-        };
-        let rest = &t[marker..];
-        if !t.starts_with('>') && !(rest.is_empty() || rest.starts_with(' ')) {
-            return false;
-        }
-        t = rest;
-    }
-}
-
 /// Whether the first line of a list item's source is its marker alone.
 fn blank_item(item: &str) -> bool {
     let first = item.lines().next().unwrap_or("").trim_start_matches(' ');
@@ -416,15 +343,6 @@ fn blank_item(item: &str) -> bool {
             .strip_prefix(['.', ')'])
     });
     rest.is_some_and(|r| r.trim_matches(' ').is_empty())
-}
-
-/// Whether `h` is an end tag of `pre`, `script`, `style` or `textarea`,
-/// in any case.
-fn end_tag(h: &str) -> bool {
-    let lower = h.to_ascii_lowercase();
-    ["</pre", "</script", "</style", "</textarea"]
-        .iter()
-        .any(|t| lower.starts_with(t))
 }
 
 /// Whether `t` is a setext underline but for its indent: a run of `=` or
@@ -1046,9 +964,9 @@ mod tests {
     /// Whether `s` has a `<` with a letter of any script, `/`, `!` or `?`
     /// right after it, read with a pattern rather than the code it tests.
     fn may_open_html(s: &str) -> bool {
-        regex::Regex::new(r"<[\p{Alphabetic}/!?]")
-            .unwrap()
-            .is_match(s)
+        static PAIR: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"<[\p{Alphabetic}/!?]").unwrap());
+        PAIR.is_match(s)
     }
 
     /// Whether neither reader finds HTML of any kind in `s`: no HTML
@@ -1091,9 +1009,6 @@ mod tests {
                 return assert!(setext || theirs || rule_after_definition(s), "{s:?}");
             }
             Err(why) if why == HTML => return assert!(may_open_html(s), "{s:?}"),
-            Err(why) if why == COMMENT_WHY => return assert!(s.contains("<!--"), "{s:?}"),
-            Err(why) if why == HTML_HEADING_WHY => return assert!(s.contains('<'), "{s:?}"),
-            Err(why) if why == END_TAG_WHY => return assert!(s.contains("</"), "{s:?}"),
             Err(why) if why == EMPTY_ITEM_WHY => {
                 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
                 let events: Vec<_> = Parser::new_ext(s, Options::empty()).collect();
