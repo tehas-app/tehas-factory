@@ -39,14 +39,18 @@ pub enum Part {
     /// A comment, or what a browser reads as one (`<?`, `<!x`, `</ `).
     Comment { line: usize },
     /// A parse error of the tokenizer, which a browser recovers from in a
-    /// way a reader would have to know.
+    /// way a reader would have to know: the first [`ERRORS_KEPT`] of a read.
     Error { why: String, line: usize },
+    /// How many more errors the tokenizer met past the first
+    /// [`ERRORS_KEPT`], which are counted and not kept.
+    More { errors: usize },
     /// Elements nested deeper than 512, where a browser stops nesting: the
     /// line of the first. The page past it is not read, so a
     /// reader refuses the page.
     Deep { line: usize },
-    /// More elements built than [`MOST_ELEMENTS`] or more attributes
-    /// given them or compared than [`MOST_ATTRIBUTES`], those of the
+    /// More elements built than [`MOST_ELEMENTS`], more attributes given
+    /// them or compared than [`MOST_ATTRIBUTES`], or more bytes of their
+    /// names and values than [`MOST_ATTRIBUTE_BYTES`], those of the
     /// formatting the tree builder reconstructs and compares among them:
     /// the line where the read ran out. The page past it is not read, so a
     /// reader refuses the page.
@@ -66,6 +70,15 @@ pub const MOST_ATTRIBUTES: usize = 262_144;
 
 /// The most attributes of one element.
 pub const MOST_ON_ONE: usize = 256;
+
+/// The most bytes of attribute names and values a read gives its elements
+/// in all, and compares of its formatting elements: each element the tree
+/// builder makes, one it rebuilds or clones among them, holds a copy of
+/// its attributes as the read gives them.
+pub const MOST_ATTRIBUTE_BYTES: usize = 4 << 20;
+
+/// The errors of the tokenizer a read keeps; past them it counts.
+pub const ERRORS_KEPT: usize = 16;
 
 /// How deep elements nest in a page that is read: a browser's own bound.
 /// Past it the reader stops building, so no walk of its tree goes deeper.
@@ -89,14 +102,16 @@ const TEXT: [&str; 10] = [
 
 const HTML: &str = "http://www.w3.org/1999/xhtml";
 
-/// What reads may still build: the elements and the attributes left of
-/// [`MOST_ELEMENTS`] and [`MOST_ATTRIBUTES`]. Reads that share one share
-/// the bound, as vetting's reads of a plugin's pages and of the pages in
-/// their `srcdoc`s do.
+/// What reads may still build: the elements, the attributes and the bytes
+/// of attributes left of [`MOST_ELEMENTS`], [`MOST_ATTRIBUTES`] and
+/// [`MOST_ATTRIBUTE_BYTES`]. Reads that share one share the bound, as
+/// vetting's reads of a plugin's pages and of the pages in their
+/// `srcdoc`s do.
 #[derive(Debug)]
 pub struct Budget {
     elements: Cell<usize>,
     attributes: Cell<usize>,
+    bytes: Cell<usize>,
 }
 
 impl Default for Budget {
@@ -104,8 +119,19 @@ impl Default for Budget {
         Budget {
             elements: Cell::new(MOST_ELEMENTS),
             attributes: Cell::new(MOST_ATTRIBUTES),
+            bytes: Cell::new(MOST_ATTRIBUTE_BYTES),
         }
     }
+}
+
+thread_local! {
+    static READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many reads of a page this thread has begun. The gate answers a
+/// request with none, which a test holds.
+pub fn reads() -> usize {
+    READS.with(Cell::get)
 }
 
 /// The parts of `doc`, as a browser with scripting on (`scripting`) or off
@@ -120,18 +146,23 @@ pub fn parts(doc: &str, scripting: bool) -> Vec<Part> {
 /// page ([`widest`]); then the tree builder is fed no more once an element
 /// is put deeper than [`DEEPEST`], once the budget runs out, or once an
 /// `<html>` or `<body>` tag gives its element more than [`MOST_ON_ONE`]
-/// attributes in all, and the tree is not walked past the last two. So the
-/// work of a read is bounded by its length and the budget: the tokenizer's
-/// own check of a name given twice takes time as the square of a tag's
-/// attributes, and the tree builder rebuilds the formatting elements still
-/// open (`<b>`, `<i>` and the like) for each paragraph, hundreds an element.
+/// attributes in all, and the tree is not walked past the last two. The
+/// tokenizer's errors past the first [`ERRORS_KEPT`] are counted, not
+/// kept. So what a read holds is bounded by the budget and its length:
+/// the tokenizer's own check of a name given twice takes time as the
+/// square of a tag's attributes, the tree builder rebuilds the formatting
+/// elements still open (`<b>`, `<i>` and the like) for each paragraph,
+/// hundreds an element, and each element it makes holds a copy of its
+/// attributes, so their bytes are counted too.
 pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
+    READS.with(|r| r.set(r.get() + 1));
     if let Some(line) = widest(doc) {
         return vec![Part::Wide { line }];
     }
     let sink = Sink::default();
     sink.elements.set(budget.elements.get());
     sink.attributes.set(budget.attributes.get());
+    sink.bytes.set(budget.bytes.get());
     let builder = TreeBuilder::new(
         sink,
         TreeBuilderOpts {
@@ -143,6 +174,7 @@ pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
         Errors {
             inner: builder,
             said: RefCell::new(Vec::new()),
+            more: Cell::new(0),
         },
         TokenizerOpts::default(),
     );
@@ -155,6 +187,7 @@ pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
     let sink = &tok.sink.inner.sink;
     budget.elements.set(sink.elements.get());
     budget.attributes.set(sink.attributes.get());
+    budget.bytes.set(sink.bytes.get());
     let mut out = Vec::new();
     if let Some(line) = sink.wide.get() {
         out.push(Part::Wide { line });
@@ -167,6 +200,10 @@ pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
         }
     }
     out.extend(tok.sink.said.take());
+    let more = tok.sink.more.get();
+    if more > 0 {
+        out.push(Part::More { errors: more });
+    }
     out
 }
 
@@ -368,6 +405,8 @@ fn kids(node: &Handle) -> Vec<Handle> {
 struct Errors {
     inner: TreeBuilder<Handle, Sink>,
     said: RefCell<Vec<Part>>,
+    /// The errors past the first [`ERRORS_KEPT`].
+    more: Cell<usize>,
 }
 
 impl TokenSink for Errors {
@@ -375,10 +414,15 @@ impl TokenSink for Errors {
 
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         if let Token::ParseError(why) = token {
-            self.said.borrow_mut().push(Part::Error {
-                why: why.into_owned(),
-                line: usize::try_from(line).unwrap_or(usize::MAX),
-            });
+            let mut said = self.said.borrow_mut();
+            if said.len() < ERRORS_KEPT {
+                said.push(Part::Error {
+                    why: why.into_owned(),
+                    line: usize::try_from(line).unwrap_or(usize::MAX),
+                });
+            } else {
+                self.more.set(self.more.get() + 1);
+            }
             return TokenSinkResult::Continue;
         }
         let sink = &self.inner.sink;
@@ -393,11 +437,11 @@ impl TokenSink for Errors {
                 // The tree builder compares a formatting element with each
                 // of its name in its list (the HTML standard's Noah's Ark
                 // clause), copying and sorting both lists of attributes:
-                // that work is taken from the budget of attributes, as if
-                // each list were built again.
-                let cost = sink.compared(at, tag.attrs.len());
+                // that work is taken from the budget of attributes and of
+                // their bytes, as if each list were built again.
+                let (cost, bytes) = sink.compared(at, tag.attrs.len(), size(&tag.attrs));
                 sink.set_current_line(line);
-                sink.spend(0, cost);
+                sink.spend(0, cost, bytes);
                 if stopped() {
                     return TokenSinkResult::Continue;
                 }
@@ -493,6 +537,16 @@ fn weak(n: Option<&Handle>) -> Weak<Node> {
     n.map_or_else(Weak::new, Rc::downgrade)
 }
 
+/// The bytes of attributes' names and values, as a read copies them.
+fn size(attrs: &[Attribute]) -> usize {
+    attrs
+        .iter()
+        .map(|a| {
+            a.name.prefix.as_ref().map_or(0, |p| p.len() + 1) + a.name.local.len() + a.value.len()
+        })
+        .sum()
+}
+
 /// The tree a browser builds, as html5ever's tree builder asks for it.
 struct Sink {
     doc: Handle,
@@ -502,7 +556,8 @@ struct Sink {
     /// The elements and the attributes the read may still build.
     elements: Cell<usize>,
     attributes: Cell<usize>,
-    /// The line where the read ran out of either.
+    bytes: Cell<usize>,
+    /// The line where the read ran out of any.
     large: Cell<Option<usize>>,
     /// The line of a tag that gave its element more than [`MOST_ON_ONE`]
     /// attributes in all.
@@ -523,6 +578,7 @@ impl Default for Sink {
             deep: Cell::new(None),
             elements: Cell::new(MOST_ELEMENTS),
             attributes: Cell::new(MOST_ATTRIBUTES),
+            bytes: Cell::new(MOST_ATTRIBUTE_BYTES),
             large: Cell::new(None),
             wide: Cell::new(None),
             formatting: RefCell::new(Default::default()),
@@ -532,16 +588,18 @@ impl Default for Sink {
 }
 
 impl Sink {
-    /// Takes `elements` and `attributes` from what the read may still
-    /// build; once either runs out, says where.
-    fn spend(&self, elements: usize, attributes: usize) {
+    /// Takes `elements`, `attributes` and `bytes` of attributes from what
+    /// the read may still build; once any runs out, says where.
+    fn spend(&self, elements: usize, attributes: usize, bytes: usize) {
         match (
             self.elements.get().checked_sub(elements),
             self.attributes.get().checked_sub(attributes),
+            self.bytes.get().checked_sub(bytes),
         ) {
-            (Some(e), Some(a)) => {
+            (Some(e), Some(a), Some(b)) => {
                 self.elements.set(e);
                 self.attributes.set(a);
+                self.bytes.set(b);
             }
             _ => {
                 if self.large.get().is_none() {
@@ -552,25 +610,29 @@ impl Sink {
     }
 
     /// The work of the tree builder's comparing a new element of the
-    /// `at`th formatting name, of `adding` attributes, with each it holds
-    /// of the name, open or in its list of formatting elements: both lists
-    /// of attributes and one more, for each place it holds one. What holds
+    /// `at`th formatting name, of `adding` attributes of `adding_bytes`,
+    /// with each it holds of the name, open or in its list of formatting
+    /// elements: both lists of attributes and one more, and both lists'
+    /// bytes, for each place it holds one. What holds
     /// an element is the tree (one link, while it has a parent) and the
     /// tree builder, so the tree builder holds it as often as its count of
     /// holders less that link; one it holds no more it never holds again.
-    fn compared(&self, at: usize, adding: usize) -> usize {
+    fn compared(&self, at: usize, adding: usize, adding_bytes: usize) -> (usize, usize) {
         let mut cost = 0;
+        let mut bytes = 0;
         self.formatting.borrow_mut()[at].retain(|w| {
             let Some(n) = w.upgrade() else { return false };
             let linked = usize::from(n.parent.borrow().upgrade().is_some());
             // Less the one just taken here.
             let held = Rc::strong_count(&n).saturating_sub(1 + linked);
             if let Kind::Element { attrs, .. } = &n.kind {
-                cost += held * (adding + attrs.borrow().len() + 1);
+                let attrs = attrs.borrow();
+                cost += held * (adding + attrs.len() + 1);
+                bytes += held * (adding_bytes + size(&attrs));
             }
             held > 0
         });
-        cost
+        (cost, bytes)
     }
 
     /// `target` out of its parent's children.
@@ -660,7 +722,7 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
-        self.spend(1, attrs.len());
+        self.spend(1, attrs.len(), size(&attrs));
         let at = (&*name.ns == HTML)
             .then(|| FORMATTING.iter().position(|n| **n == *name.local))
             .flatten();
@@ -729,10 +791,10 @@ impl TreeSink for Sink {
     }
 
     /// An `<html>` or a `<body>` tag's attributes its element lacks: each
-    /// is taken from the budget, and an element given more than
-    /// [`MOST_ON_ONE`] in all is said.
+    /// is taken from the budget, its bytes too, and an element given more
+    /// than [`MOST_ON_ONE`] in all is said.
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
-        self.spend(0, attrs.len());
+        self.spend(0, attrs.len(), size(&attrs));
         if let Kind::Element { attrs: have, .. } = &target.kind {
             let mut have = have.borrow_mut();
             for a in attrs {
@@ -1008,6 +1070,57 @@ mod tests {
         doc.push_str("</p>");
         doc.push_str(&"<p>x</p>".repeat(20));
         assert_eq!(said(&parts(&doc, true)), ["Large { line: 1 }"]);
+    }
+
+    /// A read gives its elements at most 4 MiB of attribute names and
+    /// values in all, those of the formatting it rebuilds and clones among
+    /// them, each a copy of the attributes as the read gives them: the
+    /// seventh review's page, one bold element with an attribute of 256
+    /// KiB rebuilt for every paragraph, is said once its copies pass it.
+    #[test]
+    fn a_page_that_copies_more_than_4_mib_of_attributes_is_said() {
+        let page = |n: usize| {
+            format!(
+                "<!doctype html><title>x</title><p><b x=\"{}\"></p>{}",
+                "A".repeat(262_144),
+                "<p>x</p>".repeat(n)
+            )
+        };
+        // The bold element and its copies, 262,145 bytes each: 15 fit, a
+        // 16th does not.
+        assert!(said(&parts(&page(14), true)).is_empty());
+        assert_eq!(said(&parts(&page(15), true)), ["Large { line: 1 }"]);
+        // One budget for every read that shares it.
+        let budget = Budget::default();
+        assert!(said(&parts_within(&page(7), true, &budget)).is_empty());
+        assert_eq!(
+            said(&parts_within(&page(7), true, &budget)),
+            ["Large { line: 1 }"]
+        );
+    }
+
+    /// The tokenizer's errors past the first 16 are counted, not kept: a
+    /// page of NUL bytes holds no string for each.
+    #[test]
+    fn errors_past_the_first_16_are_counted() {
+        let got = parts(&format!("<p>{}", "\0".repeat(1000)), true);
+        let errors = got
+            .iter()
+            .filter(|p| matches!(p, Part::Error { .. }))
+            .count();
+        assert_eq!(errors, ERRORS_KEPT);
+        assert_eq!(got.last(), Some(&Part::More { errors: 984 }));
+        let few = parts(&format!("<p>{}", "\0".repeat(16)), true);
+        assert!(!few.iter().any(|p| matches!(p, Part::More { .. })));
+    }
+
+    /// Each read of a page is counted on its thread.
+    #[test]
+    fn a_read_is_counted_on_its_thread() {
+        let before = reads();
+        parts("<p>x</p>", true);
+        parts_within("<p>x</p>", false, &Budget::default());
+        assert_eq!(reads(), before + 2);
     }
 
     /// A tag with more than 256 attributes is said before the tokenizer

@@ -1,9 +1,9 @@
 //! What the tests of bounded work share: an allocator that counts the
 //! bytes held, the bounds, and the pages at the view's cap (512 KiB) that
-//! the sixth review found slow or large, and their mixes. Read by
-//! `tehas-core`'s `page_bound` (vetting) and `tehas-plugin`'s `gate_bound`
-//! (the gate's policy); each is a test binary of its own, so the counted
-//! bytes are its own.
+//! the sixth and seventh reviews found slow or large, and their mixes.
+//! Read by `tehas-core`'s `page_bound` (vetting) and `tehas-plugin`'s
+//! `gate_bound` (the policies a refresh keeps); each is a test binary of
+//! its own, so the counted bytes are its own.
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -42,12 +42,15 @@ unsafe impl GlobalAlloc for Counted {
 static COUNTED: Counted = Counted;
 
 pub const CAP: usize = 512 * 1024;
+/// The bound of the work on one plugin's pages, done once: vetting them
+/// at install, or working out their policies when a refresh swaps its
+/// view in.
 pub const TIME: Duration = if cfg!(debug_assertions) {
     Duration::from_secs(20)
 } else {
-    Duration::from_millis(250)
+    Duration::from_secs(1)
 };
-pub const MEMORY: usize = 128 << 20;
+pub const MEMORY: usize = 256 << 20;
 
 /// `head`, then `unit` as often as the page stays within `cap`, then `tail`.
 pub fn fill(head: &str, unit: &str, tail: &str, cap: usize) -> String {
@@ -239,6 +242,34 @@ pub fn srcdoc_many(cap: usize) -> String {
     fill(TOP, &one, "", cap)
 }
 
+/// The seventh review's page: one bold element with an attribute of
+/// 262,144 bytes, rebuilt for every paragraph, each rebuilt element a copy
+/// of the attribute's value as the read gives it.
+pub fn attribute_bytes(cap: usize) -> String {
+    let head = format!("{TOP}<p><b x=\"{}\"></p>", "A".repeat(262_144));
+    fill(&head, "<p>x</p>", "", cap)
+}
+
+/// An italic element of the same attribute, rebuilt for every paragraph,
+/// where a bold element around a block is closed by the adoption agency
+/// of the tree builder, which moves and clones what is open between them.
+pub fn attribute_bytes_adopted(cap: usize) -> String {
+    let head = format!("{TOP}<p><i x=\"{}\"></p>", "A".repeat(262_144));
+    fill(&head, "<p><b>y<div>x</b></div></p>", "", cap)
+}
+
+/// A page of NUL bytes, each an error of the tokenizer, in the body, a
+/// title, a script and an attribute's value.
+pub fn nuls(cap: usize, place: &str) -> String {
+    let (head, tail) = match place {
+        "title" => ("<!doctype html><title>", "</title>"),
+        "script" => ("<!doctype html><title>x</title><script>", "</script>"),
+        "attribute" => ("<!doctype html><title>x</title><p title=\"", "\">"),
+        _ => ("<!doctype html><title>x</title><p>", ""),
+    };
+    fill(head, "\0", tail, cap)
+}
+
 /// What `f` gives, the time it took and the most memory it held beyond
 /// what was held before, on a thread of the default 2 MiB stack.
 pub fn measured<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T, Duration, usize) {
@@ -291,5 +322,11 @@ pub fn pages(
         ("end tags under 509 elements", deep_end_tags(CAP), None),
         ("20,000 nested", nested(CAP), Some(deep)),
         ("tables to the cap", tables(CAP), Some(large)),
+        ("one attribute rebuilt", attribute_bytes(CAP), Some(large)),
+        (
+            "one attribute adopted",
+            attribute_bytes_adopted(CAP),
+            Some(large),
+        ),
     ]
 }

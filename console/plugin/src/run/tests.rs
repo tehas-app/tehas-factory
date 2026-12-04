@@ -2,6 +2,7 @@
 //! store: what it runs, in which order, and what it leaves.
 
 use super::*;
+use crate::gate::csp;
 use crate::host::Ended;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -422,6 +423,60 @@ fn a_refresh_with_every_grant_runs_its_container_and_swaps_its_view_in() {
         fs::read_to_string(runs::tried(&w.home, "demo")).unwrap(),
         format!("{H}\n")
     );
+}
+
+/// A refresh works out the policy of each page of its view when it swaps
+/// the view in, and keeps it in the view's `_tehas/policy/` by the sha256
+/// of the page; what the run left in `_tehas/` goes first, so no record
+/// is the run's own.
+#[test]
+fn a_refresh_keeps_the_policy_of_each_page_and_none_of_the_run_s() {
+    let mut h = Fake::new();
+    let w = world_in(TestDir::short(), &mut h, "", "view product model:2000");
+    let page = "<p>map</p><script>go()</script>";
+    let forged = format!("policy/{}", tehas_core::sum::sha256_hex(page.as_bytes()));
+    h.tars.insert(
+        "tehas-plugin-demo-7:/out".into(),
+        tar(
+            "out",
+            &[
+                ("index.html", page),
+                ("sub/b.html", "<p onclick=x()>b</p>"),
+                ("a.js", "1"),
+                (
+                    &format!("_tehas/{forged}"),
+                    "at 0\nplain script-src *\nmapped script-src *\n",
+                ),
+                ("_tehas/policy/x.html", "<script>no()</script>"),
+            ],
+        ),
+    );
+    assert_eq!(go(&mut h, &w, &refresh_ask()), 0);
+    let v = view(&w);
+    let kept = csp::kept(&v, page.as_bytes()).unwrap();
+    assert_eq!(
+        kept.plain,
+        Ok(format!(
+            "script-src 'self' {}; style-src 'self'",
+            csp::hash(b"go()")
+        ))
+    );
+    assert_eq!(
+        csp::kept(&v, b"<p onclick=x()>b</p>").unwrap().plain,
+        Err("it has an inline event handler (onclick)".to_string())
+    );
+    let mut records: Vec<String> = fs::read_dir(v.join(csp::KEPT))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    records.sort();
+    let mut want = vec![
+        tehas_core::sum::sha256_hex(page.as_bytes()),
+        tehas_core::sum::sha256_hex(b"<p onclick=x()>b</p>"),
+    ];
+    want.sort();
+    assert_eq!(records, want);
+    assert_eq!(runs::view_made_at(&w.home, "demo").as_deref(), Some(C));
 }
 
 #[test]

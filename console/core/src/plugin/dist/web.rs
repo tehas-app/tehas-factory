@@ -92,11 +92,18 @@ fn html_at(text: &str, budget: &page::Budget, depth: usize) -> Read {
                 ));
                 continue;
             }
+            Part::More { errors } => {
+                r.refusals.push(format!(
+                    "and {errors} more errors of the tokenizer, counted and not listed"
+                ));
+                continue;
+            }
             Part::Large { line } => {
                 r.refusals.push(format!(
-                    "line {line}: past {} elements or {} attributes built or compared, the most vetting builds of a plugin's pages",
+                    "line {line}: past {} elements, {} attributes or {} bytes of attributes built or compared, the most vetting builds of a plugin's pages",
                     page::MOST_ELEMENTS,
-                    page::MOST_ATTRIBUTES
+                    page::MOST_ATTRIBUTES,
+                    page::MOST_ATTRIBUTE_BYTES
                 ));
                 continue;
             }

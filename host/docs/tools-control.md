@@ -557,7 +557,12 @@ certain:
   with no `import()` of a computed name, and it holds no `eval`, `Function`
   or `constructor` as a name, a property or a string, as the plugin's own
   code does not, for code built from a string can import what no import
-  shows; it keeps no other rule of the plugin's own code.
+  shows; it keeps no other rule of the plugin's own code. One library is
+  reviewed by hand and let through with `Function` and `constructor`, by
+  the sha256 of its file: elkjs 0.11.0's `lib/elk.bundled.js` as npm
+  publishes it, generated output whose `Function` a view's policy still
+  blocks and a driver runs under its grants. It is held to its imports and
+  `eval` as any library, and a file of any other sha256 is not let through.
   A listed file nothing of the plugin's reaches, such as a library's own
   tools, runs in no driver and no view and is held to its sha256 alone.
   Each address is resolved by the URL parser of the URL standard, as a
@@ -596,14 +601,19 @@ certain:
   what a browser builds.
 - The work of reading pages is bounded. The plugin's pages, with the pages
   in their `srcdoc`s, build no more than 65,536 elements and give them no
-  more than 262,144 attributes in all, counting the formatting elements
-  (`<b>`, `<i>`, `<a>` and the like) a browser opens again for each
-  paragraph, and the attributes the tree builder compares when a new one
-  opens: a plugin past it is refused at the page where it ran out. An
-  element with more than 256 attributes is refused; every `<` is counted as
-  the start of a tag for it, so a `<` and a letter followed by more than 256
-  words before a `>`, in a script, a comment or an attribute's value, is
-  refused too.
+  more than 262,144 attributes and 4 MiB of attribute names and values in
+  all, one budget for all of a plugin's pages, counting the formatting
+  elements (`<b>`, `<i>`, `<a>` and the like) a browser opens again for
+  each paragraph, each with a copy of its attributes, and the attributes
+  the tree builder compares when a new one opens: a plugin past it is
+  refused at the page where it ran out. An element with more than 256
+  attributes is refused; every `<` is counted as the start of a tag for
+  it, so a `<` and a letter followed by more than 256 words before a `>`,
+  in text, a script, a comment or an attribute's value, is refused too. A
+  page's first 16 errors of the tokenizer are each refused, and the rest
+  are counted in one more line. In the tests, a plugin of each shape found
+  so far at the view's cap (512 KiB) is vetted in under 1 s and 256 MiB in
+  a release build.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
   `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a

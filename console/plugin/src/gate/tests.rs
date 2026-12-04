@@ -236,12 +236,30 @@ fn fixture_of(
         catalog,
         Box::new(runner.clone()),
     );
-    Fix {
+    let f = Fix {
         gate,
         hub,
         runner,
         dir,
-    }
+    };
+    swap(&f);
+    f
+}
+
+/// The policy of `doc`, worked out as a refresh works it out.
+fn of(doc: &[u8], dashboard: &str) -> Result<String, csp::Refused> {
+    csp::blocks(doc).map(|b| csp::policy(&b, dashboard))
+}
+
+/// The policies of the fixture's view kept, as a refresh keeps them when
+/// it swaps the view in.
+fn swap(f: &Fix) {
+    csp::keep(
+        &f.dir.join("plugins/floorplan/view"),
+        KIT_MAP,
+        super::PAGE_MAX,
+    )
+    .unwrap();
 }
 
 fn fixture() -> Fix {
@@ -397,6 +415,7 @@ fn every_answer_carries_the_gates_headers_errors_included() {
         "<a onclick=x()>",
     )
     .unwrap();
+    swap(&f);
     let mut dup = fetch(P, "/", &c);
     dup.headers.push(("Host".into(), P.into()));
     let mut other = fetch(P, "/", "");
@@ -1281,7 +1300,7 @@ fn a_pages_policy_names_the_hashes_of_its_own_blocks() {
         )
     );
     assert_eq!(
-        csp::of(b"<p>plain</p>", "https://e")
+        of(b"<p>plain</p>", "https://e")
             .unwrap()
             .matches("sha256")
             .count(),
@@ -1462,6 +1481,7 @@ fn a_page_with_an_inline_handler_or_a_meta_refresh_is_refused() {
         "<p onclick=x()>leak</p>",
     )
     .unwrap();
+    swap(&f);
     let mut r = f.gate.answer(&nav(P, "/bad.html", &c), T0);
     assert_eq!(r.status, 500);
     let text = String::from_utf8(r.bytes()).unwrap();
@@ -1876,6 +1896,7 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
     std::fs::create_dir_all(&map).unwrap();
     std::fs::write(map.join("index.html"), "<!doctype html><p>map</p>").unwrap();
     std::fs::write(map.join("app.js"), "console.log(1)").unwrap();
+    swap(&f);
     let c_cookie = sign_in(&f, P, T0);
     let stamp = tehas_ops::plugin::runs::view_commit(&f.dir.join("plugins/floorplan/view"));
     // A view from before the record says no commit.
@@ -2335,8 +2356,7 @@ fn a_1_x_view_s_page_is_served_without_the_import_map() {
 /// page of 32,000 foster-parented tables (375 KiB, under the 65,536
 /// elements a read builds) gets one, and neither
 /// overflows a thread of the default 2 MiB stack, as the gate's own
-/// threads are, or takes more than bounded time: the gate works the policy
-/// out on every request.
+/// threads are, or takes more than bounded time.
 #[test]
 fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
     let deep = format!("<!doctype html><title>x</title>{}", "<div>".repeat(20_000));
@@ -2349,9 +2369,9 @@ fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
         .stack_size(2 << 20)
         .spawn(move || {
             let start = std::time::Instant::now();
-            let deep = csp::of(deep.as_bytes(), "https://tehas.test");
-            let fine = csp::of(fine.as_bytes(), "https://tehas.test");
-            let wide = csp::of(wide.as_bytes(), "https://tehas.test");
+            let deep = of(deep.as_bytes(), "https://tehas.test");
+            let fine = of(fine.as_bytes(), "https://tehas.test");
+            let wide = of(wide.as_bytes(), "https://tehas.test");
             (deep, fine, wide, start.elapsed())
         })
         .unwrap()
@@ -2384,14 +2404,148 @@ fn a_page_past_the_work_a_read_does_gets_no_policy() {
         "<!doctype html><title>x</title><div {}>",
         names[..256].join(" ")
     );
-    let why = |doc: &str| csp::of(doc.as_bytes(), "https://tehas.test").map_err(|r| r.why());
+    let why = |doc: &str| of(doc.as_bytes(), "https://tehas.test").map_err(|r| r.why());
     assert_eq!(
         why(&fmt),
-        Err("it builds or compares more than 65536 elements or 262144 attributes".to_string())
+        Err("it builds or compares more than 65536 elements, 262144 attributes or 4194304 bytes of attributes".to_string())
     );
     assert_eq!(
         why(&wide),
         Err("it has an element with more than 256 attributes".to_string())
     );
     assert!(why(&fine).is_ok(), "{:?}", why(&fine));
+}
+
+/// The gate reads no page on a request: every answer below, a view's page
+/// with a kept policy, one without, one refused, a 2.x page with the
+/// import map, the kit's page and the gate's own pages, is made with no
+/// read of a page counted on the thread that answers. Keeping the
+/// policies, as a refresh does when it swaps the view in, is counted, so
+/// the count sees a read where there is one.
+#[test]
+fn the_gate_reads_no_page_on_a_request() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    std::fs::write(view.join("sub/bad.html"), "<p onclick=x()>leak</p>").unwrap();
+    std::fs::write(view.join("sub/new.html"), "<script>late()</script>").unwrap();
+    let before = csp::reads();
+    swap(&f);
+    assert!(
+        csp::reads() > before,
+        "keeping the policies reads the pages"
+    );
+    // Written after the swap: no policy is kept for it.
+    std::fs::write(view.join("sub/later.html"), "<script>later()</script>").unwrap();
+    std::fs::write(f.dir.join("fun/kit/x.html"), "<p>kit</p>").unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let before = csp::reads();
+    for (target, status) in [
+        ("/sub/", 200),
+        ("/sub/new.html", 200),
+        ("/sub/bad.html", 500),
+        ("/sub/later.html", 200),
+        ("/_kit/x.html", 200),
+        ("/nope.html", 404),
+    ] {
+        let r = f.gate.answer(&nav(P, target, &c), T0);
+        assert_eq!(r.status, status, "{target}");
+    }
+    assert_eq!(f.gate.answer(&nav(P, "/sub/", ""), T0).status, 200);
+    assert_eq!(csp::reads(), before, "a request read a page");
+}
+
+/// A page is served with the policy its view kept for its bytes: the
+/// policy names its blocks, a 2.x page gets the import map where the
+/// record says, a page kept as refused gets the error page, and a page
+/// with no record, or one whose bytes changed after the swap, gets the
+/// strictest policy and its bytes as they are.
+#[test]
+fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    let page = "<!doctype html><head><style>p{}</style><script>go()</script>";
+    std::fs::write(view.join("sub/a.html"), page).unwrap();
+    swap(&f);
+    let mut r = f.gate.answer(&nav(P, "/sub/a.html", &c), T0);
+    let policy = r.header("Content-Security-Policy").unwrap().to_string();
+    for block in [&b"p{}"[..], b"go()", KIT_MAP.as_bytes()] {
+        assert!(policy.contains(&csp::hash(block)), "{policy}");
+    }
+    assert_eq!(
+        String::from_utf8(r.bytes()).unwrap(),
+        format!(
+            "<!doctype html><head>{}<style>p{{}}</style><script>go()</script>",
+            map_block()
+        )
+    );
+    // The bytes change after the swap: no record is of them.
+    std::fs::write(view.join("sub/a.html"), format!("{page} ")).unwrap();
+    let mut r = f.gate.answer(&nav(P, "/sub/a.html", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.header("Content-Security-Policy"),
+        Some(csp::strictest(&f.gate.dashboard()).as_str())
+    );
+    assert_eq!(String::from_utf8(r.bytes()).unwrap(), format!("{page} "));
+    assert!(!csp::strictest("https://e").contains("sha256"));
+    assert!(!csp::strictest("https://e").contains("unsafe"));
+    assert!(csp::strictest("https://e").contains("style-src-attr 'none';"));
+    // A record says why a page is refused.
+    std::fs::write(view.join("sub/b.html"), "<p onclick=x()>leak</p>").unwrap();
+    swap(&f);
+    let mut r = f.gate.answer(&nav(P, "/sub/b.html", &c), T0);
+    assert_eq!(r.status, 500);
+    let text = String::from_utf8(r.bytes()).unwrap();
+    assert!(text.contains("inline event handler (onclick)"), "{text}");
+    assert!(!text.contains("leak"), "{text}");
+}
+
+/// The gate's own pages carry the policy of the gate's own blocks, its
+/// style and its poll of the sign-in, and nothing else.
+#[test]
+fn the_gate_s_own_pages_carry_the_policy_of_its_own_blocks() {
+    let f = fixture();
+    let r = f.gate.answer(&nav(P, "/", ""), T0);
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap();
+    assert_eq!(policy, csp::policy(&page::blocks(), &f.gate.dashboard()));
+    let mut r = f.gate.answer(&nav(P, "/", ""), T0);
+    let doc = r.bytes();
+    let b = csp::blocks(&doc).unwrap();
+    for h in b.scripts.iter().chain(&b.styles) {
+        assert!(policy.contains(h.as_str()), "{h}");
+    }
+}
+
+/// A record is read only in the shape a swap writes, and one of another
+/// shape is no record.
+#[test]
+fn a_kept_record_of_another_shape_is_no_record() {
+    let dir = TestDir::new("gate-kept");
+    let doc = b"<p>x</p>";
+    let at = dir.join(csp::KEPT);
+    std::fs::create_dir_all(&at).unwrap();
+    let file = at.join(tehas_core::sum::sha256_hex(doc));
+    std::fs::write(&file, csp::record(doc, KIT_MAP)).unwrap();
+    let kept = csp::kept(&dir, doc).unwrap();
+    assert_eq!(kept.at, 0);
+    assert_eq!(
+        kept.plain,
+        Ok("script-src 'self'; style-src 'self'".to_string())
+    );
+    for bad in [
+        "",
+        "at x\nplain a\nmapped b\n",
+        "at 0\nmapped a\nplain b\n",
+        "at 0\nplain a\n",
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(csp::kept(&dir, doc), None, "{bad:?}");
+    }
 }

@@ -63,7 +63,7 @@ const REFUSED: [(&str, &str); 3] = [
 /// Read `text`, the plugin's own code, as a module. Err: it does not
 /// parse, with the line and why.
 pub fn read(text: &str) -> Result<Facts, String> {
-    read_as(text, SourceType::mjs(), false)
+    read_as(text, SourceType::mjs(), false, &REFUSED)
 }
 
 /// Read `text`, a file of a library the manifest lists: its imports as
@@ -75,11 +75,25 @@ pub fn read(text: &str) -> Result<Facts, String> {
 /// are left to the library's upstream. Read as a module, or as a classic
 /// script where it is not one. Err: it parses as neither.
 pub fn read_library(text: &str) -> Result<Facts, String> {
-    read_as(text, SourceType::mjs(), true)
-        .or_else(|first| read_as(text, SourceType::script(), true).map_err(|_| first))
+    library_with(text, &REFUSED)
 }
 
-fn read_as(text: &str, kind: SourceType, library: bool) -> Result<Facts, String> {
+/// Read `text`, a reviewed library's file (dist.rs, `REVIEWED`), as
+/// [`read_library`] reads a library, with `Function` and `constructor`
+/// let through: `eval`, its imports and its uses of `tehas` are held as
+/// in any library.
+pub fn read_reviewed(text: &str) -> Result<Facts, String> {
+    library_with(text, &REFUSED[..1])
+}
+
+type Refused = &'static [(&'static str, &'static str)];
+
+fn library_with(text: &str, refused: Refused) -> Result<Facts, String> {
+    read_as(text, SourceType::mjs(), true, refused)
+        .or_else(|first| read_as(text, SourceType::script(), true, refused).map_err(|_| first))
+}
+
+fn read_as(text: &str, kind: SourceType, library: bool, refused: Refused) -> Result<Facts, String> {
     let alloc = Allocator::default();
     let parsed = Parser::new(&alloc, text, kind).parse();
     if let Some(error) = parsed.diagnostics.first() {
@@ -103,6 +117,7 @@ fn read_as(text: &str, kind: SourceType, library: bool) -> Result<Facts, String>
     let mut walker = Walker {
         text,
         library,
+        refused,
         facts: Facts::default(),
         bound: Vec::new(),
         passed: HashSet::new(),
@@ -141,6 +156,9 @@ struct Walker<'s> {
     /// A listed library's file, held to the import and `tehas` rules and
     /// to no `eval`, `Function` or `constructor` only.
     library: bool,
+    /// The names refused, each with why: all of [`REFUSED`], or `eval`
+    /// alone in a reviewed library.
+    refused: Refused,
     facts: Facts,
     /// Each local name of the tehas API: an interface, or (None) the whole
     /// API, as a namespace or a default import binds it.
@@ -197,7 +215,7 @@ impl Walker<'_> {
     /// A name refused in any place it is written, in a listed library as
     /// in the plugin's own code.
     fn name(&mut self, name: &str, at: u32) {
-        if let Some((_, why)) = REFUSED.iter().find(|(n, _)| *n == name) {
+        if let Some((_, why)) = self.refused.iter().find(|(n, _)| *n == name) {
             self.refuse(at, why.to_string());
         }
     }
@@ -363,7 +381,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         self.inert.push(it.span);
         if let Some(v) = it.value.as_str() {
-            if REFUSED.iter().any(|(n, _)| *n == v) {
+            if self.refused.iter().any(|(n, _)| *n == v) {
                 self.refuse(
                     it.span.start,
                     format!("a string that spells {v}, which a computed property reaches"),
@@ -375,7 +393,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         if let [only] = it.quasis.as_slice() {
             if let Some(v) = only.value.cooked.and_then(|c| c.as_str()) {
-                if REFUSED.iter().any(|(n, _)| *n == v) {
+                if self.refused.iter().any(|(n, _)| *n == v) {
                     self.refuse(
                         it.span.start,
                         format!("a string that spells {v}, which a computed property reaches"),

@@ -5,10 +5,19 @@
 //! plugin's can add a source. A document with an inline event handler
 //! (`onclick=`) or `<meta http-equiv="refresh">` gets no policy: the gate
 //! serves an error page in its place.
+//!
+//! The policy is worked out once, when a refresh swaps its view in
+//! ([`keep`]), and kept in the view by the sha256 of the page's bytes; the
+//! gate takes the sha256 of the bytes it serves and looks the policy up
+//! ([`kept`]), and reads no page on a request. A page with no kept policy
+//! gets the strictest ([`strictest`]).
 
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::path::Path;
 use tehas_core::file::base64;
 use tehas_core::plugin::page::{self, Part};
+use tehas_core::sum::sha256_hex;
 
 /// `Permissions-Policy` of every answer of the gate, a page or not.
 pub const PERMISSIONS: &str =
@@ -37,9 +46,10 @@ impl Refused {
             Refused::Refresh => "it has a meta refresh".to_string(),
             Refused::Deep => "it nests elements deeper than 512".to_string(),
             Refused::Large => format!(
-                "it builds or compares more than {} elements or {} attributes",
+                "it builds or compares more than {} elements, {} attributes or {} bytes of attributes",
                 page::MOST_ELEMENTS,
-                page::MOST_ATTRIBUTES
+                page::MOST_ATTRIBUTES,
+                page::MOST_ATTRIBUTE_BYTES
             ),
             Refused::Wide => format!(
                 "it has an element with more than {} attributes",
@@ -163,9 +173,10 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
 /// and its references decoded where a browser decodes them, is the text a
 /// browser takes the hash of. A page nested deeper than 512 elements, past
 /// what a browser builds, is refused, and so is a page past the work a
-/// read does (more than 65,536 elements or 262,144 attributes built or
-/// compared, or an element of more than 256 attributes), so the reader
-/// stops there and its work on any thread is bounded. What the reader
+/// read does (more than 65,536 elements, 262,144 attributes or 4 MiB of
+/// attributes built or compared, or an element of more than 256
+/// attributes), so the reader stops there and what it holds is bounded;
+/// it reads when a view is swapped in, never on a request. What the reader
 /// before it refused stays refused ([`earlier`]): a handler or a refresh in
 /// what a browser reads as text or a comment serves an error page all the
 /// same.
@@ -182,7 +193,7 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
                 Part::Deep { .. } => return Err(Refused::Deep),
                 Part::Large { .. } => return Err(Refused::Large),
                 Part::Wide { .. } => return Err(Refused::Wide),
-                Part::Comment { .. } | Part::Error { .. } => continue,
+                Part::Comment { .. } | Part::Error { .. } | Part::More { .. } => continue,
             };
             if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
                 return Err(Refused::Handler(k.clone()));
@@ -213,6 +224,7 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
 /// every attribute name, comments are skipped, and a `<script>` or
 /// `<style>` element's text runs to its end tag, whatever it holds.
 fn earlier(doc: &[u8]) -> Result<(), Refused> {
+    HAND.with(|h| h.set(h.get() + 1));
     let ldoc = lower(doc);
     let mut i = 0;
     while let Some(lt) = find(doc, b"<", i) {
@@ -242,11 +254,36 @@ fn earlier(doc: &[u8]) -> Result<(), Refused> {
     Ok(())
 }
 
+thread_local! {
+    static HAND: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many reads of a page this thread has begun, the tree builder's and
+/// the hand readers' here. The gate answers a request with none, which a
+/// test holds.
+pub fn reads() -> usize {
+    page::reads() + HAND.with(Cell::get)
+}
+
 /// `doc` with the import map `map` as its first script: just after the
 /// `<head>` start tag, or else just after the doctype and an `<html>` start
 /// tag, before any other tag. The browser's policy then names the map by
 /// its hash, as any inline script.
 pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
+    placed(doc, import_map_at(doc), map)
+}
+
+/// `doc` with the import map `map` at `at`, a place [`import_map_at`]
+/// found and [`keep`] kept.
+pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
+    let at = at.min(doc.len());
+    let block = format!("<script type=\"importmap\">{map}</script>");
+    [&doc[..at], block.as_bytes(), &doc[at..]].concat()
+}
+
+/// Where [`with_import_map`] puts the import map in `doc`.
+pub fn import_map_at(doc: &[u8]) -> usize {
+    HAND.with(|h| h.set(h.get() + 1));
     let mut at = 0;
     let mut i = 0;
     while let Some(lt) = find(doc, b"<", i) {
@@ -270,13 +307,18 @@ pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
         }
         break;
     }
-    let block = format!("<script type=\"importmap\">{map}</script>");
-    [&doc[..at], block.as_bytes(), &doc[at..]].concat()
+    at
 }
 
 /// The policy of a document whose blocks are `b`, framed by the view itself
 /// and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
 pub fn policy(b: &Blocks, dashboard: &str) -> String {
+    around(&sources(b), dashboard)
+}
+
+/// The script and style sources of a document whose blocks are `b`: the
+/// part of its policy that is its own, which [`keep`] keeps.
+pub fn sources(b: &Blocks) -> String {
     let with = |list: &[String]| {
         let mut s = "'self'".to_string();
         for h in list {
@@ -286,21 +328,127 @@ pub fn policy(b: &Blocks, dashboard: &str) -> String {
         s
     };
     format!(
-        "default-src 'none'; script-src {}; style-src {}; style-src-attr 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
-         frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
-         object-src 'none'; worker-src 'none'; manifest-src 'none'",
+        "script-src {}; style-src {}",
         with(&b.scripts),
         with(&b.styles)
     )
 }
 
+/// The policy of a document of the script and style sources `sources`.
+pub fn around(sources: &str, dashboard: &str) -> String {
+    format!(
+        "default-src 'none'; {sources}; style-src-attr 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+         frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
+         object-src 'none'; worker-src 'none'; manifest-src 'none'"
+    )
+}
+
+/// The policy of a page with no kept policy: no inline script or style,
+/// a style attribute among them, nothing from another origin.
+pub fn strictest(dashboard: &str) -> String {
+    policy(&Blocks::default(), dashboard)
+        .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'")
+}
+
+/// Where a view keeps the policies of its pages, each in a file named by
+/// the sha256 of the page's bytes. The gate serves no path of `/_`.
+pub const KEPT: &str = "_tehas/policy";
+
+/// The largest kept policy the gate reads.
+pub const KEPT_MAX: u64 = 1 << 20;
+
+/// What a view kept of one page: where the import map goes, and the
+/// sources of the page as it is (`plain`) and with the map (`mapped`), or
+/// why that page is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub at: usize,
+    pub plain: Result<String, String>,
+    pub mapped: Result<String, String>,
+}
+
+/// The kept text of `doc`, read with the import map `map` and without:
+/// `at <place>`, then a `plain` and a `mapped` line, each the sources or
+/// `refused <why>`.
+pub fn record(doc: &[u8], map: &str) -> String {
+    let line = |name: &str, doc: &[u8]| match blocks(doc) {
+        Ok(b) => format!("{name} {}\n", sources(&b)),
+        Err(why) => format!("{name} refused {}\n", why.why()),
+    };
+    let at = import_map_at(doc);
+    format!(
+        "at {at}\n{}{}",
+        line("plain", doc),
+        line("mapped", &placed(doc, at, map))
+    )
+}
+
+/// What `view` kept of the page `doc`: its record, found by the sha256 of
+/// the bytes and split into its three lines, with no read of the page.
+/// None: no record, or one that is not of the shape [`record`] writes.
+pub fn kept(view: &Path, doc: &[u8]) -> Option<Kept> {
+    let file = view.join(KEPT).join(sha256_hex(doc));
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > KEPT_MAX {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = text.lines();
+    let at = lines.next()?.strip_prefix("at ")?.parse().ok()?;
+    let side = |line: Option<&str>, name: &str| -> Option<Result<String, String>> {
+        let rest = line?.strip_prefix(name)?.strip_prefix(' ')?;
+        Some(match rest.strip_prefix("refused ") {
+            Some(why) => Err(why.to_string()),
+            None => Ok(rest.to_string()),
+        })
+    };
+    let plain = side(lines.next(), "plain")?;
+    let mapped = side(lines.next(), "mapped")?;
+    Some(Kept { at, plain, mapped })
+}
+
+/// Works out the policy of every page of the view at `view` and keeps
+/// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
+/// the import map `map` and without. A page is a file the gate serves as
+/// HTML of at most `most` bytes; `_tehas/` itself is not read. Returns
+/// how many pages it kept.
+pub fn keep(view: &Path, map: &str, most: u64) -> std::io::Result<usize> {
+    let to = view.join(KEPT);
+    std::fs::create_dir_all(&to)?;
+    let mut n = 0;
+    let mut todo = vec![view.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if path != view.join("_tehas") {
+                    todo.push(path);
+                }
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !kind.is_file() || !super::kind(&name).starts_with("text/html") {
+                continue;
+            }
+            if entry.metadata()?.len() > most {
+                continue;
+            }
+            let doc = std::fs::read(&path)?;
+            let file = to.join(sha256_hex(&doc));
+            if std::fs::symlink_metadata(&file).is_ok() {
+                continue;
+            }
+            std::fs::write(&file, record(&doc, map))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// The policy of what is not a page: nothing runs, nothing loads.
 pub fn file_policy(dashboard: &str) -> String {
     format!("default-src 'none'; frame-ancestors 'self' {dashboard}; sandbox")
-}
-
-/// The policy of `doc`, or why it has none.
-pub fn of(doc: &[u8], dashboard: &str) -> Result<String, Refused> {
-    blocks(doc).map(|b| policy(&b, dashboard))
 }

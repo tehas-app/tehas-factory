@@ -1,9 +1,12 @@
-//! The work vetting does on a page at the view's cap (512 KiB) is bounded:
-//! each shape the sixth review found slow or large, and their mixes, is
-//! vetted on a thread of the default 2 MiB stack in under 250 ms in a
-//! release build (`cargo test --release -p tehas-core --features mask
-//! --test page_bound`) and in under 128 MiB more than the test held
-//! before. A debug build is held to the memory bound and to 20 seconds.
+//! The work vetting does on a plugin's pages at the view's cap (512 KiB)
+//! is bounded: each shape the sixth and seventh reviews found slow or
+//! large, and their mixes, is vetted on a thread of the default 2 MiB
+//! stack in under 1 s in a release build (`cargo test --release -p
+//! tehas-core --features mask --test page_bound`) and in under 256 MiB
+//! more than the test held before. A debug build is held to the memory
+//! bound and to 20 seconds. A page of NUL bytes, an error of the
+//! tokenizer each, is refused with the first 16 errors and a count of
+//! the rest.
 #![cfg(feature = "mask")]
 
 mod bound;
@@ -29,7 +32,7 @@ const MAIN: &str =
 
 #[test]
 fn every_page_at_the_cap_is_vetted_in_bounded_time_and_memory() {
-    let large = "past 65536 elements or 262144 attributes";
+    let large = "past 65536 elements, 262144 attributes or 4194304 bytes of attributes";
     let mut cases: Vec<(&str, Files, Option<&str>)> = pages(
         large,
         "an element with more than 256 attributes",
@@ -54,6 +57,26 @@ fn every_page_at_the_cap_is_vetted_in_bounded_time_and_memory() {
             "formatting in many srcdocs",
             one(srcdoc_many(CAP)),
             Some(large),
+        ),
+        (
+            "NUL bytes in the body",
+            one(nuls(CAP, "body")),
+            Some("more errors of the tokenizer, counted and not listed"),
+        ),
+        (
+            "NUL bytes in a title",
+            one(nuls(CAP, "title")),
+            Some("more errors of the tokenizer, counted and not listed"),
+        ),
+        (
+            "NUL bytes in a script",
+            one(nuls(CAP, "script")),
+            Some("more errors of the tokenizer, counted and not listed"),
+        ),
+        (
+            "NUL bytes in an attribute",
+            one(nuls(CAP, "attribute")),
+            Some("more errors of the tokenizer, counted and not listed"),
         ),
         (
             "formatting in many pages",

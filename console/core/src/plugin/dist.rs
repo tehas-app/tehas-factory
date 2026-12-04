@@ -108,6 +108,16 @@ pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
     sha256_hex(listing.as_bytes())
 }
 
+/// The libraries reviewed by hand and let through with `Function` and
+/// `constructor`, each by the sha256 of its file: generated output that
+/// builds no code from a string a person could not read. A view's policy
+/// still blocks both, and a driver runs under its grants. Each is still
+/// held to its imports, `eval` and its uses of `tehas`.
+const REVIEWED: [(&str, &str); 1] = [(
+    "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
+    "elkjs 0.11.0, lib/elk.bundled.js as npm publishes it",
+)];
+
 /// Which side of the plugin a file is on: the driver's, run in the
 /// operator, or the view's, run in the browser.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,11 +127,20 @@ enum Side {
     /// A file of a library the manifest lists, which a driver and a view
     /// may both import.
     Library,
+    /// A library's file that is one of [`REVIEWED`].
+    Reviewed,
 }
 
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
 /// the plugin `m`.
 pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
+    let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
+    vet_with(m, files, &reviewed)
+}
+
+/// [`vet`], with the libraries of the sha256s `reviewed` let through with
+/// `Function` and `constructor`.
+fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vetted {
     let mut out = Vec::new();
     let paths: BTreeSet<&str> = files
         .iter()
@@ -217,7 +236,12 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
             continue;
         };
         let mut more = BTreeSet::new();
-        let got = code(m, path, bytes, Side::Library, &paths, &listed, &mut more);
+        let side = if reviewed.contains(&sha256_hex(bytes).as_str()) {
+            Side::Reviewed
+        } else {
+            Side::Library
+        };
+        let got = code(m, path, bytes, side, &paths, &listed, &mut more);
         said.insert(path, got);
         todo.extend(more);
     }
@@ -319,7 +343,7 @@ fn code(
         return vec!["not UTF-8 text".to_string()];
     };
     let mut out: Vec<String> = Vec::new();
-    let library = side == Side::Library;
+    let library = matches!(side, Side::Library | Side::Reviewed);
     if let Some((n, len)) = text
         .lines()
         .enumerate()
@@ -328,10 +352,10 @@ fn code(
     {
         out.push(format!("line {n} is {len} characters, over {LINE_MAX}"));
     }
-    let read = if library {
-        js::read_library(text)
-    } else {
-        js::read(text)
+    let read = match side {
+        Side::Reviewed => js::read_reviewed(text),
+        Side::Library => js::read_library(text),
+        Side::Driver | Side::View => js::read(text),
     };
     let facts = match read {
         Ok(f) => f,
@@ -386,6 +410,11 @@ fn import(
     paths: &BTreeSet<&str>,
     listed: &BTreeMap<String, (&str, &str)>,
 ) -> Option<String> {
+    // A reviewed library keeps every rule of imports of a library.
+    let side = match side {
+        Side::Reviewed => Side::Library,
+        s => s,
+    };
     if spec.starts_with("./") || spec.starts_with("../") {
         return local(from, spec, side, paths, listed);
     }
@@ -987,6 +1016,76 @@ mod tests {
                 "dist/vendor/lib/m.js: line 4: the Function constructor",
                 "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
             ]
+        );
+    }
+
+    /// A reviewed library, by the sha256 of its file, is let through with
+    /// `Function` and `constructor`, and held to `eval` and its imports as
+    /// any library; a file of another sha256 is not. elkjs 0.11.0's
+    /// `lib/elk.bundled.js` is the one reviewed.
+    #[test]
+    fn a_reviewed_library_is_let_through_with_function_and_constructor() {
+        let lib = "var F = $wnd.Function;\nvar c = a.constructor;\nnew F(\"x\");\nimport(\"./b.js\");\neval(\"1\");\n";
+        let other = format!("{lib}// another build\n");
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {
+                "a.js": crate::sum::sha256_hex(lib.as_bytes()),
+                "o.js": crate::sum::sha256_hex(other.as_bytes())
+            }
+        }}}));
+        let main = "import \"../vendor/lib/a.js\";\nimport \"../vendor/lib/o.js\";\nexport function run(ctx) { return ctx; }\n";
+        let got = files(&[
+            ("dist/driver/main.js", main),
+            ("dist/vendor/lib/a.js", lib),
+            ("dist/vendor/lib/o.js", &other),
+        ]);
+        let reviewed = crate::sum::sha256_hex(lib.as_bytes());
+        let v = vet_with(&m, &got, &[reviewed.as_str()]);
+        let of = |file: &str| -> Vec<&String> {
+            v.refusals
+                .iter()
+                .filter(|r| r.starts_with(&format!("dist/vendor/lib/{file}: ")))
+                .collect()
+        };
+        assert_eq!(
+            of("a.js"),
+            [
+                "dist/vendor/lib/a.js: line 5: eval",
+                "dist/vendor/lib/a.js: line 4: imports ./b.js, not a file the manifest's vendor lists",
+            ]
+        );
+        let o = of("o.js");
+        assert!(
+            o.iter().any(|r| r.ends_with("the Function constructor"))
+                && o.iter().any(|r| r.contains("constructor, which can reach")),
+            "{o:?}"
+        );
+        // The list holds elkjs 0.11.0's bundle, as npm publishes it.
+        assert_eq!(
+            REVIEWED.map(|(sha, _)| sha),
+            ["cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8"]
+        );
+    }
+
+    /// A page of an error of the tokenizer on each byte is refused with
+    /// the first 16 errors and one line for the rest.
+    #[test]
+    fn a_page_of_many_tokenizer_errors_is_refused_in_17_lines() {
+        let m = manifest(json!({
+            "asks": ["view:host"],
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}]
+        }));
+        let page = format!("<!doctype html><title>x</title><p>{}", "\0".repeat(5000));
+        let got = files(&[("dist/view/index.html", &page)]);
+        let refused: Vec<String> = refused(&m, &got)
+            .into_iter()
+            .filter(|r| r.starts_with("dist/view/"))
+            .collect();
+        assert_eq!(refused.len(), 17, "{refused:?}");
+        assert_eq!(
+            refused[16],
+            "dist/view/index.html: and 4984 more errors of the tokenizer, counted and not listed"
         );
     }
 

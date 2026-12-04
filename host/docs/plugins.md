@@ -239,7 +239,17 @@ changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. tehas reads a page as
+inline blocks tehas saw when the view was swapped in. A refresh works the
+policy of each page out once, when it swaps its view in, and keeps it in
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
+the run left in `_tehas/` is removed first. On a request the gate takes the
+sha256 of the bytes it serves and looks the policy up, and reads no page: a test
+counts the reads on the thread that answers and holds them at none. A page
+with no kept policy, one written into the view after its swap or a view
+swapped in by an earlier tehas, gets the strictest policy, with no inline
+script or style and nothing from another site, and no import map, and the
+gate logs a line
+for it; the next refresh keeps its policy. tehas reads a page as
 a browser builds it (html5ever's tokenizer and tree builder), so a comment
 inside a `textarea`, a character reference in an attribute or a `title`
 inside an `<svg>` hides no event handler and no refresh from it, every page
@@ -247,15 +257,17 @@ the earlier reader refused stays refused, and a block's hash is of its text
 with each line end as a line feed and, inside an `<svg>`, its references
 decoded, the text a browser takes the hash of. A page whose elements nest
 deeper than 512, past what a browser builds, gets an error page in its
-place, and so does a page that builds more than 65,536 elements or gives
-them more than 262,144 attributes (the formatting elements a browser opens
-again for each paragraph, and the attributes the tree builder compares,
-counted) and a page with an element of more than 256 attributes, so the work
-of a policy is bounded: in the tests, a page of the view's cap (512 KiB) of
-any shape found so far gets its answer in under 250 ms and 128 MiB in a
-release build. A page of a 2.x view
-(`view:<id>`) gets the kit's import map as its first script, and the policy
-names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
+place, and so does a page that builds more than 65,536 elements, gives
+them more than 262,144 attributes or more than 4 MiB of attribute names
+and values (the formatting elements a browser opens again for each
+paragraph, each with a copy of its attributes, and the attributes the tree
+builder compares, counted) and a page with an element of more than 256
+attributes. A read keeps the first 16 errors of the tokenizer and counts
+the rest. In the tests, the policies of a view of one page at the view's
+cap (512 KiB), of each shape found so far, are kept in under 1 s and
+256 MiB in a release build. A page of a 2.x view
+(`view:<id>`) gets the kit's import map as its first script, at the place
+kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
 with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the
