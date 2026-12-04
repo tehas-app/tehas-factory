@@ -1289,6 +1289,43 @@ fn a_pages_policy_names_the_hashes_of_its_own_blocks() {
     );
 }
 
+/// The page is read by the tokenizer browsers follow: in a raw text
+/// element a `<!--` is text, a `<` and a digit starts no tag, and an
+/// attribute's character references are decoded, so none of these hides a
+/// handler or a refresh from the policy.
+#[test]
+fn a_page_is_read_as_a_browser_tokenizes_it() {
+    for doc in [
+        "<textarea><!--</textarea><img src=x onerror=go()><!-- --></textarea>",
+        "<noscript><!--</noscript><img src=x onerror=go()>--></noscript>",
+        "<p>a</p><1 title=\"><textarea><!--</textarea><img src=x onerror='go()'><!-- --></textarea> \">",
+    ] {
+        assert!(
+            matches!(csp::blocks(doc.as_bytes()), Err(csp::Refused::Handler(_))),
+            "{doc}"
+        );
+    }
+    for doc in [
+        "<title><!--</title><meta http-equiv=refresh content=0><!-- --></title>",
+        "<!doctype html><body><p>a</p><1 title=\"><textarea><!--</textarea><meta http-equiv=refresh content='0;url=http://127.0.0.1:8766/outside.html'><!-- --></textarea> \">\n</body>",
+        "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.test\">",
+    ] {
+        assert_eq!(
+            csp::blocks(doc.as_bytes()),
+            Err(csp::Refused::Refresh),
+            "{doc}"
+        );
+    }
+    // A script's text is what the browser hashes: line ends as one line
+    // feed, and an escaped `<script>` inside it held to the real end tag.
+    let b =
+        csp::blocks(b"<script>a\r\nb</script><script><!--<script>x</script>--></script >").unwrap();
+    assert_eq!(
+        b.scripts,
+        vec![csp::hash(b"a\nb"), csp::hash(b"<!--<script>x</script>-->")]
+    );
+}
+
 #[test]
 fn a_page_with_an_inline_handler_or_a_meta_refresh_is_refused() {
     for doc in [
