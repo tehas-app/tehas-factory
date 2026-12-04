@@ -317,6 +317,14 @@ impl World {
         self
     }
 
+    /// The same world whose same-item tickets answer their notes as the
+    /// item's comments, as the site that wires both faces of one issue
+    /// does: the tail window then gives the newest of them.
+    pub fn same_item_notes(self) -> Self {
+        self.lock().same_item_notes = true;
+        self
+    }
+
     /// The same world with `name` as its default branch, at the old
     /// default's head.
     pub fn default_branch(self, name: &str) -> Self {

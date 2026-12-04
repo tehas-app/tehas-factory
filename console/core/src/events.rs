@@ -2,7 +2,7 @@
 //!
 //! One rule for an event with no time, and it has two directions: an event
 //! with no `created_at` is older than any when it must not authorise something
-//! (`label_actor`, `label_state`, `pause_holds`: an
+//! (`label_actor`, `label_state`, `pause_holds_marks`: an
 //! unstamped application is not the latest one), and later than any when it
 //! must veto one
 //! (`first_unallowed_rename`: an unstamped rename is never the title an
@@ -249,26 +249,9 @@ fn ordered<'a>(events: &'a [Event], label: &str) -> Vec<(&'a Event, Change)> {
     )
 }
 
-/// tehas_pause_holds: the event that holds the host paused, `(event, by)`,
-/// or None. Of two events in one second, the application is read last.
-pub fn pause_holds(events: &[Event], allowed: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
-    let mut v: Vec<&Event> = events
-        .iter()
-        .filter(|e| (e.event == "labeled" || e.event == "unlabeled") && e.label == "tehas:pause")
-        .collect();
-    v.sort_by_key(|e| (e.at.clone().unwrap_or_default(), e.event != "unlabeled"));
-    let e = v.last()?;
-    match e.event.as_str() {
-        "unlabeled" if allowed(&e.actor) => None,
-        "unlabeled" | "labeled" => Some((e.event.clone(), e.actor.clone())),
-        _ => None,
-    }
-}
-
-/// [`pause_holds`] over the tickets port's history: whether the event that
-/// holds the host paused took the pause off, and by whom, or None. The same
-/// rule, for a caller that reads through the port; the two are one when the
-/// last caller of [`pause_holds`] moves.
+/// Whether the event that holds the host paused took the pause off, and by
+/// whom, or None: over the tickets port's history, the rule of the update's
+/// carry. Of two events in one second, the application is read last.
 pub fn pause_holds_marks(
     events: &[TicketEvent],
     allowed: &dyn Fn(&str) -> bool,
@@ -289,25 +272,6 @@ pub fn pause_holds_marks(
         return None;
     }
     Some((*off, by.to_string()))
-}
-
-/// Who put `mark` on, over the tickets port's history, when that is the
-/// mark's newest event, as `grant::standing` reads it. A mark taken off since
-/// names nobody, so a check of who applied it never answers for a mark that
-/// is no longer on. An event with no time is older than any. None when no
-/// application stands, or that one names nobody.
-pub fn mark_actor<'a>(events: &'a [TicketEvent], mark: &Mark) -> Option<&'a str> {
-    let v = changes(
-        events,
-        |e| match &e.what {
-            Happened::Marked(m) if m == mark => Some(Change::Applied),
-            Happened::Unmarked(m) if m == mark => Some(Change::Removed),
-            _ => None,
-        },
-        |e| e.at,
-    );
-    let i = decided(&v, grant::standing)?;
-    v[i].0.by.as_ref().map(|a| a.login.as_str())
 }
 
 /// Whether a change `who` made at `at` is after an approval `approver` gave
@@ -612,48 +576,6 @@ pub fn first_unallowed_rename(
 }
 
 #[cfg(test)]
-mod mark_actor_tests {
-    use super::mark_actor;
-    use tehas_ports::{Account, AccountKind, Act, At, Happened, Login, Mark, Realm, TicketEvent};
-
-    fn ev(what: Happened, by: Option<&str>, at: Option<i64>) -> TicketEvent {
-        let mut e = TicketEvent::new(what);
-        e.by = by.map(|l| Account::new(Realm::CodeHost, Login::new(l), AccountKind::Person));
-        e.at = at.map(At::new);
-        e
-    }
-
-    #[test]
-    fn the_standing_application_answers_and_a_removal_ends_it() {
-        let ready = Mark::Act(Act::Approve);
-        let plan = Mark::Act(Act::Plan);
-        let on = |by, at| ev(Happened::Marked(ready.clone()), by, at);
-        let off = |by, at| ev(Happened::Unmarked(ready.clone()), by, at);
-        assert_eq!(mark_actor(&[], &ready), None);
-        let v = [on(Some("bob"), Some(2)), on(Some("alice"), Some(1))];
-        assert_eq!(mark_actor(&v, &ready), Some("bob"));
-        // Taken off since: nobody's application stands, the remover's least.
-        let v = [on(Some("alice"), Some(1)), off(Some("mallory"), Some(2))];
-        assert_eq!(mark_actor(&v, &ready), None);
-        let v = [
-            on(Some("alice"), Some(1)),
-            off(Some("mallory"), Some(2)),
-            on(Some("bob"), Some(3)),
-        ];
-        assert_eq!(mark_actor(&v, &ready), Some("bob"));
-        // In one second the removal is read last, as the labels' rule reads it.
-        let v = [off(Some("mallory"), Some(1)), on(Some("alice"), Some(1))];
-        assert_eq!(mark_actor(&v, &ready), None);
-        let v = [on(Some("alice"), Some(1)), on(Some("mallory"), None)];
-        assert_eq!(mark_actor(&v, &ready), Some("alice"), "no time is older");
-        let v = [on(Some("alice"), Some(1)), on(None, Some(2))];
-        assert_eq!(mark_actor(&v, &ready), None);
-        let v = [ev(Happened::Marked(plan.clone()), Some("alice"), Some(1))];
-        assert_eq!(mark_actor(&v, &ready), None);
-    }
-}
-
-#[cfg(test)]
 mod raw_tests {
     use super::{EditRecord, Raw};
     use serde_json::json;
@@ -862,6 +784,39 @@ mod plan_tests {
         assert_eq!(credit(&later, "alice"), None);
         let refine = [event("labeled", "tehas:refine", "alice", Some(T))];
         assert_eq!(credit(&refine, "alice"), None);
+    }
+}
+
+#[cfg(test)]
+mod label_state_tests {
+    use super::{label_state, Event, LabelState};
+    use crate::label_pins::GRANTING;
+
+    const READY: &str = GRANTING[0];
+
+    fn event(event: &str, label: &str, actor: &str, at: Option<&str>) -> Event {
+        Event {
+            event: event.into(),
+            label: label.into(),
+            actor: actor.into(),
+            at: at.map(str::to_string),
+        }
+    }
+
+    // The rule label_state's trust callers settle on at a one-second
+    // boundary: of two events sharing a stamp the removal comes last, in
+    // either input order.
+    #[test]
+    fn a_removal_in_an_application_s_own_second_reads_as_removed() {
+        let one = "2026-10-01T00:00:00Z";
+        let on = || event("labeled", READY, "alice", Some(one));
+        let off = || event("unlabeled", READY, "bob", Some(one));
+        let gone = || LabelState::Unlabeled {
+            actor: "bob".into(),
+            at: one.into(),
+        };
+        assert_eq!(label_state(&[on(), off()], READY), gone());
+        assert_eq!(label_state(&[off(), on()], READY), gone());
     }
 }
 

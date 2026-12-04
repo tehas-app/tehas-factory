@@ -431,7 +431,7 @@ fn status_json_room_the_last_poll_did_not_read_is_left_out() {
 }
 
 #[test]
-fn status_json_a_paused_factory_by_the_flag_or_by_the_label_is_held_by_the_pause() {
+fn status_json_a_paused_factory_by_the_flag_is_held_by_the_pause() {
     let w = World::new("json-paused");
     w.home_file(
         w.at().state(State::Pause),
@@ -448,14 +448,6 @@ fn status_json_a_paused_factory_by_the_flag_or_by_the_label_is_held_by_the_pause
     lacks(&r.out, "boss");
     assert_eq!(v["reasons"].as_array().unwrap().len(), 1);
     shape(&r.out);
-    w.reset();
-    w.fx("paused", "true\n");
-    let r = status_then(&w, &["--json"]);
-    let v = json_of(&r);
-    assert_eq!(
-        json!([v["paused"], v["hold"]["why"]]),
-        json!([{"local":false,"label":true}, "pause"])
-    );
 }
 
 #[test]

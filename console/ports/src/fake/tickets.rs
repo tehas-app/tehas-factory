@@ -163,11 +163,12 @@ fn merged_closing(s: &State, item: &ItemRec) -> Vec<ChangeDigest> {
 }
 
 /// The notes of a ticket: its own where ticket and blueprint are apart,
-/// none where they are one item.
+/// none where they are one item, or the item's comments where the world
+/// says its same-item tickets answer (`World::same_item_notes`).
 fn notes_of(s: &State, at: usize) -> Vec<Comment> {
     match s.layout {
-        Layout::SameItem => Vec::new(),
-        Layout::Split => comments_of(s, &s.items[at].comments, false),
+        Layout::SameItem if !s.same_item_notes => Vec::new(),
+        _ => comments_of(s, &s.items[at].comments, false),
     }
 }
 

@@ -47,8 +47,8 @@ fn newest(w: &World) -> (String, String, String) {
         ),
         "serving serving over-limit"
     );
-    assert_eq!(count(&fx_file(w, "docker"), "container-21"), 0);
-    assert_eq!(count(&fx_file(w, "docker"), "image-21"), 0);
+    assert_eq!(count(&docker_fx(w), "container-21"), 0);
+    assert_eq!(count(&docker_fx(w), "image-21"), 0);
     has(&docker(w), "rm -f -v tehas-preview-21");
     assert_eq!(
         jq_r(
@@ -63,7 +63,7 @@ fn newest(w: &World) -> (String, String, String) {
 /// The second case, after the first: over the limit is stopped once.
 fn stopped_once(w: &World, b: String, c: String) -> Limit {
     let began = jq_r(".time", &pdir(w).join("21/state.json"));
-    rm_calls(w, "docker");
+    rm_calls(w, DOCKER_BIN);
     preview(w, "");
     let r = preview(w, "");
     assert_eq!(state_of(w, "21"), "over-limit");
@@ -105,7 +105,7 @@ fn stopped_again(w: &World, l: &Limit) {
     assert_eq!(state_of(w, "22"), "over-limit");
     assert_eq!(container_of(w, "22"), l.b);
     unput(w, "rm-fails");
-    rm_calls(w, "docker");
+    rm_calls(w, DOCKER_BIN);
     preview(w, "");
     assert_eq!(state_of(w, "22"), "over-limit");
     assert_eq!(
@@ -115,8 +115,8 @@ fn stopped_again(w: &World, l: &Limit) {
             .count(),
         1
     );
-    assert_eq!(count(&fx_file(w, "docker"), "container-22"), 0);
-    rm_calls(w, "docker");
+    assert_eq!(count(&docker_fx(w), "container-22"), 0);
+    rm_calls(w, DOCKER_BIN);
     preview(w, "");
     assert_eq!(grep_c(&docker(w), "rm -f -v tehas-preview-22"), 0);
     pulls(
@@ -143,7 +143,7 @@ fn merged(w: &World, l: &Limit) {
     close(w, 24);
     let r = preview(w, "");
     assert_eq!(count(&pdir(w), "21") + count(&pdir(w), "22"), 0);
-    assert_eq!(count(&fx_file(w, "docker"), "*-22"), 0);
+    assert_eq!(count(&docker_fx(w), "*-22"), 0);
     assert_eq!(
         git_in(&pdir(w).join("repo.git"), &["for-each-ref", "refs/preview"])
             .lines()
@@ -165,7 +165,7 @@ fn by_numbers(w: &World) {
         "extra-containers",
         "c0de0c 77 other/thing foreign\nc0de0d 78 ACME/Widget ours\nc0de0e 1234567890 acme/widget big\nc0de0f 079 acme/widget zero\n",
     );
-    rm_calls(w, "docker");
+    rm_calls(w, DOCKER_BIN);
     let r = preview(w, "");
     rc(&r, 0);
     lacks(&r.out, "#77");
@@ -279,7 +279,7 @@ fn docker_down_builds_and_removes_nothing_and_says_so() {
     );
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(container_of(&w, "12"), a);
-    assert_eq!(count(&fx_file(&w, "docker"), "image-12"), 1);
+    assert_eq!(count(&docker_fx(&w), "image-12"), 1);
     assert_eq!(count(&pdir(&w), "13"), 0);
     assert_eq!(
         docker(&w)

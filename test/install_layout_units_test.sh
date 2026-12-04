@@ -161,10 +161,7 @@ t_contains "$t_out" "removed: $th/bin/tehas-dispatch"
 # a copy of the fixture, once with the file in its lib/ and once without.
 make_checkout() { # <dir> <polyfill?>
   local d=$1 with=${2:-}
-  rm -rf "$d"
-  mkdir -p "$d"
-  cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-    "$fixture/libexec" "$d/"
+  checkout_body "$d"
   # An install of a checkout reads the instance's models.json before it copies
   # anything, so the copy carries the file this file's instance() writes.
   cp "$TEHAS_INSTANCE_DIR/models.json" "$d/host/"
