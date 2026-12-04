@@ -4635,6 +4635,12 @@ fn a_split_worlds_site_of_one_role_refuses_the_handles_of_another() {
     assert_eq!(wrote.len(), 1);
     assert_eq!(wrote[0].by.realm, Realm::CodeHost);
     assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    // And so is its identity's: the issues site's own account is the code
+    // host's, the tickets site's the ticket realm's.
+    let me = issues.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::CodeHost);
+    let me = tickets.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::Tickets);
 
     // The one site of a same-item world serves all three roles.
     let one = FakeSite::new(&World::same_item());
