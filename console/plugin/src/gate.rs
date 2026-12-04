@@ -33,8 +33,8 @@ use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, SignInState, Unre
 
 /// A press within this many seconds of the plugin's last is 429.
 pub const PRESS_GAP: u64 = 10 * 60;
-/// The largest page of a view the gate serves, and a refresh works out
-/// the policy of.
+/// The largest page of the kit the gate serves; a page of a view is held
+/// to [`csp::PAGE_KEPT`].
 pub const PAGE_MAX: u64 = 8 << 20;
 /// The largest verdict kept for a hook.
 pub const VERDICT_MAX: u64 = 64 * 1024;
@@ -161,6 +161,18 @@ fn is_html(name: &str) -> bool {
 }
 
 /// A page with the policy `policy`.
+/// The error page in place of a plugin's page that is refused, and why.
+fn refused(why: &str) -> Response {
+    Response::with(
+        500,
+        "text/html; charset=utf-8",
+        page::refusal(
+            "This page is refused",
+            &format!("The plugin's page is not served: {why}."),
+        ),
+    )
+}
+
 fn document(status: u16, bytes: Vec<u8>, policy: &str) -> Response {
     let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
     r.set("Content-Security-Policy", policy);
@@ -778,7 +790,12 @@ impl Gate {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if is_html(&name) {
-            if meta.len() > PAGE_MAX {
+            let most = if view.is_some() {
+                csp::PAGE_KEPT
+            } else {
+                PAGE_MAX
+            };
+            if meta.len() > most {
                 return Response::empty(404);
             }
             return match std::fs::read(at) {
@@ -799,8 +816,10 @@ impl Gate {
 
     /// A page of a view, `bytes` read from `at`, with the policy the view
     /// kept for it when its refresh swapped it in: the gate takes the
-    /// sha256 of the bytes and reads the record, and reads no page. A page with no
-    /// record is served with the strictest policy, and said in the log.
+    /// sha256 of the bytes and reads the record, and reads no page. A page
+    /// with no record that the refresh marked past the 16 MiB it reads gets
+    /// the error page; any other page with no record is served with the
+    /// strictest policy, and said in the log.
     fn page(
         &self,
         at: &std::path::Path,
@@ -810,6 +829,13 @@ impl Gate {
     ) -> Response {
         let dashboard = self.dashboard();
         let Some(kept) = view.and_then(|v| csp::kept(v, &bytes)) else {
+            let past = view.is_some_and(|v| at.strip_prefix(v).is_ok_and(|rel| csp::past(v, rel)));
+            if past {
+                return refused(&format!(
+                    "it is past the {} MiB of pages a refresh reads",
+                    csp::VIEW_KEPT >> 20
+                ));
+            }
             eprintln!(
                 "tehas-plugin-gate: {} has no kept policy, served with the strictest",
                 at.display()
@@ -823,14 +849,7 @@ impl Gate {
         };
         match sources {
             Ok(sources) => document(200, bytes, &csp::around(&sources, &dashboard)),
-            Err(why) => Response::with(
-                500,
-                "text/html; charset=utf-8",
-                page::refusal(
-                    "This page is refused",
-                    &format!("The plugin's page is not served: {why}."),
-                ),
-            ),
+            Err(why) => refused(&why),
         }
     }
 

@@ -9,8 +9,9 @@
 //! The policy is worked out once, when a refresh swaps its view in
 //! ([`keep`]), and kept in the view by the sha256 of the page's bytes; the
 //! gate takes the sha256 of the bytes it serves and looks the policy up
-//! ([`kept`]), and reads no page on a request. A page with no kept policy
-//! gets the strictest ([`strictest`]).
+//! ([`kept`]), and reads no page on a request. A page past the 16 MiB a
+//! refresh reads is marked by its place ([`past`]) and gets an error page;
+//! any other page with no kept policy gets the strictest ([`strictest`]).
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -348,7 +349,9 @@ pub fn around(sources: &str, dashboard: &str) -> String {
 /// a style attribute among them, nothing from another origin, and
 /// `sandbox` with no token, under which a browser runs no script, the
 /// page's own files among them, and follows no meta refresh. The policy
-/// still names the view's own style sheets, images, fonts and frames.
+/// still names the view's own style sheets, images, fonts and frames,
+/// and `connect-src 'self'` and `form-action 'self'`, which the sandbox
+/// leaves no script and no form to use.
 pub fn strictest(dashboard: &str) -> String {
     let p = policy(&Blocks::default(), dashboard)
         .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'");
@@ -412,14 +415,30 @@ pub fn kept(view: &Path, doc: &[u8]) -> Option<Kept> {
     Some(Kept { at, plain, mapped })
 }
 
-/// The largest page a refresh keeps the policy of: a larger page is not
-/// read and gets no kept policy, so the gate serves it under the
-/// strictest.
+/// Where a view marks the pages past [`VIEW_KEPT`], unread, each by an
+/// empty file named by the sha256 of its place in the view. The gate serves
+/// no path of `/_`.
+pub const PAST: &str = "_tehas/past";
+
+/// The largest page of a view a refresh keeps the policy of, and the gate
+/// serves: a larger page is not read, and the gate answers 404 for it.
 pub const PAGE_KEPT: u64 = 512 << 10;
 
 /// The most bytes of pages a refresh reads to keep their policies: once
-/// the next page would pass it, that page and the rest get none.
+/// the next page would pass it, that page and the rest are not read and
+/// are marked [`past`], and the gate serves an error page for each.
 pub const VIEW_KEPT: u64 = 16 << 20;
+
+/// The name of the mark of the page at `rel` in its view.
+fn past_name(rel: &Path) -> String {
+    sha256_hex(rel.as_os_str().as_encoded_bytes())
+}
+
+/// Whether the refresh of `view` marked the page at `rel`, its place in
+/// the view, as past [`VIEW_KEPT`]. Reads no page.
+pub fn past(view: &Path, rel: &Path) -> bool {
+    std::fs::symlink_metadata(view.join(PAST).join(past_name(rel))).is_ok_and(|m| m.is_file())
+}
 
 /// Works out the policy of the pages of the view at `view` and keeps
 /// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
@@ -433,7 +452,9 @@ pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
 /// a file the gate serves as HTML; `_tehas/` itself is not read. The
 /// directories are walked in the order of their names, each file is read
 /// once and counted against `view_most`, and a page of bytes already
-/// kept is not worked again.
+/// kept is not worked again. A page over `page_most` is passed over; once
+/// the next page would pass `view_most`, it and every page after it of at
+/// most `page_most` are marked [`past`] in `_tehas/past/`, unread.
 pub fn keep_within(
     view: &Path,
     map: &str,
@@ -443,8 +464,15 @@ pub fn keep_within(
     use std::io::Read;
     let to = view.join(KEPT);
     std::fs::create_dir_all(&to)?;
+    let marks = view.join(PAST);
+    let mark = |path: &Path| -> std::io::Result<()> {
+        let rel = path.strip_prefix(view).unwrap_or(path);
+        std::fs::create_dir_all(&marks)?;
+        std::fs::write(marks.join(past_name(rel)), b"")
+    };
     let mut n = 0;
     let mut read = 0u64;
+    let mut over = false;
     let mut todo = vec![view.to_path_buf()];
     while let Some(dir) = todo.pop() {
         let mut entries = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -467,8 +495,10 @@ pub fn keep_within(
             if len > page_most {
                 continue;
             }
-            if read + len > view_most {
-                return Ok(n);
+            over = over || read + len > view_most;
+            if over {
+                mark(&path)?;
+                continue;
             }
             let mut doc = Vec::new();
             std::fs::File::open(&path)?
@@ -476,7 +506,9 @@ pub fn keep_within(
                 .read_to_end(&mut doc)?;
             read += doc.len() as u64;
             if doc.len() as u64 > page_most || read > view_most {
-                return Ok(n);
+                over = true;
+                mark(&path)?;
+                continue;
             }
             let file = to.join(sha256_hex(&doc));
             if std::fs::symlink_metadata(&file).is_ok() {

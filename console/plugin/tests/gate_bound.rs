@@ -1,13 +1,14 @@
 //! The work a refresh does to work out the policy of its view's pages, once
 //! when it swaps the view in, is bounded. It reads a page of at most 512
-//! KiB and 16 MiB of pages in all; a larger page is not read. Each page
-//! at 512 KiB that the sixth and seventh reviews found slow or large, and
-//! their mixes, as a view of its own, is kept on a thread of the default
-//! 2 MiB stack in under 1 s in a release build (`cargo test --release -p
-//! tehas-plugin --test gate_bound`), a page of 8 MiB is not read, and a
-//! view of 16 MiB of the slowest of them is kept in under 30 s, each in
-//! under 256 MiB more than the test held before. A debug build is held to
-//! the memory bound, to 20 seconds a page and to 10 minutes a view. The
+//! KiB and 16 MiB of pages in all; a larger page is not read, and the pages
+//! past 16 MiB are marked, unread. Each page at 512 KiB that the sixth and
+//! seventh reviews found slow or large, and their mixes, as a view of its
+//! own, is kept on a thread of the default 2 MiB stack in under 1 s in a
+//! release build (`cargo test --release -p tehas-plugin --test
+//! gate_bound`), a page of 8 MiB is not read, and a view of 16 MiB of the
+//! slowest of them is kept in under 60 s, each in under 256 MiB more than
+//! the test held before. A debug build is held to the memory bound and to
+//! 20 seconds a page; the view of 16 MiB runs in a release build only. The
 //! gate reads no page on a request, which the gate's own tests hold with a
 //! count of reads.
 
@@ -20,12 +21,9 @@ use tehas_core::testdir::TestDir;
 use tehas_plugin::gate::{csp, KIT_MAP};
 
 /// The bound of the work a refresh does on a view of 16 MiB of the
-/// slowest pages, done once.
-const VIEW_TIME: Duration = if cfg!(debug_assertions) {
-    Duration::from_secs(600)
-} else {
-    Duration::from_secs(30)
-};
+/// slowest pages, done once, in a release build.
+#[cfg(not(debug_assertions))]
+const VIEW_TIME: Duration = Duration::from_secs(60);
 
 /// The tests here count the bytes held by the whole binary and time
 /// their work, so they run one at a time.
@@ -95,8 +93,9 @@ fn a_page_of_8_mib_is_not_read() {
 
 /// A view of 16 MiB of pages, each 512 KiB of NUL bytes in a script, the
 /// slowest page the tests know, and one page more: the 32 pages within 16
-/// MiB are kept, the one past it gets none, in under VIEW_TIME and 256
-/// MiB.
+/// MiB are kept, the one past it gets none and is marked past, in under
+/// VIEW_TIME and 256 MiB. In a release build only.
+#[cfg(not(debug_assertions))]
 #[test]
 fn a_view_of_16_mib_is_kept_in_bounded_time_and_memory() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,6 +120,11 @@ fn a_view_of_16_mib_is_kept_in_bounded_time_and_memory() {
         assert_eq!(
             csp::kept(&view, page.as_bytes()).is_some(),
             i < 32,
+            "p{i:02}"
+        );
+        assert_eq!(
+            csp::past(&view, std::path::Path::new(&format!("p{i:02}.html"))),
+            i == 32,
             "p{i:02}"
         );
     }

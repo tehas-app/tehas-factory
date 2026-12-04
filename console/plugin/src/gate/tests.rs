@@ -2545,22 +2545,87 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
     assert!(!has('b', 101));
     assert!(!has('e', 51));
     assert!(!has('f', 1));
+    // The pages past 250 bytes are marked by their place, unread; the one
+    // over 100 bytes is not, as the gate does not serve it.
+    let past = |name: &str| csp::past(&view, std::path::Path::new(name));
+    assert!(past("d/e.html") && past("d/f.html"));
+    assert!(!past("a.html") && !past("b.html") && !past("c.html"));
     let records = std::fs::read_dir(view.join(csp::KEPT)).unwrap().count();
     assert_eq!(records, 1);
 }
 
-/// A page over 512 KiB gets no kept policy, so the gate serves it under
-/// the strictest.
+/// A page with an event handler and a meta refresh: of 1000 bytes more it
+/// is read and gets the error page; of 600 KiB more, past the 512 KiB a
+/// refresh reads, the gate answers 404, and past the 16 MiB of pages a
+/// refresh reads in all, the error page. No page the earlier reader
+/// refused is served, and none of the three bodies holds the page.
 #[test]
-fn a_page_over_512_kib_is_served_under_the_strictest() {
+fn a_page_past_the_caps_is_not_served() {
     let f = fixture_2(true);
     let c = sign_in(&f, P, T0);
     let view = f.dir.join("plugins/floorplan/view");
-    let big = format!("<script>go()</script><p>{}</p>", "x".repeat(512 << 10));
-    std::fs::write(view.join("sub/big.html"), &big).unwrap();
+    let bad = |more: usize| {
+        format!(
+            "<p onclick=x()>leak</p><meta http-equiv=refresh content=\"0;url=https://e.test\"><p>{}</p>",
+            "x".repeat(more)
+        )
+    };
+    std::fs::write(view.join("sub/aa-small.html"), bad(1000)).unwrap();
+    std::fs::write(view.join("sub/big.html"), bad(600 << 10)).unwrap();
+    // 32 copies of one page of 512 KiB, after the view's other pages, pass
+    // the 16 MiB, each read once and worked once; zz.html comes after them
+    // by name.
+    let fill = format!("<p>{}</p>", "y".repeat((512 << 10) - 7));
+    assert_eq!(fill.len() as u64, csp::PAGE_KEPT);
+    for i in 0..32 {
+        std::fs::write(view.join(format!("sub/fill{i:02}.html")), &fill).unwrap();
+    }
+    // Of other bytes than aa-small.html's, so no record is of them.
+    std::fs::write(view.join("sub/zz.html"), bad(1001)).unwrap();
     swap(&f);
-    assert_eq!(csp::kept(&view, big.as_bytes()), None);
-    let r = f.gate.answer(&nav(P, "/sub/big.html", &c), T0);
+    assert_eq!(csp::kept(&view, bad(1001).as_bytes()), None);
+    assert!(csp::kept(&view, fill.as_bytes()).is_some());
+    assert_eq!(
+        csp::kept(&view, bad(1000).as_bytes()).map(|k| k.plain.is_err()),
+        Some(true)
+    );
+    assert_eq!(csp::kept(&view, bad(600 << 10).as_bytes()), None);
+    let before = csp::reads();
+    for (target, status) in [
+        ("/sub/aa-small.html", 500),
+        ("/sub/big.html", 404),
+        ("/sub/zz.html", 500),
+        ("/sub/fill00.html", 200),
+    ] {
+        let mut r = f.gate.answer(&nav(P, target, &c), T0);
+        assert_eq!(r.status, status, "{target}");
+        let text = String::from_utf8(r.bytes()).unwrap();
+        assert!(!text.contains("leak"), "{target}: {text}");
+        if target == "/sub/zz.html" {
+            assert!(text.contains("past the 16 MiB"), "{text}");
+        }
+    }
+    assert_eq!(csp::reads(), before, "a request read a page");
+    // A page past the 16 MiB whose bytes are a kept page's is served with
+    // that page's policy: the record is of its bytes.
+    std::fs::write(view.join("sub/zz.html"), &fill).unwrap();
+    assert_eq!(f.gate.answer(&nav(P, "/sub/zz.html", &c), T0).status, 200);
+}
+
+/// A page of the kit is held to the gate's 8 MiB, not to the 512 KiB a
+/// refresh reads of a view's page: it gets the strictest.
+#[test]
+fn a_kit_page_over_512_kib_gets_the_strictest() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let big = format!("<p>{}</p>", "x".repeat(600 << 10));
+    std::fs::write(f.dir.join("fun/kit/x.html"), &big).unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let r = f.gate.answer(&nav(P, "/_kit/x.html", &c), T0);
     assert_eq!(r.status, 200);
     assert_eq!(
         r.header("Content-Security-Policy"),

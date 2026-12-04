@@ -633,7 +633,8 @@ fn keep_view(h: &mut dyn Host, s: &Setup, p: &Plugin, container: &str, id: u64) 
     // `_tehas/` is tehas's: what the run left there goes, and the policy
     // of each page is worked out here, once, and kept in it, so the gate
     // reads no page on a request: pages of at most 512 KiB, to 16 MiB in
-    // all, and a page past either gets none.
+    // all; a larger page gets none, and the pages past 16 MiB are marked
+    // in `_tehas/past/`.
     let own = new.join("_tehas");
     let kept = match fs::symlink_metadata(&own) {
         Ok(_) => fs::remove_dir_all(&own),
