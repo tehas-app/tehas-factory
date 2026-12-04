@@ -1,8 +1,10 @@
 //! What vetting reads of one JavaScript file of a plugin's `dist/`, without
 //! running it (plugin spec 2.0.0, part 3): the modules it imports, what it
-//! uses of the `tehas` API, and the `eval`, `Function` and source map it may
-//! not hold. A lexer, not a parser: the engine parses at run time, so a file
-//! this cannot read is refused rather than guessed at.
+//! uses of the `tehas` API, and the spellings it refuses: `eval` and
+//! `Function` as any name, a call of `.constructor`, an HTML-like comment
+//! and a source map. A lexer, not a parser, and a vetting aid, not the
+//! fence: a file this cannot lex is refused, and what a lexer cannot see
+//! (a computed property, a string timer) is left to the run time checks.
 
 use std::collections::BTreeSet;
 
@@ -96,6 +98,9 @@ enum Tok {
     /// A number, a template's text or a regular expression: nothing vetting
     /// reads, but a value all the same.
     Value,
+    /// A template's text up to a `${`, after which a `/` starts a regular
+    /// expression.
+    Head,
 }
 
 #[derive(Debug)]
@@ -128,6 +133,12 @@ pub fn read(text: &str) -> Result<Facts, String> {
                 if punct(k + 1, '(') {
                     match toks.get(k + 2).map(|t| &t.tok) {
                         Some(Tok::Str(s)) if punct(k + 3, ')') || punct(k + 3, ',') => {
+                            if s == TEHAS {
+                                f.uses.insert(Use {
+                                    interface: None,
+                                    function: None,
+                                });
+                            }
                             f.imports.push(Import {
                                 spec: s.clone(),
                                 line,
@@ -159,12 +170,11 @@ pub fn read(text: &str) -> Result<Facts, String> {
                     declared.push(k..end);
                 }
             }
-            Some("eval") if !is_prop(k) => refusals.push(format!("line {line}: eval")),
-            Some("Function")
-                if !is_prop(k) && (punct(k + 1, '(') || (k > 0 && name(k - 1) == Some("new"))) =>
-            {
-                refusals.push(format!("line {line}: the Function constructor"));
-            }
+            Some("eval") => refusals.push(format!("line {line}: eval")),
+            Some("Function") => refusals.push(format!("line {line}: the Function constructor")),
+            Some("constructor") if is_prop(k) && punct(k + 1, '(') => refusals.push(format!(
+                "line {line}: a call of .constructor, which can reach the Function constructor"
+            )),
             _ => {}
         }
     }
@@ -268,7 +278,7 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
     let mut parens: Vec<bool> = Vec::new();
     let mut head_closed = false;
     if c.starts_with(&['#', '!']) {
-        while i < c.len() && c[i] != '\n' {
+        while i < c.len() && !ends_line(c[i]) {
             i += 1;
         }
     }
@@ -277,14 +287,16 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
         let ch = c[i];
         let start = line;
         match ch {
-            '\n' => {
-                line += 1;
+            _ if ends_line(ch) => {
+                if !(ch == '\r' && at(i + 1) == Some('\n')) {
+                    line += 1;
+                }
                 i += 1;
             }
             _ if ch.is_whitespace() => i += 1,
             '/' if at(i + 1) == Some('/') => {
                 let from = i;
-                while i < c.len() && c[i] != '\n' {
+                while i < c.len() && !ends_line(c[i]) {
                     i += 1;
                 }
                 if is_map(&c[from..i]) {
@@ -313,7 +325,10 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                 let mut class = false;
                 loop {
                     match at(i) {
-                        None | Some('\n') => {
+                        None => {
+                            return Err(format!("line {start}: a regular expression not closed"))
+                        }
+                        Some(e) if ends_line(e) => {
                             return Err(format!("line {start}: a regular expression not closed"))
                         }
                         Some('\\') => i += 1,
@@ -361,11 +376,9 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                 });
             }
             '`' => {
-                i = template(&c, i + 1, &mut line, &mut braces)?;
-                toks.push(Token {
-                    tok: Tok::Value,
-                    line: start,
-                });
+                let (next, tok) = template(&c, i + 1, &mut line, &mut braces)?;
+                i = next;
+                toks.push(Token { tok, line: start });
             }
             '{' => {
                 braces.push(false);
@@ -377,11 +390,9 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
             }
             '}' => match braces.pop() {
                 Some(true) => {
-                    i = template(&c, i + 1, &mut line, &mut braces)?;
-                    toks.push(Token {
-                        tok: Tok::Value,
-                        line: start,
-                    });
+                    let (next, tok) = template(&c, i + 1, &mut line, &mut braces)?;
+                    i = next;
+                    toks.push(Token { tok, line: start });
                 }
                 Some(false) => {
                     i += 1;
@@ -422,6 +433,11 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                 });
             }
             '+' | '-' if at(i + 1) == Some(ch) => {
+                if ch == '-' && at(i + 2) == Some('>') {
+                    said.push(format!(
+                        "line {start}: -->, which a classic script reads as a comment"
+                    ));
+                }
                 i += 2;
                 toks.push(Token {
                     tok: Tok::Step,
@@ -429,6 +445,11 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                 });
             }
             _ => {
+                if ch == '<' && c[i + 1..].starts_with(&['!', '-', '-']) {
+                    said.push(format!(
+                        "line {start}: <!--, which a classic script reads as a comment"
+                    ));
+                }
                 match ch {
                     '(' => parens.push(opens_head(&toks)),
                     ')' => {
@@ -456,28 +477,34 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
 }
 
 /// A template's text from `i`, to its closing backtick or into a `${`,
-/// which `braces` then holds open. Where the lexer goes on.
+/// which `braces` then holds open. Where the lexer goes on, and the token:
+/// a value, or a head where a `${` follows.
 fn template(
     c: &[char],
     mut i: usize,
     line: &mut usize,
     braces: &mut Vec<bool>,
-) -> Result<usize, String> {
+) -> Result<(usize, Tok), String> {
     let start = *line;
     loop {
         match c.get(i) {
             None => return Err(format!("line {start}: a template not closed")),
             Some('\\') => i += 1,
-            Some('`') => return Ok(i + 1),
+            Some('`') => return Ok((i + 1, Tok::Value)),
             Some('$') if c.get(i + 1) == Some(&'{') => {
                 braces.push(true);
-                return Ok(i + 2);
+                return Ok((i + 2, Tok::Head));
             }
             Some('\n') => *line += 1,
             _ => {}
         }
         i += 1;
     }
+}
+
+/// A line terminator of JavaScript, which ends a line comment.
+fn ends_line(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
 fn is_name_char(c: char) -> bool {
@@ -501,7 +528,7 @@ fn slash(toks: &[Token], head_closed: bool, line: usize) -> Result<bool, String>
         Tok::Punct(')') => Ok(head_closed),
         Tok::Punct(']') => Ok(false),
         Tok::Punct('}') => unsure("}"),
-        Tok::Punct(_) => Ok(true),
+        Tok::Punct(_) | Tok::Head => Ok(true),
         Tok::Step | Tok::Str(_) | Tok::Value => Ok(false),
         Tok::Name(_) if is_prop(toks, toks.len() - 1) => Ok(false),
         Tok::Name(n) if EITHER.contains(&n.as_str()) => unsure(n),
@@ -625,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_and_the_function_constructor_are_refused_and_a_property_is_not() {
+    fn eval_and_function_are_refused_as_any_name_and_text_is_not() {
         for (code, why) in [
             ("eval(\"1\");", "line 1: eval"),
             ("(0, eval)(\"1\");", "line 1: eval"),
@@ -641,15 +668,21 @@ mod tests {
                 "const F = new Function;",
                 "line 1: the Function constructor",
             ),
+            ("obj.eval(1);", "line 1: eval"),
+            ("a?.eval;", "line 1: eval"),
+            ("obj.Function(1);", "line 1: the Function constructor"),
+            (
+                "Function.prototype.call;",
+                "line 1: the Function constructor",
+            ),
         ] {
             assert_eq!(read(code).unwrap().refusals, [why], "{code}");
         }
         for code in [
-            "obj.eval(1);",
-            "obj.Function(1);",
-            "a?.eval;",
             "const s = \"eval(1)\";",
-            "Function.prototype.call;",
+            "const evaluate = 1;",
+            "class A { constructor() {} }",
+            "const c = a.constructor;",
         ] {
             assert!(read(code).unwrap().refusals.is_empty(), "{code}");
         }

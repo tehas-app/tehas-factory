@@ -518,7 +518,10 @@ link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
 3 refused, with why, a folder with no manifest among them; 64.
 
 `check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
-that runs, before anything runs it:
+that runs, before anything runs it. Vetting is an aid to the person who
+approves a plugin, not the fence: the gate's content security policy on
+every view, and the grant check on every call of a run, are the boundary.
+It refuses what it cannot read for certain:
 
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
   `view_wasm` lists, and the files its `vendor` lists with their sha256.
@@ -531,12 +534,16 @@ that runs, before anything runs it:
   `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
   8 MiB for each module. A file of any other part is read up to 8 MiB.
 - The plugin's own code, every JavaScript file but a listed library's: no
-  line over 1,000 characters, no `eval`, no `Function` constructor, no
-  escape in a name, no source map, and no `import()` of a computed name.
-  Vetting reads the code with a lexer, not the engine: a file it cannot
-  read is refused, and so is a `/` it cannot tell a division from a
+  line over 1,000 characters, no `eval` and no `Function` as any name, a
+  property's among them, no call of `.constructor`, no `<!--` or `-->`,
+  no escape in a name, no source map, and no `import()` of a computed
+  name. Vetting reads the code with a lexer, not the engine: a file it
+  cannot read is refused, and so is a `/` it cannot tell a division from a
   regular expression by (after a `}`, or after a word such as `of` or
-  `yield` that is a keyword in some code and a name in other).
+  `yield` that is a keyword in some code and a name in other). A line
+  comment ends at every line terminator of JavaScript. A lexer cannot see
+  every way to run a string as code (a computed property, a string given
+  to a timer): those are left to the run time checks.
 - A driver imports only files of `dist/` and `tehas`. A view imports only
   files of `dist/view/`, the files `vendor` lists, the kit at
   `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`.
@@ -548,13 +555,17 @@ that runs, before anything runs it:
   `@import`, `url()`, `image-set()` and `src()`, read through its escapes.
   A `data:` address is kept only for an image or a medium. A page holds no
   script of its own: no `<script>` body and no event handler such as
-  `onload`. An address with a character reference (`&`), a `<base>` and
-  markup in a style tag are refused, not decoded.
+  `onload`, and every `<script>` is `type=module`. A character reference
+  (`&`) in any attribute or name, an HTML comment, a `<` in the text of a
+  `textarea`, `title`, `noscript`, `xmp`, `noembed`, `noframes` or
+  `iframe`, a `<base>`, markup in a style tag, an SVG `<animate>` or
+  `<set>`, and `attributionsrc` are refused, not decoded.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
   `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
   module of `wasm`. The `fs` calls need no ask here, as a run always reads
   and writes its own `/out`; at run time each path is held to its grant.
+  A namespace passed on whole, or an `import()` of `tehas`, needs them all.
   A test holds this table to the grants a run is given.
 
 Each answer gives the hash of `dist/`, the sha256 of what

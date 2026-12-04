@@ -915,11 +915,11 @@ mod tests {
     fn a_page_and_a_sheet_load_nothing_from_outside() {
         let m = manifest(json!({}));
         let page = "<link rel=\"stylesheet\" href=\"https://cdn.example/a.css\">\n\
-                    <script src=\"data:text/javascript,1\"></script>\n\
+                    <script type=module src=\"data:text/javascript,1\"></script>\n\
                     <img src=\"data:image/png;base64,AAAA\">\n\
                     <a href=\"#top\">top</a>\n\
                     <script type=\"module\" src=\"gone.js?v=1\"></script>\n\
-                    <script>alert(1)</script>\n\
+                    <script type=module>alert(1)</script>\n\
                     <img src=\"/etc/a.png\">\n\
                     <img src=\"img/a:b.png\">\n";
         let sheet = "@import url(//cdn.example/b.css);\n.a { background: url(\"a.css\") }\n";
