@@ -128,7 +128,7 @@ pub fn mask(s: &str) -> String {
 /// that can read on reads on and asks again. A reader that cannot, as a
 /// search at its byte cap cannot, mutes from there and answers the rest as
 /// it always did: a run a plain line closed is closed at the cap too, and
-/// a plain log keeps its answers. #4031.
+/// a plain log keeps its answers. #4093.
 pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_block = false;
@@ -944,7 +944,7 @@ mod tests {
     // it stands open, for the reader that can read on and for the one that
     // cannot, which mutes from where the tail opens. A plain log with a
     // blank line and a commit SHA closes its runs at the stop: the probe
-    // sees it closed. #4125 review.
+    // sees it closed. #4093.
 
     #[test]
     fn the_tail_probe_sees_a_plain_log_with_a_blank_and_a_sha_line_closed() {

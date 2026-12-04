@@ -917,8 +917,7 @@ fn count_a_mask() {
 /// the whole mask mutes a line that was counted, and the real matches lie
 /// below. At the cap only the tail the window ends inside is muted, never
 /// answered, for the cap is no place for a key to answer in the clear. A log
-/// whose
-/// tail closes before the stop is not touched by any of this.
+/// whose tail closes before the stop is not touched by any of this.
 /// `from` is one of those offsets: a line that begins before it is read and
 /// masked, but not looked at, because the search reads on from where a `Resume`
 /// left off and a line is one unit of it - the line that holds a `from` in the
@@ -1021,8 +1020,8 @@ fn scan(
     let mut at_end = false;
     // A span starts at the window's own size: a round then doubles what
     // was already read, so a big window is reached in a few whole masks
-    // rather than in dozens of ones that each re-mask it (#4125 review,
-    // rc-reviewer2's M2).
+    // rather than in dozens of ones that each re-mask it, which made the
+    // reading on quadratic in the window (#4093).
     let mut span = lines.len().max(64);
     while !at_end
         && raw_read < stop
@@ -1057,7 +1056,7 @@ fn scan(
             // closed window alone, so `last_end` stays off the mute and
             // the next call reads the tail again. A muted run answered by
             // stars kept its cut length in the offsets and landed the
-            // resume inside it (#4125 review, rc-reviewer2's M1).
+            // resume inside it, past a hit that was never answered (#4093).
             masked.truncate(open);
             ends.truncate(open);
         }
@@ -1625,7 +1624,7 @@ mod tests {
         // plain line beside it is answered by the whole mask as the plain
         // reading answered it, above the cap too. It is what the base
         // answers, and the rule's reading of the open tail: only a tail the
-        // window ends inside is open. #4125.
+        // window ends inside is open. #4093.
         let (joined, s) = scan_found_text(
             &[
                 "saw MHcCAQEE in prose",
@@ -1651,8 +1650,8 @@ mod tests {
         // the whole masked file, which here are their uncut offsets. The
         // line rule's own case of a first line that is body-shaped stays
         // with the whole mask, which mutes it: the rule's window answers
-        // what the whole mask answers, as the reviewer's p4 probe, which
-        // opens plain. #4125 review.
+        // what the whole mask answers, as a window that opens on a plain
+        // line does. #4093.
         let sha = |t: char| format!("3f789{t}{}", "0".repeat(35));
         let lines = [
             "filler 000000000000000000000000000000000000".to_string(),
@@ -1708,7 +1707,7 @@ mod tests {
     // a line of forty hex digits, a commit SHA, which is key-body shaped to
     // the mask. They close a segment, not open one: the reading stops on the
     // third match as it always did, and a cap that lands there answers the
-    // same three lines. #4125 review.
+    // same three lines. #4093.
 
     #[test]
     fn a_plain_log_with_a_blank_and_a_sha_line_stops_at_enough_as_it_did() {
@@ -1811,8 +1810,7 @@ mod tests {
         // open tail, it is muted, and no hit of it answers in this call.
         // The reading on must start at the run's first line, not past it:
         // the end of the last line before the mute, so no hit is lost for
-        // good. A git rev-list-shaped log lost one that way (#4125 review,
-        // rc-reviewer2's M1).
+        // good. A git rev-list-shaped log would lose one that way (#4093).
         let sha = |t: char| format!("deadbeef{t}{}", "0".repeat(31));
         let lines = [
             "plain one".to_string(),
@@ -1869,8 +1867,8 @@ mod tests {
         // The reading on masks the whole window once per round and the
         // rounds double: the mask work is bounded by the rounds, not by
         // the file times the rounds. A reading on that masked line by line,
-        // or grew its spans by one, pays for it here (#4125 review,
-        // rc-reviewer2's M2, the same test rc-reviewer3's L2 asks for).
+        // or grew its spans by one, pays for it here: the mask count is
+        // held to a bound that only doubling spans meet (#4093).
         let mut lines: Vec<String> = vec![
             KEY_HEAD.to_string(),
             KEY_BODY1.to_string(),
