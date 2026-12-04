@@ -8,6 +8,9 @@
 mod js;
 mod web;
 
+#[cfg(test)]
+mod samples;
+
 use super::grant::is_model_budget;
 use super::manifest::Manifest;
 use crate::sum::sha256_hex;
