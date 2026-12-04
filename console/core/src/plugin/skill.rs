@@ -591,6 +591,241 @@ mod tests {
         );
     }
 
+    const COMMENT_WHY: &str = "a line opens an HTML comment";
+
+    /// A fence in a list item or a blockquote ends where CommonMark ends
+    /// its container, and what follows is read as any other line: a
+    /// heading there moves down, a comment there is refused.
+    #[test]
+    fn a_line_after_a_fence_in_a_container_is_read() {
+        for (s, want) in [
+            ("- ```\n # A\ntext", "- ```\n ### A\ntext"),
+            (" - ```\n  # A", " - ```\n  ### A"),
+            ("> - ```\n> # A", "> - ```\n> ### A"),
+            ("> ```\n\n> # A", "> ```\n\n> ### A"),
+        ] {
+            assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
+        }
+        for s in [
+            "- ```\n <!-- hidden -->",
+            "> - ```\n> <!-- hidden -->",
+            "> ```\n\n> <!-- hidden -->",
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(COMMENT_WHY.to_string()), "{s:?}");
+        }
+    }
+
+    /// The content of a list item may sit 4 or more spaces in, and a
+    /// heading there moves down too.
+    #[test]
+    fn a_heading_deep_in_a_list_item_moves_down_too() {
+        for (s, want) in [
+            ("- a\n  - b\n    # A", "- a\n  - b\n    ### A"),
+            ("10. a\n\n    # A", "10. a\n\n    ### A"),
+            (
+                "- a\n  - b\n    - c\n      ## A\n",
+                "- a\n  - b\n    - c\n      ### A\n",
+            ),
+        ] {
+            assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
+        }
+    }
+
+    /// A setext heading is refused in a list item or a blockquote too.
+    #[test]
+    fn a_setext_heading_in_a_container_is_refused() {
+        for s in [
+            "> Foo\n> ---\n",
+            "> > Foo\n> > ===\n",
+            "- Foo\n  ---\n",
+            "1. a\n\n   Foo\n   ===\n",
+            "#hashtag\n---\n",
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(SETEXT_WHY.to_string()), "{s:?}");
+        }
+    }
+
+    /// What CommonMark does not read as a heading is kept as written,
+    /// whatever it looks like: an ordered item not at 1 does not break a
+    /// paragraph, and an HTML block holds no heading.
+    #[test]
+    fn what_is_not_a_heading_is_kept() {
+        for s in [
+            "Text\n2. # A\n## B\n",
+            "<div>\n# A\n</div>\n\n## B\n",
+            "    # code\n## B\n",
+            "`# A`\n## B\n",
+        ] {
+            let want = s.replace("## B", "### B");
+            assert_eq!(body(s.as_bytes()), Ok(want), "{s:?}");
+        }
+    }
+
+    /// The comment refusal reads what CommonMark reads as HTML, and text
+    /// that would read as one: code shows it as written, so it is kept.
+    #[test]
+    fn a_comment_is_refused_where_commonmark_reads_one() {
+        for s in [
+            "a <!-- b\n",
+            "<div>\n<!-- x -->\n</div>\n",
+            "- a\n\n      text\n  <!-- x -->\n",
+            "text <!--\nx -->\n",
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(COMMENT_WHY.to_string()), "{s:?}");
+        }
+        for s in [
+            "`<!-- x -->`\n",
+            "```\n<!-- x -->\n```\n",
+            "    <!-- x -->\n",
+        ] {
+            assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
+        }
+    }
+
+    /// The headings of `s` as the parser lists them: the byte their
+    /// source starts at, their level, and whether their source is one line.
+    fn parsed(s: &str) -> Vec<(usize, usize, bool)> {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        Parser::new_ext(s, Options::empty())
+            .into_offset_iter()
+            .filter_map(|(e, at)| match e {
+                Event::Start(Tag::Heading { level, .. }) => Some((
+                    at.start,
+                    level as usize,
+                    !s[at].trim_end_matches('\n').contains('\n'),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The parser's events of `s`, every heading `by` levels deeper, at
+    /// most to `######`.
+    fn events(s: &str, by: usize) -> Vec<pulldown_cmark::Event<'_>> {
+        use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+        let deeper =
+            |l: HeadingLevel| HeadingLevel::try_from((l as usize + by).min(DEEPEST)).unwrap();
+        Parser::new_ext(s, Options::empty())
+            .map(|e| match e {
+                Event::Start(Tag::Heading {
+                    level,
+                    id,
+                    classes,
+                    attrs,
+                }) => Event::Start(Tag::Heading {
+                    level: deeper(level),
+                    id,
+                    classes,
+                    attrs,
+                }),
+                Event::End(TagEnd::Heading(l)) => Event::End(TagEnd::Heading(deeper(l))),
+                e => e,
+            })
+            .collect()
+    }
+
+    /// The text a chat gets against the parser: every heading the parser
+    /// finds in it is one the parser finds in the skill, at the same place
+    /// in the document and moved by the same number of levels, and nothing
+    /// else differs. A setext heading the parser finds is refused.
+    fn holds(s: &str) {
+        let found = parsed(s);
+        let got = body(s.as_bytes());
+        let setext = found.iter().any(|&(_, _, one_line)| !one_line);
+        let out = match got {
+            Ok(out) if !setext => out,
+            Ok(out) => panic!("{s:?}: a setext heading passed as {out:?}"),
+            Err(why) if why == SETEXT_WHY => return assert!(setext, "{s:?}"),
+            Err(why) if why == COMMENT_WHY => return assert!(s.contains("<!--"), "{s:?}"),
+            Err(why) => return assert!(why == "empty" && s.trim().is_empty(), "{s:?}: {why}"),
+        };
+        let top = found.iter().map(|&(_, n, _)| n).min().unwrap_or(3);
+        let by = 3usize.saturating_sub(top);
+        assert_eq!(events(s, by), events(&out, 0), "{s:?} to {out:?}");
+        let moved = parsed(&out);
+        assert_eq!(moved.len(), found.len(), "{s:?} to {out:?}");
+        let mut grown = 0;
+        for (&(p, n, _), &(q, m, _)) in found.iter().zip(&moved) {
+            let want = (n + by).min(DEEPEST);
+            assert_eq!((q, m), (p + grown, want), "{s:?} to {out:?}");
+            grown += want - n;
+        }
+        assert_eq!(out.len(), s.len() + grown, "{s:?} to {out:?}");
+        if by == 0 {
+            assert_eq!(out, s, "{s:?}");
+        }
+    }
+
+    /// Every sample of this module's tests, and many lines put together
+    /// from the pieces CommonMark builds containers, fences and headings
+    /// of, hold against the parser's own heading list.
+    #[test]
+    fn the_headings_moved_are_the_parsers_own() {
+        let samples = [
+            "# Grill\n\nAsk.\n## Steps\n- one\n",
+            "- ```\n # A\ntext",
+            " - ```\n  # A",
+            "> - ```\n> # A",
+            "> ```\n\n> # A",
+            "- a\n  - b\n    # A",
+            "10. a\n\n    # A",
+            "Text\n2. # A",
+            "> Foo\n> ---\n",
+            "- # x\n",
+            "> ## x\n",
+            "> > # x\n",
+            "* # A\n  ## B\n",
+            "# A\n> ### B\n",
+            "> ```\n# A\n> # B\n",
+            "- ```\n  # x\n  ```\n  # y\n",
+            "> ~~~\n> ```\n> # x\n> ~~~\n> # B\n",
+            "# A\n##### B\n###### C\n",
+        ];
+        for s in samples {
+            holds(s);
+        }
+        let prefixes = [
+            "", " ", "   ", "    ", "> ", ">", "> > ", "- ", "  ", "1. ", "10) ", "> - ", "- > ",
+            "  - ", "* ",
+        ];
+        let lines = [
+            "# A",
+            "## B",
+            "### C",
+            "###### D",
+            "####### E",
+            "#x",
+            "```",
+            "~~~",
+            "````",
+            "``` x",
+            "text",
+            "",
+            "---",
+            "===",
+            "<!-- c -->",
+            "<div>",
+            "    # code",
+            "- # F",
+        ];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let mut s = String::new();
+            for _ in 0..1 + next(6) {
+                s.push_str(prefixes[next(prefixes.len())]);
+                s.push_str(lines[next(lines.len())]);
+                s.push('\n');
+            }
+            holds(&s);
+        }
+    }
+
     /// The frontmatter gives the line a chat shows and the chats; the text
     /// a chat gets is what follows it, without the frontmatter.
     #[test]
