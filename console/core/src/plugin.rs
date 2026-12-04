@@ -2,9 +2,9 @@
 //! programs from pinned git repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
 //! reader and `tehas plugin` share, and the parts of a run that are rules:
-//! the Dockerfile's, the reader of `/out`, a run as data, the fetch's and
-//! the build's commands, the state they leave, the words of a review and a
-//! hook's request. Only that reader and the request write files; nothing
+//! the Dockerfile's, the reader of `/out`, what a gate makes of a run, a
+//! run as data, the fetch's and the build's commands, the state they leave,
+//! the words of a review and a hook's request. Only that reader and the request write files; nothing
 //! here reaches the network.
 
 pub mod build;
@@ -14,6 +14,7 @@ pub mod dockerfile;
 pub mod draft;
 #[cfg(test)]
 pub(crate) mod fixtures;
+pub mod gate;
 pub mod grant;
 pub mod hook;
 pub mod manifest;

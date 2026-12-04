@@ -12,13 +12,13 @@ the product that is kept. For working by hand; see
 [Operating](/operating).
 
 ```
-tehas dev [<name>] [--author "Name <email>"] [--issue <number>] [-- <pi arguments>]
+tehas dev [<name>] [--author "Name <email>"] [--issue <number>] [--disposable] [-- <pi arguments>]
 tehas dev --help
 ```
 
 `<name>` names the clone, `~/tehas/dev/<name>`: letters, digits, `_` and `-`,
 `main` when left out. It is made on first use from the product checkout and
-never reset or removed. `--author` is stored in `~/tehas/dev/<name>.author` and
+never reset or removed, unless the session is disposable (below). `--author` is stored in `~/tehas/dev/<name>.author` and
 becomes git's name and email in every session of that clone; without one the
 bot's are used. What follows `--` is passed to `pi`.
 
@@ -39,9 +39,11 @@ stops the command before GitHub is called and before anything is written.
 | Exit | Meaning                                                                                   |
 | ---- | ----------------------------------------------------------------------------------------- |
 | any  | The session's own exit status, as Docker reports it                                       |
+| 1    | With `--disposable`: the branch could not be fetched from the product's remote; nothing made, no container |
 | 4    | With `--issue`: an image the issue links could not be fetched, or the issue or its label events could not be read; no container |
 | 64   | A wrong argument, a malformed author, no bot token or no git identity; no container       |
-| 78   | The instance settings are invalid, the clone's directory is not a clone, another session of that clone holds its lock and none is given within five minutes, the clone's cargo target directory cannot be made or is not a directory of the user the session runs as, `tehas.slice` cannot be used, or `--issue` was given and the instance gives no images; no container |
+| 74   | A disposable session ended and what it leaves could not all be removed; each path that stayed is named, and its marker stays |
+| 78   | The instance settings are invalid, the clone's directory is not a clone, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, another session of that clone holds its lock and none is given within five minutes, the clone's cargo target directory cannot be made or is not a directory of the user the session runs as, `tehas.slice` cannot be used, or `--issue` was given and the instance gives no images; no container |
 
 Arguments are checked before the settings are read, so `--help` works on a
 host with no instance and a mistyped argument makes no clone.
@@ -102,6 +104,53 @@ tehasbot clean                                  # or let the cleaner decide
 
 Every `tehasbot clean`, and `--dry-run`, logs its size, which is how an operator
 sees it before the disk fills.
+
+### A disposable session
+
+```
+tehas dev <name> --disposable [--author "Name <email>"] [--issue <number>] [-- <pi arguments>]
+```
+
+A session in a clone made fresh at its start and removed with it. Fresh means
+fresh: under the clone's lock the command first fetches the branch from the
+product's remote into the product checkout's `origin/<branch>`, with no tags,
+bounded as a clone's own fetch is, and moving no branch of the checkout. If
+the fetch fails it stops with 1 and makes nothing: no marker, no clone, no
+state, and what an earlier disposable session of the name left stays as it
+was. The clone is then made as a first clone is, at that tip, with the
+product's address as `origin`. The container, its limits,
+mounts, token and variables, the slice and the lock are those of any session.
+
+Still under the lock the command writes `~/tehas/dev/<name>.disposable`, the
+marker, removes what an earlier disposable session of the name left, and makes
+the clone. When the container ends, still under the lock, it removes
+`~/tehas/dev/<name>`, `<name>.state` and `<name>.images`, then the marker, and
+exits with the session's status. The marker is the host's: no container is
+given the directory it is in.
+
+What is kept: nothing. No stored author is read or written, so the commits
+carry `--author` or the bot's name and email; an `<name>.author` it did not
+write stays as it was. What is not pushed is gone with the clone.
+
+A refusal after the clone is made, a sandbox that cannot be prepared or a
+network that cannot be given, removes them the same way before the command
+exits 78. When the terminal closes (SIGHUP) or the command is told to stop
+(SIGTERM), as at Ctrl-C, the command waits for the container to end and then
+removes them.
+
+What can be left: a command that is killed outright (SIGKILL), or a removal
+that fails (exit 74, each path named), leaves the clone, its state and the
+marker. The next start of that name with `--disposable` removes them before it
+makes the clone.
+
+It never takes a kept clone: `--disposable` with the name of a clone that has no
+marker stops with 78 and touches nothing, as does a session without
+`--disposable` in what a disposable one left. The check is made before the wait
+for the lock and again once the lock is held, so a kept clone made during the
+wait is refused as well. Only a regular file is a marker: a link, a directory
+or anything else at `<name>.disposable` stops the command with 78, and nothing
+it points to is read or written. The marker is never written through a link. `tehasbot clean` treats its build
+output as any clone's, and takes nothing while its session is open.
 
 ### From another account
 

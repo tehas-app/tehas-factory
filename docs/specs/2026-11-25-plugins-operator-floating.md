@@ -1393,7 +1393,7 @@ The rows of the normative file's 11.4 that belong to the parts here.
 | Threat | Rule (section) | Law or test | Evidence |
 | --- | --- | --- | --- |
 | A plugin calls an ungranted host function | Grant checks in each host function (part 5) | the ungranted-call refusal; a fuzz target per host function | passed (spike, 2026-11-24); fuzz proposed |
-| A gate passes with no answer | No answer means hold (1.2, part 5's gate shape) | the schema's samples; **OPEN**: a law that a malformed answer holds | proposed |
+| A gate passes with no answer | No answer means hold (1.2, part 5's gate shape) | the schema's samples; the laws of `tehas_core::plugin::gate` (every way of no answer and every malformed answer holds, the answer's object closed) and of the operator's `tests/gate.rs` (each way a run ends with no answer, on real components) | laws pass |
 | `/state` written without `keep` | `/state` writable only under `keep` (part 5) | part 5's `/state` law | proposed |
 | A press is lost in a merged run | Presses never merged (1.2) | 1.2's press law | proposed |
 | A plugin's output carries terminal or HTML tricks | Output escaped and capped (H4) | **OPEN**: a law for control sequences and HTML in each output field | proposed |
