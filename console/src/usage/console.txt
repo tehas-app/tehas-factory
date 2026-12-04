@@ -4,8 +4,8 @@ one tail of on the screen.
 It reads what the factory already writes under $TEHAS_HOME/live/: the cycle
 rows of running.json name the file of the issue, and with no row of its own
 the issue falls back to `console-<issue>.txt`. The bytes are sanitized as
-the screen's tail sanitizes them, and the last 200 non-empty lines are
-kept. It writes nothing, calls no GitHub, no model and no Docker, and loads
+the screen's tail sanitizes them, each kept line is masked as a log is
+(`DB_PASSWORD=***`), and the last 200 non-empty lines are kept. It writes nothing, calls no GitHub, no model and no Docker, and loads
 no instance settings.
 
 Usage: tehas console <issue> [--json]

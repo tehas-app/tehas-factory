@@ -42,7 +42,7 @@ fn unclear(w: &World, n: u64, body: &str) {
     left(w, &n.to_string(), &leftover_sha(n));
     put(w, &format!("pull-{n}.json"), &format!("{body}\n"));
     let r = preview(w, "--sweep");
-    assert_eq!(count(&fx_file(w, "docker"), &format!("*-{n}")), 2);
+    assert_eq!(count(&docker_fx(w), &format!("*-{n}")), 2);
     assert_eq!(count(&pdir(w), &n.to_string()), 1);
     has(&r.out, &format!("#{n}: no answer from GitHub, kept"));
 }
@@ -94,7 +94,7 @@ fn an_open_pull_request_whose_fork_was_deleted_is_removed() {
         ),
     );
     let r = preview(&w, "--sweep");
-    assert_eq!(count(&fx_file(&w, "docker"), "*-54"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-54"), 0);
     has(&r.out, "#54: swept, its branch is not in acme/widget");
 }
 
@@ -226,13 +226,13 @@ fn a_closed_pull_request_with_a_container_that_will_not_go_is_not_called_swept_a
     );
     lacks(&r.out, "#66: swept");
     assert_eq!(count(&pdir(&w), "66"), 1);
-    assert_eq!(count(&fx_file(&w, "docker"), "image-66"), 1);
+    assert_eq!(count(&docker_fx(&w), "image-66"), 1);
     assert_eq!(removed(&w), "0");
     unput(&w, "rm-fails");
     let r = preview(&w, "--sweep");
     has(&r.out, "#66: swept, the pull request is closed");
     assert_eq!(count(&pdir(&w), "66"), 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-66"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-66"), 0);
     assert_eq!(removed(&w), "1");
 }
 
@@ -248,7 +248,7 @@ fn a_repository_github_does_not_show_keeps_every_pull_request_and_the_label_pass
     touch(&w, "repo-fails");
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-52"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-52"), 2);
     has(
         &r.out,
         "GitHub does not show acme/widget; nothing was swept by its word",
@@ -264,7 +264,7 @@ fn a_repository_answer_of_keeps_every_pull_request(body: &str) {
     put(&w, "repo-body", body);
     let r = preview(&w, "--sweep");
     rc(&r, 0);
-    assert_eq!(count(&fx_file(&w, "docker"), "*-52"), 2);
+    assert_eq!(count(&docker_fx(&w), "*-52"), 2);
     assert_eq!(count(&pdir(&w), "52"), 1);
     has(
         &r.out,
@@ -301,7 +301,7 @@ fn a_label_that_writes_the_repository_with_other_capitals_is_this_repositorys() 
             image_id(&w, "72")
         ),
     );
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     rm_gh_calls(&w);
     let r = preview(&w, "--sweep");
     rc(&r, 0);
@@ -310,7 +310,7 @@ fn a_label_that_writes_the_repository_with_other_capitals_is_this_repositorys() 
         format!("{} {}", container_of(&w, "71"), container_of(&w, "72")),
         format!("{a} {b}")
     );
-    assert_eq!(count(&fx_file(&w, "docker"), "image-7*"), 2);
+    assert_eq!(count(&docker_fx(&w), "image-7*"), 2);
     assert_eq!(grep_c(&docker(&w), r"^rm |^image rm "), 0);
     assert_eq!(removed(&w), "0");
     // Its pull requests are asked about, so a closed one goes and a second
@@ -331,7 +331,7 @@ fn a_label_that_writes_the_repository_with_other_capitals_is_this_repositorys() 
             cid("c0de0a")
         ),
     );
-    assert_eq!(count(&fx_file(&w, "docker"), "*-71"), 0);
+    assert_eq!(count(&docker_fx(&w), "*-71"), 0);
     assert_eq!(container_of(&w, "72"), b);
     assert_eq!(removed(&w), "2");
 }

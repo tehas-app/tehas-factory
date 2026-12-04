@@ -66,6 +66,21 @@ pub fn hidden(c: char) -> bool {
         || (crate::textcheck::invisible(c) && !matches!(c, '\u{200b}'..='\u{200d}'))
 }
 
+/// Whether a one-line rendering replaces this character with a space: the
+/// C0 and C1 controls, U+2028 and U+2029. The space itself is not one of
+/// them.
+pub fn to_space(c: char) -> bool {
+    matches!(c, '\u{1}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}')
+}
+
+/// The direction formatting characters exactly: the right-to-left and
+/// left-to-right marks, the embeddings and overrides, and the isolates.
+/// Wider sets exist, [`hidden`] and `textcheck::invisible` among them: this
+/// is the set a title filters.
+pub fn bidi(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// `text` without the characters [`hidden`] names. Borrowed when it has none.
 pub fn shown(text: &str) -> Cow<'_, str> {
     if text.chars().any(hidden) {
@@ -224,6 +239,30 @@ pub(crate) mod tables {
 mod tests {
     use super::tables::{kinds, marker, opener, word};
     use super::*;
+
+    #[test]
+    fn to_space_names_the_controls_and_separators() {
+        for c in [
+            '\u{1}', '\t', '\n', '\u{1f}', '\u{7f}', '\u{9f}', '\u{2028}', '\u{2029}',
+        ] {
+            assert!(to_space(c), "{c:?} becomes a space");
+        }
+        for c in [' ', '\u{0}', '\u{a0}', '\u{200e}', '\u{2066}'] {
+            assert!(!to_space(c), "{c:?} does not");
+        }
+    }
+
+    #[test]
+    fn bidi_names_the_exact_direction_set() {
+        for c in [
+            '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert!(bidi(c), "{c:?} is a direction character");
+        }
+        for c in ['\u{200b}', '\u{2028}', '\u{2029}', '\u{2065}', 'a'] {
+            assert!(!bidi(c), "{c:?} is not one");
+        }
+    }
 
     /// The relay's own check, copied: what a cycle's text is refused for.
     fn relay_marker(text: &str) -> bool {

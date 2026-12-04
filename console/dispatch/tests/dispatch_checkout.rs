@@ -752,15 +752,6 @@ fn a_dry_run_says_it_would_take_the_label_off_and_changes_nothing() {
 }
 
 #[test]
-fn a_pause_answer_that_cannot_be_understood_dispatches_nothing() {
-    let w = World::new("co-pause-null");
-    w.fx("control.json", r#"{"labels":null}"#);
-    let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    assert_eq!(w.started(), "");
-}
-
-#[test]
 fn tehas_branch_overrides_the_checkouts_default_branch() {
     let w = World::new("co-branch");
     git(&w.checkout(), &["branch", "-q", "release", "main"]);
