@@ -2186,8 +2186,9 @@ fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
     symlink(&theirs, d.devs.join("p-quin.disposable")).unwrap();
     let r = d.dev(&["p-quin", "--disposable"]);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "p-quin.disposable");
+    has(&r.out, "p-quin.disposable is not a file this command wrote");
     assert_eq!(read(&theirs), "theirs\n");
+    assert!(d.devs.join("p-quin.disposable").is_symlink());
     assert_eq!(d.containers(), 0);
     assert!(!d.devs.join("p-quin").exists());
     // A directory at its name, with a clone beside it.
@@ -2196,6 +2197,7 @@ fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
     fs::create_dir_all(d.devs.join("p-rex/.git")).unwrap();
     let r = d.dev(&["p-rex", "--disposable"]);
     assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "p-rex.disposable is not a file this command wrote");
     assert_eq!(read(d.devs.join("p-rex/mine.txt")), "mine\n");
     assert!(d.devs.join("p-rex.disposable").is_dir());
     assert_eq!(d.containers(), 0);
