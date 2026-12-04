@@ -20,7 +20,9 @@ use tehas_ports::{
     AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
-use wasmtime::{Config, Engine, Store, StoreContextMut};
+use wasmtime::{
+    Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
+};
 use wit_parser::abi::{AbiVariant, WasmType};
 use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind};
 
@@ -55,8 +57,81 @@ fn owned(resolve: &Resolve, ty: &Type) -> Option<(bool, Type)> {
     }
 }
 
-/// The probe's core module, as WAT, from the site interface of `resolve`.
-fn module(resolve: &Resolve) -> String {
+/// The kind of a type, through its aliases.
+fn kind<'a>(resolve: &'a Resolve, ty: &Type) -> &'a TypeDefKind {
+    let Type::Id(id) = ty else {
+        panic!("a named type")
+    };
+    match &resolve.types[*id].kind {
+        TypeDefKind::Type(inner) => kind(resolve, inner),
+        other => other,
+    }
+}
+
+/// The bytes of the one buffer every tag of the aliased probe's `tags`
+/// answer points at.
+pub const ALIASED: u32 = 1 << 20;
+
+/// The aliased probe's `[method]code-host.tags`: an answer of as many tags
+/// as the bound asks, every one of whose names is the same buffer of
+/// `ALIASED` bytes of `a` and whose commit is the first 40 of them. The
+/// adapter's memory holds the buffer once; the host that copied each item
+/// whole would copy it once a tag.
+fn aliased_tags(resolve: &Resolve, sizes: &SizeAlign, f: &wit_parser::Function) -> String {
+    let answer = f.result.as_ref().expect("an answer");
+    let TypeDefKind::Result(r) = kind(resolve, answer) else {
+        panic!("tags answers a result")
+    };
+    let ok = r.ok.as_ref().expect("a list");
+    let TypeDefKind::List(tag) = kind(resolve, ok) else {
+        panic!("tags answers a list")
+    };
+    let TypeDefKind::Record(record) = kind(resolve, tag) else {
+        panic!("a tag is a record")
+    };
+    let offsets = sizes.field_offsets(record.fields.iter().map(|f| &f.ty));
+    let at = |name: &str| {
+        let i = record
+            .fields
+            .iter()
+            .position(|f| f.name == name)
+            .unwrap_or_else(|| panic!("a tag has a {name}"));
+        offsets[i].0.size_wasm32()
+    };
+    let (name, commit) = (at("name"), at("commit"));
+    let size = sizes.size(answer).size_wasm32();
+    let item = sizes.size(tag).size_wasm32();
+    let payload = sizes
+        .payload_offset(wit_parser::Int::U8, [Some(ok), r.err.as_ref()])
+        .size_wasm32();
+    format!(
+        "(param i32 i32) (result i32) (local $r i32) (local $buf i32) (local $list i32) (local $i i32) (local $at i32)\n\
+         \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+         \x20 (local.set $buf (call $alloc (i32.const {ALIASED})))\n\
+         \x20 (memory.fill (local.get $buf) (i32.const 97) (i32.const {ALIASED}))\n\
+         \x20 (local.set $list (call $alloc (i32.mul (local.get 1) (i32.const {item}))))\n\
+         \x20 (block $done (loop $each\n\
+         \x20   (br_if $done (i32.ge_u (local.get $i) (local.get 1)))\n\
+         \x20   (local.set $at (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const {item}))))\n\
+         \x20   (i32.store offset={name} (local.get $at) (local.get $buf))\n\
+         \x20   (i32.store offset={name_len} (local.get $at) (i32.const {ALIASED}))\n\
+         \x20   (i32.store offset={commit} (local.get $at) (local.get $buf))\n\
+         \x20   (i32.store offset={commit_len} (local.get $at) (i32.const 40))\n\
+         \x20   (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+         \x20   (br $each)))\n\
+         \x20 (i32.store8 (local.get $r) (i32.const 0))\n\
+         \x20 (i32.store offset={payload} (local.get $r) (local.get $list))\n\
+         \x20 (i32.store offset={payload_len} (local.get $r) (local.get 1))\n\
+         \x20 (local.get $r)",
+        name_len = name + 4,
+        commit_len = commit + 4,
+        payload_len = payload + 4,
+    )
+}
+
+/// The probe's core module, as WAT, from the site interface of `resolve`;
+/// `aliased`, with `aliased_tags` in place of the forwarding `tags`.
+fn module(resolve: &Resolve, aliased: bool) -> String {
     let site = resolve
         .interfaces
         .iter()
@@ -117,6 +192,16 @@ fn module(resolve: &Resolve) -> String {
             _ => None,
         };
         assert!(import.retptr, "{} answers through memory", f.name);
+        if aliased && f.name == "[method]code-host.tags" {
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") {})",
+                f.name,
+                aliased_tags(resolve, &sizes, f)
+            )
+            .unwrap();
+            continue;
+        }
         let ty = answer.expect("an answer");
         let size = sizes.size(ty).size_wasm32();
         let mut fix = String::new();
@@ -174,10 +259,16 @@ fn module(resolve: &Resolve) -> String {
 }
 
 /// The probe, built once: its engine, its component, and the name of the
-/// interface it imports and exports.
-fn probe() -> &'static (Engine, Component, String) {
+/// interface it imports and exports; `aliased`, the aliased probe's.
+fn probe(aliased: bool) -> &'static (Engine, Component, String) {
     static PROBE_COMPONENT: OnceLock<(Engine, Component, String)> = OnceLock::new();
-    PROBE_COMPONENT.get_or_init(|| {
+    static ALIASED_COMPONENT: OnceLock<(Engine, Component, String)> = OnceLock::new();
+    let built = if aliased {
+        &ALIASED_COMPONENT
+    } else {
+        &PROBE_COMPONENT
+    };
+    built.get_or_init(|| {
         let mut resolve = Resolve::new();
         resolve
             .push_dir(dir("../../api/adapter"))
@@ -195,7 +286,7 @@ fn probe() -> &'static (Engine, Component, String) {
             .map(|(id, _)| id)
             .expect("the world has a site");
         let site = resolve.id_of(site).expect("the site's name");
-        let wat = module(&resolve);
+        let wat = module(&resolve, aliased);
         let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
         wit_component::embed_component_metadata(
             &mut core,
@@ -247,6 +338,16 @@ pub enum Lie {
     /// Every list read with a bound or a first n, and a ticket's history,
     /// answers each item the fake gives twice.
     Twice,
+    /// Every list read with a window, and a ticket's history, answers that
+    /// more wait past it.
+    More,
+    /// `change` answers this many files, reviews and comments: the fake's
+    /// first file and comment again and again, and reviews that approve,
+    /// the fake giving a change none.
+    Lists([usize; 3]),
+    /// A delta answers a page of this many changes and comments, the
+    /// fake's first of each again and again.
+    Page([usize; 2]),
     /// `ticket` answers the ticket's whole history, whatever was asked.
     WholeHistory,
 }
@@ -258,6 +359,14 @@ pub struct Host {
     table: ResourceTable,
     /// The handles made and not yet dropped.
     held: Arc<AtomicUsize>,
+    /// What the store lets the probe's instance have.
+    limits: StoreLimits,
+}
+
+impl AsMut<dyn ResourceLimiter> for Host {
+    fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
+        &mut self.limits
+    }
 }
 
 /// The host's identity handle, as the probe holds it.
@@ -334,10 +443,12 @@ pub(crate) fn twice_whole<T: Clone>(lie: &Lie, answer: Got<Whole<T>>) -> Got<Who
     answer.map(|w| Whole::new(twice(lie, w.into_items())))
 }
 
-/// The items taken, each twice where the host lies so.
+/// The items taken, each twice where the host lies so, or with `more`
+/// where it lies that more wait.
 pub(crate) fn twice_took<T: Clone>(lie: &Lie, answer: Got<Took<T>>) -> Got<Took<T>> {
     answer.map(|mut t| {
         t.items = twice(lie, t.items);
+        t.more |= matches!(lie, Lie::More);
         t
     })
 }
@@ -513,20 +624,38 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
-    let (engine, component, name) = probe();
+    made(site, lie, held, MEMORY, false).expect("the probe answers the world")
+}
+
+/// An adapter of one pass through the aliased probe (`aliased_tags`).
+pub fn aliased(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, true).expect("the probe answers the world")
+}
+
+/// The most bytes of memory the probe's store lets its instance have.
+pub const MEMORY: usize = 4 << 20;
+
+/// An adapter of one pass through the probe, or the aliased probe, over
+/// `site`, its store's memory held to `memory` bytes.
+pub fn made(
+    site: impl Site + 'static,
+    lie: Lie,
+    held: Arc<AtomicUsize>,
+    memory: usize,
+    aliased: bool,
+) -> wasmtime::Result<Adapter<Host>> {
+    let (engine, component, name) = probe(aliased);
     let mut linker = Linker::new(engine);
     link(&mut linker, name).expect("the world links");
-    let mut store = Store::new(
+    let store = Store::new(
         engine,
         Host {
             site: Arc::new(site),
             lie,
             table: ResourceTable::new(),
             held,
+            limits: StoreLimitsBuilder::new().memory_size(memory).build(),
         },
     );
-    let instance = linker
-        .instantiate(&mut store, component)
-        .expect("the probe instantiates");
-    Adapter::new(store, &instance).expect("the probe answers the world")
+    Adapter::new(store, component, &linker)
 }

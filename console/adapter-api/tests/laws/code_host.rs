@@ -646,3 +646,51 @@ fn every_list_is_held_to_what_was_asked() {
         both_ways!("recent_releases", of_took, |h, k| h.recent_releases(n32(k)));
     }
 }
+
+#[test]
+fn a_whole_window_holds_every_item_so_more_is_cut() {
+    for w in both() {
+        let w = rich(w);
+        let n = cn(first_change(&w));
+        let (_a, mut h) = through(&w, Lie::More);
+        assert_eq!(
+            h.activity(n, Window::Whole(b(50))).map(|_| ()),
+            Err(Outcome::Unread(Unread::Cut))
+        );
+        assert!(h.activity(n, Window::Last(n32(50))).unwrap().more);
+    }
+}
+
+#[test]
+fn a_changes_lists_are_held_to_its_bound() {
+    for w in both() {
+        let w = rich(w);
+        let n = cn(first_change(&w));
+        let read = |lists| {
+            let (_a, mut h) = through(&w, Lie::Lists(lists));
+            h.change(n, b(2))
+                .map(|c| [c.files.len(), c.reviews.len(), c.comments.len()])
+        };
+        assert_eq!(read([2, 2, 2]), Ok([2, 2, 2]));
+        for past in [[3, 2, 2], [2, 3, 2], [2, 2, 3]] {
+            assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
+        }
+    }
+}
+
+#[test]
+fn a_deltas_page_is_held_to_its_bound() {
+    for w in both() {
+        let w = rich(w);
+        let read = |page| {
+            let (_a, mut h) = through(&w, Lie::Page(page));
+            h.delta(None, b(3))
+                .map(|d| [d.changes.len(), d.comments.len()])
+        };
+        assert_eq!(read([2, 1]), Ok([2, 1]));
+        assert_eq!(read([1, 2]), Ok([1, 2]));
+        for past in [[2, 2], [3, 1], [1, 3]] {
+            assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
+        }
+    }
+}

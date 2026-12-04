@@ -740,3 +740,43 @@ fn a_ticket_read_without_history_holds_none() {
         assert_eq!(whole.history, history);
     }
 }
+
+#[test]
+fn a_whole_window_holds_every_item_so_more_is_cut() {
+    for w in both() {
+        let w = rich(w.same_item_notes());
+        let (_a, mut h) = through(&w, Lie::More);
+        let key = w.key(1);
+        let cut = Err(Outcome::Unread(Unread::Cut));
+        let whole = Window::Whole(b(50));
+        let last = Window::Last(n32(50));
+        assert_eq!(h.history(&key, whole, None).map(|_| ()), cut);
+        assert_eq!(h.notes(&w.key(3), whole).map(|_| ()), cut);
+        assert_eq!(h.ticket(&key, Depth::All, None).map(|_| ()), cut);
+        let five = Depth::Last { notes: n32(5) };
+        assert_eq!(h.ticket(&key, five, Some(whole)).map(|_| ()), cut);
+        // The newest n, and a depth that takes no history, may leave more.
+        assert!(h.history(&key, last, None).unwrap().more);
+        assert!(h.notes(&w.key(3), last).unwrap().more);
+        assert!(h.ticket(&key, five, None).unwrap().history.more);
+        let cut_depth = Depth::Cut { notes: 1 };
+        assert!(h.ticket(&key, cut_depth, None).unwrap().history.more);
+    }
+}
+
+#[test]
+fn a_deltas_page_is_held_to_its_bound() {
+    for w in both() {
+        let w = rich(w.same_item_notes());
+        let read = |page| {
+            let (_a, mut h) = through(&w, Lie::Page(page));
+            h.delta(None, b(3))
+                .map(|d| [d.tickets.len(), d.notes.len()])
+        };
+        assert_eq!(read([2, 1]), Ok([2, 1]));
+        assert_eq!(read([1, 2]), Ok([1, 2]));
+        for past in [[2, 2], [3, 1], [1, 3]] {
+            assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
+        }
+    }
+}

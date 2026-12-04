@@ -4,7 +4,8 @@
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    Branch, ChangeNo, ChangeToken, CodeHost, CommitId, Cursor, Login, RepoPath, TagName,
+    At, Branch, ChangeNo, ChangeToken, CodeHost, CommitId, Cursor, Login, RepoPath, Review,
+    TagName, Verdict,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
@@ -116,7 +117,16 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.change",
         |mut s: Ctx<'_>, (h, n, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.change(no(&n)?, bound(b)?);
+            let answer = answer.map(|mut c| {
+                if let Lie::Lists([files, reviews, comments]) = lie {
+                    c.files = vec![c.files[0].clone(); files];
+                    c.reviews = vec![Review::new(Verdict::Approved, At::new(1)); reviews];
+                    c.comments = vec![c.comments[0].clone(); comments];
+                }
+                c
+            });
             Ok(got(answer, |c| to::change(&c)))
         },
     )?;
@@ -257,7 +267,15 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]code-host.delta",
         |mut s: Ctx<'_>, (h, cursor, b): (H, Option<String>, u32)| {
             let cursor = cursor.map(Cursor::new);
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.delta(cursor.as_ref(), bound(b)?);
+            let answer = answer.map(|mut d| {
+                if let Lie::Page([changes, comments]) = lie {
+                    d.changes = vec![d.changes[0].clone(); changes];
+                    d.comments = vec![d.comments[0].clone(); comments];
+                }
+                d
+            });
             Ok(got(answer, |d| to::change_delta(&d)))
         },
     )?;
