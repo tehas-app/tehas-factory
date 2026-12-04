@@ -86,6 +86,10 @@
   "plugin-1.json": [
     "plugin is 1: this tehas reads manifest version 2"
   ],
+  "realm-unknown.json": [
+    "adapter.realms: forge is no realm: expected code-host, issues or tickets",
+    "adapter is missing: kind adapter is part 10's adapter"
+  ],
   "requires-range.json": [
     "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
   ],

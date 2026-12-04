@@ -642,6 +642,7 @@ mod wiring {
         use tehas_ports::{Health, Passing, Pool, Realm, Whose};
         let realm = match n.realm {
             Realm::CodeHost => "code host",
+            Realm::Issues => "issues",
             Realm::Tickets => "tickets",
         };
         let whose = match &n.whose {
@@ -767,6 +768,14 @@ mod wiring {
                 notice_words(&notice(host.clone(), Health::Recovered)),
                 "github.com (code host): the host is healthy again, seen at 1795530000"
             );
+            for (realm, word) in [(Realm::Issues, "issues"), (Realm::Tickets, "tickets")] {
+                let mut n = notice(host.clone(), Health::Recovered);
+                n.realm = realm;
+                assert_eq!(
+                    notice_words(&n),
+                    format!("github.com ({word}): the host is healthy again, seen at 1795530000")
+                );
+            }
             assert_eq!(
                 notice_words(&notice(host.clone(), Health::LedgerDown)),
                 "github.com (code host): the host cannot be checked: the ledger is down, so a change may be told twice, seen at 1795530000"

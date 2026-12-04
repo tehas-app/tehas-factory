@@ -361,13 +361,15 @@
         "realms": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 16,
-          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-          "description": "The realms the adapter serves (spec 2.2 table; 10.1, revision 12): the roles of the ports' Realm, \"code-host\", \"issues\" and \"tickets\"; the GitHub adapter declares all three (example in 10.1). Today the reader and this schema take any word of this grammar; the closed list of the three is held by both together when the code of tehas-factory#3597 lands. minItems 1 is inferred from the table naming the field for an adapter that serves something."
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "enum": ["code-host", "issues", "tickets"]},
+          "description": "The realms the adapter serves (spec 2.2 table; 10.1, revision 12): the roles of the ports' Realm, a closed list of \"code-host\", \"issues\" and \"tickets\", each named once; the GitHub adapter declares all three (example in 10.1). The reader and this schema hold the same list. minItems 1 is inferred from the table naming the field for an adapter that serves something."
         },
         "ports": {
           "type": "array",
           "minItems": 1,
+          "maxItems": 16,
           "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
           "description": "The ports the adapter maps (spec 2.2 table :433; example at :1342-1343; the port list itself is the contract's, 10.1 and routes.json at :1360-1368). The mapping lives in dist/routes.json under api/adapter-routes.schema.json, hashed with dist/, not in the manifest. SPEC GAP: port names are the registry's, not enumerated here; item grammar inferred from the examples."
         },

@@ -57,8 +57,9 @@ pub fn switch(value: &str) -> Option<bool> {
     }
 }
 
-/// The adapters built in this release, for TEHAS_CODE_HOST and TEHAS_TICKETS.
-/// `github` as the tickets' adapter is the code host's own tracker.
+/// The suppliers built in this release, for TEHAS_CODE_HOST, TEHAS_ISSUES and
+/// TEHAS_TICKETS. `github` as the issues' or the tickets' supplier is the
+/// code host's own tracker.
 const ADAPTER: Rule = Rule::OneOf(
     &["github"],
     "expected github: others are not built in this release",
@@ -321,8 +322,9 @@ pub const TABLE: &[Setting] = &[
     ),
     always("TEHAS_LEAN", SWITCH, "0"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
-    // Decided 33 of the ports spec.
+    // Decided 33 and 132 of the ports spec.
     always("TEHAS_CODE_HOST", ADAPTER, "github"),
+    always("TEHAS_ISSUES", ADAPTER, "github"),
     always("TEHAS_TICKETS", ADAPTER, "github"),
     // Plugins. TEHAS_PLUGIN_GRANTS_<NAME> is a family, one per plugin of
     // TEHAS_PLUGINS: every name with the front plugin::GRANTS takes its rule,
@@ -1037,7 +1039,7 @@ mod tests {
         for v in ["Pixel", "paper", "beesknees", "floor"] {
             refuses("TEHAS_DESIGN", v, "expected beesknees26 or pixel");
         }
-        for name in ["TEHAS_CODE_HOST", "TEHAS_TICKETS"] {
+        for name in ["TEHAS_CODE_HOST", "TEHAS_ISSUES", "TEHAS_TICKETS"] {
             takes(name, "github");
             refuses(
                 name,

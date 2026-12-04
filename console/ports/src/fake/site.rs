@@ -45,10 +45,11 @@ impl FakeSite {
     /// A site of every realm of the world: the one site of a same-item
     /// setup.
     pub fn new(world: &World) -> Self {
-        Self::of(world, vec![Realm::CodeHost, Realm::Tickets])
+        Self::of(world, vec![Realm::CodeHost, Realm::Issues, Realm::Tickets])
     }
 
-    /// A site of one realm of the world: one of a split setup's two sites.
+    /// A site of one realm of the world: one of a split setup's three
+    /// sites.
     pub fn realm(world: &World, realm: Realm) -> Self {
         Self::of(world, vec![realm])
     }
@@ -82,9 +83,10 @@ impl FakeSite {
         &self.world
     }
 
-    /// The realm of its identity: the code host's where it serves it.
+    /// The realm of its identity: the code host's where it serves the
+    /// code host or the issues, which the world's code host holds.
     fn own_realm(&self) -> Realm {
-        if self.realms.contains(&Realm::CodeHost) {
+        if self.realms.contains(&Realm::CodeHost) || self.realms.contains(&Realm::Issues) {
             Realm::CodeHost
         } else {
             Realm::Tickets
@@ -94,6 +96,7 @@ impl FakeSite {
     fn handle(&self, by: &Actor, caller: Caller, port: PortName, write: bool) -> Got<Handle> {
         let needs = match port {
             PortName::Tickets => Some(Realm::Tickets),
+            PortName::Blueprints => Some(Realm::Issues),
             PortName::Identity => None,
             _ => Some(Realm::CodeHost),
         };
