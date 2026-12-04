@@ -736,6 +736,9 @@ mod tests {
         assert_eq!(w.issue, "7");
         assert_eq!(w.pi, ["-r", "x"]);
         assert_eq!(parse(&given(&[])).unwrap().unwrap().name, "main");
+        assert!(!w.disposable);
+        let once = parse(&given(&["p-alice", "--disposable"])).unwrap().unwrap();
+        assert_eq!((once.name.as_str(), once.disposable), ("p-alice", true));
         assert_eq!(parse(&given(&["--help"])).unwrap(), None);
     }
 
