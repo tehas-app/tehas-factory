@@ -575,24 +575,21 @@ fn images(given: &Words) -> Result<(), u8> {
     Ok(())
 }
 
-// With --login: the token its caller keeps for the login is there, and
-// GitHub, asked once, says it is the login's. Err is the exit status.
-fn caller(given: &Words) -> Result<(), u8> {
+// With --login: the session of the login opened, its caller's first token
+// given and checked with GitHub, or the exit status. The wait for the token
+// is TEHAS_DEV_TOKEN_WAIT seconds, two minutes when unset.
+fn caller(given: &Words, home: &str) -> Result<Option<login_token::Session>, u8> {
     if given.login.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let login = &given.login;
-    let home = Home::of_text(&env::var("TEHAS_HOME").unwrap_or_default());
-    let Some(token) = login_token::kept(&home, login) else {
-        eprintln!("tehas dev: no token of {login} is kept; its caller writes it first, not starting a session");
-        return Err(64);
-    };
     let whose = crate::wiring::token_login(&env::var("TEHAS_REPO").unwrap_or_default());
     let whose = whose.ok_or_else(|| refuse("tehas dev: TEHAS_REPO is not owner/name".into()))?;
-    login_token::belongs(login, &token, &*whose).map_err(|(rc, why)| {
-        eprintln!("tehas dev: {why}, not starting a session");
-        rc
-    })
+    let wait = env::var("TEHAS_DEV_TOKEN_WAIT")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(120);
+    let wait = std::time::Duration::from_secs(wait);
+    login_token::start(&Home::of_text(home), &given.login, wait, &*whose).map(Some)
 }
 
 // Up to the point the container's words can be made. Err is the exit status.
@@ -602,7 +599,6 @@ fn prepared(given: &Words) -> Result<Taken, u8> {
     settings::checkout().map_err(refuse)?;
     settings::branch().map_err(refuse)?;
     let taken = ready(given)?;
-    caller(given)?;
     token()?;
     if env::var("GH_TOKEN").unwrap_or_default().is_empty() {
         eprintln!("tehas dev: GH_TOKEN is not set (source ~/tehas/env.sh)");
@@ -725,24 +721,16 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     {
         return refuse(format!("tehas dev: cannot write {stored}"));
     }
-    // One session acts with a login's token at a time: the one that ends
-    // removes it.
+    // One session acts with a login's token at a time, and its caller gives
+    // the token once it is open: its end, or a refusal before it, removes it.
     let token = if given.login.is_empty() {
         Token::App
     } else {
         Token::Caller(&given.login)
     };
-    let _login_lock = match token {
-        Token::App => None,
-        Token::Caller(login) => match login_token::lock(&Home::of_text(&home), login) {
-            Ok(Some(held)) => Some(held),
-            Ok(None) => {
-                return refuse(format!(
-                    "tehas dev: a session that acts as {login} is open, not starting another"
-                ))
-            }
-            Err(why) => return refuse(format!("tehas dev: {why}")),
-        },
+    let caller = match caller(given, &home) {
+        Ok(caller) => caller,
+        Err(rc) => return rc,
     };
 
     // The clone's lock, held for the session's life, so no session meets a
@@ -899,15 +887,14 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     terminal_back();
     if given.disposable {
         let mut stayed = remove_disposable(&devs, name);
-        if let Token::Caller(login) = token {
-            if !login_token::remove(&Home::of_text(&home), login) {
-                stayed.push(
-                    Home::of_text(&home)
-                        .login_token_dir(login)
-                        .display()
-                        .to_string(),
-                );
-            }
+        let token_gone = caller.map(login_token::Session::end);
+        if let (Token::Caller(login), Some(false)) = (token, token_gone) {
+            stayed.push(
+                Home::of_text(&home)
+                    .login_token_dir(login)
+                    .display()
+                    .to_string(),
+            );
         }
         if said_stayed(name, &stayed) {
             return 74;

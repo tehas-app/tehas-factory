@@ -111,26 +111,29 @@ name is refused. The cleaner
 treats its build output as any clone's: never while the session is open.
 
 A session that acts as its caller (--login, with --disposable) acts on
-GitHub as a person, with a GitHub App user access token its caller gives
-for them. The caller, as the factory's user, gives it on standard input,
-never as an argument:
+GitHub as a person, with a GitHub App user access token (ghu_) its caller
+gives for them once the session is open. The caller, as the factory's
+user, gives it on standard input, never as an argument:
 
   console dev token <login> < token
 
-checks with one question to GitHub that the token is the login's (64 when
-it is another's or GitHub does not take it, 1 when GitHub cannot be asked)
-and keeps it in $TEHAS_HOME/state/github-logins/<login>/token, mode 600,
-written in one rename, in directories only the factory's user reads. The
-login is folded to lower case and names the directory; nothing else does.
-The factory never renews the token: the caller writes it again the same
-way before it expires, also while the session runs. The session asks
-GitHub the same question once at its start. Its container is given that
+keeps it only while a session of the login runs (3 otherwise), checks
+with one question to GitHub that the token is the login's (64 when it is
+another's, of another kind or GitHub does not take it, 1 when GitHub
+cannot be asked) and keeps it in
+$TEHAS_HOME/state/github-logins/<login>/token, mode 600, written in one
+rename, in directories only the factory's user reads. The login is folded
+to lower case and names the directory; nothing else does. The factory
+never renews the token: the caller writes it again the same way before it
+expires, while the session runs. The session waits up to two minutes for
+the first token (64 when none comes) and asks GitHub the same question
+once. Its container is given that
 directory read-only at /run/tehas/github, in place of the bot's token,
 where the image's gh and git's credential helper read the file each time;
 it is given no GH_TOKEN, and the token is in no environment and on no
 command line. The commits still carry --author or the bot's name. One
-session acts as a login at a time. When it ends, the login's token is
-removed with the clone; a refusal before the container starts leaves it.
+session acts as a login at a time. When it ends, or is refused, the
+login's token is removed, and no later write puts it back.
 
 A session shares the model endpoint with a running cycle and does not hold
 the queue, beyond the room its memory takes in the slice. One session per

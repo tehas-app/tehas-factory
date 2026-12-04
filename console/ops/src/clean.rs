@@ -54,6 +54,10 @@
 //!    a session open, and this step holds it through the removal; one that is
 //!    a link, a directory or a file no one can open is the same as held, and so
 //!    is a docker that will not say whether the session's container stands.
+//! 8. A caller's token no session holds: `state/github-logins/<login>`, the
+//!    directory of a login whose session lock (`<login>.lock` beside it) no
+//!    one holds, which a session killed before its end left (#3426). It goes
+//!    under that lock, taken, and under the lock of the login's writes.
 //!
 //! One line per removal and a closing line with the bytes freed go to the log
 //! and to standard output; a warning goes to the log and standard error. A dry
@@ -75,8 +79,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use tehas_core::cycle_notes::Note;
-use tehas_core::home::{Home, State};
-use tehas_core::lock::Held;
+use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::lock::{Held, Probe};
 use tehas_core::verb::Verb;
 use tehas_core::{rukas, time};
 
@@ -126,6 +130,10 @@ still never touched.
                                        $TEHAS_HOME/dev, of that age, only
                                        under the minimum free and with no
                                        session open, under the clone's lock
+  8. a caller's token no session holds $TEHAS_HOME/state/github-logins/<login>
+                                       of a login whose session lock no one
+                                       holds, left by a session killed
+                                       before its end, under that lock
 
 The steps are the console's (console/ops/src/clean.rs); this checks the settings,
 reads the free disk and names the two images.
@@ -485,6 +493,88 @@ pub fn open_session(home: &str, name: &str, wait: u64) -> Result<Held, ()> {
             }
         }
     }
+}
+
+/// The lock a session that acts as `login` holds for its life (#3426):
+/// `state/github-logins/<login>.lock`. A write of the login's token is
+/// taken only while a session holds it.
+pub fn login_session_lock(home: &Home, login: &str) -> PathBuf {
+    home.token_dir(TokenDir::Logins)
+        .join(format!("{login}.lock"))
+}
+
+/// The lock of the writes of `login`'s token and of its removal, waited for:
+/// `state/github-logins/<login>.write.lock`. A write asks under it whether a
+/// session of the login runs, and the removal holds it, so no write puts a
+/// token back once the session's end removed it. A link or anything else
+/// that is not a plain file at its name is refused.
+pub fn login_write_lock(home: &Home, login: &str) -> io::Result<Held> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = home
+        .token_dir(TokenDir::Logins)
+        .join(format!("{login}.write.lock"));
+    let f = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    if !plain_file(&path) {
+        return Err(io::Error::other(format!(
+            "{} is not a plain file",
+            path.display()
+        )));
+    }
+    Held::take(f)
+}
+
+/// What is kept for `login` removed under the lock of its writes: its
+/// directory, token and all. True when nothing of it stays.
+pub fn remove_login_token(home: &Home, login: &str) -> bool {
+    let dir = home.login_token_dir(login);
+    let gone = || fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let Ok(_writes) = login_write_lock(home, login) else {
+        return gone();
+    };
+    fs::remove_dir_all(&dir).is_ok() || gone()
+}
+
+/// The token directories of the logins whose session lock no one holds:
+/// what a session killed before its end left (#3426). Each goes with the
+/// session lock taken, so no session of the login starts meanwhile, and
+/// under the lock of its writes. A link, a name that is no login, and a lock
+/// that is held or cannot be read are left. Each path, with whether it went;
+/// with `dry`, what would go, and nothing is taken or removed.
+pub fn sweep_login_tokens(home: &Home, dry: bool) -> Vec<(String, bool)> {
+    let Ok(entries) = fs::read_dir(home.token_dir(TokenDir::Logins)) else {
+        return Vec::new();
+    };
+    let mut logins: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| tehas_core::sandbox::caller_login_ok(n))
+        .collect();
+    logins.sort();
+    let mut swept = Vec::new();
+    for login in logins {
+        let session = login_session_lock(home, &login);
+        if !matches!(
+            tehas_core::lock::probe(&session),
+            Probe::Absent | Probe::Free
+        ) {
+            continue;
+        }
+        let shown = home.login_token_dir(&login).display().to_string();
+        if dry {
+            swept.push((shown, false));
+            continue;
+        }
+        let Ok(Some(_session)) = tehas_core::lock::try_lock(&session) else {
+            continue;
+        };
+        swept.push((shown, remove_login_token(home, &login)));
+    }
+    swept
 }
 
 /// The lock of one clone, taken once: the file that holds it, or what to say
@@ -1175,6 +1265,7 @@ impl Run {
             self.base_images(),
             self.upkeep(),
             self.clone_targets(),
+            self.login_tokens(),
         ];
         if steps.contains(&false) {
             self.rc = 1;
@@ -1188,6 +1279,26 @@ impl Run {
             self.log(&format!("freed {freed} bytes"));
         }
         self.rc
+    }
+
+    /// Step 8: the token directories of logins no session holds.
+    fn login_tokens(&mut self) -> bool {
+        let mut ok = true;
+        for (shown, gone) in sweep_login_tokens(&Home::new(&self.home), self.dry) {
+            if self.dry {
+                self.log(&format!(
+                    "would remove {shown}: a caller's token no session of its login holds"
+                ));
+            } else if gone {
+                self.log(&format!(
+                    "removed {shown}: a caller's token no session of its login holds"
+                ));
+            } else {
+                self.warn(&format!("could not remove {shown}"));
+                ok = false;
+            }
+        }
+        ok
     }
 
     /// The /tmp a cycle killed before its end left on the scratch disk. Under
