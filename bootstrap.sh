@@ -180,6 +180,10 @@ reload_file=$root/host/slice/tehas-slice-reload.service
 reload_to=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-slice-reload.service
 slice_parts=("$reload_file $reload_to" "$rule_file $rule_to" "$slice_file $slice_to")
 
+# What the system manager says of a unit: unit_show <unit> -p <property>...
+# The slice and the plugin units both ask through it.
+unit_show() { systemctl show "$@" 2>/dev/null; }
+
 # The slice as systemd has it: sets slice_path and slice_max. True when it is
 # loaded from a file, has a memory limit, and the file has not changed since
 # systemd read it. A slice systemd made up for a name in use has no file and
@@ -187,7 +191,7 @@ slice_parts=("$reload_file $reload_to" "$rule_file $rule_to" "$slice_file $slice
 slice_loaded() {
   local out
   slice_path="" slice_max=""
-  out=$(systemctl show tehas.slice -p FragmentPath -p MemoryMax -p NeedDaemonReload 2>/dev/null) || return 1
+  out=$(unit_show tehas.slice -p FragmentPath -p MemoryMax -p NeedDaemonReload) || return 1
   slice_path=$(sed -n 's/^FragmentPath=//p' <<<"$out")
   slice_max=$(sed -n 's/^MemoryMax=//p' <<<"$out")
   [ -n "$slice_path" ] && [[ $slice_max =~ ^[0-9]+$ ]] && [ "$(sed -n 's/^NeedDaemonReload=//p' <<<"$out")" = no ]
@@ -616,6 +620,13 @@ plugin_marked() { # <file> <id>
   [[ $first == "$(plugin_mark "$2")"* ]]
 }
 
+# The one login user the rule of <id> names, or nothing.
+plugin_rule_user() { # <id>
+  local f=$plugin_sudoers/tehas-$1
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  grep -v '^#' "$f" | cut -d' ' -f1 | sort -u
+}
+
 # The directories of the instance: "<path> <owner> <group> <mode>".
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
@@ -697,6 +708,14 @@ plugin_plan() { # <user>
   if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
     die "$path is not $user's, so it is not the instance of $user; nothing was changed"
   fi
+  # A recorded instance whose directory is gone is taken only by the user it
+  # was made for: its rule names that user, or its view is that user's.
+  if [ ! -e "$path" ]; then
+    o=$(owner_of "$plugin_var/$plug_id/view")
+    if [ "$(plugin_rule_user "$plug_id")" != "$user" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
+      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
+    fi
+  fi
 
   # No two entries of the whole set share a name, the login user's included.
   names=("$user")
@@ -755,9 +774,12 @@ plugin_plan() { # <user>
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
 }
 
-# Runs the system manager on units of the instance: is-enabled, enable --now
-# or try-restart.
-plugin_units_do() { systemctl "$@" >/dev/null 2>&1; }
+# Runs the system manager on units of the instance, for three asks only:
+# is-enabled --quiet, enable --now and try-restart.
+plugin_units_do() {
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "try-restart "?*) ;; *) return 2 ;; esac
+  systemctl "$@" >/dev/null 2>&1
+}
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
 # in place, so a second run changes nothing.
@@ -820,6 +842,13 @@ plugin_apply() { # <user>
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
   units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  # A unit the system manager has not read since its file changed, as after a
+  # daemon-reload that failed, is read again and restarted, as a changed one is.
+  for unit in "${units[@]}"; do
+    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    changed=1
+    case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
+  done
   for unit in "${units[@]}"; do
     [ "$changed" = 0 ] || break
     plugin_units_do is-enabled --quiet "$unit" || changed=1

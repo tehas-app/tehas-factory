@@ -35,9 +35,12 @@ t_stub chmod 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null |
 visudo='! grep -v "^#" "$2" | grep -vE "^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop|restart) tehas-(ad|op|af)-[0-9a-f]{8}\.service$" >/dev/null'
 t_stub visudo "$visudo"
 # The system manager keeps the enabled units in $db/enabled; an enable fails
-# while $T/enable-fails is there.
+# while $T/enable-fails is there. A unit named in $db/stale is one it has not
+# read since its file changed, until a daemon-reload.
 t_stub systemctl 'case $1 in
   is-enabled) grep -qx "$3" "$T/db/enabled" 2>/dev/null ;;
+  show) grep -qx "$2" "$T/db/stale" 2>/dev/null && echo NeedDaemonReload=yes || echo NeedDaemonReload=no ;;
+  daemon-reload) rm -f "$T/db/stale" ;;
   enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;;
 esac'
 
@@ -62,8 +65,8 @@ gid() { getent_db group "$1" 3; }
 getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
 # What the host holds: every account, group, owner and file of the part.
 state() { cat "$db/passwd" "$db/group"; grep -r . "$db/own" "$etc" | sort; }
-# What a run changed; asking whether a unit is enabled changes nothing.
-changes() { for c in useradd groupadd usermod chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled '; }
+# What a run changed; asking about a unit changes nothing.
+changes() { for c in useradd groupadd usermod chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 
 a=$(id_of "$T/srv/a")
 b=$(id_of "$T/srv/a-3p")
@@ -106,7 +109,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-op-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-op-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-op-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
-t_eq "$(t_calls systemctl)" "daemon-reload
+t_eq "$(t_calls systemctl | grep -v '^show ')" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
 # Root reads the pointer and asks who owns the instance directory as alice.
@@ -121,7 +124,10 @@ t_run "$bootstrap plugins alice"
 t_eq "$t_rc" 0
 t_eq "$(changes)" ""
 t_eq "$(state)" "$before"
-t_eq "$(t_calls systemctl)" "is-enabled --quiet tehas-ad-$a.service
+t_eq "$(t_calls systemctl)" "show tehas-ad-$a.service -p NeedDaemonReload
+show tehas-op-$a.service -p NeedDaemonReload
+show tehas-af-$a.timer -p NeedDaemonReload
+is-enabled --quiet tehas-ad-$a.service
 is-enabled --quiet tehas-op-$a.service
 is-enabled --quiet tehas-af-$a.timer"
 
@@ -158,6 +164,28 @@ t_eq "$(changes)" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer
 try-restart tehas-af-$a.timer tehas-op-$a.service"
 t_lacks "$(cat "$etc/systemd/system/tehas-op-$a.service")" "an older line"
+
+t_case "a unit the system manager has not read since its text changed is read and restarted"
+fresh
+t_run "$bootstrap plugins alice"
+# A daemon-reload that failed after the text was written leaves it so.
+echo "tehas-op-$a.service" >"$db/stale"
+rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice"
+t_eq "$t_rc" 0
+t_eq "$(changes)" "daemon-reload
+enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer
+try-restart tehas-op-$a.service"
+rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice"
+t_eq "$(changes)" ""
+
+t_case "the runner of the instance's units runs only its three verbs"
+fresh
+t_run '. <(sed -n "/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh")
+plugin_units_do try-restart u || exit 1
+for ask in daemon-reload "enable u" "stop u" "is-enabled u" try-restart; do ! plugin_units_do $ask || exit 1; done'
+t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart u"
 
 t_case "two instances in either order, each twice, keep a user, group, unit and owner of their own"
 for order in "alice bob" "bob alice"; do
@@ -299,6 +327,28 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "$T/srv/a is not bob's"
 t_eq "$(changes)" ""
 t_eq "$(state)" "$before"
+
+t_case "an instance whose directory is gone is taken only by the user its rule or its view names"
+fresh
+t_run "$bootstrap plugins alice"
+instance bob "$T/srv/a"
+for gone in "$T/srv/a" "$var/tehas/$a/view"; do
+  rm -rf "$gone"
+  before=$(state)
+  rm -f "$T"/calls/*
+  t_run "$bootstrap plugins bob"
+  t_eq "$t_rc" 1
+  t_contains "$t_out" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's"
+  t_eq "$(changes)" ""
+  t_eq "$(state)" "$before"
+done
+# alice keeps it by her rule, then by her view once the rule is gone, and by neither once both are.
+for gone in "" "$etc/sudoers.d/tehas-$a" "$var/tehas/$a/view"; do
+  [ -z "$gone" ] || rm -rf "$gone"
+  t_run "$bootstrap plugins alice"
+  t_eq "$t_rc" "$([ "$gone" = "$var/tehas/$a/view" ] && echo 1 || echo 0)"
+  rm -f "$etc/sudoers.d/tehas-$a"
+done
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh
