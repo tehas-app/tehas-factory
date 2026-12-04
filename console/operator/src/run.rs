@@ -1,7 +1,9 @@
 //! The operator: one engine for every run, an epoch ticker for the time
 //! limit, and the cap on runs at once. Each run gets a store and an
 //! instance of its own, which end with it, so nothing passes between two
-//! runs or two plugins.
+//! runs or two plugins. Only the operator holds a run's store: the host
+//! functions get the run's data (`Imports`), and the body its exports
+//! (`Exports`), so neither can change the run's limits.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +12,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
-use wasmtime::component::{Component, Instance, Linker};
+use wasmtime::component::{Component, ComponentNamedList, Instance, Lift, Lower};
 use wasmtime::{Config, Engine, Store, Trap};
 
 use crate::deadline;
-use crate::limits::{over_count, Cause, Limits, Memory};
-use crate::slots::Slots;
+use crate::imports::Imports;
+use crate::limits::{over_count, Cause, Limits, Memory, MAX_TIME};
+use crate::slots::{Slot, Slots};
 
 /// Runs at once by default: 8 runs at the 128 MiB cap are 1 GiB, half of
 /// the operator's `MemoryMax` of 2 GiB (part 1.4), which leaves the rest
@@ -47,31 +50,78 @@ impl fmt::Display for Ended {
     }
 }
 
-/// A run's store data: its memory count, its end, and what the host
-/// functions keep (`data`).
-pub struct Run<T> {
+/// A run's store data: its memory count, its end, its slot, which its host
+/// calls hold too, and the data of its host functions.
+pub(crate) struct Run<T> {
     memory: Memory,
     end: Instant,
+    slot: Arc<Slot>,
     data: T,
 }
 
 impl<T> Run<T> {
-    pub fn data(&self) -> &T {
-        &self.data
-    }
-
-    pub fn data_mut(&mut self) -> &mut T {
+    pub(crate) fn data_mut(&mut self) -> &mut T {
         &mut self.data
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
     /// past it the call answers `timeout` and is abandoned.
-    pub fn call<R: Send + 'static>(
+    pub(crate) fn call<R: Send + 'static>(
         &self,
         own: Duration,
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
     ) -> Result<R, Error> {
-        deadline::call(deadline::within_run(own, self.end, Instant::now()), call)
+        let limit = deadline::within_run(own, self.end, Instant::now());
+        deadline::call(limit, &self.slot, call)
+    }
+}
+
+/// What a run's body gets: its exports to call, and its data. Not its
+/// store, so it cannot set the run's fuel, its epoch deadline or its
+/// limiter, nor make a second instance:
+///
+/// ```compile_fail
+/// fn refuel(exports: &mut tehas_operator::Exports<'_, ()>) {
+///     exports.set_fuel(u64::MAX);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn no_deadline(exports: &mut tehas_operator::Exports<'_, ()>) {
+///     exports.set_epoch_deadline(u64::MAX);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use wasmtime::AsContextMut;
+/// fn into_the_store(exports: &mut tehas_operator::Exports<'_, ()>) {
+///     exports.as_context_mut().set_fuel(u64::MAX);
+/// }
+/// ```
+pub struct Exports<'a, T: 'static> {
+    store: &'a mut Store<Run<T>>,
+    instance: &'a Instance,
+}
+
+impl<T: 'static> Exports<'_, T> {
+    /// Calls the export `name` of the run's instance.
+    pub fn call<P, R>(&mut self, name: &str, params: P) -> wasmtime::Result<R>
+    where
+        P: ComponentNamedList + Lower,
+        R: ComponentNamedList + Lift,
+    {
+        let f = self
+            .instance
+            .get_typed_func::<P, R>(&mut *self.store, name)?;
+        f.call(&mut *self.store, params)
+    }
+
+    pub fn data(&self) -> &T {
+        &self.store.data().data
+    }
+
+    pub fn data_mut(&mut self) -> &mut T {
+        &mut self.store.data_mut().data
     }
 }
 
@@ -143,38 +193,51 @@ impl Operator {
         &self.engine
     }
 
-    /// The runs running now.
+    /// The slots taken now: the runs running, and those whose host calls,
+    /// abandoned at their deadline, have not ended.
     pub fn running(&self) -> usize {
         self.slots.taken()
     }
 
     /// Runs `component` once under `limits`: a fresh store holding `data`,
-    /// one instance, then `body` on it. The store and the instance end
-    /// with the run.
-    pub fn run<T, R>(
+    /// one instance linked to `imports`, then `body` on its exports. The
+    /// store and the instance end with the run.
+    pub fn run<T: 'static, R>(
         &self,
         component: &Component,
-        linker: &Linker<Run<T>>,
+        imports: &Imports<T>,
         limits: Limits,
         data: T,
-        body: impl FnOnce(&mut Store<Run<T>>, &Instance) -> wasmtime::Result<R>,
+        body: impl FnOnce(&mut Exports<'_, T>) -> wasmtime::Result<R>,
     ) -> Result<R, Ended> {
-        let _slot = self.slots.take().ok_or(Ended::Full)?;
+        let slot = Arc::new(self.slots.take().ok_or(Ended::Full)?);
+        let time = run_time(limits.time);
         let run = Run {
             memory: Memory::new(limits.memory),
-            end: Instant::now() + limits.time,
+            end: Instant::now() + time,
+            slot,
             data,
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);
         store.set_fuel(limits.fuel).map_err(Ended::Failed)?;
-        store.set_epoch_deadline(ticks(limits.time));
+        store.set_epoch_deadline(ticks(time));
         store.epoch_deadline_trap();
-        let answer = linker
+        let instance = imports
+            .linker()
             .instantiate(&mut store, component)
-            .and_then(|instance| body(&mut store, &instance));
+            .map_err(|e| not_instantiated(e, store.data().memory.over))?;
+        let answer = body(&mut Exports {
+            store: &mut store,
+            instance: &instance,
+        });
         answer.map_err(|e| ended(e, store.data().memory.over))
     }
+}
+
+/// A run's time: its limit's, at most `MAX_TIME`.
+fn run_time(time: Duration) -> Duration {
+    time.min(MAX_TIME)
 }
 
 /// The ticks of `time`, rounded up, and one more: the first tick may come
@@ -184,10 +247,20 @@ fn ticks(time: Duration) -> u64 {
     u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
-/// Why a run's call failed: a limit, named, or the run's own failure. An
-/// instance, memory or table past the counts is the memory limit.
+/// Why a run's instantiation failed: an instance, memory or table past
+/// the counts is the memory limit, and the rest as `ended` says. Only
+/// wasmtime's instantiation speaks of the counts, so no other error is
+/// read for their words.
+fn not_instantiated(e: wasmtime::Error, over_memory: bool) -> Ended {
+    if over_count(&e) {
+        return Ended::Trapped(Cause::Memory);
+    }
+    ended(e, over_memory)
+}
+
+/// Why a run's call failed: a limit, named, or the run's own failure.
 fn ended(e: wasmtime::Error, over_memory: bool) -> Ended {
-    if over_memory || over_count(&e) {
+    if over_memory {
         return Ended::Trapped(Cause::Memory);
     }
     match e.downcast_ref::<Trap>() {
@@ -213,9 +286,9 @@ mod tests {
             " (core instance (instantiate $M))".repeat(instances),
         );
         let component = Component::new(operator.engine(), wat).expect("it compiles");
-        let linker = Linker::new(operator.engine());
+        let imports = Imports::new(&operator);
         let limits = Limits::for_timeout(Duration::from_secs(30));
-        operator.run(&component, &linker, limits, (), |_, _| Ok(()))
+        operator.run(&component, &imports, limits, (), |_| Ok(()))
     }
 
     fn over(ended: Result<(), Ended>) -> bool {
@@ -254,6 +327,34 @@ mod tests {
         assert!(matches!(ended(own, false), Ended::Failed(_)));
         let any = wasmtime::Error::new(Trap::UnreachableCodeReached);
         assert!(matches!(ended(any, true), Ended::Trapped(Cause::Memory)));
+        let words = wasmtime::format_err!("resource limit exceeded: memory count too high at 1");
+        assert!(matches!(ended(words, false), Ended::Failed(_)));
+    }
+
+    #[test]
+    fn only_the_instantiation_names_a_count_past_its_limit() {
+        let count =
+            || wasmtime::format_err!("resource limit exceeded: memory count too high at 19");
+        assert!(matches!(
+            not_instantiated(count(), false),
+            Ended::Trapped(Cause::Memory)
+        ));
+        let own = wasmtime::format_err!("unknown import");
+        assert!(matches!(not_instantiated(own, false), Ended::Failed(_)));
+        let grown = wasmtime::format_err!("unknown import");
+        assert!(matches!(
+            not_instantiated(grown, true),
+            Ended::Trapped(Cause::Memory)
+        ));
+        assert!(matches!(ended(count(), false), Ended::Failed(_)));
+    }
+
+    #[test]
+    fn a_runs_time_is_at_most_max_time() {
+        assert_eq!(run_time(Duration::MAX), MAX_TIME);
+        assert_eq!(run_time(MAX_TIME + Duration::from_nanos(1)), MAX_TIME);
+        assert_eq!(run_time(Duration::from_secs(3)), Duration::from_secs(3));
+        assert_eq!(run_time(Duration::ZERO), Duration::ZERO);
     }
 
     #[test]

@@ -1,13 +1,18 @@
 //! The deadline of a host call (H2). Epoch and fuel interrupt WebAssembly,
 //! not a host function that blocks, so the call runs on a thread of its
 //! own and is abandoned at its deadline. The run then goes on, or ends on
-//! its own limits.
+//! its own limits. An abandoned call holds its run's slot until it ends,
+//! so the cap on runs at once bounds them too, and a run has at most
+//! `CALLS` of them.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+
+use crate::slots::Slot;
 
 /// Each `fs.*` and `wasm.load` call.
 pub const FS_CALL: Duration = Duration::from_secs(5);
@@ -16,6 +21,11 @@ pub const GIT_CALL: Duration = Duration::from_secs(10);
 /// Each `model.chat` call, within the run's remaining time.
 pub const MODEL_CALL: Duration = Duration::from_secs(300);
 
+/// The calls a run may have running at once: the one it waits on and those
+/// abandoned at their deadline. With the run's slot they hold, the
+/// operator has at most `RUNS` times as many.
+pub const CALLS: usize = 4;
+
 /// A call's own deadline, cut to what is left of the run.
 pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration {
     own.min(end.saturating_duration_since(now))
@@ -23,10 +33,12 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
 
 /// `call`'s answer, or `timeout` once `limit` has passed. A call with no
 /// time left answers `timeout` and never starts, so nothing it does lands
-/// after the run. A call that ends with no answer, as by a panic, is
-/// `unavailable`.
+/// after the run. A call past the run's `CALLS` is `unavailable` and never
+/// starts. A call that ends with no answer, as by a panic, is
+/// `unavailable`. `slot` is the run's: each call holds it until it ends.
 pub(crate) fn call<R: Send + 'static>(
     limit: Duration,
+    slot: &Arc<Slot>,
     call: impl FnOnce() -> Result<R, Error> + Send + 'static,
 ) -> Result<R, Error> {
     if limit.is_zero() {
@@ -34,12 +46,23 @@ pub(crate) fn call<R: Send + 'static>(
             "the run has no time left for the call".into(),
         ));
     }
+    // The run holds one; only its own thread adds more, so the count can
+    // only go down while it is read.
+    if Arc::strong_count(slot) > CALLS {
+        return Err(Error::Unavailable(format!(
+            "the run has {CALLS} host calls still running past their deadline"
+        )));
+    }
+    let held = slot.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("tehas-host-call".into())
         .spawn(move || {
+            let answer = call();
+            // Before the answer, so a call that answered holds no place.
+            drop(held);
             // The run stopped waiting when this fails.
-            let _ = tx.send(call());
+            let _ = tx.send(answer);
         })
         .map_err(|e| Error::Unavailable(format!("no thread for the call: {e}")))?;
     match rx.recv_timeout(limit) {
@@ -56,7 +79,15 @@ pub(crate) fn call<R: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
     use super::*;
+    use crate::slots::{Slot, Slots};
+
+    fn held(slots: &Slots) -> Arc<Slot> {
+        Arc::new(slots.take().expect("a slot"))
+    }
 
     #[test]
     fn a_call_is_cut_to_the_runs_end() {
@@ -72,26 +103,105 @@ mod tests {
 
     #[test]
     fn a_call_with_no_time_left_answers_timeout_and_never_starts() {
-        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slots = Slots::new(1);
+        let ran = Arc::new(AtomicBool::new(false));
         let set = ran.clone();
-        let answer: Result<(), Error> = call(Duration::ZERO, move || {
-            set.store(true, std::sync::atomic::Ordering::Release);
+        let answer: Result<(), Error> = call(Duration::ZERO, &held(&slots), move || {
+            set.store(true, Ordering::Release);
             Ok(())
         });
         assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
         thread::sleep(Duration::from_millis(50));
-        assert!(!ran.load(std::sync::atomic::Ordering::Acquire), "it ran");
+        assert!(!ran.load(Ordering::Acquire), "it ran");
     }
 
     #[test]
-    fn a_call_that_panics_is_unavailable() {
-        let answer: Result<(), Error> = call(FS_CALL, || panic!("a port's bug"));
+    fn a_call_past_its_deadline_answers_timeout_at_it() {
+        let slots = Slots::new(1);
+        let start = Instant::now();
+        let answer: Result<(), Error> = call(Duration::from_millis(100), &held(&slots), || {
+            thread::sleep(Duration::from_secs(3));
+            Ok(())
+        });
+        match answer {
+            Err(Error::Timeout(why)) => assert!(why.contains("100 ms"), "{why}"),
+            other => panic!("not a timeout: {other:?}"),
+        }
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(100), "early: {took:?}");
+        assert!(
+            took < Duration::from_secs(2),
+            "the call was waited for: {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_has_at_most_its_calls_running_and_the_next_never_starts() {
+        let slots = Slots::new(1);
+        let slot = held(&slots);
+        let release = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicUsize::new(0));
+        for _ in 0..CALLS {
+            let (release, running) = (release.clone(), running.clone());
+            let answer: Result<(), Error> = call(Duration::from_millis(10), &slot, move || {
+                running.fetch_add(1, Ordering::AcqRel);
+                while !release.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                running.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
+            });
+            assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
+        }
+        let ran = Arc::new(AtomicBool::new(false));
+        let set = ran.clone();
+        let answer: Result<(), Error> = call(FS_CALL, &slot, move || {
+            set.store(true, Ordering::Release);
+            Ok(())
+        });
         assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
+        // The run ends; its abandoned calls keep its slot.
+        drop(slot);
+        thread::sleep(Duration::from_millis(50));
+        assert!(!ran.load(Ordering::Acquire), "a call past the cap ran");
+        assert_eq!(running.load(Ordering::Acquire), CALLS);
+        assert_eq!(slots.taken(), 1, "the abandoned calls let the slot go");
+        release.store(true, Ordering::Release);
+        let start = Instant::now();
+        while slots.taken() > 0 && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(slots.taken(), 0, "the calls' end frees the slot");
+        assert_eq!(running.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_call_that_answered_holds_no_place() {
+        let slots = Slots::new(1);
+        let slot = held(&slots);
+        for n in 0..(CALLS * 50) {
+            let answer = call(FS_CALL, &slot, move || Ok(n));
+            assert_eq!(answer, Ok(n));
+        }
+        drop(slot);
+        assert_eq!(slots.taken(), 0, "a call that answered kept the slot");
+    }
+
+    #[test]
+    fn a_call_that_panics_is_unavailable_and_frees_its_place() {
+        let slots = Slots::new(1);
+        let slot = held(&slots);
+        let answer: Result<(), Error> = call(FS_CALL, &slot, || panic!("a port's bug"));
+        assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
+        drop(slot);
+        assert_eq!(slots.taken(), 0, "a call that panicked kept the slot");
     }
 
     #[test]
     fn a_failed_call_keeps_its_own_error() {
-        let answer: Result<(), Error> = call(FS_CALL, || Err(Error::Missing("x".into())));
+        let slots = Slots::new(1);
+        let answer: Result<(), Error> =
+            call(FS_CALL, &held(&slots), || Err(Error::Missing("x".into())));
         assert!(matches!(answer, Err(Error::Missing(_))), "{answer:?}");
     }
 
@@ -100,5 +210,6 @@ mod tests {
         assert_eq!(FS_CALL, Duration::from_secs(5));
         assert_eq!(GIT_CALL, Duration::from_secs(10));
         assert_eq!(MODEL_CALL, Duration::from_secs(300));
+        assert_eq!(CALLS, 4);
     }
 }
