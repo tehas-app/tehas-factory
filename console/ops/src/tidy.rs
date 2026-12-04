@@ -656,12 +656,8 @@ mod tests {
 
     /// The marks of the table a closed issue keeps, each with why. Together
     /// with `STATES` they are the whole table, and no label is in both.
-    const KEPT: [(Mark, &str); 11] = [
+    const KEPT: [(Mark, &str); 10] = [
         (shipped::MARK, "the mark of a merge, given by tidy itself"),
-        (
-            Mark::Act(Act::Pause),
-            "a setting of the control issue, not of work",
-        ),
         (
             NEEDS_PERSON,
             "a person's to take off once they have read the handoff",

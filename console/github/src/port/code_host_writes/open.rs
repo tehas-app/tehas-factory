@@ -41,8 +41,8 @@
 //! id (`GitHub::as_here`).
 
 use super::super::named::Named;
+use super::super::project;
 use super::super::unsent;
-use super::project;
 use crate::forge::uri;
 use crate::{gh, markers, GitHub};
 use serde::Deserialize;

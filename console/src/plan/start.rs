@@ -107,6 +107,16 @@ fn refuse(line: impl AsRef<str>) -> u8 {
     78
 }
 
+/// What a turn does with a caps wait it cannot read: refuse with 78, naming
+/// the setting and the shape. The value itself belongs to the core.
+fn caps_wait_or_refuse() -> Result<u64, u8> {
+    sandbox::caps_wait().map_err(|shape| {
+        refuse(format!(
+            "tehas plan: TEHAS_CAPS_WAIT must be {shape}, not starting a turn"
+        ))
+    })
+}
+
 /// The three comments below quote what an issue or a reply links, which a
 /// person wrote, so a marker in it is broken (text::disarm).
 fn no_session(why: &str) -> String {
@@ -457,6 +467,9 @@ pub fn start(libexec: &str, given: &[String]) -> u8 {
 }
 
 fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
+    // The probe below waits by the setting, so one it cannot read is
+    // refused before any call.
+    let caps_wait = caps_wait_or_refuse()?;
     sandbox::settings_ok().map_err(refuse)?;
     // Docker would create a missing mount source as a root-owned directory.
     settings::checkout().map_err(refuse)?;
@@ -540,7 +553,7 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
 
     // An image whose runner does not take planning turns runs none, before
     // anything is fetched or cloned.
-    let caps = review::capabilities(&image);
+    let caps = review::capabilities(&image, caps_wait);
     let lib = Path::new(libexec).join("../lib");
     if tehas_cycle::caps::mode(&caps, "planTurns", Some(&lib)).0 != "native" {
         return Err(refuse(format!("tehas plan: {image} runs no planning turns (its --capabilities has no features.planTurns), not starting a turn")));
@@ -704,6 +717,18 @@ mod tests {
             (w.session.as_str(), w.comment.as_str(), w.refine),
             ("abc-1", "12", false)
         );
+    }
+
+    /// A caps wait the turn cannot read stops it with 78, before any call:
+    /// a valid value gives its seconds, an unset one the default.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_turn_before_any_call() {
+        std::env::set_var("TEHAS_CAPS_WAIT", "abc");
+        assert_eq!(caps_wait_or_refuse(), Err(78), "letters are no seconds");
+        std::env::set_var("TEHAS_CAPS_WAIT", "30");
+        assert_eq!(caps_wait_or_refuse(), Ok(30));
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
     }
 
     #[test]

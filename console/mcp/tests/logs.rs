@@ -590,6 +590,67 @@ fn last_line_without_newline() {
     assert_eq!(masked(&path).unwrap(), text);
 }
 
+#[test]
+fn a_pgp_private_key_block_written_as_lines_shows_no_body_in_the_answer() {
+    // The armor as a console file holds it: its own lines, a blank line,
+    // the base64 body, the checksum line and the footer. The answer masks
+    // the lines as one window: the header keeps its line, the rest of the
+    // block answers as stars. #4111 round 2.
+    let _t = turn();
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let log = format!(
+        "first\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{body}\n=z9kL\n-----END PGP PRIVATE KEY BLOCK-----\nlast\n"
+    );
+    let env = Env::new(
+        "pgplines",
+        "work",
+        7,
+        &[("transcript", &transcript(7), log.as_bytes())],
+    );
+    let text = env.plain(json!({"file": "transcript"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        text,
+        "first\n-----BEGIN PGP PRIVATE KEY BLOCK-----***\n***\n***\n***\n***\nlast\n"
+    );
+    let path = env.dirs.logs.join(transcript(7));
+    assert_eq!(masked(&path).unwrap(), text);
+}
+
+#[test]
+fn a_pgp_private_key_block_shows_no_body_in_the_answer() {
+    // A transcript line holds an armored PGP secret key as one entry's
+    // text: the whole-string rule closes the block between its markers, so
+    // no body line of the key stands in the answer. #4111.
+    let _t = turn();
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let log = format!(
+        "first\n{{\"text\":\"key -----BEGIN PGP PRIVATE KEY BLOCK-----\\n{body}\\n=z9kL\\n-----END PGP PRIVATE KEY BLOCK----- done\"}}\nlast\n"
+    );
+    let env = Env::new(
+        "pgp",
+        "work",
+        7,
+        &[("transcript", &transcript(7), log.as_bytes())],
+    );
+    let text = env.plain(json!({"file": "transcript"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!text.contains(&body), "{text}");
+    assert!(!text.contains("=z9kL"), "{text}");
+    assert!(text.starts_with("first\n"), "{text}");
+    assert!(text.ends_with("last\n"), "{text}");
+    assert!(
+        text.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----***"),
+        "{text}"
+    );
+    let path = env.dirs.logs.join(transcript(7));
+    assert_eq!(masked(&path).unwrap(), text);
+}
+
 // A plain read masks the log from its start to the end of its piece, so the
 // wait of this test is the mask of the log up to each piece, summed over the
 // pieces. In the debug profile the mask of a megabyte of these lines costs
@@ -996,6 +1057,37 @@ fn a_secret_the_mask_removes_is_not_found() {
     for s in secrets() {
         assert!(!text_of(&out).contains(&s), "{s} in {out}");
     }
+}
+
+#[test]
+fn a_key_across_lines_is_not_found_by_a_search() {
+    let _t = turn();
+    // A body line holds no shape the patterns know, and the write-time mask
+    // missed the block: the search masks its window as one whole, so the
+    // footer's retro-mute reaches the body and no body line answers. The
+    // lines behind the key still answer, at offsets that read back through
+    // the log reader.
+    let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let foot = "-----END OPENSSH PRIVATE KEY-----";
+    let log = format!("before hit\n{body}\nprose {body} here\n{foot}\nafter hit\n");
+    let s = record("work", 7, &[("transcript", &transcript(7))]);
+    let id = id_of(&s);
+    let env = Search::new("key-search", &[s], &[(&transcript(7), log.as_bytes())]);
+    let r = env.records();
+    let out = env.found(&r, "hit", None, MATCHES_MAX, SEARCH_BYTES_MAX);
+    let t = text_of(&out);
+    assert!(!t.contains(body), "{body} answered in {out}");
+    assert!(!t.contains("-----END"), "{out}");
+    // The match behind the key stands, and its offset is one to give the
+    // log reader: the masked text it reads back starts at that line.
+    let ms = out["matches"].as_array().unwrap();
+    assert_eq!(ms.len(), 1, "{out}");
+    assert_eq!(ms[0]["line"], "after hit\n");
+    let piece = env.plain(
+        &id,
+        json!({"file": "transcript", "offset": ms[0]["offset"].as_u64().unwrap()}),
+    );
+    assert_eq!(piece["text"], "after hit\n", "{piece}");
 }
 
 #[test]
