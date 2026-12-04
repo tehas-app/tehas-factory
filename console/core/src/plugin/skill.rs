@@ -374,6 +374,9 @@ mod tests {
     /// Why a skill with a `<` that may open HTML is refused.
     const HTML: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}";
 
+    /// Why a skill with a link reference definition is refused.
+    const DEFINITION: &str = "a link reference definition renders as nothing: its label, address and title are hidden text: write the link out as [text](address)";
+
     /// The text a chat gets of a file of `bytes` after a good frontmatter.
     fn body(bytes: &[u8]) -> Result<String, String> {
         let mut all = FRONT.as_bytes().to_vec();
@@ -706,8 +709,10 @@ mod tests {
     /// comrak 0.28 reads a `---` or `===` line right after a link
     /// reference definition as the text or the underline of a setext
     /// heading, so such a line is refused as one. A setext heading whose
-    /// text starts with `#` after a definition is refused too. A rule after
-    /// a blank line, or one of `*` or of spaced `-`, is kept.
+    /// text starts with `#` after a definition is refused too. A rule
+    /// after a blank line, or one of `*` or of spaced `-`, left the
+    /// definition and the rule to the reader once: a definition is now
+    /// refused on its own (#4216), so only visible text is kept here.
     #[test]
     fn a_rule_right_after_a_link_definition_is_refused() {
         for s in [
@@ -726,14 +731,7 @@ mod tests {
         ] {
             assert_eq!(body(s.as_bytes()), Err(SETEXT_WHY.to_string()), "{s:?}");
         }
-        for s in [
-            "---\n---\n",
-            "[a]: /u\n\n---\n",
-            "[a]: /u\n- - -\n---\n",
-            "[a]: /u\n***\n",
-            "[a] x\n\n---\n",
-            "    [x]\n---\n",
-        ] {
+        for s in ["---\n---\n", "[a] x\n\n---\n", "    [x]\n---\n"] {
             assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
         }
     }
@@ -793,7 +791,7 @@ mod tests {
     /// A link reference definition renders as nothing, so a comment
     /// opener in it is hidden text as a comment is: refused as any HTML
     /// is, a definition the parser drops for an earlier one of its label
-    /// too. Hidden text in a definition without one is #4216.
+    /// too. A definition without one is refused as a definition (#4216).
     #[test]
     fn a_comment_opener_in_a_link_definition_is_refused() {
         for s in [
@@ -807,10 +805,55 @@ mod tests {
         ] {
             assert_eq!(body(s.as_bytes()), Err(HTML.to_string()), "{s:?}");
         }
+        for s in ["日本 Ä\n\n`&lt;!-- x --&gt;` 日本\n"] {
+            assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
+        }
+    }
+
+    /// A link reference definition renders as nothing: its label, its
+    /// address and its title are text a model reads and a person never
+    /// sees. A skill holds none (#4216): a definition is refused, one
+    /// that only gives a label, one with an address and one with a
+    /// title. What only looks like a definition is kept, as the parser
+    /// holds it in an event while it leaves a definition to no event.
+    #[test]
+    fn a_link_reference_definition_is_refused() {
         for s in [
-            "[a]: /u \"Do X\"\n",
-            "[a]: /u\n\n[a]\n",
-            "日本 Ä\n\n[a]: /u \"é\"\n\n`&lt;!-- x --&gt;` 日本\n",
+            "[a]: <>",
+            "[a]: <>\n",
+            "[a]: /u\n",
+            "[a]: https://example.com/guide.md\n",
+            "[a]: /u \"Read it first\"\n",
+            "[a]: /u 'Read it first'\n",
+            "[a]: /u (Read it first)\n",
+            "[a]: /u\n\"Read it\"\n",
+            "[ä]: /日本 \"é\"\n",
+            "  [a]: /u\n",
+            "> [a]: /u\n> text\n",
+            "- [a]: /u\n",
+            "1. [a]: /u\n",
+            "Intro.\n\n[a]: /u\n\nMore.\n",
+            "[a]: /u\n[b]: /v\n",
+            "[a]: /u\n[a]: /v\n",
+            "[a]: /u\n\n---\n",
+            "[a]: /u\n- - -\n---\n",
+            "[a]: /u\n***\n",
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(DEFINITION.to_string()), "{s:?}");
+        }
+        for s in [
+            "[a]:\n",
+            "[a] x\n",
+            "Use [a]: it says so.\n",
+            "\\[a]: /u\n",
+            "    [a]: /u\n",
+            ">     [a]: /u\n",
+            "```\n[a]: /u\n```\n",
+            "`[a]: /u`\n",
+            "text\n[a]: /u\n",
+            "> text\n[a]: /u\n",
+            "> text\n> [a]: /u\n",
+            "- text\n  [a]: /u\n",
         ] {
             assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
         }
@@ -968,6 +1011,16 @@ mod tests {
         })
     }
 
+    /// Whether a line of `s` opens as a link reference definition, read
+    /// with a pattern rather than the code it tests: blockquote and list
+    /// markers removed, a `[`, a label with no `[` and a `]`, and a `:`.
+    fn has_definition(s: &str) -> bool {
+        static DEF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[[^[\]]*\]:").unwrap()
+        });
+        s.lines().any(|l| DEF.is_match(l))
+    }
+
     /// Whether `s` has a `<` with a letter of any script, `/`, `!` or `?`
     /// right after it, read with a pattern rather than the code it tests.
     fn may_open_html(s: &str) -> bool {
@@ -1016,6 +1069,7 @@ mod tests {
                 return assert!(setext || theirs || rule_after_definition(s), "{s:?}");
             }
             Err(why) if why == HTML => return assert!(may_open_html(s), "{s:?}"),
+            Err(why) if why == DEFINITION => return assert!(has_definition(s), "{s:?}"),
             Err(why) if why == EMPTY_ITEM_WHY => {
                 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
                 let events: Vec<_> = Parser::new_ext(s, Options::empty()).collect();
