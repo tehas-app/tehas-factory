@@ -524,25 +524,38 @@ that runs, before anything runs it:
   `view_wasm` lists, and the files its `vendor` lists with their sha256.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
-  the gate serves the kit.
+  the gate serves the kit. A file's name holds only ASCII letters, digits
+  and `.`, `_`, `-` and `/`, with no empty, `.` or `..` part, so a `%`, a
+  backslash or a space cannot make a browser read it as another name.
 - The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for
   `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
   8 MiB for each module. A file of any other part is read up to 8 MiB.
 - The plugin's own code, every JavaScript file but a listed library's: no
   line over 1,000 characters, no `eval`, no `Function` constructor, no
   escape in a name, no source map, and no `import()` of a computed name.
+  Vetting reads the code with a lexer, not the engine: a file it cannot
+  read is refused, and so is a `/` it cannot tell a division from a
+  regular expression by (after a `}`, or after a word such as `of` or
+  `yield` that is a keyword in some code and a name in other).
 - A driver imports only files of `dist/` and `tehas`. A view imports only
   files of `dist/view/`, the files `vendor` lists, the kit at
-  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
-  page or a sheet loads nothing from outside: no address with a scheme or a
-  host, a `data:` address for a script neither. A page holds no script of
-  its own.
+  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`.
+- A page or a sheet loads nothing from outside: no address with a scheme or
+  a host. A page's addresses are read from `src`, `href`, `xlink:href`,
+  `srcset`, `imagesrcset`, `data`, `action`, `formaction`, `poster`,
+  `background`, `manifest`, `ping`, a refresh's `content`, its `style`
+  attributes and tags, and the page in a `srcdoc`; a sheet's from
+  `@import`, `url()`, `image-set()` and `src()`, read through its escapes.
+  A `data:` address is kept only for an image or a medium. A page holds no
+  script of its own: no `<script>` body and no event handler such as
+  `onload`. An address with a character reference (`&`), a `<base>` and
+  markup in a style tag are refused, not decoded.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
-  (`api/wit/functions.txt`), and the manifest asks what it needs: `fs.read`,
-  `fs.list` and `fs.stat` an input (`product`, `history`, `files`,
-  `cycles`, `issues`, `pages`, `keep`, `feed:`, `live:` or `industry:`),
-  `git.*` `product` or `history`, `model.chat` `model:<tokens>`, and
-  `wasm.load` a module of `wasm`.
+  (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
+  `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
+  module of `wasm`. The `fs` calls need no ask here, as a run always reads
+  and writes its own `/out`; at run time each path is held to its grant.
+  A test holds this table to the grants a run is given.
 
 Each answer gives the hash of `dist/`, the sha256 of what
 `find dist -type f | LC_ALL=C sort | xargs sha256sum` prints, and `review`

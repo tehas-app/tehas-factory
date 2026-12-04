@@ -398,7 +398,10 @@ mod tests {
             "dist-refused",
             &[
                 ("tehas-plugin.json", &driven("")),
-                ("dist/driver/main.js", MAIN),
+                (
+                    "dist/driver/main.js",
+                    "import { git } from \"tehas\";\nexport function run() { git.head(); }\n",
+                ),
                 ("real.js", "1;"),
             ],
         );
@@ -407,7 +410,7 @@ mod tests {
             check(&d).unwrap().refusals(),
             [
                 "dist/driver/linked.js: a link, which a commit's file is not",
-                "dist/driver/main.js: uses fs.read, which needs a grant that gives an input: product, history, files, cycles, issues, pages, keep, feed:, live: or industry:",
+                "dist/driver/main.js: uses git.head, which needs product or history",
             ]
         );
     }
