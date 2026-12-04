@@ -24,6 +24,7 @@ use serde_json::Value;
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -402,7 +403,16 @@ fn stored_author(given: &Words, devs: &str) -> String {
 // disposable one left. Err is the exit status.
 fn fresh_clone(given: &Words, devs: &str) -> Result<bool, u8> {
     let tree = format!("{devs}/{}", given.name);
-    let left = fs::symlink_metadata(marker(devs, &given.name)).is_ok();
+    let mark = marker(devs, &given.name);
+    // Only a regular file is a marker: a link or a directory at its name was
+    // not written by this command, and nothing it points to is touched.
+    let entry = fs::symlink_metadata(&mark).ok();
+    let left = entry.as_ref().is_some_and(fs::Metadata::is_file);
+    if entry.is_some() && !left {
+        return Err(refuse(format!(
+            "tehas dev: {mark} is not a file this command wrote, not touching {tree}"
+        )));
+    }
     let fresh = !Path::new(&tree).join(".git").is_dir();
     match (given.disposable, left) {
         (true, true) => return Ok(true),
@@ -427,7 +437,7 @@ fn fresh_clone(given: &Words, devs: &str) -> Result<bool, u8> {
 }
 
 // What a disposable session of <name> has, removed: the clone, its state, its
-// images, and then its marker. The paths that stayed.
+// images, and then its marker. What stayed, each named.
 fn remove_disposable(devs: &str, name: &str) -> Vec<String> {
     let mut stayed: Vec<String> = [
         format!("{devs}/{name}"),
@@ -456,7 +466,14 @@ fn begin_disposable(given: &Words, devs: &str) -> Result<(), String> {
     if given.issue.is_empty() {
         left.push(format!("{devs}/{name}.images"));
     }
-    if fs::write(&mark, "").is_err() {
+    // Never through a link: the check under the lock found a regular file
+    // or nothing.
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&mark);
+    if written.is_err() {
         return Err(format!("tehas dev: cannot write {mark}"));
     }
     if let Some(p) = left.iter().find(|p| !clean::remove(Path::new(p))) {
@@ -654,10 +671,9 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         Ok(who) => who,
         Err(rc) => return rc,
     };
-    let fresh = match fresh_clone(given, &devs) {
-        Ok(fresh) => fresh,
-        Err(rc) => return rc,
-    };
+    if let Err(rc) = fresh_clone(given, &devs) {
+        return rc;
+    }
     if fs::create_dir_all(&devs).is_err() {
         return 78;
     }
@@ -679,6 +695,24 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     // during the wait: docker would make it root's.
     let Ok(_lock) = clean::open_session(&home, name, wait) else {
         return refuse(format!("tehas dev: not starting a session of {name}"));
+    };
+    // Asked again under the lock: during the wait another session of the name
+    // may have made its clone, or left something at its name.
+    let fresh = match fresh_clone(given, &devs) {
+        Ok(fresh) => fresh,
+        Err(rc) => {
+            // Only empty ones, as the lock made them.
+            let _ = fs::remove_dir(&target);
+            let _ = fs::remove_dir(&state);
+            return rc;
+        }
+    };
+    // A refusal from here on, once a disposable clone may be made, removes it.
+    let undone = |line: String| {
+        if given.disposable {
+            said_stayed(name, &remove_disposable(&devs, name));
+        }
+        refuse(line)
     };
 
     if given.disposable {
@@ -749,11 +783,11 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let at = Path::new(&state);
     let models = models::write_for_container(&at.join("models.json"), &at.join("endpoints"));
     let (Ok(mounts), Some(())) = (mounts, models) else {
-        return refuse("tehas dev: could not prepare the sandbox, not starting a session".into());
+        return undone("tehas dev: could not prepare the sandbox, not starting a session".into());
     };
     let hosts = match sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES")) {
         Ok(hosts) => hosts,
-        Err(why) => return refuse(format!("tehas dev: {why}, not starting a session")),
+        Err(why) => return undone(format!("tehas dev: {why}, not starting a session")),
     };
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
@@ -765,7 +799,14 @@ fn session(given: &Words, taken: &Taken) -> u8 {
 
     // Ctrl-C belongs to the session: it must not take the terminal's reset away.
     let interrupted = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted);
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
+    // A disposable session is removed when its container ends, also when the
+    // terminal closes or the command is told to stop.
+    if given.disposable {
+        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
+            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
+        }
+    }
     let images = (!given.issue.is_empty()).then(|| format!("{devs}/{name}.images"));
     let user = sandbox::user();
     let image = var("PI_ENSEMBLE_IMAGE");

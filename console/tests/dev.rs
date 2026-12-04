@@ -2141,13 +2141,14 @@ fn a_disposable_session_refused_after_its_clone_is_made_leaves_nothing() {
     assert_eq!(d.containers(), 0);
     assert_eq!(d.devs_with("p-max"), Vec::<String>::new());
     assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
-    // The network cannot be given: the host aliases are not valid.
+    // The network cannot be given: the egress proxy is asked for and this
+    // host has no program to run it.
     d.again();
     d.w.stub(GIT_BIN, &format!("exec {real} \"$@\""));
-    d.w.minimal(&["PI_ENSEMBLE_HOST_ALIASES=not an alias"]);
+    d.w.minimal(&[ALIAS, "TEHAS_EGRESS=1"]);
     let r = d.dev(&["p-ned", "--disposable"]);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "PI_ENSEMBLE_HOST_ALIASES is not valid");
+    has(&r.out, "tehas-mcp: run install.sh, not starting a session");
     has(&r.out, "made ");
     assert_eq!(d.containers(), 0);
     assert_eq!(d.devs_with("p-ned"), Vec::<String>::new());

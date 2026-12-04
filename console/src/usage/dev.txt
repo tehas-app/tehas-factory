@@ -33,7 +33,8 @@ Exit status: the session's own, as docker reports it, or
             78 the instance settings are invalid, tehas.slice is not usable
                on this host, the clone's directory exists and is not a
                clone, --disposable names a kept clone, a session without
-               it names what a disposable one left, its lock stayed held
+               it names what a disposable one left, <name>.disposable is not
+               a regular file, its lock stayed held
                for five minutes, the build output
                directory cannot be made or is not a directory of the user the
                container runs as, or --issue was given and the instance gives
@@ -92,9 +93,14 @@ clone at the tip it fetched, and runs the container as above. When the container
 the lock, it removes the clone, <name>.state and <name>.images, and then the
 marker, and exits with the session's status. Nothing is kept: no stored
 author is read or written, so the commits carry --author or the bot's name.
-A command that is killed leaves them, marker included; the next start of the
-name with --disposable removes them first. It refuses a kept clone, and a
-session without --disposable refuses what a disposable one left. The cleaner
+A refusal after the clone is made removes them too, and so does the end of
+a session whose terminal closed or that was told to stop (SIGHUP, SIGTERM):
+the command waits for the container as at Ctrl-C. A command that is killed
+outright leaves them, marker included; the next start of the name with
+--disposable removes them first. It refuses a kept clone, also one made while
+it waited for the lock, and a session without --disposable refuses what a
+disposable one left. Only a regular file is a marker; anything else at its
+name is refused. The cleaner
 treats its build output as any clone's: never while the session is open.
 
 A session shares the model endpoint with a running cycle and does not hold

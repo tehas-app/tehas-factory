@@ -2116,7 +2116,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 4 | With `--issue`: an image or file the issue links could not be fetched; no container |
 | 64 | A bad argument, no bot token or no git identity; no container |
 | 74 | `--disposable`: the session ended and what it leaves could not all be removed |
-| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, or a session without it names what a disposable one left; no container |
+| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, a session without it names what a disposable one left, or `<name>.disposable` is not a regular file; no container |
 
 ### tehas index
 
