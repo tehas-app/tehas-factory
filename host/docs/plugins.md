@@ -196,15 +196,16 @@ chats: [obeya, wizard]
   plugin at `tehas update`, and the reason names the field.
 
 A chat gets only the text after the frontmatter, and the chats hold at
-most 8192 bytes of skills in all. That text has no HTML comment outside
-a fenced block. A chat's own sections are `#` and `##` headings, so a
-skill's headings move down when the chat gets it: the shallowest heading
-outside a fenced block becomes `###`, and each other one moves down as
-many levels, at most to `######`. A heading in a list item or a
-blockquote, such as `- # Steps` or `> ## Note`, moves down too. A skill whose headings start at `###`
-or deeper is kept as written. After the move the text is still at most
-8192 bytes. A heading underlined with `===` or `---` is refused: write
-it with `#`.
+most 8192 bytes of skills in all. tehas reads that text as CommonMark
+does. It has no HTML comment outside code. A chat's own sections are `#`
+and `##` headings, so a skill's headings move down when the chat gets
+it: the shallowest heading becomes `###`, and each other one moves down
+as many levels, at most to `######`. A heading in a list item or a
+blockquote, such as `- # Steps` or `> ## Note`, moves down too, at any
+depth. Code is kept as written. A skill whose headings start at `###` or
+deeper is kept as written. After the move the text is still at most 8192
+bytes. A heading underlined with `===` or `---` is refused, in a list
+item or a blockquote too: write it with `#`.
 
 ### The build
 

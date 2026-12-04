@@ -79,18 +79,22 @@ skill beside it is not, so a person weighs the two together.
   text with its headings moved down as the next point says, and with no
   other change. What a run writes is never instructions.
 - Each file is UTF-8, at most 8 KiB (8192 bytes, the whole file),
-  with no control character but newline, no line starting with `<!--`, and
-  no heading underlined with `===` or `---`. `#` and `##` are the hosts' own
-  sections, so a skill's headings start at `###` when a chat gets it
-  (1.7.1): outside a fenced block, the shallowest ATX heading becomes `###`
-  and each other one moves down as many levels, at most to `######`. A
-  heading in a list item or a blockquote, such as `- # Steps` or
-  `> ## Note`, is a heading and moves too. A skill whose headings already
-  start at `###` or deeper is kept byte for byte. The moved text is what a
-  chat gets, what `tehas plugin skills` lists with its sha256, and it is
-  held to 8192 bytes too. A fenced block, such as a template, may hold any
-  line and is never changed. A file that breaks a rule refuses the plugin,
-  naming the file.
+  with no control character but newline. The text after the frontmatter
+  is read as CommonMark reads it (1.7.1): it holds no HTML comment, as an
+  HTML block, as inline HTML, or as text that reads `<!--`, outside code,
+  and no heading underlined with `===` or `---`, in a list item or a
+  blockquote too. `#` and `##` are the hosts' own sections, so a skill's
+  headings start at `###` when a chat gets it: the shallowest ATX heading
+  becomes `###` and each other one moves down as many levels, at most to
+  `######`. That holds at any depth of list items and blockquotes, such as
+  `- # Steps` or `> ## Note`; only the heading's run of `#` changes. A line
+  CommonMark does not read as a heading, such as one in code or in an HTML
+  block, is kept. A skill whose headings already start at `###` or deeper
+  is kept byte for byte. The moved text is what a chat gets, what `tehas
+  plugin skills` lists with its sha256, and it is held to 8192 bytes too.
+  Code, such as a template in a fenced block, may hold any line and is
+  never changed. A file that breaks a rule refuses the plugin, naming the
+  file.
 - `tehas plugin review <name>` prints every skill's full text and its sha256,
   and the grant line to write.
 - `TEHAS_PLUGIN_SKILLS_MAX`, 8192 bytes by default, bounds the granted text of
