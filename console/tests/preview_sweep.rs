@@ -232,13 +232,16 @@ fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
     assert_eq!(
         grep_c(
             &gh_calls(&w),
-            r"pulls/1234567890|pulls/012|pulls/12$|n1234567890:|n012:|n12:"
+            r"pulls/1234567890|pulls/012|pulls/12$|=1234567890 |=012 |n[0-9]+=12 "
         ),
         0
     );
     // Nine digits is a number: GitHub is asked, and it knows no such pull
     // request.
-    assert_eq!(grep_c(&gh_calls(&w), "n999999999: pullRequest"), 1);
+    assert_eq!(
+        grep_c(&gh_calls(&w), "-F n0=999999999 -F use0=true .*pullRequest"),
+        1
+    );
     has(&r.out, "#999999999: swept, there is no such pull request");
 }
 

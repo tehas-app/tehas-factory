@@ -181,15 +181,16 @@ case "$1 $2" in
       *"issueOrPullRequest(number: "*)
         # what-is-fails fails the ask of what a number is.
         fails what-is-fails
-        n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
+        # The number in the first slot, the only one the start asks.
+        n=$(printf "%s\n" "$@" | sed -n "s/^n0=//p")
         # what-is-null answers it for a number that names nothing: the
         # alias null with its NOT_FOUND error and gh exiting 1, as GitHub
         # does (console/github/tests/recorded/what/live).
         if [ -e "$T/fx/what-is-null" ]; then
-          echo "{\"data\":{\"repository\":{\"n$n\":null}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"n$n\"],\"message\":\"Could not resolve to an issue or pull request with the number of $n.\"}]}"
+          echo "{\"data\":{\"repository\":{\"s0\":null}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"s0\"],\"message\":\"Could not resolve to an issue or pull request with the number of $n.\"}]}"
           exit 1
         fi
-        echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        echo "{\"data\":{\"repository\":{\"s0\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
         exit 0 ;;
       # Who last edited the body of an issue touched since it was opened:
       # nobody, it was never edited.
@@ -206,7 +207,7 @@ esac
 /// What a call of the code host's list of the bot's pull requests on a
 /// branch holds, the branch next.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const PRS_ASKED: &str = "-f owner=acme -f name=widget -f head=";
+pub const PRS_ASKED: &str = "-f order=CREATED_AT -f direction=ASC -f head=";
 
 /// How many lines of `text` hold `part`.
 #[allow(dead_code)] // each test file uses a part of this module

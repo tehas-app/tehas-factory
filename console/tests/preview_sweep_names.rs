@@ -315,7 +315,10 @@ fn a_label_that_writes_the_repository_with_other_capitals_is_this_repositorys() 
     assert_eq!(removed(&w), "0");
     // Its pull requests are asked about, so a closed one goes and a second
     // container is seen.
-    assert_eq!(grep_c(&gh_calls(&w), "n7[12]: pullRequest"), 2);
+    assert_eq!(
+        grep_c(&gh_calls(&w), "-F n0=7[12] -F use0=true .*pullRequest"),
+        2
+    );
     close(&w, 71);
     put(
         &w,

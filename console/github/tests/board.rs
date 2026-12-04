@@ -233,7 +233,9 @@ fn one_question_a_page_and_the_count_cuts_before_the_next() {
         Some("Y3Vyc29yOnYyOnBhZ2V1")
     );
     let query = field(&strs(&asked[0]), "query").unwrap().to_string();
-    assert!(query.contains("states: [OPEN]"), "{query}");
+    assert!(query.contains("states: $states"), "{query}");
+    let call = asked[0].join(" ");
+    assert!(call.contains(" -f states[]=OPEN "), "{call}");
     assert!(query.contains("first: 100"), "{query}");
     assert!(!query.contains("files("), "{query}");
     drop(asked);
@@ -282,10 +284,11 @@ fn a_branch_and_every_state_are_asked_of_the_site() {
     let mut ask = open_changes(None, None);
     ask.filter.states = tehas_ports::ChangeStates::All;
     assert!(gh.open_changes(&ask, bound(5)).is_ok());
-    let query = field(&strs(&asked.lock().unwrap()[0]), "query")
-        .unwrap()
-        .to_string();
-    assert!(query.contains("states: [OPEN, MERGED, CLOSED]"), "{query}");
+    let call = asked.lock().unwrap()[0].join(" ");
+    assert!(
+        call.contains(" -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED "),
+        "{call}"
+    );
 }
 
 #[test]
@@ -563,10 +566,9 @@ fn merged_alone_and_closed_alone_are_asked_and_read_as_in_every_state() {
             .filter(|i| i.change.no.get() == no)
             .collect();
         assert_eq!(got.items().iter().collect::<Vec<_>>(), want, "{state}");
-        let query = field(&strs(&asked.lock().unwrap()[0]), "query")
-            .unwrap()
-            .to_string();
-        assert!(query.contains(&format!("states: [{word}]")), "{query}");
+        let call = asked.lock().unwrap()[0].join(" ");
+        assert!(call.contains(&format!(" -f states[]={word} -f ")), "{call}");
+        assert_eq!(call.matches("states[]=").count(), 1, "{call}");
 
         // The recording of every state holds an open change, which
         // neither ask takes.

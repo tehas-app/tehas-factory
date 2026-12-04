@@ -12,7 +12,8 @@ use std::num::NonZeroU32;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
-use crate::items::{alias, PER_QUESTION};
+use crate::corpus::Vars;
+use crate::items::PER_QUESTION;
 use crate::tickets::{account, number, take, Bot};
 use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
@@ -152,43 +153,91 @@ const MAY_BE_UNKNOWN: [&str; 7] = [
     "BlockedByRemovedEvent",
 ];
 
-/// A question of one issue of the repository. `asks` uses `$cursor`.
-fn of_issue(asks: &str) -> String {
-    format!("query($owner: String!, $name: String!, $number: Int!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId issue(number: $number) {{ number {asks} }} }} }}")
+/// A question of one issue of the repository, named `name`. `asks` uses
+/// `$cursor`, and `$types` when `typed`: the item types of a history.
+fn of_issue(name: &str, asks: &str, typed: bool) -> String {
+    let types = if typed { TYPES_VAR } else { "" };
+    format!("query {name}($owner: String!, $name: String!, $number: Int!, $cursor: String{types}) {{ repository(owner: $owner, name: $name) {{ databaseId issue(number: $number) {{ number {asks} }} }} }}")
 }
 
-/// The events of the kinds asked, a page of them: the oldest first for a
-/// whole read, the newest for the last n. Empty when GitHub has no event of
-/// those kinds. A milestone's event names its title alone, so the issue's
-/// milestone is asked beside it; one this read cannot name is `Unknown`.
-/// `Unknown` asks every event that can read as it.
-fn events(kinds: Option<&[HappenedKind]>, window: Window) -> String {
-    match timeline(kinds, window, true) {
-        Some(timeline) => format!("milestone {{ number title }} {timeline}"),
-        None => String::new(),
-    }
-}
+/// The declaration of the item types a history asks.
+pub(crate) const TYPES_VAR: &str = ", $types: [IssueTimelineItemsItemType!]!";
 
-/// The page of events [`events`] asks, without the milestone: from
-/// `$cursor` when `paged`, else the first page alone, for a question whose
-/// `$cursor` pages something else. None when GitHub has no event of those
-/// kinds.
-pub(crate) fn timeline(
-    kinds: Option<&[HappenedKind]>,
-    window: Window,
-    paged: bool,
-) -> Option<String> {
-    let asked = |(k, _, node, _): &&(HappenedKind, &str, &str, &str)| {
-        kinds.is_none_or(|ks| {
-            ks.contains(k) || (ks.contains(&HappenedKind::Unknown) && MAY_BE_UNKNOWN.contains(node))
-        })
+/// The question of the first page of a ticket's history, the oldest first
+/// for a whole read, the newest for the last n, beside what else the
+/// ticket holds; and its later pages, alone.
+fn history_question(window: Window, first: bool) -> String {
+    let (name, page) = match (window, first) {
+        (Window::Whole(_), true) => (
+            "IssueFirstWhole",
+            format!("{} {}", beside(), events(window)),
+        ),
+        (Window::Last(_), true) => ("IssueFirstLast", format!("{} {}", beside(), events(window))),
+        (Window::Whole(_), false) => ("IssueEvents", events(window)),
+        (Window::Last(_), false) => ("IssueEventsLast", events(window)),
     };
-    let rows: Vec<_> = EVENTS.iter().filter(asked).collect();
-    if rows.is_empty() {
-        return None;
-    }
-    let types: Vec<&str> = rows.iter().map(|r| r.1).collect();
-    let nodes: Vec<String> = rows
+    of_issue(name, &page, true)
+}
+
+/// The question of what a ticket holds beside its history, when no history
+/// is read.
+fn first_question() -> String {
+    of_issue("IssueFirst", &beside(), false)
+}
+
+/// The question of a page of a ticket's parts.
+fn parts_question() -> String {
+    of_issue("IssueParts", &parts(true), false)
+}
+
+/// The question of what a ticket waits on.
+fn blockers_question() -> String {
+    of_issue("IssueBlockers", &blocked_by(true), false)
+}
+
+/// The question of a page of the changes that name a ticket.
+fn mentions_question() -> String {
+    of_issue("IssueMentions", &mentions(true), false)
+}
+
+/// The events of the item types `$types` holds, a page of them: the oldest
+/// first for a whole read, the newest for the last n. A milestone's event
+/// names its title alone, so the issue's milestone is asked beside it; one
+/// this read cannot name is `Unknown`.
+fn events(window: Window) -> String {
+    format!("milestone {{ number title }} {}", timeline(window, true))
+}
+
+/// GitHub's item types of the kinds asked, or of every kind: in the order
+/// of [`EVENTS`]. `Unknown` asks every event that can read as it. Empty
+/// when GitHub has no event of those kinds.
+pub(crate) fn item_types(kinds: Option<&[HappenedKind]>) -> Vec<&'static str> {
+    EVENTS
+        .iter()
+        .filter(|(k, _, node, _)| {
+            kinds.is_none_or(|ks| {
+                ks.contains(k)
+                    || (ks.contains(&HappenedKind::Unknown) && MAY_BE_UNKNOWN.contains(node))
+            })
+        })
+        .map(|(_, ty, _, _)| *ty)
+        .collect()
+}
+
+/// The fields `$types` asks a history page with: the item types of the
+/// kinds asked, as [`item_types`] names them.
+pub(crate) fn types_of(kinds: Option<&[HappenedKind]>) -> Vars {
+    let mut vars = Vars::default();
+    vars.list("types", &item_types(kinds));
+    vars
+}
+
+/// The page of events of the item types `$types` holds, without the
+/// milestone: from `$cursor` when `paged`, else the first page alone, for
+/// a question whose `$cursor` pages something else. Every kind's fields
+/// are asked; GitHub answers the types asked alone.
+pub(crate) fn timeline(window: Window, paged: bool) -> String {
+    let nodes: Vec<String> = EVENTS
         .iter()
         .map(|(_, _, node, fields)| {
             format!("... on {node} {{ createdAt actor {{ {ACTOR} }} {fields} }}")
@@ -203,11 +252,10 @@ pub(crate) fn timeline(
         (Window::Last(_), true) => ("last: 100, before: $cursor", "hasPreviousPage startCursor"),
         (Window::Last(_), false) => ("last: 100", "hasPreviousPage startCursor"),
     };
-    Some(format!(
-        "events: timelineItems(itemTypes: [{}], {page}) {{ {count}pageInfo {{ {info} }} nodes {{ __typename {} }} }}",
-        types.join(", "),
+    format!(
+        "events: timelineItems(itemTypes: $types, {page}) {{ {count}pageInfo {{ {info} }} nodes {{ __typename {} }} }}",
         nodes.join(" ")
-    ))
+    )
 }
 
 /// The changes that name the issue, a page of them, from `$cursor` when
@@ -251,10 +299,11 @@ fn beside() -> String {
 }
 
 /// The list question: the repository's issues, oldest filed first, a page
-/// of them, each with what its digest holds. `narrow` is GitHub's filter,
-/// which only narrows: every ticket is held to the caller's filter again.
-fn listed(narrow: &str) -> String {
-    format!("query($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId issues(first: 100, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}{narrow}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}", digest_fields())
+/// of them, each with what its digest holds. The states, the labels and
+/// the milestone number are GitHub's filter, which only narrows: every
+/// ticket is held to the caller's filter again. One not given is no filter.
+fn listed() -> String {
+    format!("query IssueList($owner: String!, $name: String!, $cursor: String, $states: [IssueState!], $labels: [String!], $milestone: String) {{ repository(owner: $owner, name: $name) {{ databaseId issues(first: 100, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}, filterBy: {{states: $states, labels: $labels, milestoneNumber: $milestone}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}", digest_fields())
 }
 
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
@@ -266,19 +315,34 @@ pub(crate) fn digest_fields() -> String {
 /// The ticket an issue is a part of, if any.
 const PARENT: &str = "parent { number repository { databaseId nameWithOwner } }";
 
-/// The question of the ticket each issue is a part of, one alias a number.
-fn parents_question(numbers: &[u64]) -> String {
-    let mut q = String::from(
-        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId",
-    );
-    for n in numbers {
-        q.push_str(&format!(
-            " {}: issue(number: {n}) {{ number {PARENT} }}",
-            alias(*n)
-        ));
-    }
-    q.push_str(" } }");
-    q
+/// The question of the ticket each issue is a part of, a slot a number.
+fn parents_question() -> String {
+    format!(
+        "query IssueParents($owner: String!, $name: String!{}) {{ repository(owner: $owner, name: $name) {{ databaseId{} }} }}",
+        crate::corpus::slot_vars(),
+        crate::corpus::slotted("issue", &format!("number {PARENT}"))
+    )
+}
+
+/// The documents this module sends.
+pub(crate) fn corpus() -> Vec<String> {
+    let whole = Window::Whole(Bound::from(NonZeroU32::MIN));
+    let last = Window::Last(NonZeroU32::MIN);
+    vec![
+        first_question(),
+        history_question(whole, true),
+        history_question(last, true),
+        history_question(whole, false),
+        history_question(last, false),
+        parts_question(),
+        blockers_question(),
+        mentions_question(),
+        listed(),
+        parents_question(),
+        paged_search_question(),
+        search_question(false),
+        search_question(true),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -560,12 +624,11 @@ impl GitHub {
         let mut digest = self.digest_of(key, &out)?;
         let rest: Rest = part(&out, "")?;
         let window = history.or(depth.history());
-        let asks = format!(
-            "{} {}",
-            beside(),
-            window.map(|w| events(None, w)).unwrap_or_default()
-        );
-        let mut first: Answer = self.ask_issue(issue, &of_issue(&asks), None, false, false)?;
+        let (question, vars) = match window {
+            Some(w) => (history_question(w, true), types_of(None)),
+            None => (first_question(), Vars::default()),
+        };
+        let mut first: Answer = self.ask_issue(issue, &question, &vars, None, false, false)?;
 
         digest.parent = self.parent_of(first.parent.take())?;
         let closer = self.newest_closer(&digest.state, first.closes.take())?;
@@ -624,7 +687,7 @@ impl GitHub {
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
         let issue = number(key)?;
-        if events(only, window).is_empty() {
+        if item_types(only).is_empty() {
             // GitHub keeps no event of these kinds: the issue's read alone
             // says whether it is there.
             let out = self.issue_answer(issue).map_err(|e| self.visible_or(&e))?;
@@ -657,9 +720,8 @@ impl GitHub {
                 got.extend(chunk.iter().map(|_| Err(o.clone())));
                 continue;
             }
-            let aliases: Vec<String> = chunk.iter().map(|n| alias(*n)).collect();
             let nodes: Vec<Got<Parented>> =
-                self.ask_aliased("the parents' question", &parents_question(chunk), &aliases);
+                self.ask_slots("the parents' question", &parents_question(), chunk);
             if let Some(Err(first @ Outcome::Spent { .. })) = nodes.first() {
                 let first = first.clone();
                 if nodes.iter().all(|n| n.as_ref().err() == Some(&first)) {
@@ -680,7 +742,8 @@ impl GitHub {
     /// A ticket's parts, whole: `Tickets::parts`.
     pub(crate) fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         let issue = number(key)?;
-        let first: Answer = self.ask_issue(issue, &of_issue(&parts(true)), None, true, false)?;
+        let none = Vars::default();
+        let first: Answer = self.ask_issue(issue, &parts_question(), &none, None, true, false)?;
         let subs = first.sub_issues.ok_or(MALFORMED)?;
         Ok(Whole::new(self.parts_from(issue, subs)?))
     }
@@ -689,8 +752,9 @@ impl GitHub {
     /// and rule as `Ticket.blockers`.
     pub(crate) fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         let issue = number(key)?;
+        let none = Vars::default();
         let first: Answer =
-            self.ask_issue(issue, &of_issue(&blocked_by(true)), None, true, false)?;
+            self.ask_issue(issue, &blockers_question(), &none, None, true, false)?;
         let blocked = first.blocked_by.ok_or(MALFORMED)?;
         Ok(Whole::new(self.blockers_from(blocked)?))
     }
@@ -705,42 +769,37 @@ impl GitHub {
             return self.list_marked(filter, bound);
         }
         let invalid = Outcome::Refused(Refusal::Invalid);
-        let mut narrow = Vec::new();
-        match filter.open {
-            Some(true) => narrow.push("states: [OPEN]".to_string()),
-            Some(false) => narrow.push("states: [CLOSED]".to_string()),
-            None => {}
+        let mut narrow = Vars::default();
+        if let Some(open) = filter.open {
+            narrow.list("states", &[if open { "OPEN" } else { "CLOSED" }]);
         }
-        if !filter.carrying.is_empty() {
-            let labels = filter
-                .carrying
-                .iter()
-                .map(|m| {
-                    let label = table::label(m).ok_or(invalid.clone())?;
-                    serde_json::to_string(&label).map_err(|_| invalid.clone())
-                })
-                .collect::<Got<Vec<String>>>()?;
-            narrow.push(format!("labels: [{}]", labels.join(", ")));
-        }
+        let labels = filter
+            .carrying
+            .iter()
+            .map(|m| table::label(m).ok_or(invalid.clone()))
+            .collect::<Got<Vec<String>>>()?;
+        narrow.list("labels", &labels);
         if let Some(target) = &filter.target {
             let no = target.as_str();
             if no.is_empty() || !no.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(invalid);
             }
-            narrow.push(format!("milestoneNumber: \"{no}\""));
+            narrow.text("milestone", no);
         }
-        let narrow = match narrow.is_empty() {
-            true => String::new(),
-            false => format!(", filterBy: {{{}}}", narrow.join(", ")),
-        };
-        let question = listed(&narrow);
+        let question = listed();
 
         let mut all: Vec<TicketDigest> = Vec::new();
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
         loop {
             let out = self
-                .ask("the list of issues", &question, None, cursor.as_deref())
+                .ask(
+                    "the list of issues",
+                    &question,
+                    &narrow,
+                    None,
+                    cursor.as_deref(),
+                )
                 .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
@@ -774,7 +833,7 @@ impl GitHub {
     /// them is `Unread(Cut)`, one past it: a partial list is never whole.
     fn list_marked(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         let words = format!("{} sort:created-asc", search_words(self, filter)?);
-        let query = paged_search_question(SEARCH_PAGE);
+        let query = paged_search_question();
         let mut all: Vec<TicketDigest> = Vec::new();
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
@@ -843,8 +902,14 @@ impl GitHub {
     /// of the search `query` holds; `0` asks the whole figure alone.
     fn search(&mut self, call: &str, query: &str, first: u32) -> Got<String> {
         let q = format!("q={query}");
-        let question = format!("query={}", search_question(first));
-        self.call(call, &["api", "graphql", "-f", &q, "-f", &question])
+        let question = format!("query={}", search_question(first > 0));
+        let mut args = vec!["api", "graphql", "-f", &q];
+        let hits = format!("first={first}");
+        if first > 0 {
+            args.extend(["-F", &hits]);
+        }
+        args.extend(["-f", &question]);
+        self.call(call, &args)
             .map_err(|e| self.outcome_queue_read(&e))
     }
 
@@ -882,11 +947,12 @@ impl GitHub {
 pub(crate) const SEARCH_PAGE: u32 = 100;
 
 /// The search question of the bounded reads: a page of the hits the words
-/// ask, from `$cursor` on, each read by [`GitHub::digest_from`]. The page
-/// says whether another waits and names its cursor.
-fn paged_search_question(first: u32) -> String {
+/// ask, [`SEARCH_PAGE`] of them from `$cursor` on, each read by
+/// [`GitHub::digest_from`]. The page says whether another waits and names
+/// its cursor.
+fn paged_search_question() -> String {
     format!(
-        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {first}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} }} }} }} }}",
+        "query SearchIssuesPage($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} }} }} }} }}",
         digest_fields()
     )
 }
@@ -940,14 +1006,15 @@ pub(crate) fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
     Ok(q)
 }
 
-/// The search question: `first` hits of the search `$q` holds, each read
-/// by [`GitHub::digest_from`]; `first: 0` asks the figure alone.
-fn search_question(first: u32) -> String {
-    if first == 0 {
-        "query($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }".to_string()
+/// The search question: `$first` hits of the search `$q` holds, each read
+/// by [`GitHub::digest_from`], when `hits`; else the figure alone.
+fn search_question(hits: bool) -> String {
+    if !hits {
+        "query SearchCount($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }"
+            .to_string()
     } else {
         format!(
-            "query($q: String!) {{ search(type: ISSUE, query: $q, first: {first}) \
+            "query SearchIssues($q: String!, $first: Int!) {{ search(type: ISSUE, query: $q, first: $first) \
              {{ pageInfo {{ hasNextPage }} nodes {{ ... on Issue {{ {} }} }} }} }}",
             digest_fields()
         )
@@ -968,10 +1035,11 @@ impl GitHub {
         &mut self,
         call: &str,
         question: &str,
+        vars: &Vars,
         issue: Option<u64>,
         cursor: Option<&str>,
     ) -> Result<String, ForgeError> {
-        let args = self.question_args(question, issue, cursor);
+        let args = self.question_args(question, vars, issue, cursor);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call(call, &args)
     }
@@ -982,9 +1050,10 @@ impl GitHub {
         &mut self,
         call: &str,
         question: &str,
+        vars: &Vars,
         cursor: Option<&str>,
     ) -> Result<String, (ForgeError, Option<String>)> {
-        let args = self.question_args(question, None, cursor);
+        let args = self.question_args(question, vars, None, cursor);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call_answer(call, &args)
     }
@@ -992,6 +1061,7 @@ impl GitHub {
     fn question_args(
         &self,
         question: &str,
+        vars: &Vars,
         issue: Option<u64>,
         cursor: Option<&str>,
     ) -> Vec<String> {
@@ -1001,6 +1071,7 @@ impl GitHub {
         if let Some(n) = issue {
             args.extend(["-F".to_string(), format!("number={n}")]);
         }
+        args.extend(vars.words().map(str::to_string));
         args.extend(["-f".to_string(), format!("query={question}")]);
         if let Some(c) = cursor {
             args.extend(["-f".to_string(), format!("cursor={c}")]);
@@ -1019,11 +1090,12 @@ impl GitHub {
         &mut self,
         issue: u64,
         question: &str,
+        vars: &Vars,
         cursor: Option<&str>,
         settle: bool,
         probe: bool,
     ) -> Got<Answer> {
-        match self.ask("the issue's question", question, Some(issue), cursor) {
+        match self.ask("the issue's question", question, vars, Some(issue), cursor) {
             Ok(out) => crate::graphql::part(&out, "/data/repository/issue", (self.now)()),
             Err(e) => {
                 let was = self.outcome(&e);
@@ -1053,15 +1125,17 @@ impl GitHub {
         settle: bool,
         probe: bool,
     ) -> Got<Took<TicketEvent>> {
-        let asks = events(kinds, window);
-        let question = of_issue(&asks);
+        let question = history_question(window, false);
+        let vars = types_of(kinds);
         let mut pages = Pages::new(matches!(window, Window::Last(_)));
         let mut all: Vec<TicketEvent> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
             let answer = match first.take() {
                 Some(a) => a,
-                None => self.ask_issue(issue, &question, cursor.as_deref(), settle, probe)?,
+                None => {
+                    self.ask_issue(issue, &question, &vars, cursor.as_deref(), settle, probe)?
+                }
             };
             let page = answer.events.ok_or(MALFORMED)?;
             let mut read = Vec::new();
@@ -1289,7 +1363,8 @@ impl GitHub {
     /// count that agrees with GitHub's.
     pub(crate) fn parts_from(&mut self, issue: u64, first: Page<Named>) -> Got<Vec<Part>> {
         let total = first.total_count.ok_or(INCONSISTENT)?;
-        let question = of_issue(&parts(true));
+        let question = parts_question();
+        let none = Vars::default();
         let mut out = Vec::new();
         let mut pages = Pages::default();
         let mut page = first;
@@ -1305,7 +1380,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
+            let more = self.ask_issue(issue, &question, &none, Some(&cursor), false, false)?;
             page = more.sub_issues.ok_or(MALFORMED)?;
         }
         if out.len() as u64 != total {
@@ -1321,7 +1396,8 @@ impl GitHub {
         issue: u64,
         first: Page<Event>,
     ) -> Got<Vec<Ref<ChangeNo>>> {
-        let question = of_issue(&mentions(true));
+        let question = mentions_question();
+        let none = Vars::default();
         let total = first.total_count;
         let mut out: Vec<Ref<ChangeNo>> = Vec::new();
         let mut pages = Pages::default();
@@ -1351,7 +1427,7 @@ impl GitHub {
             let Some(cursor) = pages.next(page.page_info)? else {
                 break;
             };
-            let more = self.ask_issue(issue, &question, Some(&cursor), false, false)?;
+            let more = self.ask_issue(issue, &question, &none, Some(&cursor), false, false)?;
             page = more.mentions.ok_or(MALFORMED)?;
         }
         // GitHub's count of them, where the question asked it: fewer read
@@ -1474,16 +1550,7 @@ mod tests {
     /// login without it would let a renamed account pass for a listed one.
     #[test]
     fn every_account_a_question_reads_comes_with_its_user_id() {
-        let whole = Window::Whole(ALL_MAX);
-        let last = Window::Last(std::num::NonZeroU32::MIN);
-        let all = [
-            of_issue(&format!("{} {}", beside(), events(None, whole))),
-            of_issue(&format!("{} {}", beside(), events(None, last))),
-            of_issue(&mentions(true)),
-            of_issue(&parts(true)),
-            listed(""),
-        ];
-        for q in all {
+        for q in corpus() {
             for (at, _) in q.match_indices("login") {
                 let rest = &q[at..];
                 let close = rest.find('}').unwrap();
@@ -1496,26 +1563,7 @@ mod tests {
     /// GitHub refuses a question that declares a variable it does not use.
     #[test]
     fn every_question_uses_each_variable_it_declares() {
-        let whole = Window::Whole(ALL_MAX);
-        let last = Window::Last(std::num::NonZeroU32::MIN);
-        let mut all = vec![
-            of_issue(&format!("{} {}", beside(), events(None, whole))),
-            of_issue(&format!("{} {}", beside(), events(None, last))),
-            of_issue(&beside()),
-            of_issue(&mentions(true)),
-            of_issue(&parts(true)),
-            listed(""),
-        ];
-        for k in [
-            HappenedKind::Marked,
-            HappenedKind::Closed,
-            HappenedKind::Unknown,
-            HappenedKind::BlockerRemoved,
-        ] {
-            all.push(of_issue(&events(Some(&[k]), whole)));
-            all.push(of_issue(&events(Some(&[k]), last)));
-        }
-        for q in all {
+        for q in corpus() {
             let (head, body) = q.split_once(')').unwrap();
             for var in head.split('$').skip(1) {
                 let name = &var[..var.find(':').unwrap()];
@@ -1523,25 +1571,36 @@ mod tests {
             }
         }
         // A kind GitHub keeps no event of asks nothing.
-        assert!(events(Some(&[HappenedKind::Priority]), whole).is_empty());
+        assert!(item_types(Some(&[HappenedKind::Priority])).is_empty());
     }
 
     #[test]
     fn a_history_asks_for_the_kinds_named_and_no_other() {
-        let whole = Window::Whole(ALL_MAX);
-        let closes = events(Some(&[HappenedKind::Closed, HappenedKind::Reopened]), whole);
-        assert!(closes.contains("itemTypes: [CLOSED_EVENT, REOPENED_EVENT]"));
-        assert!(closes.contains("first: 100, after: $cursor"));
-        // GitHub has no priority: nothing is asked for.
-        assert_eq!(events(Some(&[HappenedKind::Priority]), whole), "");
-        // Every event that can read as unknown is asked for the unknown.
-        let unknown = events(Some(&[HappenedKind::Unknown]), whole);
-        assert!(
-            unknown.contains("itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT]"),
-            "{unknown}"
+        let closes = types_of(Some(&[HappenedKind::Closed, HappenedKind::Reopened]));
+        assert_eq!(
+            closes.words().collect::<Vec<_>>(),
+            ["-f", "types[]=CLOSED_EVENT", "-f", "types[]=REOPENED_EVENT"]
         );
-        let last = events(None, Window::Last(std::num::NonZeroU32::MIN));
-        assert!(last.contains("last: 100, before: $cursor"));
+        // GitHub has no priority: nothing is asked for.
+        assert_eq!(types_of(Some(&[HappenedKind::Priority])).words().count(), 0);
+        // Every event that can read as unknown is asked for the unknown.
+        assert_eq!(
+            item_types(Some(&[HappenedKind::Unknown])),
+            [
+                "ASSIGNED_EVENT",
+                "UNASSIGNED_EVENT",
+                "MILESTONED_EVENT",
+                "ISSUE_TYPE_ADDED_EVENT",
+                "ISSUE_TYPE_CHANGED_EVENT",
+                "BLOCKED_BY_ADDED_EVENT",
+                "BLOCKED_BY_REMOVED_EVENT"
+            ]
+        );
+        assert_eq!(item_types(None).len(), EVENTS.len());
+        let whole = history_question(Window::Whole(ALL_MAX), false);
+        assert!(whole.contains("itemTypes: $types, first: 100, after: $cursor"));
+        let last = history_question(Window::Last(std::num::NonZeroU32::MIN), false);
+        assert!(last.contains("itemTypes: $types, last: 100, before: $cursor"));
         assert!(last.contains("hasPreviousPage startCursor"));
     }
 

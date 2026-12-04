@@ -348,8 +348,8 @@ const GH: &str = r#"case "$1 $2" in
   "@GQL@")
     case "$*" in
       *"labels(first: 100"*) cat "$T/fx/marks.json" ;;
-      *"issueOrPullRequest(number: 7)"*)
-        echo '{"data":{"repository":{"n7":{"__typename":"PullRequest","number":7}}}}' ;;
+      *"-F n0=7 -F use0=true"*"issueOrPullRequest(number: \$n0)"*)
+        echo '{"data":{"repository":{"s0":{"__typename":"PullRequest","number":7}}}}' ;;
       *"number=7"*) [ ! -e "$T/fx/events-fail" ] || exit 1
         cat "$T/fx/timeline.json" ;;
     esac ;;
@@ -360,7 +360,7 @@ esac"#;
 /// The timeline call of the judged read, as the arm of `number=7` tells
 /// it from the labels call.
 pub fn timeline_call() -> String {
-    format!("{GH_API} -F owner=acme -F name=widget -F number=7 -f query=")
+    format!("{GH_API} -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT -f types[]=RENAMED_TITLE_EVENT -f query=")
 }
 
 /// The repository's labels as GitHub answers them, the issue's timeline
