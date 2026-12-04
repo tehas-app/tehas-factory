@@ -357,7 +357,7 @@ pub(crate) mod fake {
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, HappenedKind, Mark,
+        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind, Mark,
         OpenWork, Scope, Site, Window, ALL_MAX,
     };
 
@@ -391,6 +391,13 @@ pub(crate) mod fake {
 
     /// The open work of `world` as the queue asks the board for it.
     pub(crate) fn work(world: &World) -> OpenWork {
+        try_open_work(world).expect("the queue read answers the test world")
+    }
+
+    /// `work` with its own answer: the page carries items the board read
+    /// refused for their own keys, and Err is what stopped the read
+    /// whole, so a test can see either instead of unwrapping it (#4050).
+    pub(crate) fn try_open_work(world: &World) -> Got<OpenWork> {
         let site = FakeSite::new(world);
         let mut board = site
             .board(&Actor::Ours(Scope::Full), Caller::new("test"))
@@ -405,7 +412,7 @@ pub(crate) mod fake {
             ChangeStates::All,
             Window::Last(NonZeroU32::new(20).unwrap()),
         ));
-        board.open_work(&ask, Bound::new(100).unwrap()).unwrap()
+        board.open_work(&ask, Bound::new(100).unwrap())
     }
 
     /// The board's answer and the open changes mapped, each mark spelt by the
@@ -566,7 +573,7 @@ mod tests {
         );
         assert_eq!(
             i["events"],
-            json!([{"event": "labeled", "label": {"id": "mark-1", "name": "act:block"},
+            json!([{"event": "labeled", "label": {"id": "LA_act:block", "name": "act:block"},
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));

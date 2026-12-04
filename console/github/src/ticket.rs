@@ -1572,6 +1572,13 @@ mod tests {
                 None => serde_json::json!({ "name": l.name }),
             })
             .collect();
+        answer_from(&nodes)
+    }
+
+    /// A board node answering the label nodes given as they are, for an
+    /// answer no `Label` can spell: one carrying `"id": null` or a value
+    /// of another type.
+    fn answer_from<T: serde::Serialize>(nodes: &[T]) -> String {
         serde_json::json!({
             "number": 7,
             "title": "t",
@@ -1666,5 +1673,44 @@ mod tests {
         .expect("the answer parses");
         assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
         assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
+    }
+
+    /// A label node that answers `"id": null` names no id either: the
+    /// board's read refuses the answer as it refuses the one that omits
+    /// the key, and the other read takes the label without an id
+    /// (#4050).
+    #[test]
+    fn a_label_node_answering_id_null_is_refused_by_the_board_read() {
+        let answer = answer_from(&[serde_json::json!({
+            "id": null,
+            "name": crate::table::APPROVAL_LABEL,
+        })]);
+        let n: Node = serde_json::from_str(&answer).expect("a node");
+        let got = GitHub::new("acme/widget", Box::new(NoAsk)).digest_from_board(n);
+        assert!(
+            matches!(&got, Err(o) if o.line() == MALFORMED.line()),
+            "{got:?}"
+        );
+        let n: Node = serde_json::from_str(&answer).expect("a node");
+        let d = GitHub::new("acme/widget", Box::new(NoAsk))
+            .digest_from(n)
+            .expect("the other read takes it");
+        assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
+        assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
+    }
+
+    /// A numeric label id is no id either: the node does not parse, so
+    /// no read gets a digest from it; the answer's parse maps that to
+    /// the same MALFORMED (#4050).
+    #[test]
+    fn a_numeric_label_id_is_no_answer() {
+        let answer = answer_from(&[serde_json::json!({
+            "id": 42,
+            "name": crate::table::APPROVAL_LABEL,
+        })]);
+        assert!(
+            serde_json::from_str::<Node>(&answer).is_err(),
+            "a numeric id does not parse as a label id"
+        );
     }
 }

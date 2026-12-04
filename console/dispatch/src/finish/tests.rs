@@ -225,6 +225,9 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
             .mark(Mark::Act(Act::Finish))
             .seeded(e)
     });
+    // The board answers finish with the pinned id, as a site answers every
+    // label it carries with one (#4050).
+    world.board_id(&Mark::Act(Act::Finish), FINISH_ID);
     let label = crate::read::board::fake::label;
     let open = crate::read::board::fake::work(&world);
     let marks = || -> Got<Whole<MarkHeld>> {
