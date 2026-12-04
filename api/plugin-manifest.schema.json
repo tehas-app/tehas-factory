@@ -293,7 +293,7 @@
           "minItems": 1,
           "maxItems": 16,
           "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-          "description": "The realms the adapter serves (spec 2.2 table :433; example [\"code-host\", \"tickets\"] at :1341). SPEC GAP: realm vocabulary and item grammar are not given; minItems 1 is inferred from the table naming the field for an adapter that serves something."
+          "description": "The realms the adapter serves (spec 2.2 table; 10.1, revision 12): the roles of the ports' Realm, \"code-host\", \"issues\" and \"tickets\"; the GitHub adapter declares all three (example in 10.1). Today the reader and this schema take any word of this grammar; the closed list of the three is held by both together when the code of tehas-factory#3597 lands. minItems 1 is inferred from the table naming the field for an adapter that serves something."
         },
         "ports": {
           "type": "array",
