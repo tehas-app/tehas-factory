@@ -45,8 +45,11 @@ impl Ended {
     /// The way a gate asking this run got no answer: each ending holds the
     /// gate (part 1.2), and none reads as an answer.
     pub fn no_answer(&self) -> NoAnswer {
-        let _ = self;
-        NoAnswer::Garbage
+        match self {
+            Ended::Full => NoAnswer::Busy,
+            Ended::Trapped(_) => NoAnswer::Trapped,
+            Ended::Failed(_) => NoAnswer::Failed,
+        }
     }
 }
 

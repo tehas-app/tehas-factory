@@ -6,7 +6,8 @@
 //! all hold the act, whatever the grant's policy. Only an answer that came
 //! back allows, and only when it says `allow`.
 
-use tehas_ports::events::Why;
+use crate::text::disarm;
+use tehas_ports::events::{GateAnswer, Verdict, Why};
 
 /// The most bytes of a run's answer that are read. A whole answer, its why
 /// of 140 characters each written as a six byte escape, is under 1 KiB.
@@ -87,23 +88,59 @@ impl Gated {
     /// The `held[].text` of an act `plugin` holds, None for an allow. It
     /// starts as part 1.2 says, "plugin <name> unavailable", and says why.
     pub fn text(&self, plugin: &str) -> Option<String> {
-        let _ = plugin;
-        None
+        match self {
+            Gated::Allow => None,
+            Gated::Refused(why) => {
+                Some(format!("plugin {plugin} refused: {}", disarm(why.as_str())))
+            }
+            Gated::Unavailable(no) => Some(format!("plugin {plugin} unavailable: {}", no.reason())),
+        }
     }
 }
 
 /// What a gate does on `reply`.
 pub fn gated(reply: Reply<'_>) -> Gated {
-    let _ = reply;
-    Gated::Allow
+    let answer = match reply {
+        Reply::NoAnswer(no) => return Gated::Unavailable(no),
+        Reply::Returned(bytes) => match read(bytes) {
+            Some(answer) => answer,
+            None => return Gated::Unavailable(NoAnswer::Garbage),
+        },
+    };
+    match (answer.answer, answer.why) {
+        (Verdict::Allow, _) => Gated::Allow,
+        (Verdict::Refuse, Some(why)) => Gated::Refused(why),
+        // A refusal with no why does not read; a word a later api adds
+        // is one this copy cannot read.
+        _ => Gated::Unavailable(NoAnswer::Garbage),
+    }
+}
+
+/// `bytes` as a gate answer of this api, by `api/gate-answer.schema.json`.
+fn read(bytes: &[u8]) -> Option<GateAnswer> {
+    if bytes.len() > ANSWER_MAX {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The alert of the operator's crash loop, for the factory's owners: core
 /// runs on, and it names each issue a gate holds for want of an answer,
 /// once, in order.
 pub fn crash_loop(held: &[u64]) -> String {
-    let _ = held;
-    String::new()
+    let mut issues = held.to_vec();
+    issues.sort_unstable();
+    issues.dedup();
+    let held = if issues.is_empty() {
+        "No gate holds an issue.".to_string()
+    } else {
+        let issues: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
+        format!("Gates hold {} until it is back.", issues.join(", "))
+    };
+    format!(
+        "The plugin operator keeps crashing and is not restarted again. \
+         Plugins are unavailable and core runs on. {held}"
+    )
 }
 
 #[cfg(test)]

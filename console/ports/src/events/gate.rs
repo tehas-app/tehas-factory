@@ -183,7 +183,10 @@ pub struct GateAnswer {
     pub why: Option<Why>,
 }
 
+/// The schema's object is closed: a field this copy does not know does not
+/// read, so the raise holds on it.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AnswerWire {
     api: u32,
     answer: Verdict,
