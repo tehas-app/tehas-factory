@@ -239,7 +239,11 @@ changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page of a 2.x view
+inline blocks tehas saw when the view was swapped in. tehas reads a page as
+a browser's tokenizer reads it (html5ever), so a comment inside a `textarea`
+or a character reference in an attribute hides no event handler and no
+refresh from it, and a block's hash is of its text with each line end as a
+line feed, the text a browser hashes. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, and the policy
 names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and

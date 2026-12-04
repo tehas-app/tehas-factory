@@ -520,8 +520,9 @@ link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
 `check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
 that runs, before anything runs it. Vetting is an aid to the person who
 approves a plugin, not the fence: the gate's content security policy on
-every view, and the grant check on every call of a run, are the boundary.
-It refuses what it cannot read for certain:
+every view, the sandbox of the frame a view runs in, and the grant check on
+every call of a run are the boundary. It refuses what it cannot read for
+certain:
 
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
   `view_wasm` lists, and the files its `vendor` lists with their sha256.
@@ -534,32 +535,41 @@ It refuses what it cannot read for certain:
   `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
   8 MiB for each module. A file of any other part is read up to 8 MiB.
 - The plugin's own code, every JavaScript file but a listed library's: no
-  line over 1,000 characters, no `eval` and no `Function` as any name, a
-  property's among them, no call of `.constructor`, no `<!--` or `-->`,
-  no escape in a name, no source map, and no `import()` of a computed
-  name. Vetting reads the code with a lexer, not the engine: a file it
-  cannot read is refused, and so is a `/` it cannot tell a division from a
-  regular expression by (after a `}`, or after a word such as `of` or
-  `yield` that is a keyword in some code and a name in other). A line
-  comment ends at every line terminator of JavaScript. A lexer cannot see
-  every way to run a string as code (a computed property, a string given
-  to a timer): those are left to the run time checks.
+  line over 1,000 characters. Each file is parsed as a module by oxc, a
+  parser of JavaScript, and a file with any error that parser reports is
+  refused. In the parsed code vetting refuses `eval`, `Function` and
+  `constructor` as any name, property or string (the name of a class's own
+  constructor is allowed), a `with` statement, an `import()` of anything
+  but a plain string, `<!--` and `-->` outside strings, comments and
+  regular expressions, and a source map. Names and strings are read as the
+  parser decodes them, so an escape or a space beyond ASCII does not change
+  what vetting sees. A parse cannot see every way to run a string as code
+  (a property computed at run time, a string given to a timer), and the
+  parser leaves some errors of strict code to the engine: those are left
+  to the checks at run time.
 - A driver imports only files of `dist/` and `tehas`. A view imports only
   files of `dist/view/`, the files `vendor` lists, the kit at
   `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`.
 - A page or a sheet loads nothing from outside: no address with a scheme or
-  a host. A page's addresses are read from `src`, `href`, `xlink:href`,
-  `srcset`, `imagesrcset`, `data`, `action`, `formaction`, `poster`,
-  `background`, `manifest`, `ping`, a refresh's `content`, its `style`
-  attributes and tags, and the page in a `srcdoc`; a sheet's from
-  `@import`, `url()`, `image-set()` and `src()`, read through its escapes.
-  A `data:` address is kept only for an image or a medium. A page holds no
-  script of its own: no `<script>` body and no event handler such as
-  `onload`, and every `<script>` is `type=module`. A character reference
-  (`&`) in any attribute or name, an HTML comment, a `<` in the text of a
-  `textarea`, `title`, `noscript`, `xmp`, `noembed`, `noframes` or
-  `iframe`, a `<base>`, markup in a style tag, an SVG `<animate>` or
-  `<set>`, and `attributionsrc` are refused, not decoded.
+  a host. A page is read by html5ever, the tokenizer of the HTML standard,
+  so its tags, comments, character references and the text of its raw text
+  elements are what a browser reads. A page's addresses are read from
+  `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
+  `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
+  `content`, its `style` attributes and tags, and the page in a `srcdoc`;
+  a sheet's from `@import`, `url()`, `image-set()` and `src()`, read
+  through its escapes. A `data:` address is kept only for an image or a
+  medium. A page holds no script of its own: no `<script>` body and no
+  event handler such as `onload`, and every `<script>` is `type=module`.
+  The gate's policy names every inline block of a page by its hash, so for
+  a script written into a page this refusal is the only check. Refused,
+  not guessed at: markup a browser reads only by recovering from an error
+  (a `<` that starts no tag, a character reference with no `;`, an
+  attribute given twice), an HTML comment or what a browser reads as one
+  (`<?`, `<!x`, `</ `), a `<` in the text of a `textarea`, `title`,
+  `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup or an `&`
+  in a style tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
+  `<set>`, and `attributionsrc`.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
   `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
