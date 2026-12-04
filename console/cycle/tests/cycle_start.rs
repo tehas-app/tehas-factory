@@ -270,6 +270,19 @@ fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() 
                 "{name}: the ask of the editor must come before the read of the labels"
             );
         }
+        // The report asks the body editor no second time, touched or not:
+        // only the adapter's blueprint read asks it, of an issue changed
+        // since it was opened, and the report's one blueprint read is the
+        // develop timeout's for the last attempt. This cycle is no develop
+        // timeout; what its report reads of the issue goes through the
+        // ticket and the comments, whose fields name no editor.
+        let text = w.gh();
+        let rest: Vec<&str> = text.lines().skip(before).collect();
+        assert_eq!(
+            count_having(&rest.join("\n"), "lastEditedAt"),
+            0,
+            "{name}: the report asks the body editor"
+        );
         assert_eq!(work_calls(&w), "7");
         lacks(&r.out, "refuse #7");
     }
