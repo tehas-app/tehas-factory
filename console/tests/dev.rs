@@ -1922,7 +1922,7 @@ fn a_disposable_clone_that_could_not_be_made_leaves_nothing() {
     let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
     d.w.stub(
         GIT_BIN,
-        &format!(r#"case " $* " in *' fetch '*) exit 1 ;; esac; exec {real} "$@""#),
+        &format!(r#"case " $* " in *'.p-fay.making fetch '*) exit 1 ;; esac; exec {real} "$@""#),
     );
     let r = d.dev(&["p-fay", "--disposable"]);
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -1995,4 +1995,91 @@ fn a_disposable_session_holds_the_lock_of_its_name_for_its_life() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(d.t().join("calls/docker.lock")).trim_end(), "held");
     assert_eq!(d.devs_with("p-hal"), Vec::<String>::new());
+}
+
+/// As `docker`, and the commit the clone was at when the container started.
+fn seeing_head(d: &Dev, name: &str) -> String {
+    format!(
+        "{}\ngit -C '{}' rev-parse HEAD >\"$T/calls/docker.head\"\nexit 0",
+        docker(),
+        d.devs.join(name).display(),
+    )
+}
+
+/// A commit on the product's remote that the checkout has not fetched.
+fn ahead(d: &Dev) -> String {
+    git(
+        &d.upstream,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "second",
+        ],
+    );
+    git(&d.upstream, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_disposable_session_starts_at_the_tip_the_product_remote_has_now() {
+    let d = Dev::new("disposable-fresh");
+    let before = git(&d.checkout, &["rev-parse", "origin/main"]);
+    let tip = ahead(&d);
+    assert_ne!(before, tip);
+    d.w.stub(DOCKER_BIN, &seeing_head(&d, "p-ida"));
+    let r = d.dev(&["p-ida", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), tip);
+    // The fetch is bounded, as the clone's own is.
+    has(&read(d.t().join("calls/timeout")), "fetch");
+    assert_eq!(git(&d.checkout, &["rev-parse", "origin/main"]), tip);
+    assert_eq!(d.devs_with("p-ida"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_start_whose_fetch_fails_refuses_with_1_and_makes_nothing() {
+    let d = Dev::new("disposable-unreachable");
+    // The product's address, at a place nothing answers.
+    let gone = d.t().join("gone/acme/widget");
+    git(
+        &d.checkout,
+        &["remote", "set-url", "origin", &gone.to_string_lossy()],
+    );
+    let r = d.dev(&["p-jo", "--disposable"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not fetch");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-jo"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    // What an earlier session of the name left stays as it was.
+    write(d.devs.join("p-kim/left.txt"), "left\n");
+    fs::create_dir_all(d.devs.join("p-kim/.git")).unwrap();
+    write(d.devs.join("p-kim.disposable"), "");
+    let r = d.dev(&["p-kim", "--disposable"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    assert_eq!(read(d.devs.join("p-kim/left.txt")), "left\n");
+    assert!(d.devs.join("p-kim.disposable").exists());
+    assert_eq!(d.containers(), 0);
+}
+
+#[test]
+fn a_kept_session_starts_from_what_the_checkout_last_fetched_and_fetches_nothing() {
+    let d = Dev::new("kept-no-fetch");
+    let before = git(&d.checkout, &["rev-parse", "origin/main"]);
+    ahead(&d);
+    // The product's address, at a place nothing answers.
+    let gone = d.t().join("gone/acme/widget");
+    git(
+        &d.checkout,
+        &["remote", "set-url", "origin", &gone.to_string_lossy()],
+    );
+    d.w.stub(DOCKER_BIN, &seeing_head(&d, "main"));
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), before);
 }
