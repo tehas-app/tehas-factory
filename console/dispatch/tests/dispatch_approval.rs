@@ -454,7 +454,10 @@ fn a_retry_tick_of_the_issue_alone_reads_no_comment() {
     // The port read of the bot's changes, too, is not asked for: the box
     // of the issue alone names neither list. The notes are read, as ever,
     // for the tick itself.
-    lacks(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    lacks(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
 }
 
 /// The code host's id of the instance bot, the viewer of a read of its own
@@ -583,7 +586,10 @@ fn a_retry_tick_takes_what_allowed_accounts_wrote_on_the_cycles_pull_request_up_
             ["issue-comment", 4002, null, "alice", "retry"]
         ])
     );
-    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
 }
 
 #[test]
@@ -628,7 +634,10 @@ fn with_images_off_a_retry_tick_still_takes_the_comments_text_and_no_link() {
     );
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     // alice's comment and the reply that ticked the box, both before or at
     // the tick: the text is taken and no link of a comment is named.
     assert_eq!(

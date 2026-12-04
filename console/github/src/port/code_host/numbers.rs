@@ -1,5 +1,5 @@
 //! `CodeHost::changes` of a filter that names numbers: those pull requests
-//! alone, asked by number, an alias each, 100 a question, so a repository
+//! alone, asked by number, a slot each, ten a question, so a repository
 //! with many pull requests is not paged to find a few. Each is read as a
 //! page of the list reads it (`PullNode::read`), and the rest of the filter
 //! is applied to what the numbers answer: the states, the author, the
@@ -10,32 +10,37 @@
 use serde_json::Value;
 
 use super::{pull_fields, PullNode};
-use crate::items::alias;
 use crate::GitHub;
 use tehas_ports::{
     AccountId, Author, Bound, ChangeDigest, ChangeFilter, Got, Outcome, Unread, Whole, ALL_MAX,
 };
 
 /// The most numbers one question asks: more go in another question.
-const PER_QUESTION: usize = 100;
+const PER_QUESTION: usize = crate::corpus::SLOTS;
 
-/// The question of the pull requests `numbers`, an alias each, with the
-/// repository's id, which the handle learns as this project's, and the
-/// account asking when `me`.
-fn question(numbers: &[u64], me: bool, bodies: bool) -> String {
+/// The question of the pull requests in its slots, with the repository's
+/// id, which the handle learns as this project's, and the account asking
+/// when `me`; each pull request's body too when `bodies`.
+fn question(me: bool, bodies: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
-    let fields = pull_fields(bodies);
-    let mut q = format!(
-        "query($owner: String!, $name: String!) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId"
-    );
-    for n in numbers {
-        q.push_str(&format!(
-            " {}: pullRequest(number: {n}) {{ {fields} }}",
-            alias(*n)
-        ));
-    }
-    q.push_str(" } }");
-    q
+    let name = match (me, bodies) {
+        (false, false) => "PullsByNumber",
+        (false, true) => "PullsByNumberBodies",
+        (true, false) => "PullsByNumberViewer",
+        (true, true) => "PullsByNumberViewerBodies",
+    };
+    format!(
+        "query {name}($owner: String!, $name: String!{}) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId{} }} }}",
+        crate::corpus::slot_vars(),
+        crate::corpus::slotted("pullRequest", &pull_fields(bodies))
+    )
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    [(false, false), (false, true), (true, false), (true, true)]
+        .map(|(me, bodies)| question(me, bodies))
+        .to_vec()
 }
 
 impl GitHub {
@@ -76,9 +81,11 @@ impl GitHub {
         me: bool,
         filter: &ChangeFilter,
     ) -> Got<Vec<ChangeDigest>> {
-        let question = question(numbers, me, filter.bodies);
-        let aliases: Vec<String> = numbers.iter().map(|n| alias(*n)).collect();
-        let asked = self.ask_aliased_beside::<Value>("the pull requests", &question, &aliases);
+        let question = question(me, filter.bodies);
+        let aliases = crate::corpus::slots(numbers.len());
+        let vars = crate::corpus::fill(numbers);
+        let asked =
+            self.ask_aliased_beside::<Value>("the pull requests", &question, &aliases, &vars);
         // A failure of the question, or of a number, fails the list before
         // anything else is read of it.
         for node in &asked.nodes {
@@ -117,14 +124,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_number_is_asked_under_its_own_alias_with_the_lists_fields() {
-        let q = question(&[12, 34], false, false);
+    fn each_number_is_asked_in_its_own_slot_with_the_lists_fields() {
+        let q = question(false, false);
         let fields = pull_fields(false);
-        assert!(q.contains(&format!(" n12: pullRequest(number: 12) {{ {fields} }}")));
-        assert!(q.contains(&format!(" n34: pullRequest(number: 34) {{ {fields} }}")));
-        assert!(q.contains("repository(owner: $owner, name: $name) { databaseId n12:"));
+        assert!(q.contains(&format!(
+            " s0: pullRequest(number: $n0) @include(if: $use0) {{ {fields} }}"
+        )));
+        assert!(q.contains(&format!(
+            " s9: pullRequest(number: $n9) @include(if: $use9) {{ {fields} }}"
+        )));
+        assert!(q.contains("repository(owner: $owner, name: $name) { databaseId s0:"));
         assert!(!q.contains("viewer"));
-        assert!(question(&[1], true, false).contains("{ viewer { databaseId } repository("));
-        assert!(question(&[1], false, true).contains(" body "));
+        assert!(question(true, false).contains("{ viewer { databaseId } repository("));
+        assert!(question(false, true).contains(" body "));
     }
 }

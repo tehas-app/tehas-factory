@@ -9,6 +9,8 @@
 //! issue with a listed-changes answer, for the state gate of
 //! `with_closer`.
 
+mod slots;
+
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -26,7 +28,9 @@ fn key(n: u64) -> TicketKey {
 
 /// Answers the two questions of the law from the recordings: the several
 /// question of 947 and the closed-since page made from its node. It keeps
-/// the queries it was asked.
+/// the queries it was asked. The several question asks its numbers in
+/// slots; the recording was made of the question that asked 947 under the
+/// alias `i947`, so it answers by that alias renamed to its slot (`slots`).
 struct B52 {
     queries: Arc<Mutex<Vec<String>>>,
 }
@@ -38,26 +42,29 @@ impl GhRunner for B52 {
             .find_map(|a| a.strip_prefix("query="))
             .unwrap_or_default()
             .to_string();
-        self.queries.lock().unwrap().push(query);
-        let asked = self.queries.lock().unwrap();
-        let last = asked.last().map(String::as_str).unwrap_or_default();
-        let file = if last.contains("i947: issue(number: 947)") {
-            "b52-several-947.json"
-        } else if last.contains("i951: issue(number: 951)") {
-            "b52-open-951.json"
-        } else if last.contains("i953: issue(number: 953)") {
-            "b52-bad-merged-953.json"
-        } else if last.contains("since: $since") {
-            "b52-since-947.json"
-        } else {
-            return Err(format!("no recording of {args:?}"));
+        self.queries.lock().unwrap().push(query.clone());
+        let several = query.starts_with("query IssuesWithClosers(");
+        let numbers = match several {
+            true => slots::asked(args),
+            false => Vec::new(),
         };
-        std::fs::read_to_string(
+        let file = match numbers.as_slice() {
+            [947] => "b52-several-947.json",
+            [951] => "b52-open-951.json",
+            [953] => "b52-bad-merged-953.json",
+            [] if query.contains("since: $since") => "b52-since-947.json",
+            _ => return Err(format!("no recording of {args:?}")),
+        };
+        let out = std::fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/recorded/closers")
                 .join(file),
         )
-        .map_err(|e| format!("no recording {file}: {e}"))
+        .map_err(|e| format!("no recording {file}: {e}"))?;
+        Ok(match several {
+            true => slots::reslot(&out, &numbers, |n| format!("i{n}")),
+            false => out,
+        })
     }
 }
 
@@ -157,7 +164,8 @@ fn the_question_asked_is_the_one_recorded() {
     let asked = queries.lock().unwrap();
     assert_eq!(asked.len(), 1, "one question for one ticket");
     let q = &asked[0];
-    assert!(q.contains("i947: issue(number: 947)"));
+    assert!(q.starts_with("query IssuesWithClosers("));
+    assert!(q.contains("s0: issue(number: $n0) @include(if: $use0)"));
     assert!(q.contains("closedByPullRequestsReferences(first: 20)"));
     assert!(q.contains("closingIssuesReferences(first: 50)"));
     assert!(q.contains("baseRepository { databaseId nameWithOwner }"));

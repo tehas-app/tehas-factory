@@ -87,25 +87,33 @@ impl CodeHost for GitHub {
         let labels = filter
             .carrying
             .iter()
-            .map(|m| super::label_of(m).map(|l| Value::String(l).to_string()))
+            .map(super::label_of)
             .collect::<Got<Vec<String>>>()?;
         if !filter.numbers.is_empty() {
             return self.changes_by_number(filter, bound);
         }
         let me = matches!(filter.author, Some(Author::Me));
         let since = filter.merged_since.max(filter.updated_since);
-        let query = format!(
-            "query={}",
-            changes_query(filter.states, me, &labels, since.is_some(), filter.bodies)
-        );
+        let query = format!("query={}", changes_query(me, filter.bodies));
         let (owner, name) = self.repo.split_once('/').unwrap_or((&self.repo, ""));
         let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-        let head = filter.head.as_ref().map(|h| format!("head={}", h.as_str()));
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("states", super::board::pull_states(filter.states));
+        vars.list("labels", &labels);
+        let (field, direction) = match since.is_some() {
+            true => ("UPDATED_AT", "DESC"),
+            false => ("CREATED_AT", "ASC"),
+        };
+        vars.text("order", field).text("direction", direction);
+        if let Some(h) = &filter.head {
+            vars.text("head", h.as_str());
+        }
         let ask = |gh: &mut Self, after: Option<&String>| -> Got<Page> {
             let from = after.map(|c| format!("after={c}"));
             let mut args = vec!["api", "graphql", "-f", &owner, "-f", &name];
-            for var in [&head, &from].into_iter().flatten() {
-                args.extend(["-f", var.as_str()]);
+            args.extend(vars.words());
+            if let Some(from) = &from {
+                args.extend(["-f", from.as_str()]);
             }
             args.extend(["-f", &query]);
             match gh.call("the pull requests", &args) {
@@ -362,36 +370,36 @@ fn read_facts(out: &str, repo: &str) -> Option<Facts> {
     Some(facts)
 }
 
-/// The GraphQL question of one page of pull requests in `states`, carrying
-/// one of `labels` (each a GraphQL string) when given, with the account
-/// asking when `me`. Newest updated first when `recent`, else oldest created first.
-/// Each pull request's body too when `bodies`.
-fn changes_query(
-    states: ChangeStates,
-    me: bool,
-    labels: &[String],
-    recent: bool,
-    bodies: bool,
-) -> String {
-    let states = match states {
-        ChangeStates::Open => "OPEN",
-        ChangeStates::Merged => "MERGED",
-        ChangeStates::Closed => "CLOSED",
-        ChangeStates::All => "OPEN, CLOSED, MERGED",
-    };
+/// The GraphQL question of one page of pull requests in `$states`, from
+/// the branch `$head` when given, carrying one of `$labels` when given,
+/// ordered by `$order` in `$direction`: newest updated first, or oldest
+/// created first. With the account asking when `me`, and each pull
+/// request's body too when `bodies`.
+fn changes_query(me: bool, bodies: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
-    let labels = match labels.is_empty() {
-        true => String::new(),
-        false => format!(", labels: [{}]", labels.join(", ")),
-    };
-    let order = match recent {
-        true => "UPDATED_AT, direction: DESC",
-        false => "CREATED_AT, direction: ASC",
+    let name = match (me, bodies) {
+        (false, false) => "PullsList",
+        (false, true) => "PullsListBodies",
+        (true, false) => "PullsListViewer",
+        (true, true) => "PullsListViewerBodies",
     };
     let fields = pull_fields(bodies);
     format!(
-        "query($owner: String!, $name: String!, $head: String, $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head{labels}, states: [{states}], orderBy: {{field: {order}}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}"
+        "query {name}($owner: String!, $name: String!, $head: String, $after: String, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {{field: $order, direction: $direction}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}"
     )
+}
+
+/// The documents this module and its parts send.
+pub(super) fn corpus() -> Vec<String> {
+    let mut all: Vec<String> = [(false, false), (false, true), (true, false), (true, true)]
+        .map(|(me, bodies)| changes_query(me, bodies))
+        .to_vec();
+    all.extend(numbers::corpus());
+    all.extend(change::corpus());
+    all.extend(activity::corpus());
+    all.extend(checks::corpus());
+    all.extend(releases::corpus());
+    all
 }
 
 /// What `PullNode::read` reads of a pull request, its body too when `bodies`:

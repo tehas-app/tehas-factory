@@ -305,7 +305,7 @@ fn an_outside_edit_after_the_label_is_not_approved_though_an_allowed_account_edi
         &r.out,
         &format!("skip #7: its text was changed by 'mallory' after alice applied {READY}"),
     );
-    has(&w.gh(), "userContentEdits(first: 100)");
+    has(&w.gh(), "-F first=100 ");
     // A history longer than the poll read holds it too.
     w.fx(
         "edits-7.json",
@@ -348,7 +348,7 @@ fn with_the_account_unknown_on_the_list_a_change_by_no_account_is_not_approved_e
     let r = w.dispatch(&["--dry-run"]);
     has(&r.out, "skip #7: its text was changed by 'ghost'");
     lacks(&r.out, "would run a cycle");
-    has(&w.gh(), "userContentEdits(first: 100)");
+    has(&w.gh(), "-F first=100 ");
 }
 
 // An edit in the history GitHub names no account for, a deleted one, is
@@ -467,7 +467,8 @@ fn an_error_at_one_issue_s_edit_history_holds_that_issue_alone() {
     let w = World::new("co-edits-item");
     two_edited_with_errors(
         &w,
-        r#"[{"type":"FORBIDDEN","path":["repository","i7","userContentEdits"],"message":"refused"}]"#,
+        // Issue 7 is asked in the first slot.
+        r#"[{"type":"FORBIDDEN","path":["repository","s0","userContentEdits"],"message":"refused"}]"#,
     );
     let r = w.dispatch(&["--dry-run"]);
     assert_eq!(r.rc, 0, "{}", r.out);

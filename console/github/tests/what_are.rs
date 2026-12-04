@@ -1,11 +1,14 @@
 //! `Tickets::what_is` and `Tickets::what_are` as the adapter answers them,
 //! replayed from its recordings under `tests/recorded/what/<state>/`: what
-//! each number names, a ticket or a change, asked in one question an alias
-//! a number. `live/` is a live read-only answer of a public repository; the
-//! rest are made by hand. Answers GitHub cannot be made to give on demand
+//! each number names, a ticket or a change, asked in one question a slot
+//! a number. Each recording answers the question it was made for, every
+//! number under an alias of its own; a slot question of numbers it holds
+//! is answered from it with the aliases renamed (`slots`). `live/` is a
+//! live read-only answer of a public repository; the rest are made by hand. Answers GitHub cannot be made to give on demand
 //! are under `tests/synthetic/what/` (`tests/synthetic/README.md`).
 
 mod answers;
+mod slots;
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -26,32 +29,15 @@ const SERVER: Outcome = Outcome::Unavailable {
 
 type Asked = Arc<Mutex<Vec<Vec<String>>>>;
 
-fn field<'a>(args: &'a [&str], name: &str) -> Option<&'a str> {
-    args.windows(2)
-        .filter(|w| w[0] == "-f" || w[0] == "-F")
-        .find_map(|w| w[1].strip_prefix(&format!("{name}=")))
-}
+use slots::field;
 
-/// The question `live/from-1` answers, whole: GitHub's `locations` in it
-/// put `n999999999` at column 289, where this text has it.
-const LIVE_QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { n1: issueOrPullRequest(number: 1) { __typename ... on Issue { number } ... on PullRequest { number } } n2: issueOrPullRequest(number: 2) { __typename ... on Issue { number } ... on PullRequest { number } } n999999999: issueOrPullRequest(number: 999999999) { __typename ... on Issue { number } ... on PullRequest { number } } } }";
-
-/// The question of `numbers` a hand-made recording answers, whole.
-fn question_of(numbers: &[u64]) -> String {
-    let mut q = String::from(
-        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {",
-    );
-    for n in numbers {
-        q.push_str(&format!(" n{n}: issueOrPullRequest(number: {n}) {{ __typename ... on Issue {{ number }} ... on PullRequest {{ number }} }}"));
-    }
-    q + " } }"
-}
-
-/// Each recording of `state` and the whole question it answers.
-fn recorded(state: &str) -> Vec<(&'static str, String)> {
-    let made = |file, numbers: &[u64]| (file, question_of(numbers));
+/// Each recording of `state` and the numbers of the question it answers,
+/// each under its alias `n<n>`. `live/from-1` is GitHub's answer to the
+/// question of 1, 2 and 999999999.
+fn recorded(state: &str) -> Vec<(&'static str, Vec<u64>)> {
+    let made = |file, numbers: &[u64]| (file, numbers.to_vec());
     match state {
-        "live" => vec![("from-1", LIVE_QUERY.to_string())],
+        "live" => vec![made("from-1", &[1, 2, 999_999_999])],
         "one" => vec![
             made("from-1", &[1]),
             made("from-2", &[2]),
@@ -70,8 +56,9 @@ fn recorded(state: &str) -> Vec<(&'static str, String)> {
     }
 }
 
-/// A runner that answers a question only from the recording of one state
-/// that answers that whole question (`recorded`), and panics on any other.
+/// A runner that answers the items' question only from a recording of one
+/// state that holds every number it asks (`recorded`), and panics on any
+/// other.
 /// `.json` is gh's answer, `.fail` the reason it failed, and `.answer.json`
 /// beside a `.fail` what gh printed as it failed.
 struct Replay {
@@ -93,20 +80,31 @@ impl GhRunner for Replay {
         assert_eq!(field(args, "owner"), Some("acme"));
         assert_eq!(field(args, "name"), Some("widget"));
         let query = field(args, "query").expect("a query");
-        let Some((file, _)) = recorded(&self.state).into_iter().find(|(_, q)| q == query) else {
-            panic!("no recording in {} of the question {query}", self.state)
+        assert_eq!(query, slots::document("Items"));
+        let asked = slots::asked(args);
+        let Some((file, held)) = recorded(&self.state)
+            .into_iter()
+            .find(|(_, held)| asked.iter().all(|n| held.contains(n)))
+        else {
+            panic!(
+                "no recording in {} of the question of {asked:?}",
+                self.state
+            )
         };
-        let read =
-            |name: String| std::fs::read_to_string(answers::at("what", &self.state, &name)).ok();
+        let read = |name: String| {
+            std::fs::read_to_string(answers::at("what", &self.state, &name))
+                .ok()
+                .map(|out| slots::reslot_held(&out, &held, &asked, |n| format!("n{n}")))
+        };
         if let Some(out) = read(format!("{file}.json")) {
             return Ok(out);
         }
-        match read(format!("{file}.fail")) {
-            Some(why) => Err(Failed {
+        match std::fs::read_to_string(answers::at("what", &self.state, &format!("{file}.fail"))) {
+            Ok(why) => Err(Failed {
                 why: why.trim_end().to_string(),
                 answer: read(format!("{file}.answer.json")),
             }),
-            None => panic!("no {file} in {}", self.state),
+            Err(_) => panic!("no {file} in {}", self.state),
         }
     }
 }
@@ -161,18 +159,17 @@ fn a_live_answer_names_a_change_a_ticket_and_nothing() {
 }
 
 #[test]
-fn the_numbers_go_in_one_question_an_alias_each() {
+fn the_numbers_go_in_one_question_a_slot_each() {
     let (mut gh, asked) = adapter("live");
-    gh.what_are(&[no(1), no(2), no(999_999_999)]);
+    gh.what_are(&[no(999_999_999), no(2), no(1)]);
     let asked = asked.lock().unwrap();
-    let query = asked[0]
-        .iter()
-        .find_map(|a| a.strip_prefix("query="))
-        .unwrap();
-    for n in [1, 2, 999_999_999] {
+    let args: Vec<&str> = asked[0].iter().map(String::as_str).collect();
+    assert_eq!(slots::asked(&args), [1, 2, 999_999_999]);
+    let query = field(&args, "query").unwrap();
+    for k in 0..3 {
         assert!(
             query.contains(&format!(
-                " n{n}: issueOrPullRequest(number: {n}) {{ __typename "
+                " s{k}: issueOrPullRequest(number: $n{k}) @include(if: $use{k}) {{ __typename "
             )),
             "{query}"
         );
@@ -318,10 +315,10 @@ fn a_failed_question_is_its_outcome_for_every_number() {
 }
 
 #[test]
-fn more_than_a_hundred_numbers_take_a_question_a_hundred() {
+fn more_than_ten_numbers_take_a_question_ten() {
     let numbers: Vec<u64> = (1..=150).rev().collect();
     let (got, calls) = what("many", &numbers);
-    assert_eq!(calls, 2);
+    assert_eq!(calls, 15);
     assert_eq!(got.len(), 150);
     for (n, a) in got {
         let want = if n % 2 == 1 { ticket(n) } else { change(n) };
@@ -341,6 +338,19 @@ fn more_numbers_than_all_max_are_cut_with_no_question() {
     let mut repeated: Vec<u64> = (1..=150).collect();
     repeated.extend((1..=past).map(|n| 1 + n % 150));
     let (got, calls) = what("many", &repeated);
-    assert_eq!(calls, 2);
+    assert_eq!(calls, 15);
     assert!(got.iter().all(|(_, a)| a.is_ok()));
+}
+
+/// Ten numbers fill one question's slots; the eleventh asks another.
+#[test]
+fn eleven_numbers_are_two_questions() {
+    let (got, calls) = what("many", &(1..=10).collect::<Vec<_>>());
+    assert_eq!((got.len(), calls), (10, 1));
+    let (got, calls) = what("many", &(1..=11).collect::<Vec<_>>());
+    assert_eq!((got.len(), calls), (11, 2));
+    for (n, a) in got {
+        let want = if n % 2 == 1 { ticket(n) } else { change(n) };
+        assert_eq!(a, want, "{n}");
+    }
 }

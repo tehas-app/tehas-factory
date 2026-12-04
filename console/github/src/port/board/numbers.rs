@@ -25,7 +25,7 @@ const CLOSERS_PAGE: usize = 10;
 
 /// One pull request by its number, `{PULL}` its digest's fields and
 /// `{CLOSERS}` the closers of each issue it closes, when asked.
-const ONE: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { databaseId pullRequest(number: $number) { {PULL}{CLOSERS} } } }";
+const ONE: &str = "query {NAME}($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { databaseId pullRequest(number: $number) { {PULL}{CLOSERS} } } }";
 
 /// The pull requests that close each issue a change closes, beside the
 /// change's own list of those issues.
@@ -38,8 +38,19 @@ fn one_query(closers: bool) -> String {
             .replace("{CLOSERS_PAGE}", &CLOSERS_PAGE.to_string()),
         false => String::new(),
     };
-    ONE.replace("{CLOSERS}", &closers)
+    let name = if closers.is_empty() {
+        "BoardOnePull"
+    } else {
+        "BoardOnePullClosers"
+    };
+    ONE.replace("{NAME}", name)
+        .replace("{CLOSERS}", &closers)
         .replace("{PULL}", &pull_fields())
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![one_query(false), one_query(true)]
 }
 
 /// Whether the ask is one this file answers: numbers and states alone,

@@ -605,9 +605,10 @@ pub fn writes_lines(w: &World) -> usize {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// How many calls ask GitHub about pull request `n`, by either link rule.
+/// How many calls ask GitHub about pull request `n`, by either link rule:
+/// the REST read, or a slot of the question by number.
 pub fn reads_of(w: &World, n: &str) -> usize {
-    let re = format!(r"pulls/{n}|pullRequest\(number: {n}\)");
+    let re = format!(r"pulls/{n}|-F n[0-9]+={n} -F use[0-9]+=true");
     grep_c(&gh_calls(w), &re)
 }
 

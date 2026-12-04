@@ -287,11 +287,16 @@ pub(crate) fn text_revision(out: &str) -> Option<String> {
 }
 
 /// The question of the issue types the repository's owner has.
-pub(crate) const ISSUE_TYPES: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } } }";
+pub(crate) const ISSUE_TYPES: &str = "query ForgeIssueTypes($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } } }";
 
 /// The question of an issue's type and the newest changes of it, each with the
 /// account that made it.
-pub(crate) const TYPE_EVENTS: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { issueType { name } timelineItems(itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT], last: 20) { nodes { __typename ... on IssueTypeAddedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeChangedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeRemovedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } } } } } }";
+pub(crate) const TYPE_EVENTS: &str = "query ForgeTypeEvents($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { issueType { name } timelineItems(itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT], last: 20) { nodes { __typename ... on IssueTypeAddedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeChangedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeRemovedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } } } } } }";
+
+/// The documents the forge's reads of this module send.
+pub(crate) fn corpus() -> Vec<String> {
+    vec![ISSUE_TYPES.to_string(), TYPE_EVENTS.to_string()]
+}
 
 /// A GraphQL answer, or why it is none: one that carries errors is no whole
 /// answer (`crate::graphql`'s rule, in the forge's words).

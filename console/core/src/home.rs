@@ -186,10 +186,21 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
+    /// The plugin gate's token, for its access questions alone.
+    Access,
+    /// The token of the update's read of tehas's releases, with the
+    /// installation and login of the release repository's owner beside it.
+    Release,
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 3] = [TokenDir::App, TokenDir::Cycle, TokenDir::Session];
+    pub const ALL: [TokenDir; 5] = [
+        TokenDir::App,
+        TokenDir::Cycle,
+        TokenDir::Session,
+        TokenDir::Access,
+        TokenDir::Release,
+    ];
 
     /// The path relative to the home, for the consts and tests that pin it.
     pub const fn relative(self) -> &'static str {
@@ -197,6 +208,8 @@ impl TokenDir {
             TokenDir::App => "state/github",
             TokenDir::Cycle => "state/github-cycle",
             TokenDir::Session => "state/github-session",
+            TokenDir::Access => "state/github-access",
+            TokenDir::Release => "state/github-release",
         }
     }
 }
@@ -565,13 +578,21 @@ mod tests {
             (TokenDir::App, "/h/state/github"),
             (TokenDir::Cycle, "/h/state/github-cycle"),
             (TokenDir::Session, "/h/state/github-session"),
+            (TokenDir::Access, "/h/state/github-access"),
+            (TokenDir::Release, "/h/state/github-release"),
         ];
         for (t, want) in cases {
             assert_eq!(at(h().token_dir(t)), want, "{t:?}");
         }
         assert_eq!(
             TokenDir::ALL.map(|t| t.relative()),
-            ["state/github", "state/github-cycle", "state/github-session"]
+            [
+                "state/github",
+                "state/github-cycle",
+                "state/github-session",
+                "state/github-access",
+                "state/github-release"
+            ]
         );
     }
 }

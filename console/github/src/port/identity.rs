@@ -32,7 +32,12 @@ use tehas_ports::{
 /// The question of who the token is. GraphQL's `viewer` answers for a
 /// person's token and for an App's installation token alike; REST's `user`
 /// refuses the second.
-const VIEWER: &str = "query { viewer { login databaseId } }";
+const VIEWER: &str = "query Viewer { viewer { login databaseId } }";
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![VIEWER.to_string()]
+}
 
 impl Identity for GitHub {
     /// GraphQL's `viewer`, one priced call, then the account read of the id
