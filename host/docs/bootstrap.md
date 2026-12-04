@@ -41,6 +41,7 @@ sudo git clone <the platform repository> /opt/tehas   # root's own copy: see bel
 cd /opt/tehas
 sudo ./bootstrap.sh root boss     # 1. as root, naming the tehas user; runs step 2 as boss too
 sudo ./bootstrap.sh slice         # only if step 1 could not install the slice, or it changed
+sudo ./bootstrap.sh plugins boss  # after the first install.sh: the plugin users and units of boss's instance
 sudo ./bootstrap.sh dev boss alice   # optional: let the account alice type "tehas dev"
 sudo ./bootstrap.sh clock         # optional, for a host that is a VM: see below
 ```
@@ -104,6 +105,72 @@ and there is no logout in the middle. A shell of that user that was open before
 gets the group at its next login. The user must be able to read the directory
 `bootstrap.sh` is in: root's copy in `/opt/tehas`, cloned with root's default
 umask, is. `--root-only` stops before step 2, for running it by hand later.
+
+Before step 2 it runs the `plugins` part below for the user's instance, and
+it checks that part whole before it installs the first package, so a part
+that would stop stops the run before anything is changed. It checks it again
+just before it makes it, after the slice. `--move <id> <path>` is the
+`plugins` part's.
+
+### `plugins <user> [--move <id> <path>]`
+
+The system users and units that run plugins for the instance of `<user>`,
+apart from that user. `root` runs it too; run it alone after the first
+`install.sh`, when the instance directory exists. Every name is
+`tehas-<role>-<id>`, 17 characters whatever the instance is called: the role
+is `ad` (the adapter host) or `op` (the operator), and `<id>` is the first 8
+hex digits of the SHA-256 of the instance directory's path. The id is taken
+the first time and kept in `/etc/tehas/instances/<id>`, which holds the path.
+From then on the record counts, not the hash. For each instance it makes:
+
+- the group `tehas-<id>`, with `<user>` in it. The services of `<user>` get
+  the group once its user manager starts again: after a reboot, or with
+  `sudo systemctl restart user@<uid>.service`;
+- the users `tehas-ad-<id>` and `tehas-op-<id>`, each with a group of its own
+  name, no home and no login shell;
+- `/var/lib/tehas/<id>/`, root's, with `view` (the user's, group
+  `tehas-op-<id>`, 0750: the views the operator reads), `sock` (the adapter
+  host's, group `tehas-<id>`, 2750: its sockets, which only `<user>` can
+  open), `fetch` (root's, group `tehas-<id>`, 0770: the jobs `<user>`
+  writes), `staged` (the adapter host's, group `tehas-<id>`, 0750: what the
+  fetch-only run fetched) and `op` (the operator's own, 0700);
+- the units `tehas-ad-<id>.service` (the adapter host),
+  `tehas-af-<id>.service` (its fetch-only run) and `tehas-af-<id>.timer`
+  (each 15 minutes), and `tehas-op-<id>.service` (the operator), from
+  `host/plugins`, in `/etc/systemd/system`. They run the programs in
+  `~/tehas/libexec`, and are skipped until `install.sh` puts a program
+  there. Each sees an empty home but for the programs, read-only, with
+  `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
+  The operator has no network;
+- `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
+  adapter host and the operator, and start the fetch-only run, as one full
+  `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
+  them through it.
+
+Root reads the instance path as `<user>`: the first line of
+`~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
+trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
+
+It stops, before any change and naming what failed, when: the instance path
+is not a plain absolute path (letters, digits, `.`, `-`, `_` and `/` only);
+the instance directory is not owned by `<user>`, asked as `<user>`;
+a name it would make belongs to something else (an account, a group, a unit
+or a directory it did not make for this instance); a record is malformed or
+two records name one path; another account than root can write
+`/var/lib/tehas/<id>` or a directory above it; or a plugin user could write
+`~/tehas/libexec` or a directory above it; or another account than root can
+change the unit templates in `host/plugins` or a directory above them. Run
+again, it changes nothing, but for what it mends: a unit that is not enabled
+is enabled again, and a unit whose text changed is restarted if it runs.
+The units run the programs in `~/tehas/libexec` only; `install.sh` with
+`TEHAS_HOME` elsewhere says so and restarts nothing.
+
+A moved instance directory is refused: a path with no record, while a
+record names a path that is gone, stops the run. Record the move with
+`sudo ./bootstrap.sh plugins <user> --move <id> <path>`, which keeps the id,
+or remove the record when that instance is gone for good. The move is the
+instance of `<user>`'s, and its record is written only once every other check
+holds.
 
 ### `slice`
 

@@ -1,0 +1,54 @@
+# Written by bootstrap.sh for the instance @ID@ (@INSTANCE@). Run it again to change this file: an edit here is lost.
+# The adapter host: the one process of the instance that reaches the network
+# for an adapter plugin, as a user of its own (plugin spec 10.5). It serves
+# the callers of the login user @LOGIN@ on sockets in @VAR@/sock, which only
+# that user's group for the instance can open.
+[Unit]
+Description=Tehas: the adapter host of the instance @ID@
+# Installed before the program is: until install.sh puts it in place, a start
+# is skipped, not failed.
+ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+
+[Service]
+Type=simple
+User=tehas-ad-@ID@
+Group=tehas-ad-@ID@
+ExecStart=@HOME@/tehas/libexec/tehas-adapter
+Restart=on-failure
+UMask=0007
+# The login user's home is empty here: the programs come back read-only, and
+# the settings, the state store and the instance directory are hidden in case
+# a bind ever reaches them.
+ProtectHome=tmpfs
+@HOMETMPFS@
+BindReadOnlyPaths=@HOME@/tehas/libexec
+InaccessiblePaths=-@HOME@/.config/tehas -@HOME@/tehas/state -@INSTANCE@
+ProtectSystem=strict
+ReadWritePaths=@VAR@/sock
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# A token in its memory never reaches a core file or swap (spec 10.10).
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=1G
+CPUQuota=100%
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy
+
+[Install]
+WantedBy=multi-user.target
