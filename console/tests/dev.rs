@@ -2545,3 +2545,44 @@ fn a_session_with_a_login_first_removes_what_sessions_killed_before_their_end_le
     assert!(!d.logins("alice").exists());
     carol.release();
 }
+
+#[test]
+fn of_two_writers_neither_takes_the_others_question_for_a_session() {
+    let d = Dev::new("caller-two-writers");
+    d.user_is(200, "alice");
+    // A directory a session killed before its end left, whose lock no one
+    // holds.
+    fs::create_dir_all(d.logins("alice")).unwrap();
+    let logins = d.logins("alice").parent().unwrap().to_path_buf();
+    // The first writer is asking whether a session of alice runs: it holds
+    // the lock of the login's writes and, for the moment of its question,
+    // the session's lock. The second writer starts then, and must wait for
+    // the writes' lock before it asks, so it never takes the first one's
+    // question for a session: it asks GitHub nothing and keeps nothing.
+    let console = console_of(&d);
+    let r = d.w.sh(&format!(
+        "exec 8>>{writes} && flock 8 && exec 9>>{session} && flock 9 || exit 70\n\
+         ( exec 8>&- 9>&-; printf 'ghu_two\\n' | '{console}' dev token alice >\"$T/calls/second.out\" 2>&1; \
+           echo $? >\"$T/calls/second.rc\" ) &\n\
+         second=$!\n\
+         sleep 1\n\
+         kill -0 $second 2>/dev/null && echo second-waits\n\
+         flock -u 9 && exec 9>&-\n\
+         flock -u 8 && exec 8>&-\n\
+         wait $second",
+        writes = quote(&logins.join("alice.write.lock").display().to_string()),
+        session = quote(&logins.join("alice.lock").display().to_string()),
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "second-waits");
+    let out = read(d.t().join("calls/second.out"));
+    assert_eq!(read(d.t().join("calls/second.rc")).trim(), "3", "{out}");
+    has(&out, "no session acts as alice");
+    assert_eq!(d.w.calls("curl"), "");
+    assert_eq!(names(&d.logins("alice"), |_| true), Vec::<String>::new());
+}
+
+/// The console program a caller runs.
+fn console_of(d: &Dev) -> String {
+    d.t().join("tree/libexec/console").display().to_string()
+}

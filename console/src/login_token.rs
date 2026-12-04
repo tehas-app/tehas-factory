@@ -526,6 +526,27 @@ mod tests {
         assert!(!home.login_token_dir("alice").exists());
     }
 
+    #[test]
+    fn the_session_lock_is_never_taken_through_a_link() {
+        let d = TestDir::new("login-token-lock-link");
+        let home = Home::new(d.path());
+        let logins = home.token_dir(TokenDir::Logins);
+        fs::create_dir_all(&logins).unwrap();
+        let elsewhere = d.path().join("elsewhere.lock");
+        std::os::unix::fs::symlink(&elsewhere, logins.join("alice.lock")).unwrap();
+        assert!(lock(&home, "alice").is_err());
+        assert!(!elsewhere.exists());
+        // A link to a file that is there: refused the same, the file as it was.
+        fs::write(&elsewhere, "left\n").unwrap();
+        assert!(lock(&home, "alice").is_err());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "left\n");
+        // A session's start through it is refused, and makes nothing.
+        let start = start(&home, "alice", Duration::ZERO, &whose_is("alice"));
+        assert_eq!(start.unwrap_err(), 78);
+        assert!(!home.login_token_dir("alice").exists());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "left\n");
+    }
+
     fn whose_is(login: &'static str) -> impl Fn(&str) -> Got<String> {
         move |_: &str| Ok(login.to_string())
     }
