@@ -1626,15 +1626,19 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
     let wait = std::time::Duration::from_secs(2);
     // The holder commits dozens of times under one wait and stays on the
     // file for about four waits: an opener that did not restart its deadline
-    // on progress would time out while the queue is still held. The wait is
-    // long enough that a loaded runner is unlikely to starve the holder past it.
+    // on progress would time out while the queue is still held.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let holder_file = db::path(&home);
     let holder = std::thread::spawn(move || {
         let conn = Connection::open(&holder_file).unwrap();
         conn.busy_timeout(std::time::Duration::from_secs(60))
             .unwrap();
-        conn.execute_batch("CREATE TABLE holder_progress (seq INTEGER)")
+        // No sync: a commit moves the file when it writes, not when the disk
+        // confirms it. With the default sync each commit waited on the disk,
+        // and on a host whose disk was busy one commit took a second or more,
+        // so the holder made no progress for a whole wait and the test failed
+        // on the host's disk, not on the open.
+        conn.execute_batch("PRAGMA synchronous = OFF; CREATE TABLE holder_progress (seq INTEGER)")
             .unwrap();
         let mut seq = 0i64;
         while stop_r.try_recv().is_err() {
@@ -1785,7 +1789,11 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             let conn = Connection::open(&file).unwrap();
             conn.busy_timeout(std::time::Duration::from_secs(60))
                 .unwrap();
-            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // No sync, as for the queue test's holder: a commit that waits on
+            // a busy disk can stall past the whole wait, and the open would
+            // time out on the host's disk, not on its own deadline.
+            conn.execute_batch("PRAGMA synchronous = OFF; BEGIN IMMEDIATE")
+                .unwrap();
             // The open starts only once the write lock is really held.
             held_s.send(()).unwrap();
             let start = std::time::Instant::now();
