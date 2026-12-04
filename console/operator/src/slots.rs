@@ -1,32 +1,35 @@
 //! The cap on runs at once. A run takes a slot or is refused; the slot is
-//! freed when the run ends, by a trap or a panic as well.
+//! freed when the run ends, by a trap or a panic as well, and its host
+//! calls abandoned at their deadline have ended.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct Slots {
     cap: usize,
-    taken: AtomicUsize,
+    taken: Arc<AtomicUsize>,
 }
 
 /// A taken slot, freed on drop.
-pub(crate) struct Slot<'a>(&'a AtomicUsize);
+#[derive(Debug)]
+pub(crate) struct Slot(Arc<AtomicUsize>);
 
 impl Slots {
     pub(crate) fn new(cap: usize) -> Slots {
         Slots {
             cap,
-            taken: AtomicUsize::new(0),
+            taken: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    pub(crate) fn take(&self) -> Option<Slot<'_>> {
+    pub(crate) fn take(&self) -> Option<Slot> {
         self.taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < self.cap).then_some(n + 1)
             })
             .ok()
-            .map(|_| Slot(&self.taken))
+            .map(|_| Slot(self.taken.clone()))
     }
 
     pub(crate) fn taken(&self) -> usize {
@@ -34,7 +37,7 @@ impl Slots {
     }
 }
 
-impl Drop for Slot<'_> {
+impl Drop for Slot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
