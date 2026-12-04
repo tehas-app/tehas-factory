@@ -331,3 +331,18 @@ fn a_trap_of_the_plugins_own_is_a_failure_not_a_limit() {
     });
     assert!(matches!(ended, Err(Ended::Failed(_))), "{ended:?}");
 }
+
+#[test]
+fn memory64_and_shared_memory_are_refused() {
+    let operator = Operator::new(1).expect("an operator");
+    for memory in ["(memory i64 1)", "(memory 1 1 shared)"] {
+        let wat =
+            format!("(component (core module $M {memory}) (core instance $m (instantiate $M)))");
+        assert!(
+            Component::new(operator.engine(), &wat).is_err(),
+            "{memory} compiled"
+        );
+    }
+    let plain = "(component (core module $M (memory 1)) (core instance $m (instantiate $M)))";
+    Component::new(operator.engine(), plain).expect("a plain memory compiles");
+}
