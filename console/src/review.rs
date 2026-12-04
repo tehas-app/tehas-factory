@@ -4,7 +4,6 @@
 //! 2.0. The module keeps its name until src/export.rs takes `git_global` from
 //! another path; T6's regroup renames it after what it holds.
 
-use std::env;
 use std::process::{Command, Stdio};
 use tehas_core::sandbox;
 
@@ -24,16 +23,11 @@ pub fn git_global(key: &str) -> String {
 }
 
 // What the image's runner says it can do, by the sandbox's own check; empty
-// when docker does not answer in time.
-pub(crate) fn capabilities(image: &str) -> String {
-    let wait = env::var("TEHAS_CAPS_WAIT").unwrap_or_default();
-    let shape = !wait.is_empty()
-        && wait.len() <= 4
-        && !wait.starts_with('0')
-        && wait.bytes().all(|b| b.is_ascii_digit());
-    let wait = if shape { wait.as_str() } else { "120" };
+// when docker does not answer in time. The seconds to wait come from the
+// caller, which read them at `sandbox::caps_wait`.
+pub(crate) fn capabilities(image: &str, wait: u64) -> String {
     Command::new("timeout")
-        .args(["-k", "10", wait])
+        .args(["-k", "10", &wait.to_string()])
         .args(sandbox::capabilities(image))
         .stderr(Stdio::null())
         .output()

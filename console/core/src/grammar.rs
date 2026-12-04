@@ -79,6 +79,34 @@ pub fn an_end(word: &str) -> bool {
 /// of `factory_sessions`.
 pub const MILLWRIGHT: &str = "millwright";
 
+/// The hows of an approval record, in the order the store's `approval-record`
+/// prints them in a refusal. Every reader of the word matches this set: the
+/// shape of a record in core's `approval`, the `how` regex in attach's
+/// `given`, and the store's `CURRENT_HOWS`. Each of them pins its check to
+/// this set by a test of its own.
+pub const APPROVAL_HOWS: [&str; 7] = [
+    "millwright",
+    "approved",
+    "refresh",
+    "outage-retry",
+    "host",
+    "answer",
+    "reply",
+];
+
+/// The how of an approval `tehas start` records on the host (#1967): no
+/// GitHub login gave it, and its row says `host` for the account too.
+pub const HOST: &str = "host";
+
+/// The how of a retry an answer of `tehas answer` asked for (#2782): the
+/// account the answer was given for, and the question's comment.
+pub const ANSWER: &str = "answer";
+/// The how of a retry a person's reply on the issue asked for (#2782).
+pub const REPLY: &str = "reply";
+/// The how of a start an allowed account's label approved (`label` before
+/// schema 30).
+pub const APPROVED: &str = "approved";
+
 /// The fewest characters an MCP API key has.
 pub const MCP_KEY_MIN: usize = 32;
 
@@ -161,6 +189,29 @@ mod tests {
         // The one word the store, analytics and the MCP server all read. Each
         // of them has a test of its own that its word is this one.
         assert_eq!(MILLWRIGHT, "millwright");
+    }
+
+    #[test]
+    fn the_approval_how_words_have_one_owner() {
+        // The seven words of an approval record's how, in the order the
+        // store's approval-record prints them in a refusal. The readers in
+        // core, attach and the store each pin that their check is this set.
+        assert_eq!(
+            APPROVAL_HOWS,
+            [
+                "millwright",
+                "approved",
+                "refresh",
+                "outage-retry",
+                "host",
+                "answer",
+                "reply"
+            ]
+        );
+        assert_eq!(APPROVED, "approved");
+        assert_eq!(HOST, "host");
+        assert_eq!(ANSWER, "answer");
+        assert_eq!(REPLY, "reply");
     }
 
     #[test]

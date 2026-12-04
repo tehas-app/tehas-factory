@@ -534,9 +534,9 @@ impl Writer {
         }
         let n = a.get("start").and_then(Value::as_u64).unwrap_or(0);
         let how = if a.get("refresh_pr").is_some() {
-            "refresh"
+            tehas_core::read_only::HOW_REFRESH
         } else {
-            "cycle"
+            tehas_core::read_only::HOW_CYCLE
         };
         if tehas_core::read_only::record(&self.home, n, how, &crate::clock::iso_now()).is_err() {
             log.push(format!(

@@ -203,10 +203,11 @@ pub fn images(m: &Models, url: &str, key: &str) -> Value {
 /// Whether the image's pi-rukas takes --continue-pr
 /// natively.
 pub fn continues() -> bool {
-    let wait = std::env::var("TEHAS_CAPS_WAIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(120);
+    // The poll has refused a wait it cannot read at its start; one reaching
+    // here anyway asks nothing and gets no answer.
+    let Ok(wait) = tehas_core::sandbox::caps_wait() else {
+        return false;
+    };
     let r = run(
         "docker",
         &[

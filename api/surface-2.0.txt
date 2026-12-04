@@ -14,6 +14,8 @@
 #
 # Lines are only added, at the end, in the release that brings the name.
 # From v2.0.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
 # console/tests/surface.rs fails when the surface loses a
 # name of this file, and when it has one this file does not list yet.
 
@@ -1239,3 +1241,35 @@ field epics.epics[].url
 field epics.generatedAt
 field epics.repo
 field epics.unlinked
+command config
+command config set
+field status.capacity
+field status.capacity.ceilingBytes
+field status.capacity.maxCycles
+field status.capacity.sliceContainers
+field status.last
+field status.last.attempt
+field status.last.by
+field status.last.console
+field status.last.cycle
+field status.last.how
+field status.last.issue
+field status.last.progress
+field status.last.since
+field status.last.status
+field status.last.statusText
+field status.last.updatedAt
+field status.running[].attempt
+field status.running[].console
+field status.running[].status
+field status.running[].statusText
+field status.running[].updatedAt
+field status.starts
+field status.starts[].at
+field status.starts[].change
+field status.starts[].change.body
+field status.starts[].change.branch
+field status.starts[].change.title
+field status.starts[].how
+field status.starts[].issue
+field status.starts[].workspace

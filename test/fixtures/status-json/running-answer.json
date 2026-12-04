@@ -1,0 +1,1 @@
+[{"issue":12,"cycle":"12-3","since":"2026-10-17T11:20:00Z","how":"approved","by":"alice","status":"running","statusText":"Reviewing.","console":"console-12.txt","updatedAt":"2026-10-17T13:58:00Z","attempt":3,"progress":{"step":"review"}},{"issue":15,"since":"2026-10-17T13:59:00Z","how":"hand"}]

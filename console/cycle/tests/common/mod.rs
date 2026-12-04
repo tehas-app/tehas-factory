@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN};
 
 /// The stub gh. A body given on standard input is written down as an argument,
 /// as the cycle's own calls give it. Its fixtures are named beside each arm.
@@ -96,7 +96,7 @@ taken() {
   jq -n --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "[{id: 4002, body: \$b, created_at: \$t}]" >"$T/fx/comments.json"
 }
-not_found() { echo "message: Not Found" >&2; exit 1; }
+not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 # api_rest <verb> <path-glob>: whether this is gh api -X <verb> on that path
 # of the issues endpoint.
 api_rest() {
@@ -440,7 +440,7 @@ impl World {
         fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
-            "docker",
+            DOCKER_BIN,
             "[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
         );
         for s in ["fake-status", "fake-console", "systemctl"] {

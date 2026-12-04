@@ -33,8 +33,14 @@ pub const MOST_LEFT: usize = 100;
 
 static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9T:.Z-]+\z").unwrap());
 static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]+\z").unwrap());
+// The words are core's set, joined: attach reads a manifest's how and must
+// accept exactly the words `approval-record` writes.
 static HOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(approved|outage-retry|millwright|refresh|host|answer|reply)\z").unwrap()
+    Regex::new(&format!(
+        "^({})\\z",
+        tehas_core::grammar::APPROVAL_HOWS.join("|")
+    ))
+    .unwrap()
 });
 
 static NULL: Value = Value::Null;
@@ -1027,4 +1033,28 @@ fn write_whole(file: &Path, manifest: &str) -> Result<(), Refused> {
         let _ = fs::remove_file(&new);
         ("unwritable", format!("{}: {e}", file.display()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The how of a manifest is the set core's `grammar` owns: exactly those
+    /// words match, and no shape a manifest must not carry does.
+    #[test]
+    fn the_how_regex_pins_to_the_one_owner() {
+        for word in tehas_core::grammar::APPROVAL_HOWS {
+            assert!(HOW.is_match(word), "{word}");
+        }
+        for no in [
+            "bogus",
+            "hand",
+            "Approved",
+            "approved\n",
+            "approved reply",
+            "",
+        ] {
+            assert!(!HOW.is_match(no), "{no:?}");
+        }
+    }
 }

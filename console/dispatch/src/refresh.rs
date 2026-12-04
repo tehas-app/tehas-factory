@@ -64,11 +64,11 @@ fn request(at: &str, c: &Conflict) -> String {
 /// What the refresh rule makes of the pull request asked for: the request
 /// to write, or why there is none. UNKNOWN is written, as the dispatcher
 /// waits on it: GitHub computes the state lazily.
-fn asked(node: &Value, bot: &str, repo: &str, control: u64) -> Result<Conflict, String> {
+fn asked(node: &Value, bot: &str, repo: &str) -> Result<Conflict, String> {
     if node.get("state").and_then(Value::as_str) != Some("OPEN") {
         return Err("it is not open".into());
     }
-    let why = refresh_why(&pull_read(node), bot, repo, control);
+    let why = refresh_why(&pull_read(node), bot, repo);
     if !why.is_empty() {
         return Err(why);
     }
@@ -147,7 +147,6 @@ struct Run {
     dir: PathBuf,
     log: PathBuf,
     repo: String,
-    control: u64,
     bot: String,
 }
 
@@ -198,7 +197,7 @@ impl Run {
             print(said(pr, None, None, Some(&why)));
             return self.fail(&why);
         }
-        let c = match asked(&node, &self.bot, &self.repo, self.control) {
+        let c = match asked(&node, &self.bot, &self.repo) {
             Ok(c) => c,
             Err(why) => {
                 let (issue, head) = named(&node);
@@ -245,12 +244,10 @@ pub fn main(args: &[&str]) -> i32 {
         return 64;
     };
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let number = |k: &str| set(k).and_then(|v| v.parse::<u64>().ok());
-    let (Some(home), Some(log), Some(repo), Some(control)) = (
+    let (Some(home), Some(log), Some(repo)) = (
         set("TEHAS_HOME"),
         set("TEHAS_REFRESH_LOG"),
         set("TEHAS_REPO"),
-        number("TEHAS_CONTROL_ISSUE"),
     ) else {
         eprintln!(
             "tehas-dispatch: refresh needs the settings tehas refresh loads (lib/config.sh, tehas_load)"
@@ -262,7 +259,6 @@ pub fn main(args: &[&str]) -> i32 {
         dir: tehas_core::home::Home::new(&home).state(tehas_core::home::State::Refreshes),
         log: PathBuf::from(log),
         repo,
-        control,
         bot: set("TEHAS_BOT_LOGIN").unwrap_or_default(),
     };
     let store = home.join("libexec/store").to_string_lossy().into_owned();
@@ -295,7 +291,7 @@ mod tests {
     }
 
     fn ask(p: &Value) -> Result<Conflict, String> {
-        asked(p, "bot[bot]", "a/b", 1)
+        asked(p, "bot[bot]", "a/b")
     }
 
     #[test]
@@ -324,7 +320,6 @@ mod tests {
             dir: Home::new(&*d).state(State::Refreshes),
             log: d.join("logs/refresh.log"),
             repo: "a/b".into(),
-            control: 1,
             bot: "bot".into(),
         };
         let store = d.join("store").to_string_lossy().into_owned();
@@ -413,7 +408,9 @@ mod tests {
         let mut fork = pull(50, 7);
         fork["isCrossRepository"] = json!(true);
         assert!(ask(&fork).is_err());
-        assert!(ask(&pull(50, 1)).is_err(), "the control issue");
+        // The old control number is kept like any other issue: a pull that
+        // closes it qualifies now.
+        assert!(ask(&pull(50, 1)).is_ok(), "the control issue is work");
         let mut merged = pull(50, 7);
         merged["state"] = json!("MERGED");
         assert_eq!(ask(&merged).unwrap_err(), "it is not open");
