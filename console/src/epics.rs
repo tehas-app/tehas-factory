@@ -231,8 +231,8 @@ where
 // How the answer's scalars are read: a number written as a string is
 // read; a field of a wrong type is a bad answer and refuses the page; and a
 // field that is absent or null reads as no value, as GitHub's GraphQL says
-// absent with null; it is never a silently invented default. Nodes of no number join neither list,
-// as the old untyped read left them out.
+// absent with null; it is never a silently invented default. Nodes of no
+// number join neither list, as the old untyped read left them out.
 
 /// A JSON list, or no list when the field is null; another type, and nodes
 /// of the wrong shape, refuse the whole read: an answer whose list is not a
