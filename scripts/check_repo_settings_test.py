@@ -796,6 +796,37 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertTrue(any(l.startswith("ok") and "2 branch rulesets" in l for l in lines), lines)
 
+    def test_a_branch_ruleset_names_each_vxy_branch_exactly(self):
+        # The engine workflow counts a vX.Y branch whose rules block its
+        # deletion and force pushes and require a pull request. A ruleset
+        # that reaches vX.Y branches by a pattern gives those rules to a
+        # branch any account that can push creates, at any commit, so the
+        # pattern is refused whatever the ruleset's enforcement or exclude.
+        for include in (["refs/heads/v*"], ["refs/heads/v*.*"], ["refs/heads/v[0-9].[0-9]"], ["refs/heads/v?.?"],
+                        ["refs/heads/v2.*"], ["refs/heads/v2.1*"], ["refs/heads/v10.?"], ["refs/heads/*"],
+                        ["refs/heads/**"], ["refs/**"], ["**"], ["~ALL"], ["refs/heads/{v2.1,v2.2}"],
+                        ["refs/heads/main", "refs/heads/v2.*"], [None]):
+            for enforcement in ("active", "evaluate", "disabled"):
+                w = self.world()
+                w.list_rulesets({"id": 1, "name": "main", "target": "branch"},
+                                {"id": 2, "name": "branches", "target": "branch"})
+                w.write("repos_octo_widgets_rulesets_2.json",
+                        main_ruleset(name="branches", enforcement=enforcement,
+                                     conditions={"ref_name": {"include": include, "exclude": ["refs/heads/v1.0"]}}))
+                self.assertEqual(w.fails(), [f"the branch ruleset 'branches' reaches vX.Y branches by the pattern "
+                                             f"{include[-1]!r}, not by their names: a branch any account that can push "
+                                             "creates under it, at any commit, would count as protected for an "
+                                             "engine tag"], (include, enforcement))
+        for include in (["refs/heads/v2.1"], ["refs/heads/v2.1", "refs/heads/v2.2"], ["refs/heads/feature/*"],
+                        ["refs/heads/release-*"], ["refs/heads/refactor/coding-standard-v2"], ["~DEFAULT_BRANCH"],
+                        ["refs/heads/va*"], ["refs/heads/v2-*"], ["refs/heads/v2.1-*"], ["refs/tags/*"], []):
+            w = self.world()
+            w.list_rulesets({"id": 1, "name": "main", "target": "branch"},
+                            {"id": 2, "name": "branches", "target": "branch"})
+            w.write("repos_octo_widgets_rulesets_2.json",
+                    main_ruleset(name="branches", conditions={"ref_name": {"include": include, "exclude": []}}))
+            self.assertEqual(w.fails(), [], include)
+
     def test_the_token_is_not_sent_on_a_redirect(self):
         src = settings_mod.Source("https://api.example", None, "secret-value")
         req = src.request("/repos/octo/widgets", None)
@@ -976,6 +1007,42 @@ class EngineWorkflow(unittest.TestCase):
             status, out = self.guard()
             self.assertEqual(status, 1, (answer, out))
             self.assertIn("the rules of main are not a list of rules", out)
+
+    def test_a_name_that_reads_as_a_remote_branch_refuses_the_tag(self):
+        # git reads a short name as a ref under refs/, a tag or a branch
+        # before a remote branch, so a tag named origin/main at a commit
+        # that is not on main would stand for main. The guard names the
+        # remote branch in full, and refuses a name that reads two ways.
+        self.branch("main", 0, self.PROTECTED)
+        self.git("tag", "origin/main", self.commits[2])
+        status, out = self.guard()
+        self.assertEqual(status, 1, out)
+        self.assertIn("origin/main is ambiguous: refs/tags/origin/main names it too", out)
+        self.assertNotIn("is on main", out)
+        # At a commit main holds, the name still reads two ways.
+        self.branch("main", 2, self.PROTECTED)
+        status, out = self.guard()
+        self.assertEqual(status, 1, out)
+        self.assertIn("origin/main is ambiguous: refs/tags/origin/main names it too", out)
+        self.git("tag", "-d", "origin/main")
+        self.assertEqual(self.guard()[0], 0)
+        for other in ("refs/origin/v2.1", "refs/heads/origin/v2.1", "refs/tags/origin/v2.1"):
+            self.branch("main", 0, self.PROTECTED)
+            self.branch("v2.1", 0, self.PROTECTED)
+            self.git("update-ref", other, self.commits[2])
+            status, out = self.guard()
+            self.assertEqual(status, 1, (other, out))
+            self.assertIn(f"origin/v2.1 is ambiguous: {other} names it too", out)
+            self.assertNotIn("is on v2.1", out)
+            self.git("update-ref", "-d", other)
+
+    def test_the_guard_reads_the_remote_branch_by_its_full_name(self):
+        # The ambiguity refusal aside, the branch is read as
+        # refs/remotes/origin/<branch>, never by a name git may read as
+        # something else.
+        step = engine_step("the tag names the pinned componentize-js")
+        self.assertIn('git merge-base --is-ancestor HEAD "refs/remotes/origin/$b"', step)
+        self.assertNotIn('"origin/$b"', step)
 
     def test_the_tag_names_the_pinned_version_and_an_admin_pushed_it(self):
         self.branch("main", 2, self.PROTECTED)
