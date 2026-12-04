@@ -261,7 +261,7 @@ allowed = [
 ]
 comment = "//"
 max = 0
-why = "A regex floor at 0: nothing outside the ports and the adapter reads the names. The pattern catches only the names `digest` and `d`, so a read through any other name passes it; the dispatch test the_label_names_of_a_digest_are_never_read holds the rule, and the digest-labels entry of docs/architecture.md says what it proves. New with ports Decided 130: TicketDigest.labels is for display alone, and a caller decides on marks. A module that shows the names joins `allowed` in the pull request that adds it, with a comment saying what it shows. A read anywhere else is a rise."
+why = "A regex floor; the dispatch test is the pin. The pattern catches only the names `digest` and `d`, so a read through any other name passes it; that test is the_label_names_of_a_digest_are_never_read, and the digest-labels entry of docs/architecture.md says what it proves. New with ports Decided 130: TicketDigest.labels is for display alone, and a caller decides on marks. A module that shows the names joins `allowed` in the pull request that adds it, with a comment saying what it shows. A read anywhere else is a rise."
 
 # The events (T11.1): each name is written once, in the events module.
 
