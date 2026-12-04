@@ -165,6 +165,13 @@ fn spec(subject: &str, changes: &[(&str, Option<&str>)]) -> CommitSpec {
 
 /// A fake with two commits: `README` then `src/main.js` and a secret.
 fn with_history() -> (Fake, String, String) {
+    let (mut fake, first, second) = unnarrowed_history();
+    fake.leave_out("secrets").expect("left out");
+    (fake, first, second)
+}
+
+/// The history of `with_history`, with nothing left out.
+fn unnarrowed_history() -> (Fake, String, String) {
     let mut fake = Fake::new();
     let first = fake
         .commit(spec("start", &[("README", Some("one\n"))]))
@@ -179,7 +186,6 @@ fn with_history() -> (Fake, String, String) {
             ],
         ))
         .expect("commit");
-    fake.leave_out("secrets").expect("left out");
     (fake, first, second)
 }
 
@@ -308,6 +314,18 @@ fn git_answers_the_arranged_history() {
     );
     assert_eq!(p.read("/product/README"), Ok(b"two\n".to_vec()));
     assert_eq!(
+        p.git2::<(Result<Vec<u8>, Error>,)>("git-show", &first[..4], "README")
+            .0,
+        Ok(b"one\n".to_vec()),
+        "a sha of four digits names its commit"
+    );
+    for rev in [&first[..3], "HEAD~2", "HEAD~9", "HEAD^^"] {
+        let shown = p
+            .git2::<(Result<Vec<u8>, Error>,)>("git-show", rev, "README")
+            .0;
+        assert!(matches!(shown, Err(Error::Missing(_))), "{rev}: {shown:?}");
+    }
+    assert_eq!(
         p.git2::<(Result<bool, Error>,)>("git-is-ancestor", &first, "main")
             .0,
         Ok(true)
@@ -351,16 +369,25 @@ fn git_answers_the_arranged_history() {
             .0,
         Ok(b"two\n".to_vec())
     );
+    let missing = p
+        .git2::<(Result<Vec<TreeEntry>, Error>,)>("git-tree", "HEAD", "lib")
+        .0;
+    assert!(matches!(missing, Err(Error::Missing(_))), "{missing:?}");
+    let file = p
+        .git2::<(Result<Vec<TreeEntry>, Error>,)>("git-tree", "HEAD", "README")
+        .0;
+    assert!(matches!(file, Err(Error::Refused(_))), "{file:?}");
 
     let diff = p
         .git2::<(Result<String, Error>,)>("git-diff", &first, &second)
         .0
         .expect("diff");
-    assert!(diff.contains("--- a/README\n+++ b/README\n"), "{diff}");
-    assert!(diff.contains("-one\n+two\n"), "{diff}");
-    assert!(
-        diff.contains("--- /dev/null\n+++ b/src/main.js\n"),
-        "{diff}"
+    assert_eq!(
+        diff,
+        "diff --git a/README b/README\n--- a/README\n+++ b/README\n\
+         @@ -1,1 +1,1 @@\n-one\n+two\n\
+         diff --git a/src/main.js b/src/main.js\n--- /dev/null\n+++ b/src/main.js\n\
+         @@ -0,0 +1,1 @@\n+run()\n"
     );
 
     let log = p
@@ -394,12 +421,80 @@ fn git_answers_the_arranged_history() {
     );
 }
 
+/// Law (Git): a commit that removes a file (a change with no data) takes it
+/// out of that commit's tree and out of the product, and keeps it in the
+/// commits before.
+#[test]
+fn a_removed_file_is_gone_from_the_head_and_the_product() {
+    let (mut fake, _, second) = with_history();
+    let third = fake
+        .commit(spec("drop", &[("src/main.js", None)]))
+        .expect("commit");
+    let mut p = Probe::new([Grant::Product], fake);
+
+    assert_eq!(
+        p.call::<_, (Result<Vec<String>, Error>,)>("git-files", (third.as_str(),))
+            .0,
+        Ok(vec!["README".to_string()])
+    );
+    let shown = p
+        .git2::<(Result<Vec<u8>, Error>,)>("git-show", "HEAD", "src/main.js")
+        .0;
+    assert!(matches!(shown, Err(Error::Missing(_))), "{shown:?}");
+    assert_eq!(
+        p.git2::<(Result<Vec<u8>, Error>,)>("git-show", &second, "src/main.js")
+            .0,
+        Ok(b"run()\n".to_vec())
+    );
+    assert!(matches!(
+        p.read("/product/src/main.js"),
+        Err(Error::Missing(_))
+    ));
+    assert_eq!(paths(p.list("/product", true)), ["/product/README"]);
+    let log = p
+        .call::<_, (Result<Vec<Commit>, Error>,)>("git-log", ("HEAD", Some("src"), 10u32))
+        .0
+        .expect("log");
+    assert_eq!(log[0].paths, ["src/main.js"]);
+}
+
 /// Law (Git): a left-out path is gone at every commit and refused when
 /// asked for by name, under `/product` too.
 #[test]
 fn a_left_out_path_is_gone_at_every_commit() {
-    let (fake, _, second) = with_history();
+    // A blob's sha is made from its bytes alone, so the secret's sha is read
+    // where nothing is left out.
+    let mut open = Probe::new([Grant::Product], unnarrowed_history().0);
+    let secret = open
+        .git2::<(Result<Vec<TreeEntry>, Error>,)>("git-tree", "HEAD", "secrets")
+        .0
+        .expect("tree")[0]
+        .sha
+        .clone();
+    assert_eq!(
+        open.call::<_, (Result<Vec<u8>, Error>,)>("git-blob", (secret.as_str(),))
+            .0,
+        Ok(b"hush\n".to_vec())
+    );
+
+    let (mut fake, _, second) = with_history();
+    fake.changed("secrets/key", ChangeKind::Modified)
+        .expect("change");
+    fake.changed("README", ChangeKind::Modified)
+        .expect("change");
     let mut p = Probe::new([Grant::Product], fake);
+
+    let blob = p
+        .call::<_, (Result<Vec<u8>, Error>,)>("git-blob", (secret.as_str(),))
+        .0;
+    assert!(matches!(blob, Err(Error::Missing(_))), "{blob:?}");
+    assert_eq!(
+        p.git0::<(Result<Vec<Change>, Error>,)>("git-status").0,
+        Ok(vec![Change {
+            path: "README".into(),
+            kind: ChangeKind::Modified
+        }])
+    );
 
     let files = p
         .call::<_, (Result<Vec<String>, Error>,)>("git-files", (second.as_str(),))
@@ -694,7 +789,7 @@ fn a_test_fails_only_the_functions_of_the_world() {
     {
         assert_eq!(fake.fail(f, err), Ok(()), "{f}");
     }
-    for other in ["fs.open", "fs", "", "markdown.pages"] {
+    for other in ["fs.open", "fs", "", "markdown.pages", "log.log"] {
         let refused = fake.fail(other, Error::Missing("x".into()));
         assert!(
             matches!(refused, Err(Error::Refused(_))),
@@ -721,6 +816,9 @@ fn a_test_fails_only_the_functions_of_the_world() {
     assert_eq!(p.write("/out/b", b"b"), Err(errors[1].clone()));
     assert_eq!(p.chat(1), Err(errors[2].clone()));
     assert_eq!(p.module("bin/t.js", &[], &[]), Err(errors[3].clone()));
+    // A call a test made fail is still kept: the run asked it.
+    assert_eq!(p.fake().asked().len(), 1);
+    assert_eq!(p.fake().ran().len(), 1);
     assert_eq!(p.load("calc"), Err(errors[4].clone()));
     assert_eq!(
         p.call::<_, (Result<Vec<Commit>, Error>,)>("git-log", ("HEAD", None::<&str>, 1u32))

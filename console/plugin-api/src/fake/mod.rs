@@ -33,6 +33,10 @@ pub use rest::{Export, Module, Ran};
 /// them.
 const FUNCTIONS: &str = include_str!("../../../../api/wit/functions.txt");
 
+/// The functions of the world that answer no error, so a failure a test
+/// arranged for them could never reach the run.
+const NO_ERROR: &[&str] = &["log.log"];
+
 /// The cap on one file a run writes: the `/state` quota of the operator's
 /// limits (normative part 1.4), which `cap` lowers for a test.
 const WRITE_CAP: usize = 256 << 20;
@@ -129,10 +133,15 @@ impl Fake {
     }
 
     /// Makes the next call of a function fail with `err`. `name` is as in
-    /// `api/wit/functions.txt`; another name is refused.
+    /// `api/wit/functions.txt`; another name is refused, and so is a
+    /// function that answers no error (`log.log`), since its failure could
+    /// never fire.
     pub fn fail(&mut self, name: &str, err: Error) -> Result<(), Error> {
         if !functions().any(|f| f == name) {
             return Err(refused(format!("{name:?} is no function of the world")));
+        }
+        if NO_ERROR.contains(&name) {
+            return Err(refused(format!("{name} answers no error to fail with")));
         }
         self.failures.insert(name.to_string(), err);
         Ok(())
@@ -152,12 +161,13 @@ impl Fake {
         &self.writes
     }
 
-    /// The requests `model.chat` was given, in order.
+    /// The requests `model.chat` was given, in order, those a test made fail
+    /// included.
     pub fn asked(&self) -> &[ChatRequest] {
         &self.asked
     }
 
-    /// The `run.module` calls, in order.
+    /// The `run.module` calls, in order, those a test made fail included.
     pub fn ran(&self) -> &[Ran] {
         &self.ran
     }
