@@ -14,7 +14,7 @@ use wasmtime::component::{Component, Instance, Linker};
 use wasmtime::{Config, Engine, Store, Trap};
 
 use crate::deadline;
-use crate::limits::{Cause, Limits, Memory};
+use crate::limits::{over_count, Cause, Limits, Memory};
 use crate::slots::Slots;
 
 /// Runs at once by default: 8 runs at the 128 MiB cap are 1 GiB, half of
@@ -184,9 +184,10 @@ fn ticks(time: Duration) -> u64 {
     u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
-/// Why a run's call failed: a limit, named, or the run's own failure.
+/// Why a run's call failed: a limit, named, or the run's own failure. An
+/// instance, memory or table past the counts is the memory limit.
 fn ended(e: wasmtime::Error, over_memory: bool) -> Ended {
-    if over_memory {
+    if over_memory || over_count(&e) {
         return Ended::Trapped(Cause::Memory);
     }
     match e.downcast_ref::<Trap>() {
@@ -199,6 +200,39 @@ fn ended(e: wasmtime::Error, over_memory: bool) -> Ended {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::{INSTANCES, MEMORIES, TABLES};
+
+    /// Instantiates `instances` core instances of a module of `memories`
+    /// empty memories and `tables` empty tables.
+    fn parts(instances: usize, memories: usize, tables: usize) -> Result<(), Ended> {
+        let operator = Operator::new(1).expect("an operator");
+        let wat = format!(
+            "(component (core module $M{}{}){})",
+            " (memory 0)".repeat(memories),
+            " (table 0 funcref)".repeat(tables),
+            " (core instance (instantiate $M))".repeat(instances),
+        );
+        let component = Component::new(operator.engine(), wat).expect("it compiles");
+        let linker = Linker::new(operator.engine());
+        let limits = Limits::for_timeout(Duration::from_secs(30));
+        operator.run(&component, &linker, limits, (), |_, _| Ok(()))
+    }
+
+    fn over(ended: Result<(), Ended>) -> bool {
+        matches!(ended, Err(Ended::Trapped(Cause::Memory)))
+    }
+
+    #[test]
+    fn the_counts_hold_up_to_their_limit_and_no_further() {
+        parts(INSTANCES, 0, 0).expect("every instance");
+        assert!(over(parts(INSTANCES + 1, 0, 0)), "one instance past");
+        parts(MEMORIES, 1, 0).expect("every memory");
+        assert!(over(parts(MEMORIES + 1, 1, 0)), "one memory past");
+        parts(1, MEMORIES, 0).expect("every memory in one instance");
+        assert!(over(parts(1, MEMORIES + 1, 0)), "one memory past in one");
+        parts(TABLES, 0, 1).expect("every table");
+        assert!(over(parts(TABLES + 1, 0, 1)), "one table past");
+    }
 
     #[test]
     fn time_is_whole_ticks_rounded_up_and_one_more() {

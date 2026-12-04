@@ -19,6 +19,31 @@ const FUEL_PER_SECOND: u64 = 10_000_000_000;
 /// The bytes a table element is counted as: a pointer on a 64-bit host.
 const TABLE_ELEMENT: usize = 8;
 
+// The counts of a run's core instances, memories and tables. Part 1.4 has
+// no number for them, so they are the smallest the plugins need. They
+// matter because every memory reserves about 4 GiB of address space
+// however small it is, and costs nothing against the byte cap: with
+// wasmtime's default of 10,000 a run could take the address space every
+// other run needs. At these counts a run reserves about 75 GiB, and RUNS
+// runs well under 1% of a 64-bit host's user address space.
+//
+// The engine component (part 1, componentize-js's StarlingMonkey after
+// WASI-Virt), measured by instantiating it under ever smaller counts,
+// needs 9 instances, 2 memories and 4 tables.
+const ENGINE_INSTANCES: usize = 9;
+const ENGINE_MEMORIES: usize = 2;
+const ENGINE_TABLES: usize = 4;
+/// The modules a run may load through `wasm.load` (part 1.1): each is an
+/// instance of its own with a memory and a table. Part 1.1 caps their
+/// bytes, not their number.
+const MODULES: usize = 16;
+/// Core instances per run.
+pub(crate) const INSTANCES: usize = ENGINE_INSTANCES + MODULES;
+/// Linear memories per run.
+pub(crate) const MEMORIES: usize = ENGINE_MEMORIES + MODULES;
+/// Tables per run.
+pub(crate) const TABLES: usize = ENGINE_TABLES + MODULES;
+
 /// What one run may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -70,9 +95,19 @@ impl fmt::Display for OverMemory {
 
 impl std::error::Error for OverMemory {}
 
+/// Whether `e` is wasmtime's refusal of an instance, memory or table past
+/// the limiter's counts. It has no type of its own, so its words are
+/// matched; the laws on the counts hold them.
+pub(crate) fn over_count(e: &wasmtime::Error) -> bool {
+    e.chain().any(|e| {
+        let e = e.to_string();
+        e.starts_with("resource limit exceeded: ") && e.contains(" count too high")
+    })
+}
+
 /// Counts the bytes of every memory and table of one run against its cap.
 /// A growth past it traps the run, rather than answering -1 to code that
-/// may not check.
+/// may not check. It also caps the run's instances, memories and tables.
 #[derive(Debug)]
 pub(crate) struct Memory {
     cap: usize,
@@ -122,6 +157,18 @@ impl ResourceLimiter for Memory {
     ) -> wasmtime::Result<bool> {
         self.grow(desired.saturating_sub(current).checked_mul(TABLE_ELEMENT))
     }
+
+    fn instances(&self) -> usize {
+        INSTANCES
+    }
+
+    fn memories(&self) -> usize {
+        MEMORIES
+    }
+
+    fn tables(&self) -> usize {
+        TABLES
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +200,23 @@ mod tests {
         assert!(m.table_growing(0, 1, None).is_err());
         let mut m = Memory::new(usize::MAX);
         assert!(m.table_growing(0, usize::MAX, None).is_err());
+    }
+
+    #[test]
+    fn the_counts_hold_the_engine_and_its_modules() {
+        let m = Memory::new(MEMORY);
+        assert_eq!((m.instances(), m.memories(), m.tables()), (25, 18, 20));
+    }
+
+    #[test]
+    fn only_a_count_past_the_limit_is_over_count() {
+        let count = wasmtime::format_err!("resource limit exceeded: memory count too high at 19");
+        assert!(over_count(&count));
+        assert!(over_count(&count.context("instantiating")));
+        assert!(!over_count(&wasmtime::format_err!(
+            "resource limit exceeded"
+        )));
+        assert!(!over_count(&wasmtime::format_err!("memory count too high")));
     }
 
     #[test]
