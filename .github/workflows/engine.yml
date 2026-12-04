@@ -264,7 +264,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # host/versions.env alone, for the pinned gh: no code of the tree runs.
+          # host/versions.env alone, for the pinned gh. The next step sources it,
+          # so it is the one file of the tree that runs here; nothing else of
+          # the tree is checked out.
           sparse-checkout: host/versions.env
           sparse-checkout-cone-mode: false
       - name: gh at the pinned version
