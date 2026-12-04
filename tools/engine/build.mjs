@@ -51,6 +51,9 @@ await writeFile(join(dir, "engine.js"), bootstrap);
 if (preopens.getDirectories().length === 0) {
   _addPreopen("/", "/");
 }
+// componentize-js takes the working directory as the base of the source's
+// path, as jco runs it: the directory that holds engine.js.
+process.chdir(dir);
 const built = await componentize(bootstrap, {
   sourceName: "engine.js",
   witPath,

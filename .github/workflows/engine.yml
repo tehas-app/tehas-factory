@@ -55,6 +55,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
+    name: build and check the engine
     # A clean GitHub-hosted runner, gone after the job. A pull request from a
     # fork runs here too: the job holds no credential and writes nothing.
     runs-on: ubuntu-24.04
@@ -177,6 +178,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   attest:
+    name: attest the engine's provenance
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-24.04
@@ -201,6 +203,7 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/dist/${{ needs.build.outputs.name }}
   publish:
+    name: publish the engine
     if: github.event_name == 'push'
     needs: [build, attest]
     runs-on: ubuntu-24.04
