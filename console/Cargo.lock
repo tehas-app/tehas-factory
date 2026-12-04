@@ -2636,6 +2636,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-operator"
+version = "0.1.0"
+dependencies = [
+ "tehas-plugin-api",
+ "wasmtime",
+]
+
+[[package]]
 name = "tehas-ops"
 version = "0.1.0"
 dependencies = [

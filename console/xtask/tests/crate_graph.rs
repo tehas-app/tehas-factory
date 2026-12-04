@@ -31,6 +31,7 @@ const LAYERS: &[&[&str]] = &[
         "tehas-host-feed",
         "tehas-mesh-feed",
         "tehas-front",
+        "tehas-operator",
     ],
     &["tehas-mcp", "tehas-dispatch", "tehas-cycle"],
     &["tehas-ops"],
