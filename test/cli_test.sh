@@ -62,7 +62,7 @@ t_no_instance
 
 t_case "tehas work, tehas index and tehasbot cycle stop with 78 on a missing setting, and 64 on a bad word first"
 reset
-t_instance TEHAS_GITHUB_APP_ID=1 TEHAS_CONTROL_ISSUE=1
+t_instance TEHAS_GITHUB_APP_ID=1
 for words in "$tehas work 7" "$tehas index" "$bot cycle 7"; do
   t_run "$words"
   t_eq "$t_rc" 78
@@ -262,7 +262,7 @@ t_case "every command in the usage of tehas has a text that says how to use it"
 reset
 T_ENV=(TEHAS_CONSOLE="$T_CONSOLE")
 names=$(TEHAS_CONSOLE=$T_CONSOLE "$T_ROOT/bin/tehas" help | sed -n 's/^  tehas \([a-z-]*\).*/\1/p' | grep -v -x help | tr '\n' ' ')
-t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api disk preview limit order blockers epics start answer question refresh wake drain history export state top console analytics mcp github pause resume stop freeze thaw "
+t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api disk preview limit config order blockers epics start answer question refresh wake drain history export state top console analytics mcp github pause resume stop freeze thaw "
 for name in $names; do
   t_run "$T_ROOT/bin/tehas help $name"
   t_eq "$t_rc" 0

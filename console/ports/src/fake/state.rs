@@ -188,6 +188,10 @@ pub(crate) struct State {
     /// Issues whose comments the site refuses to give: the read of
     /// them fails, as a refused read of one issue fails.
     pub broken_comments: Vec<u64>,
+    /// Whether a same-item ticket answers its notes as the item's
+    /// comments, as the site that wires both faces of one issue does.
+    /// Off by default: a same-item ticket answers none.
+    pub same_item_notes: bool,
     pub changes: Vec<ChangeRec>,
     pub accounts: Vec<AccountRec>,
     pub targets: Vec<Target>,
@@ -387,6 +391,7 @@ impl State {
             items: Vec::new(),
             comments: Vec::new(),
             broken_comments: Vec::new(),
+            same_item_notes: false,
             changes: Vec::new(),
             accounts: Vec::new(),
             targets: Vec::new(),

@@ -83,6 +83,119 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
     Ok(found)
 }
 
+/// `text` with `line` in place of the first assignment of `name`, and every
+/// later one taken out; at the end when the text has none. Every other line
+/// keeps its bytes, its line end included. The one rewrite of a line of
+/// `instance.env`, for `tehas setup` and `tehas config set`.
+///
+/// A line is taken for `name` as [`assignments`] counts it, each line alone.
+/// It does not keep what the file means when a counted line is part of a
+/// larger shell construct: inside an `if`, a quote, a here-doc or a line
+/// that runs on. `tehas config set` checks for that before it writes: a
+/// name assigned on exactly one [`plain`] line or none, no here-doc and no
+/// line outside a comment that ends in a backslash ([`runs_on`]), the lines
+/// [`before`] each counted line asked of bash whether they form complete
+/// commands, and a source of the new text, run once in its own environment,
+/// that gives the values asked for and every other exported name the value
+/// the old file gave it. Those checks guard an ordinary file against a
+/// mistake; they do not prove the meaning of a crafted one kept.
+pub fn with_line(text: &str, name: &str, line: &str) -> String {
+    let prefix = format!("{name}=");
+    let mut out = String::with_capacity(text.len() + line.len() + 1);
+    let mut done = false;
+    for l in text.split_inclusive('\n') {
+        if !assigns(l, &prefix) {
+            out.push_str(l);
+        } else if !done {
+            out.push_str(line);
+            out.push('\n');
+            done = true;
+        }
+    }
+    if !done {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// How many lines of `text` [`with_line`] takes for `name`: each that, read
+/// alone, blanks and `export ` taken off, starts `NAME=`.
+pub fn assignments(text: &str, name: &str) -> usize {
+    let prefix = format!("{name}=");
+    text.split_inclusive('\n')
+        .filter(|l| assigns(l, &prefix))
+        .count()
+}
+
+fn assigns(line: &str, prefix: &str) -> bool {
+    statement(line).is_some_and(|s| s.starts_with(prefix))
+}
+
+/// Whether every line of `text` that [`with_line`] takes for `name` is a
+/// plain top-level `NAME=value`: from the line's first byte, no `export `, and
+/// a value that is a word of letters, digits and `_ . , : / @ % + = -` alone,
+/// or such a word in one pair of single or double quotes, blanks allowed
+/// inside. Anything else is refused rather than read as shell: a redirection,
+/// a here-doc, a trailing backslash, an open quote, a `;` or a `$`. It reads
+/// each line alone: a block around the line, or a line before it that runs on
+/// into it, is not seen.
+pub fn plain(text: &str, name: &str) -> bool {
+    let prefix = format!("{name}=");
+    text.lines()
+        .filter(|l| assigns(l, &prefix))
+        .all(|l| l.strip_prefix(&prefix).is_some_and(plain_value))
+}
+
+/// The text of the lines before the first line [`with_line`] takes for
+/// `name`, line ends kept, or None when no line is taken. A counted line
+/// stands alone only when this text is complete shell, which bash is asked.
+pub fn before<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        if assigns(l, &prefix) {
+            return Some(&text[..at]);
+        }
+        at += l.len();
+    }
+    None
+}
+
+/// Whether `text` holds a here-doc, a `<<` that is not `<<<` on any line
+/// that is not a comment, or a line that is not a comment and ends in a
+/// backslash. Each can make a line [`with_line`] rewrites part of a larger
+/// construct that `bash -n` on the lines before it does not refuse: the body
+/// or the end of a here-doc, or the tail of the line before. Read as bytes,
+/// not as shell: a `<<` in a quote counts too.
+pub fn runs_on(text: &str) -> bool {
+    text.lines().any(|l| {
+        !l.trim_start().starts_with('#')
+            && (l.ends_with('\\')
+                || l.match_indices("<<")
+                    .any(|(i, _)| !l[i + 2..].starts_with('<') && !l[..i].ends_with('<')))
+    })
+}
+
+fn plain_value(value: &str) -> bool {
+    let word = |w: &str, blanks: bool| {
+        w.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || "_.,:/@%+=-".contains(c)
+                || (blanks && (c == ' ' || c == '\t'))
+        })
+    };
+    for q in ['\'', '"'] {
+        if let Some(inner) = value.strip_prefix(q) {
+            return inner.strip_suffix(q).is_some_and(|w| word(w, true));
+        }
+    }
+    word(value, false)
+}
+
 /// A line without its blanks and its `export `, or None for a blank line or
 /// a comment.
 fn statement(line: &str) -> Option<&str> {
@@ -122,6 +235,107 @@ fn unquote(v: &str, q: char) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_line_replaces_the_first_drops_the_rest_and_keeps_every_other_byte() {
+        let text = "# keep me\r\nGH_TOKEN='s3cr3t'\nA=1\n  export A=2\nAB=3\n\nA_B=4\nlast";
+        assert_eq!(
+            with_line(text, "A", "A=9"),
+            "# keep me\r\nGH_TOKEN='s3cr3t'\nA=9\nAB=3\n\nA_B=4\nlast"
+        );
+    }
+
+    #[test]
+    fn plain_takes_only_whole_top_level_assignments() {
+        assert!(plain("", "A"));
+        assert!(plain(
+            "# A=0\nB=2 ; A=3\nA=1\nA='x y'\nA=\"x y\"\nAB=1;2\n",
+            "A"
+        ));
+        for bad in [
+            "if true; then\n  A=3\nfi\n",
+            "export A=1\n",
+            "A=1; B=2\n",
+            "A=1 && B=2\n",
+            "A=1 || B=2\n",
+            "A=1 | cat\n",
+            "A=$(nproc)\n",
+            "A=`nproc`\n",
+            "A=1 B=2\n",
+            "A=1\tB=2\n",
+            "A='x' y\n",
+            "A=2<<true\nB=evil\ntrue\n",
+            "A=2>/p\n",
+            "A=2</p\n",
+            "A=1\\\n0\n",
+            "A=(1)\n",
+            "A={1}\n",
+            "A='1\n",
+            "A=x'y'\n",
+            "A='x'y\n",
+            "A=\"$X\"\n",
+            "A=~/x\n",
+            "A=1#x\n",
+        ] {
+            assert!(!plain(bad, "A"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn runs_on_finds_a_here_doc_or_a_trailing_backslash_outside_a_comment() {
+        for bad in [
+            "cat <<EOF\nA=1\nEOF\n",
+            "A=1\n: <<-'X'\nX\n",
+            "B=x<<y\n",
+            "B=1 \\\nA=2\n",
+            "B=1\\",
+        ] {
+            assert!(runs_on(bad), "{bad:?}");
+        }
+        for good in [
+            "",
+            "A=1\n# cat <<EOF\n  # <<x\n",
+            "read -r B <<< \"x\"\nA=1\n",
+            "B='a \\ b'\n",
+            "# a comment ends \\\nA=1\n",
+            "# a || b &&\n  # x |\nA=1\n",
+            "B='a | b'\n",
+            "[[ -e / ]] &&\nA=2\n",
+            "if [ -r \"$HOME/p.env\" ]; then\n  . \"$HOME/p.env\"\nfi\nA=1\n",
+        ] {
+            assert!(!runs_on(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn before_is_the_text_above_the_first_counted_line() {
+        assert_eq!(before("", "A"), None);
+        assert_eq!(before("B=1\n# A=0\n", "A"), None);
+        assert_eq!(before("A=1\nB=2\n", "A"), Some(""));
+        assert_eq!(
+            before("# x\r\nif y; then\n  export A=1\nfi\nA=2\n", "A"),
+            Some("# x\r\nif y; then\n")
+        );
+    }
+
+    #[test]
+    fn assignments_counts_the_lines_with_line_takes() {
+        assert_eq!(assignments("", "A"), 0);
+        assert_eq!(assignments("# A=0\nAB=1\nB=2 ; A=3\n", "A"), 0);
+        assert_eq!(assignments("A=1\n", "A"), 1);
+        assert_eq!(
+            assignments("if x; then\nA=1\nfi\n  export A=2\nN='a\nA=3\nb'\n", "A"),
+            3
+        );
+    }
+
+    #[test]
+    fn with_line_adds_a_new_name_at_the_end() {
+        assert_eq!(with_line("", "A", "A=1"), "A=1\n");
+        assert_eq!(with_line("B=2\n", "A", "A=1"), "B=2\nA=1\n");
+        assert_eq!(with_line("B=2", "A", "A=1"), "B=2\nA=1\n");
+        assert_eq!(with_line("# A=0\n", "A", "A=1"), "# A=0\nA=1\n");
+    }
 
     #[test]
     fn a_comment_or_blank_line_does_not_end_the_file() {

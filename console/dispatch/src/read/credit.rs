@@ -30,21 +30,29 @@ pub trait Reads {
     fn marks(&mut self) -> Got<Whole<MarkHeld>>;
 }
 
+/// An issue's history of marks and retitles, read whole: the kinds and the
+/// bound the credit reads histories with, spelled once here. The page's read
+/// of an issue it does not trust whole asks this, so the judge's read and
+/// the page's answer are the one read of the port.
+pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+    // Retitled beside the marks: the read takes the timeline, whose
+    // events carry their ids.
+    let kinds = [
+        HappenedKind::Marked,
+        HappenedKind::Unmarked,
+        HappenedKind::Retitled,
+    ];
+    Tickets::history(
+        t,
+        &TicketKey::Number(n),
+        Window::Whole(ALL_MAX),
+        Some(&kinds),
+    )
+}
+
 impl Reads for dyn Tickets + '_ {
     fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
-        // Retitled beside the marks: the read takes the timeline, whose
-        // events carry their ids.
-        let kinds = [
-            HappenedKind::Marked,
-            HappenedKind::Unmarked,
-            HappenedKind::Retitled,
-        ];
-        Tickets::history(
-            self,
-            &TicketKey::Number(n),
-            Window::Whole(ALL_MAX),
-            Some(&kinds),
-        )
+        whole_history(self, n)
     }
 
     fn marks(&mut self) -> Got<Whole<MarkHeld>> {
@@ -145,11 +153,16 @@ fn is_start_mark(name: &str) -> bool {
 }
 
 /// What the snapshot read that the credit takes: the board's open work,
-/// the issues whose board history the poll does not trust whole, and the
-/// repository's marks as read before the histories.
+/// the issues whose board history the poll does not trust whole, the whole
+/// histories it already read of those issues, and the repository's marks as
+/// read before the histories.
 pub struct Inputs {
     pub work: OpenWork,
     pub cut: BTreeSet<u64>,
+    /// The whole histories the snapshot already read of the issues it cut
+    /// short, as [`whole_history`] gives them: the judge takes these rather
+    /// than read again.
+    pub answers: BTreeMap<u64, Got<Took<TicketEvent>>>,
     pub marks_before: Got<Whole<MarkHeld>>,
 }
 
@@ -201,10 +214,13 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 
 /// Judge the open work. `cut` names the issues whose board history the
 /// poll does not trust whole beside those the board says it cut: each is
-/// read again on its own, up to [`OWN_READS_MAX`]. The marks are read again
-/// only when it made one of those reads: with none, the second answer
-/// could only repeat the queue's, so a poll that reads no history of its
-/// own asks once (#3821).
+/// read again on its own, up to [`OWN_READS_MAX`], unless `answers` holds
+/// the whole history the snapshot already read of it, which judges instead
+/// and spends no own read. The marks are read again
+/// when the judge judged one of those histories, by its own read or by
+/// the answer the page already read: with neither, the second answer
+/// could only repeat the queue's, so a poll that judges no such history
+/// asks once (#3821).
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
@@ -215,6 +231,7 @@ pub fn judge<R: Reads + ?Sized>(
     reads: &mut R,
     work: &OpenWork,
     cut: &BTreeSet<u64>,
+    answers: &BTreeMap<u64, Got<Took<TicketEvent>>>,
     marks_before: &Got<Whole<MarkHeld>>,
     pins: &PinState,
     approvers: &Approvers,
@@ -224,6 +241,7 @@ pub fn judge<R: Reads + ?Sized>(
 ) -> Judged {
     let mut lines = Vec::new();
     let mut own = 0;
+    let mut answered = 0;
     let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
     for (key, item) in work.items.items() {
         let (TicketKey::Number(n), Ok(item)) = (key, item) else {
@@ -232,6 +250,21 @@ pub fn judge<R: Reads + ?Sized>(
         let t = &item.ticket;
         let history = if !t.history.more && !cut.contains(&n.get()) {
             Ok(t.history.clone())
+        } else if let Some(got) = answers.get(&n.get()) {
+            // The page read this history of the port already: the same
+            // answer judges, and it spends no own read of the cap. The
+            // read was the page's, not this judge's, and it lies further
+            // in the past than an own read: the marks still ask for their
+            // second answer, so a pin moved since the page can be seen.
+            let got = got.clone();
+            answered += 1;
+            if let Err(o) = &got {
+                lines.push(format!(
+                    "tehas: #{n} waits: its label history could not be read: {}",
+                    o.line()
+                ));
+            }
+            got
         } else if own == OWN_READS_MAX {
             lines.push(format!(
                 "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
@@ -255,7 +288,7 @@ pub fn judge<R: Reads + ?Sized>(
             history,
         ));
     }
-    let marks_after = if own > 0 {
+    let marks_after = if own > 0 || answered > 0 {
         reads.marks()
     } else {
         marks_before.clone()
@@ -396,11 +429,167 @@ mod tests {
             &mut stub,
             &open,
             &cut.iter().copied().collect(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
             &label,
             consumed,
+            None,
+        );
+        (j, stub.calls)
+    }
+
+    /// A whole history the page read of the port already judges without a
+    /// second read of the history: the answers are consulted before the
+    /// own reads, and an answer spends no slot of the cap. The credit
+    /// stands on it, as on an own read. An issue the map does not hold is
+    /// read as before, and its failure said as before. The marks still ask
+    /// their second answer.
+    #[test]
+    fn a_history_the_page_already_read_judges_without_a_second_read() {
+        struct Counting {
+            calls: Vec<String>,
+        }
+        impl Reads for Counting {
+            fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+                self.calls.push(format!("history {n}"));
+                Err(Outcome::Unread(Unread::Cut))
+            }
+            fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+                self.calls.push("marks".to_string());
+                held(READY_ID)
+            }
+        }
+        // #7 and #8 are the issues the page cut short; the rest are whole.
+        let w = world(8);
+        let open = work(&w);
+        let cut: BTreeSet<u64> = [7u64, 8].into_iter().collect();
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(7u64, Ok(took))].into_iter().collect();
+        let mut reads = Counting { calls: Vec::new() };
+        let j = judge(
+            &mut reads,
+            &open,
+            &cut,
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert!(
+            !j.lines.iter().any(|l| l.contains("#7 waits")),
+            "the answer judges without a line: {:?}",
+            j.lines
+        );
+        assert!(
+            j.lines.iter().any(|l| l.contains("#8 waits")),
+            "the unread issue says it waits: {:?}",
+            j.lines
+        );
+        // One own read, for #8 alone, and the marks read after it: the
+        // answer spent no slot of the cap.
+        assert_eq!(reads.calls, ["history 8".to_string(), "marks".to_string()]);
+        // And the answer carries the credit itself, not just the silence:
+        // ann's application through the answer's history credits #7, as it
+        // would from an own read, while #8 waits unread.
+        assert_eq!(
+            why(j.credits.standing(7, GrantLabel::Ready)),
+            None,
+            "#7 stands"
+        );
+        assert_eq!(
+            why(j.credits.start_credit(7)),
+            None,
+            "the answer's application credits a start"
+        );
+        assert_eq!(
+            why(j.credits.standing(8, GrantLabel::Ready)),
+            Some(Why::HistoryUnread),
+            "#8 waits unread"
+        );
+    }
+
+    /// The answers are judged by the same rules as an own read: who
+    /// applied and what the newest event is decide the same way through
+    /// the answers, so a sequence of two accounts is not judged more
+    /// softly for having come from the page.
+    #[test]
+    fn an_answered_history_is_judged_by_the_same_rules_as_an_own_read() {
+        let mallory = |what: Happened, at: i64, event: &str| {
+            let mut m =
+                PortAccount::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Person);
+            m.id = Some(AccountId::new("666"));
+            let mut e = TicketEvent::new(what);
+            e.by = Some(m);
+            e.at = Some(At::new(at));
+            e.event_id = Some(EventId::new(event));
+            e.mark_id = Some(MarkId::new(READY_ID));
+            e
+        };
+        // ann applied, mallory took it off: the newest event is a removal.
+        let mut took = Took::default();
+        took.items = vec![
+            ready_by_ann(),
+            mallory(Happened::Unmarked(Mark::Act(Act::Approve)), 2_000, "LE_two"),
+        ];
+        let (j, calls) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::TakenOff)
+        );
+        assert_eq!(
+            calls,
+            ["marks"],
+            "the answered history pays a marks read only"
+        );
+        // And one account the rules do not allow applied the label: the
+        // answers path refuses it as an own read would.
+        let mut took = Took::default();
+        took.items = vec![mallory(
+            Happened::Marked(Mark::Act(Act::Approve)),
+            2_000,
+            "LE_two",
+        )];
+        let (j, _) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::NotAllowed)
+        );
+    }
+
+    /// Judge issue 1 with the whole history `took` answered by the page,
+    /// the marks queue answering `after` once.
+    fn judged_answered(
+        n: u64,
+        cut: &[u64],
+        took: Took<TicketEvent>,
+        after: Got<Whole<MarkHeld>>,
+    ) -> (Judged, Vec<String>) {
+        let w = world(n);
+        let open = work(&w);
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![after],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &cut.iter().copied().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
             None,
         );
         (j, stub.calls)
@@ -447,6 +636,7 @@ mod tests {
         let j = judge(
             &mut stub,
             &open,
+            &Default::default(),
             &Default::default(),
             &held(READY_ID),
             &pins(),
@@ -518,6 +708,47 @@ mod tests {
         );
     }
 
+    /// A pin that moved between the reads is refused through the answers
+    /// path too: a poll whose cut issues were all answered by the page
+    /// still reads the marks a second time, so the two reads can differ.
+    /// The answered history is the page's read further in the past than
+    /// an own one, which makes the second answer all the more needed.
+    #[test]
+    fn the_answered_history_refuses_a_pin_moved_between_the_reads() {
+        let w = world(1);
+        let open = work(&w);
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held("LA_made_again")],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &[1].into_iter().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::PinChangedBetweenReads)
+        );
+        assert_eq!(
+            stub.calls,
+            ["marks"],
+            "the answered history pays a marks read, not a history read"
+        );
+    }
+
     #[test]
     fn the_second_marks_read_comes_after_the_history_reads() {
         let (j, calls) = judged(3, &[1, 3], held(READY_ID));
@@ -558,6 +789,7 @@ mod tests {
             &mut stub,
             &open,
             &[1].into_iter().collect(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -637,7 +869,6 @@ mod tests {
     fn approvers_are_the_recorded_ids_of_the_allowed_logins() {
         let settings = Settings::parse(&serde_json::json!({
             "TEHAS_REPO": "acme/widget",
-            "TEHAS_CONTROL_ISSUE": 1,
             "TEHAS_BOT_LOGIN": "tehas-bot[bot]",
             "TEHAS_ALLOWED_LABELERS": "alice bob",
             "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
@@ -662,7 +893,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-default",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
                 "TEHAS_ALLOWED_LABELERS": "alice",
@@ -680,7 +910,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-app",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_APP": "mill[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
@@ -698,7 +927,6 @@ mod tests {
         let a = approvers_of(
             "credit-approvers-person",
             &Settings::parse(&serde_json::json!({
-                "TEHAS_CONTROL_ISSUE": 1,
                 "TEHAS_BOT_LOGIN": "factory-bot[bot]",
                 "TEHAS_MILLWRIGHT_APP": "mill[bot]",
                 "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",

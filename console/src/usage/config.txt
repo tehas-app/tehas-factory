@@ -1,0 +1,35 @@
+tehas config: change the counts of a running factory.
+
+Usage:
+  tehas config set NAME=VALUE [NAME=VALUE...]
+
+NAME is TEHAS_MAX_CYCLES or TEHAS_SLICE_CONTAINERS; every other setting is
+changed in instance.env and taken by tehas setup. The command checks every
+value as the settings load checks it, the file as it will be, and the
+slice's room for the new count, and writes nothing until all of them pass.
+It then rewrites those lines of instance.env, keeps every other line as it
+was, and asks for a poll. The next poll takes the counts. Nothing is
+stopped or restarted: a lower count only holds new starts.
+
+Each container's memory ceiling is the slice's memory over
+TEHAS_SLICE_CONTAINERS. A running cycle sizes its next container with the
+count it started under, so a raise of TEHAS_SLICE_CONTAINERS waits until no
+cycle runs. The check sees only cycles that hold their lock; planning
+turns and sessions are not counted. The safe order for a raise is tehas
+drain, then tehas config set, then tehas limit clear. On a machine that
+grows, grow it first and reload the slice, then set the counts. The
+command prints the new ceiling:
+
+  TEHAS_SLICE_CONTAINERS 2 -> 4: the next poll takes it
+  container ceiling 12288 MiB, was 24576 MiB, for each container started from now
+
+A program that renders instance.env for this factory writes its own
+counts at its next push, over what this command set. The check for a file
+changed while the command runs is best effort against tehas setup: do not
+run the two at once.
+
+Exit: 0 written, or already so; 1 instance.env could not be read or
+written; 64 a bad argument or a name this command does not set; 75 nothing
+written: the ceiling would fall while cycles run, or instance.env changed
+while the command ran; 78 a value, the file as it would be, or the slice
+refused it, nothing written.

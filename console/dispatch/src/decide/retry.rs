@@ -45,7 +45,7 @@ fn refresh_labels_why(have: &[String]) -> Option<String> {
 
 /// tehas_refresh_rule's refresh_why: what keeps a pull request from being
 /// refreshed, empty when nothing does. The bot's are those of `bot`.
-pub(crate) fn refresh_why(pr: &PullRead, bot: &str, repo: &str, control: u64) -> String {
+pub(crate) fn refresh_why(pr: &PullRead, bot: &str, repo: &str) -> String {
     let Some(num) = pr.number else {
         return "it cannot be read".into();
     };
@@ -63,9 +63,7 @@ pub(crate) fn refresh_why(pr: &PullRead, bot: &str, repo: &str, control: u64) ->
             return "the issue it closes cannot be read".into();
         };
         let l = &i.labels;
-        if n == control {
-            "it closes the control issue".into()
-        } else if i.state != "OPEN" {
+        if i.state != "OPEN" {
             format!("#{n} is not open")
         } else if !has(l, "tehas:awaiting-merge") && !has(l, "needs-human-attention") {
             format!("#{n} carries neither tehas:awaiting-merge nor needs-human-attention")
@@ -147,20 +145,6 @@ fn parked(history: &[Value], at: &str) -> (bool, bool) {
 /// The label of an issue that waits on its question.
 pub(crate) const ASKS: [&str; 1] = ["tehas:question"];
 impl Poll<'_> {
-    /// control_ask: the control issue is never worked on; said once a poll.
-    pub(super) fn control_ask(&mut self, n: u64, what: &str) -> bool {
-        if n != self.c.control {
-            return false;
-        }
-        if !self.control_skipped {
-            self.log(format!(
-                "skip #{n}: the control issue is never worked on ({what})"
-            ));
-            self.control_skipped = true;
-        }
-        true
-    }
-
     /// A choice the poll does not act on: an answer of `tehas answer` is
     /// taken away with the note, and a reply's choice is answered by the
     /// note, which the next poll sees after it and reads the reply no more.
@@ -321,9 +305,6 @@ impl Poll<'_> {
         self.plan_over(&fresh, &asked);
         for (n, have) in numbers {
             if self.unread(n) {
-                continue;
-            }
-            if self.control_ask(n, "its question was answered") {
                 continue;
             }
             let Some(q) = self.s.issues.get(&n).and_then(|i| i.question.clone()) else {
@@ -697,9 +678,6 @@ impl Poll<'_> {
             if has(&have, "tehas:ready") {
                 continue;
             }
-            if self.control_ask(n, "a cycle its provider outage parked asked to start again") {
-                continue;
-            }
             let driver = self.driver(n, &have, true)?;
             if matches!(driver, Choice::Wait) {
                 continue;
@@ -856,7 +834,7 @@ impl Poll<'_> {
     /// nothing does, and otherwise why the request goes.
     fn refresh_pull_why(&self, n: u64, node: &PullRead, head_sha: &str, bot: &str) -> String {
         let number = &node.number_said;
-        let rule = refresh_why(node, bot, &self.c.repo, self.c.control);
+        let rule = refresh_why(node, bot, &self.c.repo);
         let merge = node.merge.as_deref().unwrap_or("");
         if node.state != "OPEN" {
             format!("pull request #{number} is not open")
