@@ -117,7 +117,8 @@
           "order": {
             "type": "integer",
             "minimum": 0,
-            "description": "Its place among the items of its area or group, smaller first (#4145; tehas-industry#2227). Absolute: the core's items are numbered in hundreds and a part slots in between, such as 350. Optional."
+            "maximum": 18446744073709551615,
+            "description": "Its place among the items of its area or group, smaller first (#4145; tehas-industry#2227). Absolute: the core's items are numbered in hundreds and a part slots in between, such as 350. At most 18446744073709551615, the largest whole number the reader keeps. Optional."
           },
           "id": {
             "type": "string",
@@ -167,7 +168,8 @@
           "order": {
             "type": "integer",
             "minimum": 0,
-            "description": "Its place, smaller first, as for a view."
+            "maximum": 18446744073709551615,
+            "description": "Its place, smaller first, as for a view, with the same maximum."
           },
           "group": {
             "type": "string",

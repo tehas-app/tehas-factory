@@ -1947,11 +1947,14 @@ mod tests {
         assert_eq!(view["area"]["enum"], json!(["top", "bottom"]));
         assert_eq!(view["group"]["pattern"], group["id"]["pattern"]);
         assert_eq!(view["group"]["pattern"], group["group"]["pattern"]);
-        for key in ["type", "minimum"] {
+        for key in ["type", "minimum", "maximum"] {
             assert_eq!(view["order"][key], group["order"][key], "{key}");
         }
         assert_eq!(view["order"]["type"], json!("integer"));
         assert_eq!(view["order"]["minimum"], json!(0));
+        // The reader keeps an order as a u64: the schema's maximum is its
+        // largest, so a number the schema passes is one the reader keeps.
+        assert_eq!(view["order"]["maximum"], json!(u64::MAX));
         assert_eq!(
             s["dependentSchemas"]["groups"],
             json!({"required": ["views"]})
