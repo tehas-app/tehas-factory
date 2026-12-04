@@ -1,0 +1,663 @@
+//! What vetting reads of one JavaScript file of a plugin's `dist/`, without
+//! running it (plugin spec 2.0.0, part 3): the modules it imports, what it
+//! uses of the `tehas` API, and the `eval`, `Function` and source map it may
+//! not hold. A lexer, not a parser: the engine parses at run time, so a file
+//! this cannot read is refused rather than guessed at.
+
+use std::collections::BTreeSet;
+
+/// One module a file imports, as written, and its line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub spec: String,
+    pub line: usize,
+}
+
+/// What a file uses of the `tehas` API: an interface and one of its
+/// functions, or the whole interface where the file passes it on. `None` as
+/// the interface is all of them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Use {
+    pub interface: Option<String>,
+    pub function: Option<String>,
+}
+
+/// What a file holds, as vetting reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub imports: Vec<Import>,
+    pub uses: BTreeSet<Use>,
+    /// Each rule of the readable-code part the file breaks, with its line.
+    pub refusals: Vec<String>,
+}
+
+/// The module that is the plugins' API.
+pub const TEHAS: &str = "tehas";
+
+/// Words after which a `/` starts a regular expression, not a division.
+const BEFORE_REGEX: [&str; 14] = [
+    "return",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "new",
+    "delete",
+    "void",
+    "throw",
+    "case",
+    "do",
+    "else",
+    "yield",
+    "await",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tok {
+    Name(String),
+    Punct(char),
+    Str(String),
+    /// A number, a template's text or a regular expression: nothing vetting
+    /// reads, but a value all the same.
+    Value,
+}
+
+#[derive(Debug)]
+struct Token {
+    tok: Tok,
+    line: usize,
+}
+
+/// Read `text`. Err: it cannot be lexed, with the line and why.
+pub fn read(text: &str) -> Result<Facts, String> {
+    let (toks, mut refusals) = lex(text)?;
+    let mut f = Facts::default();
+    // Where each local name of the tehas API points: an interface, or the
+    // whole API (a namespace or a default import).
+    let mut bound: Bound = Vec::new();
+    let mut declared: Vec<std::ops::Range<usize>> = Vec::new();
+    let name = |k: usize| match toks.get(k).map(|t| &t.tok) {
+        Some(Tok::Name(n)) => Some(n.as_str()),
+        _ => None,
+    };
+    let punct = |k: usize, c: char| toks.get(k).is_some_and(|t| t.tok == Tok::Punct(c));
+    let is_prop = |k: usize| k > 0 && punct(k - 1, '.') && !(k > 1 && punct(k - 2, '.'));
+    for k in 0..toks.len() {
+        let line = toks[k].line;
+        match name(k) {
+            Some("import") if !is_prop(k) => {
+                if punct(k + 1, '.') {
+                    continue;
+                }
+                if punct(k + 1, '(') {
+                    match toks.get(k + 2).map(|t| &t.tok) {
+                        Some(Tok::Str(s)) if punct(k + 3, ')') || punct(k + 3, ',') => {
+                            f.imports.push(Import {
+                                spec: s.clone(),
+                                line,
+                            });
+                        }
+                        _ => refusals.push(format!(
+                            "line {line}: an import() of a computed name, which vetting cannot follow"
+                        )),
+                    }
+                    continue;
+                }
+                let (end, spec, bindings) = clause(&toks, k + 1)
+                    .ok_or_else(|| format!("line {line}: an import vetting cannot read"))?;
+                if spec == TEHAS {
+                    bound.extend(bindings);
+                }
+                f.imports.push(Import { spec, line });
+                declared.push(k..end);
+            }
+            Some("export") if !is_prop(k) && (punct(k + 1, '*') || punct(k + 1, '{')) => {
+                if let Some((end, spec, _)) = clause(&toks, k + 1) {
+                    if spec == TEHAS {
+                        f.uses.insert(Use {
+                            interface: None,
+                            function: None,
+                        });
+                    }
+                    f.imports.push(Import { spec, line });
+                    declared.push(k..end);
+                }
+            }
+            Some("eval") if !is_prop(k) => refusals.push(format!("line {line}: eval")),
+            Some("Function")
+                if !is_prop(k) && (punct(k + 1, '(') || (k > 0 && name(k - 1) == Some("new"))) =>
+            {
+                refusals.push(format!("line {line}: the Function constructor"));
+            }
+            _ => {}
+        }
+    }
+    for (k, t) in toks.iter().enumerate() {
+        let Tok::Name(n) = &t.tok else { continue };
+        if is_prop(k) || declared.iter().any(|r| r.contains(&k)) {
+            continue;
+        }
+        let Some((_, target)) = bound.iter().find(|(local, _)| local == n) else {
+            continue;
+        };
+        let member = |at: usize| {
+            if punct(at, '.') {
+                name(at + 1).map(String::from)
+            } else {
+                None
+            }
+        };
+        let u = match target {
+            Some(interface) => Use {
+                interface: Some(interface.clone()),
+                function: member(k + 1),
+            },
+            None => match member(k + 1) {
+                Some(interface) => Use {
+                    interface: Some(interface),
+                    function: member(k + 3),
+                },
+                None => Use {
+                    interface: None,
+                    function: None,
+                },
+            },
+        };
+        f.uses.insert(u);
+    }
+    f.refusals = refusals;
+    Ok(f)
+}
+
+/// An import's or a re-export's clause from `k`, up to its module: where it
+/// ends, the module, and the local names it binds, each to an interface or
+/// (None) to the whole module. None: no module follows.
+fn clause(toks: &[Token], k: usize) -> Option<(usize, String, Bound)> {
+    let mut bound = Vec::new();
+    let mut at = k;
+    let mut braces = false;
+    loop {
+        match &toks.get(at)?.tok {
+            Tok::Str(s) if !braces => return Some((at + 1, s.clone(), bound)),
+            Tok::Punct('{') => braces = true,
+            // A list with no `from` after it exports the file's own names.
+            Tok::Punct('}') if matches!(toks.get(at + 1).map(|t| &t.tok), Some(Tok::Name(n)) if n == "from") => {
+                braces = false
+            }
+            Tok::Punct(';') => return None,
+            Tok::Name(n) if n == "from" && !braces => {}
+            Tok::Name(n) if n == "as" => {}
+            Tok::Name(n) => {
+                let renamed =
+                    matches!(toks.get(at + 1).map(|t| &t.tok), Some(Tok::Name(a)) if a == "as");
+                if braces {
+                    let local = if renamed {
+                        at += 2;
+                        match &toks.get(at)?.tok {
+                            Tok::Name(l) => l.clone(),
+                            _ => return None,
+                        }
+                    } else {
+                        n.clone()
+                    };
+                    bound.push((local, Some(n.clone())));
+                } else if !renamed {
+                    // A default import, or the name after `* as`.
+                    bound.push((n.clone(), None));
+                }
+            }
+            Tok::Punct('*' | ',') => {}
+            _ => return None,
+        }
+        at += 1;
+    }
+}
+
+/// Local names, each bound to an interface of the API or (None) to all of
+/// it.
+type Bound = Vec<(String, Option<String>)>;
+
+/// The tokens of `text`, and what its comments and names break: a source
+/// map, an escape in a name.
+fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
+    let c: Vec<char> = text.chars().collect();
+    let mut toks: Vec<Token> = Vec::new();
+    let mut said = Vec::new();
+    let mut line = 1;
+    let mut i = 0;
+    // For each open `{`: whether it opened a template's `${`.
+    let mut braces: Vec<bool> = Vec::new();
+    if c.starts_with(&['#', '!']) {
+        while i < c.len() && c[i] != '\n' {
+            i += 1;
+        }
+    }
+    let at = |i: usize| c.get(i).copied();
+    while i < c.len() {
+        let ch = c[i];
+        let start = line;
+        match ch {
+            '\n' => {
+                line += 1;
+                i += 1;
+            }
+            _ if ch.is_whitespace() => i += 1,
+            '/' if at(i + 1) == Some('/') => {
+                let from = i;
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                if is_map(&c[from..i]) {
+                    said.push(format!("line {start}: a source map"));
+                }
+            }
+            '/' if at(i + 1) == Some('*') => {
+                let from = i;
+                i += 2;
+                loop {
+                    match at(i) {
+                        None => return Err(format!("line {start}: a comment not closed")),
+                        Some('*') if at(i + 1) == Some('/') => break,
+                        Some('\n') => line += 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i += 2;
+                if is_map(&c[from..i]) {
+                    said.push(format!("line {start}: a source map"));
+                }
+            }
+            '/' if regex_may_follow(toks.last().map(|t| &t.tok)) => {
+                i += 1;
+                let mut class = false;
+                loop {
+                    match at(i) {
+                        None | Some('\n') => {
+                            return Err(format!("line {start}: a regular expression not closed"))
+                        }
+                        Some('\\') => i += 1,
+                        Some('[') => class = true,
+                        Some(']') => class = false,
+                        Some('/') if !class => break,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i += 1;
+                while at(i).is_some_and(is_name_char) {
+                    i += 1;
+                }
+                toks.push(Token {
+                    tok: Tok::Value,
+                    line: start,
+                });
+            }
+            '\'' | '"' => {
+                i += 1;
+                let mut s = String::new();
+                loop {
+                    match at(i) {
+                        None | Some('\n') => {
+                            return Err(format!("line {start}: a string not closed"))
+                        }
+                        Some('\\') => {
+                            i += 1;
+                            match at(i) {
+                                None => return Err(format!("line {start}: a string not closed")),
+                                Some('\n') => line += 1,
+                                Some(e) => s.push(e),
+                            }
+                        }
+                        Some(q) if q == ch => break,
+                        Some(o) => s.push(o),
+                    }
+                    i += 1;
+                }
+                i += 1;
+                toks.push(Token {
+                    tok: Tok::Str(s),
+                    line: start,
+                });
+            }
+            '`' => {
+                i = template(&c, i + 1, &mut line, &mut braces)?;
+                toks.push(Token {
+                    tok: Tok::Value,
+                    line: start,
+                });
+            }
+            '{' => {
+                braces.push(false);
+                i += 1;
+                toks.push(Token {
+                    tok: Tok::Punct('{'),
+                    line: start,
+                });
+            }
+            '}' => match braces.pop() {
+                Some(true) => {
+                    i = template(&c, i + 1, &mut line, &mut braces)?;
+                    toks.push(Token {
+                        tok: Tok::Value,
+                        line: start,
+                    });
+                }
+                Some(false) => {
+                    i += 1;
+                    toks.push(Token {
+                        tok: Tok::Punct('}'),
+                        line: start,
+                    });
+                }
+                None => return Err(format!("line {start}: a }} with no {{")),
+            },
+            _ if ch.is_ascii_digit()
+                || (ch == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) =>
+            {
+                i += 1;
+                while at(i).is_some_and(|d| is_name_char(d) || d == '.') {
+                    i += 1;
+                }
+                toks.push(Token {
+                    tok: Tok::Value,
+                    line: start,
+                });
+            }
+            _ if is_name_char(ch) || ch == '#' || ch == '\\' => {
+                let from = i;
+                i += 1;
+                while at(i).is_some_and(|d| is_name_char(d) || d == '\\') {
+                    i += 1;
+                }
+                let n: String = c[from..i].iter().collect();
+                if n.contains('\\') {
+                    said.push(format!(
+                        "line {start}: an escape in a name, which could spell any name"
+                    ));
+                }
+                toks.push(Token {
+                    tok: Tok::Name(n),
+                    line: start,
+                });
+            }
+            _ => {
+                i += 1;
+                toks.push(Token {
+                    tok: Tok::Punct(ch),
+                    line: start,
+                });
+            }
+        }
+    }
+    if !braces.is_empty() {
+        return Err(format!("line {line}: a {{ not closed"));
+    }
+    Ok((toks, said))
+}
+
+/// A template's text from `i`, to its closing backtick or into a `${`,
+/// which `braces` then holds open. Where the lexer goes on.
+fn template(
+    c: &[char],
+    mut i: usize,
+    line: &mut usize,
+    braces: &mut Vec<bool>,
+) -> Result<usize, String> {
+    let start = *line;
+    loop {
+        match c.get(i) {
+            None => return Err(format!("line {start}: a template not closed")),
+            Some('\\') => i += 1,
+            Some('`') => return Ok(i + 1),
+            Some('$') if c.get(i + 1) == Some(&'{') => {
+                braces.push(true);
+                return Ok(i + 2);
+            }
+            Some('\n') => *line += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
+}
+
+/// Whether a `/` after `prev` starts a regular expression.
+fn regex_may_follow(prev: Option<&Tok>) -> bool {
+    match prev {
+        None => true,
+        Some(Tok::Punct(p)) => !matches!(p, ')' | ']' | '}'),
+        Some(Tok::Name(n)) => BEFORE_REGEX.contains(&n.as_str()),
+        Some(Tok::Str(_) | Tok::Value) => false,
+    }
+}
+
+/// A comment that names a source map.
+fn is_map(comment: &[char]) -> bool {
+    let s: String = comment.iter().collect();
+    let body = s.trim_start_matches(['/', '*']);
+    (body.starts_with('#') || body.starts_with('@'))
+        && body[1..].trim_start().starts_with("sourceMappingURL=")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn specs(f: &Facts) -> Vec<&str> {
+        f.imports.iter().map(|i| i.spec.as_str()).collect()
+    }
+
+    fn uses(f: &Facts) -> Vec<(Option<&str>, Option<&str>)> {
+        f.uses
+            .iter()
+            .map(|u| (u.interface.as_deref(), u.function.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn each_form_of_import_and_reexport_is_read() {
+        let f = read(
+            "import \"./side.js\";\n\
+             import a from './a.js';\n\
+             import * as b from \"./b.js\";\n\
+             import { c, d as e } from \"./c.js\";\n\
+             import f, { g } from \"./f.js\";\n\
+             export { h } from \"./h.js\";\n\
+             export * from \"./i.js\";\n\
+             export * as j from \"./j.js\";\n\
+             const k = await import(\"./k.js\");\n\
+             import.meta.url;\n\
+             export const l = 1;\n\
+             export { l as m };\n",
+        )
+        .unwrap();
+        assert_eq!(
+            specs(&f),
+            [
+                "./side.js",
+                "./a.js",
+                "./b.js",
+                "./c.js",
+                "./f.js",
+                "./h.js",
+                "./i.js",
+                "./j.js",
+                "./k.js"
+            ]
+        );
+        assert_eq!(f.imports[8].line, 9);
+        assert!(f.refusals.is_empty(), "{:?}", f.refusals);
+    }
+
+    /// A list with no `from` after it exports the file's own names, so the
+    /// next statement's module is not taken for its.
+    #[test]
+    fn an_export_list_of_own_names_imports_nothing() {
+        let f = read("export { a, b as c }\nimport \"./x.js\";\nexport { d };\n").unwrap();
+        assert_eq!(specs(&f), ["./x.js"]);
+    }
+
+    #[test]
+    fn what_is_not_code_holds_no_import() {
+        let f = read(
+            "// import x from \"./comment.js\";\n\
+             /* import y from \"./block.js\"; */\n\
+             const s = \"import z from './string.js'\";\n\
+             const t = `import ${\"w\"} from './template.js' ${ {a: 1}.a }`;\n\
+             const r = /import v from '.\\/regex.js'[/]/g;\n\
+             const q = 4 / 2 / 1;\n\
+             obj.import(\"./prop.js\");\n",
+        )
+        .unwrap();
+        assert!(f.imports.is_empty(), "{:?}", f.imports);
+        assert!(f.refusals.is_empty(), "{:?}", f.refusals);
+    }
+
+    #[test]
+    fn a_computed_dynamic_import_is_refused() {
+        let f = read("const n = \"./x.js\";\nawait import(n);\n").unwrap();
+        assert_eq!(
+            f.refusals,
+            ["line 2: an import() of a computed name, which vetting cannot follow"]
+        );
+        let f = read("await import(\"./a\" + n);\n").unwrap();
+        assert_eq!(f.refusals.len(), 1, "{:?}", f.refusals);
+    }
+
+    #[test]
+    fn eval_and_the_function_constructor_are_refused_and_a_property_is_not() {
+        for (code, why) in [
+            ("eval(\"1\");", "line 1: eval"),
+            ("(0, eval)(\"1\");", "line 1: eval"),
+            (
+                "new Function(\"return 1\");",
+                "line 1: the Function constructor",
+            ),
+            (
+                "Function(\"return 1\")();",
+                "line 1: the Function constructor",
+            ),
+        ] {
+            assert_eq!(read(code).unwrap().refusals, [why], "{code}");
+        }
+        for code in [
+            "obj.eval(1);",
+            "obj.Function(1);",
+            "a?.eval;",
+            "const s = \"eval(1)\";",
+            "Function.prototype.call;",
+        ] {
+            assert!(read(code).unwrap().refusals.is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_name_is_refused_as_it_could_spell_eval() {
+        let f = read("\\u0065val(\"1\");").unwrap();
+        assert_eq!(
+            f.refusals,
+            ["line 1: an escape in a name, which could spell any name"]
+        );
+    }
+
+    #[test]
+    fn a_source_map_is_refused() {
+        for code in [
+            "x();\n//# sourceMappingURL=main.js.map\n",
+            "x();\n//@ sourceMappingURL=data:application/json;base64,e30=\n",
+            "x();\n/*# sourceMappingURL=main.js.map */\n",
+        ] {
+            assert_eq!(
+                read(code).unwrap().refusals,
+                ["line 2: a source map"],
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_the_lexer_cannot_read_is_an_error() {
+        for code in [
+            "const s = \"open;\n",
+            "/* never closed",
+            "const t = `open",
+            "const r = /open\n/;",
+            "f(}",
+            "f({",
+            "const t = `${ {a: 1 }`;",
+        ] {
+            assert!(read(code).is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn named_imports_of_tehas_give_their_functions() {
+        let f = read(
+            "import { fs, log as say, git } from \"tehas\";\n\
+             const b = fs.read(\"/feed/host.json\");\n\
+             fs.write(\"/out/x\", b);\n\
+             say(\"done\");\n\
+             const g = git;\n\
+             obj.fs.list(\"/x\");\n",
+        )
+        .unwrap();
+        assert_eq!(specs(&f), ["tehas"]);
+        assert_eq!(
+            uses(&f),
+            [
+                (Some("fs"), Some("read")),
+                (Some("fs"), Some("write")),
+                (Some("git"), None),
+                (Some("log"), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_namespace_of_tehas_gives_its_members_or_everything() {
+        let f = read(
+            "import * as t from \"tehas\";\n\
+             t.model.chat({});\n\
+             t.wasm.load(\"x\");\n\
+             const run = t.run;\n",
+        )
+        .unwrap();
+        assert_eq!(
+            uses(&f),
+            [
+                (Some("model"), Some("chat")),
+                (Some("run"), None),
+                (Some("wasm"), Some("load")),
+            ]
+        );
+        let f = read("import t from \"tehas\";\nkeep(t);\n").unwrap();
+        assert_eq!(uses(&f), [(None, None)]);
+        let f = read("export * from \"tehas\";\n").unwrap();
+        assert_eq!(uses(&f), [(None, None)]);
+        let f = read("export { git } from \"tehas\";\n").unwrap();
+        assert_eq!(uses(&f), [(None, None)]);
+    }
+
+    #[test]
+    fn spread_and_division_after_a_name_are_read_as_code() {
+        let f = read(
+            "import { fs } from \"tehas\";\n\
+             const all = [...fs.list(\"/out\", true)];\n\
+             const half = all.length / 2 / 1;\n",
+        )
+        .unwrap();
+        assert_eq!(uses(&f), [(Some("fs"), Some("list"))]);
+        assert!(f.refusals.is_empty(), "{:?}", f.refusals);
+    }
+
+    #[test]
+    fn a_hashbang_and_private_names_are_read() {
+        let f =
+            read("#!/usr/bin/env node\nclass A { #x = 1; m() { return this.#x / 2; } }\n").unwrap();
+        assert!(f.refusals.is_empty(), "{:?}", f.refusals);
+    }
+}

@@ -388,8 +388,8 @@ and its directory.
 `review` fetches a commit, the pin by default, and prints what it asks, what
 each ask lets it do and whether it is granted, the base images and their
 ONBUILD triggers, where the model runs (the provider of
-`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), what changed since
-the pin and the lines to write. It writes nothing but the fetched objects and
+`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
+`dist/` (below), what changed since the pin and the lines to write. It writes nothing but the fetched objects and
 the base images.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
@@ -516,6 +516,40 @@ the feature off too. It reads only the folder's regular files, through no
 link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
 `review` and `tehas update` and says so. Exit 0 the folder keeps the rules;
 3 refused, with why, a folder with no manifest among them; 64.
+
+`check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
+that runs, before anything runs it:
+
+- Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
+  `view_wasm` lists, and the files its `vendor` lists with their sha256.
+  The paths the manifest names (`driver`, each view's and hook's entry,
+  each module) must be there. Nothing may sit in `dist/view/_kit/`, where
+  the gate serves the kit.
+- The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for
+  `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
+  8 MiB for each module. A file of any other part is read up to 8 MiB.
+- The plugin's own code, every JavaScript file but a listed library's: no
+  line over 1,000 characters, no `eval`, no `Function` constructor, no
+  escape in a name, no source map, and no `import()` of a computed name.
+- A driver imports only files of `dist/` and `tehas`. A view imports only
+  files of `dist/view/`, the files `vendor` lists, the kit at
+  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
+  page or a sheet loads nothing from outside: no address with a scheme or a
+  host, a `data:` address for a script neither. A page holds no script of
+  its own.
+- Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
+  (`api/wit/functions.txt`), and the manifest asks what it needs: `fs.read`,
+  `fs.list` and `fs.stat` an input (`product`, `history`, `files`,
+  `cycles`, `issues`, `pages`, `keep`, `feed:`, `live:` or `industry:`),
+  `git.*` `product` or `history`, `model.chat` `model:<tokens>`, and
+  `wasm.load` a module of `wasm`.
+
+Each answer gives the hash of `dist/`, the sha256 of what
+`find dist -type f | LC_ALL=C sort | xargs sha256sum` prints, and `review`
+says when it changed since the pin. Both name what they do not check yet:
+that the engine parses the code and the plugin's tests pass, each library
+against its upstream, the audit of each module, and each import of
+`solid-js` and `@solidjs/web` against the kit's exports.
 
 Plugins are still being built in this release, so every subcommand but
 `check` exits 78. [Plugins](/plugins) says how to set one up and run it. See the

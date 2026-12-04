@@ -25,7 +25,9 @@ What this means for you now:
 - There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
   `instance.env`.
 - A plugin's author can check a folder on any machine with
-  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)).
+  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
+  its manifest, and its `dist/` by the rules that vet the code before it
+  runs.
 - You can try the reference plugin's driver by hand, outside tehas:
   [The reference plugin](#the-reference-plugin-floorplan).
 - The GitHub App and edge changes in [Before you turn it

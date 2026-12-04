@@ -8,6 +8,8 @@
 //! here reaches the network.
 
 pub mod build;
+#[cfg(feature = "mask")]
+pub mod dist;
 pub mod dockerfile;
 pub mod draft;
 #[cfg(test)]
