@@ -3,10 +3,11 @@
 //! caller sees the ports' types and outcomes alone. A call that traps is
 //! the port's failure: `Unavailable { why: Server, sent: Maybe }`, never a
 //! value, and the handle reports it. A list answer of more items than its
-//! bound, `first` or window asked is `Unread(Cut)`. What core answers
-//! itself (a token, a person's sign-in) is answered here and never asked
-//! of the adapter, and so is what is not in the world yet (a stream, a git
-//! remote).
+//! bound, `first` or window asked is `Unread(Cut)`, and so is one read with
+//! a whole window that says more wait, and an answer past what the host
+//! copies of one (`ANSWER`). What core answers itself (a token, a person's
+//! sign-in) is answered here and never asked of the adapter, and so is
+//! what is not in the world yet (a stream, a git remote).
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,8 +23,8 @@ use tehas_ports::{
     TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, Unread, WebLink, Whole, Window,
     WithCloser, Within,
 };
-use wasmtime::component::{Instance, ResourceAny};
-use wasmtime::Store;
+use wasmtime::component::{Component, Linker, ResourceAny};
+use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
 use crate::bindings::exports::tehas::adapter::site::Guest;
@@ -45,6 +46,30 @@ pub const NO_LINK: &str = "https://adapter.invalid/";
 /// What a method not in the world yet answers.
 const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 
+/// What an answer past its bound, or past `ANSWER`, is.
+const CUT: Outcome = Outcome::Unread(Unread::Cut);
+
+/// The most bytes the host holds of one answer as it reads it. Half of a
+/// run's memory cap (operator, part 1.4).
+const HOST: usize = 64 << 20;
+
+/// The budget of one answer, a third of `HOST`. wasmtime counts each
+/// string's bytes, and each list's items at their size in the host, as it
+/// lifts an answer, and stops the lift before the copy that would pass it
+/// (`Store::set_hostcall_fuel`, a budget of each call). Every string and
+/// list counts, though it points at bytes another did, so an answer whose
+/// items share one buffer of the adapter's memory is held to this however
+/// many times it names the buffer, and so are its items: each counts at
+/// least a byte.
+///
+/// A string counts its bytes in the adapter's own encoding, and the host
+/// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
+/// at most three, and the string grows by doubling as it is decoded, so
+/// the host holds at most three times the count, `HOST`. Read whole, an
+/// answer is then moved into the ports' types: its strings are moved, and
+/// its lists' items, counted once here, are held twice for a moment.
+const ANSWER: usize = HOST / 3;
+
 /// The most items an answer read with `window` holds.
 fn most(window: Window) -> u32 {
     match window {
@@ -55,12 +80,55 @@ fn most(window: Window) -> u32 {
 
 /// A list answer of `len` items holds at most `most`, else it is
 /// `Unread(Cut)`, as a list past its bound is (`Bound`). Checked before
-/// any item is read.
+/// any item is crossed.
 fn at_most(len: usize, most: u32) -> Got<()> {
     if u32::try_from(len).map_or(true, |n| n > most) {
-        return Err(Outcome::Unread(Unread::Cut));
+        return Err(CUT);
     }
     Ok(())
+}
+
+/// A `Took` answer of `len` items read with `window`, or with none (None
+/// takes none): it holds at most the window's, and one read with
+/// `Window::Whole` holds every item, so its `more` is false (`Window`).
+/// Else it is `Unread(Cut)`.
+fn taken(len: usize, more: bool, window: Option<Window>) -> Got<()> {
+    at_most(len, window.map_or(0, most))?;
+    match window {
+        Some(Window::Whole(_)) if more => Err(CUT),
+        _ => Ok(()),
+    }
+}
+
+/// How a call of the adapter gave no answer.
+enum Fault {
+    /// It trapped.
+    Trapped,
+    /// Its answer was past `ANSWER`.
+    Past,
+}
+
+impl Fault {
+    /// The budget is spent past its end either as the host reads the
+    /// answer, which is `Past`, or as it reads what the adapter gave one
+    /// of its imports, which is the adapter's own fault, a trap. wasmtime
+    /// marks a fault raised while the adapter's code runs with its frames
+    /// (`WasmBacktrace`, on in an engine unless it is configured off); the
+    /// answer is read after that code returned.
+    fn of(e: &wasmtime::Error) -> Fault {
+        let running = e.downcast_ref::<wasmtime::WasmBacktrace>().is_some();
+        match e.downcast_ref::<wasmtime::Trap>() {
+            Some(wasmtime::Trap::HostcallFuelExhausted) if !running => Fault::Past,
+            _ => Fault::Trapped,
+        }
+    }
+
+    fn outcome(&self) -> Outcome {
+        match self {
+            Fault::Trapped => TRAPPED,
+            Fault::Past => CUT,
+        }
+    }
 }
 
 /// One pass's instance: its store and the world's exports.
@@ -87,11 +155,22 @@ type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
 
-impl<T: Send + 'static> Adapter<T> {
-    /// The adapter of a pass, from its instance: the world's exports and
-    /// the realms it serves, asked once.
-    pub fn new(mut store: Store<T>, instance: &Instance) -> wasmtime::Result<Adapter<T>> {
-        let world = bindings::Adapter::new(&mut store, instance)?;
+impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
+    /// The adapter of a pass: `component` instantiated in `store` through
+    /// `linker`, and the realms it serves, asked once. The store's data
+    /// gives the limiter of its memory, which holds the instance from its
+    /// start, so what the adapter holds stays within the store's limits;
+    /// what the host copies of each answer is held to `ANSWER`. The engine
+    /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
+    /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
+    pub fn new(
+        mut store: Store<T>,
+        component: &Component,
+        linker: &Linker<T>,
+    ) -> wasmtime::Result<Adapter<T>> {
+        store.limiter(|data| data.as_mut());
+        store.set_hostcall_fuel(ANSWER);
+        let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
         let realms = world
             .tehas_adapter_site()
             .call_realms(&mut store)?
@@ -136,6 +215,7 @@ impl<T: Send + 'static> Adapter<T> {
                 port,
                 handle,
                 trapped: 0,
+                past: 0,
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(_) => Err(TRAPPED),
@@ -168,12 +248,14 @@ impl<T: Send + 'static> Adapter<T> {
 }
 
 /// A handle of the adapter's: its port, its resource in the pass's
-/// instance, and the calls of it that trapped since the last take.
+/// instance, and the calls of it that trapped, and that answered past
+/// `ANSWER`, since the last take.
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
     handle: ResourceAny,
     trapped: u32,
+    past: u32,
 }
 
 impl<T> Drop for Handle<T> {
@@ -192,20 +274,29 @@ impl<T: Send + 'static> Handle<T> {
         match self.raw(call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(()) => {
-                self.trapped += 1;
-                Err(TRAPPED)
-            }
+            Err(fault) => Err(self.failed(&fault)),
         }
     }
 
-    /// A call of the handle's resource, as it answered, `Err(())` where
-    /// it trapped. Uncounted: for a method of `&self` and an answer that
-    /// is no `Got`.
-    fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, ()> {
+    /// What a call that gave no answer answers; a trap, and an answer
+    /// past `ANSWER`, is counted.
+    fn failed(&mut self, fault: &Fault) -> Outcome {
+        let count = match fault {
+            Fault::Trapped => &mut self.trapped,
+            Fault::Past => &mut self.past,
+        };
+        *count = count.saturating_add(1);
+        fault.outcome()
+    }
+
+    /// A call of the handle's resource, as it answered, or how it gave
+    /// none. Uncounted: for a method of `&self` and an answer that is no
+    /// `Got`. An answer past `ANSWER` leaves the instance as a trap does:
+    /// wasmtime enters it no more, and later calls trap.
+    fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
         let Pass { store, world } = &mut *pass;
-        call(world.tehas_adapter_site(), store, self.handle).map_err(|_| ())
+        call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
 
     /// A call that answers a value of each key it was asked of. Each key
@@ -223,9 +314,9 @@ impl<T: Send + 'static> Handle<T> {
                 let o = from::outcome(o);
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
-            Err(()) => {
-                self.trapped += 1;
-                return keys.iter().map(|k| (k.clone(), Err(TRAPPED))).collect();
+            Err(fault) => {
+                let o = self.failed(&fault);
+                return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
         let read: Vec<(K, Got<R>)> = answered
@@ -244,16 +335,22 @@ impl<T: Send + 'static> Handle<T> {
             .collect()
     }
 
-    /// The reports of the resource, with this handle's own of its traps.
+    /// The reports of the resource, with this handle's own of its traps
+    /// and of its answers past `ANSWER`.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
         let mut reports: Vec<Report> = match self.raw(take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             _ => Vec::new(),
         };
-        if self.trapped > 0 {
-            let mut own = Report::new(self.port, TRAPPED);
-            own.calls = std::mem::take(&mut self.trapped);
-            reports.push(own);
+        for (fault, calls) in [
+            (Fault::Trapped, std::mem::take(&mut self.trapped)),
+            (Fault::Past, std::mem::take(&mut self.past)),
+        ] {
+            if calls > 0 {
+                let mut own = Report::new(self.port, fault.outcome());
+                own.calls = calls;
+                reports.push(own);
+            }
         }
         reports
     }
@@ -359,7 +456,7 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
         })) {
             Ok(Ok(text)) => from::web_link(text),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(()) => Err(TRAPPED),
+            Err(fault) => Err(fault.outcome()),
         }
     }
 
@@ -400,13 +497,13 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
         let key = to::ticket_key(key);
         // Without a window, `Depth::Cut`, the history holds none.
-        let asked = history.or(depth.history()).map_or(0, most);
+        let asked = history.or(depth.history());
         let depth = to::depth(&depth);
         let history = history.as_ref().map(to::window);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_ticket(s, h, &key, depth, history)),
             |t| {
-                at_most(t.history.items.len(), asked)?;
+                taken(t.history.items.len(), t.history.more, asked)?;
                 from::ticket(t)
             },
         )
@@ -509,7 +606,7 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
         let key = to::ticket_key(key);
-        let asked = most(window);
+        let asked = Some(window);
         let window = to::window(&window);
         let only: Option<Vec<w::HappenedKind>> =
             only.map(|k| k.iter().map(to::happened_kind).collect());
@@ -519,7 +616,7 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
                     .call_history(s, h, &key, window, only.as_deref())
             }),
             |t| {
-                at_most(t.items.len(), asked)?;
+                taken(t.items.len(), t.more, asked)?;
                 from::took_ticket_event(t)
             },
         )
@@ -527,12 +624,12 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
 
     fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
         let key = to::ticket_key(key);
-        let asked = most(window);
+        let asked = Some(window);
         let window = to::window(&window);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_notes(s, h, &key, window)),
             |t| {
-                at_most(t.items.len(), asked)?;
+                taken(t.items.len(), t.more, asked)?;
                 from::took_comment(t)
             },
         )
@@ -685,7 +782,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         let cursor = from_.map(|c| c.as_str().to_string());
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_delta(s, h, cursor.as_ref(), bound.get())),
-            from::ticket_delta,
+            |d| {
+                at_most(d.tickets.len().saturating_add(d.notes.len()), bound.get())?;
+                from::ticket_delta(d)
+            },
         )
     }
 
@@ -763,7 +863,7 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
     /// for at most `limit` bytes. The bytes are in the host before the
     /// check: wasmtime 51 copies a `list<u8>` whole as it lifts it, and its
     /// lazy `WasmList` is read only after the export's post-return, which
-    /// may free it. The instance's memory limit caps the copy.
+    /// may free it. `ANSWER` caps the copy.
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
         let path = path.as_str().to_string();
         let at = to::rev(at);
@@ -795,7 +895,12 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let no = no.get().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_change(s, h, &no, bound.get())),
-            from::change,
+            |c| {
+                for len in [c.files.len(), c.reviews.len(), c.comments.len()] {
+                    at_most(len, bound.get())?;
+                }
+                from::change(c)
+            },
         )
     }
 
@@ -812,12 +917,12 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
 
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
         let no = no.get().to_string();
-        let asked = most(window);
+        let asked = Some(window);
         let window = to::window(&window);
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_activity(s, h, &no, window)),
             |t| {
-                at_most(t.items.len(), asked)?;
+                taken(t.items.len(), t.more, asked)?;
                 from::took_change_event(t)
             },
         )
@@ -984,7 +1089,13 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let cursor = from_.map(|c| c.as_str().to_string());
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_delta(s, h, cursor.as_ref(), bound.get())),
-            from::change_delta,
+            |d| {
+                at_most(
+                    d.changes.len().saturating_add(d.comments.len()),
+                    bound.get(),
+                )?;
+                from::change_delta(d)
+            },
         )
     }
 

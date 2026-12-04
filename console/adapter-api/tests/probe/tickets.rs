@@ -317,7 +317,15 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]tickets.delta",
         |mut s: Ctx<'_>, (h, cursor, b): (H, Option<String>, u32)| {
             let cursor = cursor.map(Cursor::new);
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.delta(cursor.as_ref(), bound(b)?);
+            let answer = answer.map(|mut d| {
+                if let Lie::Page([tickets, notes]) = lie {
+                    d.tickets = vec![d.tickets[0].clone(); tickets];
+                    d.notes = vec![d.notes[0].clone(); notes];
+                }
+                d
+            });
             Ok(got(answer, |d| to::ticket_delta(&d)))
         },
     )?;
