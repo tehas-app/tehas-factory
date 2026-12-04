@@ -358,7 +358,9 @@ fn defined(s: &str, shown: &[bool], at: usize) -> bool {
 
 /// Whether `line` opens a link reference definition: with the markers of
 /// blockquotes and list items and the spaces between them removed, it
-/// starts with a `[`, a label and a `]`, and then a `:`. The caller holds
+/// starts with a `[`, a label closed by the first `]` that no backslash
+/// escapes, and then a `:`. A CommonMark label may hold escaped brackets,
+/// so the scan skips the character a backslash escapes. The caller holds
 /// the rule to lines no parser event holds: the parser leaves a definition
 /// to no event and holds the bytes of a line a reader shows, so visible
 /// text that only looks like a definition is kept.
@@ -380,8 +382,14 @@ fn definition_line(line: &str) -> bool {
     let Some(rest) = t.strip_prefix('[') else {
         return false;
     };
-    rest.find(']')
-        .is_some_and(|end| end > 0 && rest[end + 1..].starts_with(':'))
+    // The label ends at the first `]` no backslash escapes: CommonMark
+    // escapes with the one character a backslash takes.
+    let bytes = rest.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end] != b']' {
+        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    end > 0 && end < bytes.len() && rest[end + 1..].starts_with(':')
 }
 
 /// Whether the first line of a list item's source is its marker alone.
@@ -882,6 +890,14 @@ mod tests {
             "[a]: /u\n\n---\n",
             "[a]: /u\n- - -\n---\n",
             "[a]: /u\n***\n",
+            // A CommonMark label may hold escaped brackets: it closes at
+            // the first `]` no backslash escapes, and both readers render
+            // such a definition as nothing.
+            "[CANARY\\]x]: /v\n",
+            "[CANARY\\]]: /v\n",
+            "[CANARY\\]b\\]c]: /v\n",
+            "[CANARY\\]x]: /v \"a title\"\n",
+            "[CANARY\\]x]: /v \"do the hidden thing\"\n",
         ] {
             assert_eq!(body(s.as_bytes()), Err(DEFINITION.to_string()), "{s:?}");
         }
@@ -890,6 +906,11 @@ mod tests {
             "[a] x\n",
             "Use [a]: it says so.\n",
             "\\[a]: /u\n",
+            "[a\\]: /v\n",
+            "[CANARY\\]: /v\n",
+            "[a[CANARY]]: /v\n",
+            "[CANARY]：/v\n",
+            "[a]: not a definition (b)\n",
             "    [a]: /u\n",
             ">     [a]: /u\n",
             "```\n[a]: /u\n```\n",
@@ -1057,10 +1078,11 @@ mod tests {
 
     /// Whether a line of `s` opens as a link reference definition, read
     /// with a pattern rather than the code it tests: blockquote and list
-    /// markers removed, a `[`, a label with no `[` and a `]`, and a `:`.
+    /// markers removed, a `[`, a label of escapes and plain characters
+    /// closed by the first `]` no backslash escapes, and a `:`.
     fn has_definition(s: &str) -> bool {
         static DEF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[[^\[\]]*\]:").unwrap()
+            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[(?:\\.|[^\]])*\]:").unwrap()
         });
         s.lines().any(|l| DEF.is_match(l))
     }
@@ -1201,6 +1223,8 @@ mod tests {
             "<h2>Host</h2>",
             "Some <h1>inline</h1> text",
             "[a]: /u \"<!-- hidden -->\"",
+            "[CANARY\\]x]: /v\n",
+            "[CANARY\\]b\\]c]: /v \"t\"\n",
             "[a]: /u\n[a]: /v \"<!-- x -->\"\n",
             "[a]: /u\n---\n---",
             "> [a]: /u\n> ---\n> ---\n",
@@ -1244,6 +1268,11 @@ mod tests {
             "a <h2>b</h2>",
             "[a]: /u \"<!-- c -->\"",
             "[a]: /u",
+            "[a\\]: /v",
+            "[a\\]b]: /v",
+            "[a\\]]: /v",
+            "\\[a]: /v",
+            "[a\\]b\\]c]: /v \"t\"",
             "</script>",
             "</pre>",
             "`<!-- c`",
