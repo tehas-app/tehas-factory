@@ -2068,3 +2068,143 @@ fn a_sign_in_begun_before_the_tables_filled_still_completes() {
     assert_eq!(location(&took), format!("https://{P}/sub/"));
     assert!(set(&took, auth::SESSION).is_some());
 }
+
+/// A gate whose `floorplan` has one 2.x view at `/sub/`, granted or not,
+/// and asks for no kit of its own.
+fn fixture_2(granted: bool) -> Fix {
+    let mut books = HashMap::new();
+    let mut f = facts(false);
+    f.paths = vec![("/sub/".to_string(), granted)];
+    f.view = granted;
+    books.insert("floorplan".to_string(), f);
+    books.insert("specs".to_string(), facts(false));
+    fixture_of(Level::Write, DOMAIN, false, TestDir::new("gate-2"), |_| {
+        Box::new(Books(books))
+    })
+}
+
+/// The kit's import map as the gate writes it into a page.
+fn map_block() -> String {
+    format!("<script type=\"importmap\">{KIT_MAP}</script>")
+}
+
+#[test]
+fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
+    let m = map_block();
+    for (doc, want) in [
+        ("<p>x</p>", format!("{m}<p>x</p>")),
+        ("", m.clone()),
+        (
+            "<!doctype html><p>x</p>",
+            format!("<!doctype html>{m}<p>x</p>"),
+        ),
+        (
+            "<!DOCTYPE html>\n<html lang=en>\n<head>\n<meta charset=utf-8><script type=module src=a.js></script>",
+            format!("<!DOCTYPE html>\n<html lang=en>\n<head>{m}\n<meta charset=utf-8><script type=module src=a.js></script>"),
+        ),
+        (
+            "<html><body><script type=module src=a.js></script>",
+            format!("<html>{m}<body><script type=module src=a.js></script>"),
+        ),
+        (
+            "<!-- <head> --><HEAD><title>t</title>",
+            format!("<!-- <head> --><HEAD>{m}<title>t</title>"),
+        ),
+        (
+            "<header>h</header><head>",
+            format!("{m}<header>h</header><head>"),
+        ),
+        ("<!-- x --><p>", format!("{m}<!-- x --><p>")),
+        ("<head><html>", format!("<head>{m}<html>")),
+        ("<!doctype html", format!("<!doctype html{m}")),
+        (
+            "<script type=importmap>{\"imports\":{}}</script>",
+            format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),
+        ),
+    ] {
+        let got = csp::with_import_map(doc.as_bytes(), KIT_MAP);
+        assert_eq!(String::from_utf8(got).unwrap(), want, "{doc:?}");
+    }
+}
+
+#[test]
+fn the_import_map_sends_both_solid_names_to_the_kit_s_one_library() {
+    let map: serde_json::Value = serde_json::from_str(KIT_MAP).unwrap();
+    let imports = map["imports"].as_object().unwrap();
+    assert_eq!(imports.len(), 2);
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/fun/kit/MANIFEST"),
+    )
+    .unwrap();
+    let files = catalog::kit_files(&manifest).unwrap();
+    for name in ["@solidjs/web", "solid-js"] {
+        let to = imports[name].as_str().unwrap();
+        let p = path::normalise(to).unwrap();
+        let Route::Kit(file) = path::route(&p) else {
+            panic!("{name} goes to {to}, not the kit");
+        };
+        assert_eq!(file, "vendor/solid.js");
+        assert!(files.contains(&file), "{file}");
+    }
+}
+
+#[test]
+fn a_page_of_a_2_x_view_gets_the_kit_s_import_map_named_in_its_policy() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&nav(P, "/sub/", &c), T0);
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap().to_string();
+    assert_eq!(
+        String::from_utf8(r.bytes()).unwrap(),
+        format!("{}<p>sub</p>", map_block())
+    );
+    assert!(policy.contains(&csp::hash(KIT_MAP.as_bytes())), "{policy}");
+    // The kit is served to a 2.x view, which has no `ui` to ask for it.
+    let mut kit = f.gate.answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0);
+    assert_eq!(kit.status, 200);
+    assert_eq!(kit.bytes(), b"s()".to_vec());
+    // A page of the kit is the kit's, and gets no map.
+    std::fs::write(f.dir.join("fun/kit/x.html"), "<p>kit</p>").unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let mut page = f.gate.answer(&fetch(P, "/_kit/x.html", &c), T0);
+    assert_eq!(page.bytes(), b"<p>kit</p>".to_vec());
+    // A file that is not a page is served as it is.
+    std::fs::write(f.dir.join("plugins/floorplan/view/sub/a.js"), "go()").unwrap();
+    let mut js = f.gate.answer(&fetch(P, "/sub/a.js", &c), T0);
+    assert_eq!(js.bytes(), b"go()".to_vec());
+}
+
+#[test]
+fn a_2_x_view_not_granted_gets_no_page_and_no_kit() {
+    let f = fixture_2(false);
+    let c = sign_in(&f, P, T0);
+    assert_eq!(f.gate.answer(&nav(P, "/sub/", &c), T0).status, 404);
+    assert_eq!(
+        f.gate
+            .answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0)
+            .status,
+        404
+    );
+}
+
+#[test]
+fn a_1_x_view_s_page_is_served_without_the_import_map() {
+    let f = fixture();
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&nav(P, "/", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"<!doctype html><p>map</p>".to_vec());
+    assert!(!catalog::spec_2(&facts(true).paths, &[]));
+    let two = vec![("/".to_string(), true), ("/map/".to_string(), true)];
+    assert!(catalog::spec_2(&two, &["map".to_string()]));
+    assert!(catalog::spec_2(
+        &two,
+        &["map".to_string(), "a.html".to_string()]
+    ));
+    assert!(!catalog::spec_2(&two, &["mapx.html".to_string()]));
+}

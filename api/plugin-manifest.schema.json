@@ -27,6 +27,22 @@
       "maxLength": 24,
       "description": "What people see (spec 2.2 table :418). The table says only 'text'; the manifest keeps 1.x's bound (kept: the menu, the confirm and the review line set it in 24) until the roadmap manager gives 2.0 its own, and this schema states it with the reader: one line of 1 to 24 characters, control characters refused."
     },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+      "description": "The plugin's own version line, <major>.<minor>.<patch>; no (#4145, the owner's decision of 2026-12-02, spec 2.2 revision 13). Unrelated to the tehas, industry or Obeya numbers. A release is a tag v<major>.<minor>.<patch> on the plugin's repository, and it must match this field; the vetted list names version and commit together, so a moved tag is refused; a new grant asked for is at least a minor bump. Those three are checked where a pin and a tag are compared (#3301, #3302), not by this schema. Each number is a whole number of at most 9 digits with no leading zero, so a version is written one way only and fits 32 bits; a pre-release or build suffix is not taken yet (adding one later is an addition)."
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {"const": {}},
+      "properties": {
+        "tehas": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The tehas version the plugin needs, <major>.<minor>."},
+        "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."},
+        "obeya": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The Obeya annex version the plugin needs, <major>.<minor>."}
+      },
+      "description": "Part to <major>.<minor>: the versions of the core and the annexes the plugin needs, by name; no (#4145; spec 2.2 revision 13). A plugin names only what it uses, so an empty object is refused: leave the field out. The parts are a closed list, the reader's PARTS: tehas, industry, and each annex industry runs (obeya today); a part named here that tehas does not know is refused, and a new annex is an addition. The check of a need fails closed where it runs: tehas checks its own version, and industry checks its own and each annex's; an unmet need leaves the plugin off, with the reason said. The tehas-plugins list's needs is read from this field, one source."
+    },
     "kind": {
       "enum": ["plugin", "adapter"],
       "default": "plugin",
@@ -89,6 +105,21 @@
         "required": ["id", "entry", "open"],
         "additionalProperties": false,
         "properties": {
+          "area": {
+            "enum": ["top", "bottom"],
+            "description": "The area of industry's shell the view is placed in: top, the main navigation, or bottom, the secondary one (#4145; tehas-industry#2227). Optional, as in the view list. A view in a group is in the group's area, so an area that differs from its group's is refused by the reader."
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-z-]{1,16}$",
+            "description": "One of the plugin's own groups, by id (#4145; tehas-industry#2227: a nested menu always comes from one part). Optional. That the id names a group of this manifest is the reader's rule."
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615,
+            "description": "Its place among the items of its area or group, smaller first (#4145; tehas-industry#2227). Absolute: the core's items are numbered in hundreds and a part slots in between, such as 350. At most 18446744073709551615, the largest whole number the reader keeps. Optional."
+          },
           "id": {
             "type": "string",
             "pattern": "^[a-z-]{1,16}$",
@@ -108,7 +139,46 @@
           }
         }
       },
-      "description": "Each view, its entry and its open; no (spec 2.2 table :425). All three keys are needed: the table's sentence reads id, entry and open as the view's whole shape. The count keeps 1.x's cap: 1 to 4 (kept: four is what the menu and the dock hold); an empty list names no view, so it is refused where an absent field is allowed."
+      "description": "Each view, its entry and its open, and its place in industry's navigation; no (spec 2.2 table :425; area, group and order are revision 13's, #4145). All three keys are needed: the table's sentence reads id, entry and open as the view's whole shape. The count keeps 1.x's cap: 1 to 4 (kept: four is what the menu and the dock hold); an empty list names no view, so it is refused where an absent field is allowed."
+    },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "area", "order"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z-]{1,16}$",
+            "description": "The group's id, the plugin's own: two plugins naming the same id get two groups. The shape of a view's id. Unique within the list, the reader's rule."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24,
+            "description": "What the menu shows for the group: one line of 1 to 24 characters, control characters refused, the bound of label."
+          },
+          "area": {
+            "enum": ["top", "bottom"],
+            "description": "The area the group is in, as for a view."
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615,
+            "description": "Its place, smaller first, as for a view, with the same maximum."
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-z-]{1,16}$",
+            "description": "The group it sits in: a group of this list that sits in no group, in the same area. So a menu is two levels at most. The reader holds the rule."
+          }
+        }
+      },
+      "description": "The plugin's own groups of its views in industry's navigation; no (#4145; spec 2.2 revision 13; tehas-industry#2227, the view list's list-level groups). A group and everything in it come from this plugin alone. With views only (dependentSchemas), and never on an adapter. The count is the reader's: four, since a plugin has at most four views."
     },
     "skills": {
       "type": "array",
@@ -316,7 +386,8 @@
   "dependentSchemas": {
     "driver": {"required": ["timeout"]},
     "timeout": {"required": ["driver"]},
-    "solid": {"required": ["views"]}
+    "solid": {"required": ["views"]},
+    "groups": {"required": ["views"]}
   },
   "allOf": [
     {
@@ -325,12 +396,13 @@
         "required": ["kind"]
       },
       "then": {
-        "description": "An adapter (spec 10.1): the adapter object is needed (:433), and an adapter has no driver entry, view, skill, hook, gate, tool or schedule (:1299) — driver, views, actions, skills, hooks, solid and view_wasm are refused. It may keep wasm (:1310-1317), origins and the http ask (:1358).",
+        "description": "An adapter (spec 10.1): the adapter object is needed (:433), and an adapter has no driver entry, view, skill, hook, gate, tool or schedule (:1299) — driver, views, groups, actions, skills, hooks, solid and view_wasm are refused. It may keep wasm (:1310-1317), origins and the http ask (:1358).",
         "required": ["adapter"],
         "not": {
           "anyOf": [
             {"required": ["driver"]},
             {"required": ["views"]},
+            {"required": ["groups"]},
             {"required": ["actions"]},
             {"required": ["skills"]},
             {"required": ["hooks"]},
