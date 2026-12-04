@@ -4,7 +4,6 @@ use crate::common;
 use common::SESSIONS_SHAPE;
 
 use common::{fake_links, seen, seen_links};
-use tehas_ports::{Actor, PortName, Scope as By};
 use mcp::sessions::{find, Linker};
 use mcp::snapshot::Snapshot;
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
@@ -14,6 +13,7 @@ use tehas_core::file::READ_BOUND_LEN;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 use tehas_core::time::{iso, now};
+use tehas_ports::{Actor, PortName, Scope as By};
 
 // A live dir and a sessions dir, removed when dropped. The logs dir is never
 // made: no tool here may open it.

@@ -5,11 +5,11 @@
 use super::*;
 use std::sync::Mutex;
 use tehas_core::access::{check, AccountId, Level};
-use tehas_ports::fake::{CodeHostOp, Fault, FakeSite, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
     Account, AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, Login, Mark, MeterRow, PortName, ProjectName, Realm, Report, Reports,
-    Scope, Secret, SignInCode, SignInState, Standing, TicketWrites, Tickets, Token, Unread, WebLink,
+    CodeHostWrites, Login, Mark, MeterRow, PortName, ProjectName, Realm, Report, Reports, Scope,
+    Secret, SignInCode, SignInState, Standing, TicketWrites, Tickets, Token, Unread, WebLink,
 };
 
 /// A handle asked of the site: as whom, of which port, and whether a write
@@ -36,10 +36,7 @@ impl Spy {
     }
 
     fn note(&self, by: &Actor, port: PortName, write: bool) {
-        self.seen
-            .lock()
-            .unwrap()
-            .push((by.clone(), port, write));
+        self.seen.lock().unwrap().push((by.clone(), port, write));
     }
 
     fn seen(&self) -> Vec<Asked> {
@@ -170,11 +167,19 @@ fn a_logins_permission_is_its_account_and_that_accounts_standing() {
     let p = ports(&spy);
     assert_eq!(
         p.permission("alice"),
-        Ok(Permission::Of(id_of(&w, "alice"), Standing::Write, "write".into()))
+        Ok(Permission::Of(
+            id_of(&w, "alice"),
+            Standing::Write,
+            "write".into()
+        ))
     );
     assert_eq!(
         p.permission("rob"),
-        Ok(Permission::Of(id_of(&w, "rob"), Standing::Read, "read".into()))
+        Ok(Permission::Of(
+            id_of(&w, "rob"),
+            Standing::Read,
+            "read".into()
+        ))
     );
     // Two reads of identity for each login: the account, then its standing.
     assert_eq!(spy.seen(), vec![AS_FACTORY, AS_FACTORY]);
@@ -224,7 +229,11 @@ fn a_bot_holds_the_standing_the_site_gives_it() {
     let p = Ports::new(Arc::new(FakeSite::new(&w)));
     assert_eq!(
         p.permission("bob"),
-        Ok(Permission::Of(id_of(&w, "bob"), Standing::Write, "write".into()))
+        Ok(Permission::Of(
+            id_of(&w, "bob"),
+            Standing::Write,
+            "write".into()
+        ))
     );
 }
 
@@ -249,7 +258,11 @@ fn an_account_without_an_id_is_an_answer_that_does_not_read() {
     // A site that names the account but gives no id: never compared, never
     // let in.
     assert_eq!(
-        read_id(Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person)),
+        read_id(Account::new(
+            Realm::CodeHost,
+            Login::new("alice"),
+            AccountKind::Person
+        )),
         Err(Outcome::Unread(Unread::Malformed))
     );
     let mut a = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
@@ -276,9 +289,7 @@ fn a_sign_in_is_the_identity_of_the_factory_at_read_scope() {
     let spy = Spy::of(FakeSite::new(&w));
     let p = ports(&spy);
     let mut handle = p.handle().unwrap();
-    let link = handle
-        .sign_in_link(&SignInState::new("st8"))
-        .unwrap();
+    let link = handle.sign_in_link(&SignInState::new("st8")).unwrap();
     assert!(link.as_str().contains("st8"), "{}", link.as_str());
     let (who, _) = handle.signed_in(&SignInCode::new("good")).unwrap();
     assert_eq!(who.login.as_str(), "alice");
@@ -329,7 +340,8 @@ fn a_site_that_cannot_answer_is_a_failure_never_a_no() {
         assert!(matches!(o, Outcome::Unavailable { .. }), "{op:?}: {o:?}");
     }
     let w = world();
-    let site = Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Standing), Fault::Forbidden);
+    let site =
+        Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Standing), Fault::Forbidden);
     let p = Ports::new(Arc::new(site));
     assert_eq!(p.permission("alice"), Err(Outcome::Forbidden));
 }
@@ -339,11 +351,8 @@ fn a_site_that_makes_no_handle_is_a_failure() {
     // A site that serves no identity and no code host for the factory.
     let w = world().without_sign_in();
     let p = Ports::new(Arc::new(FakeSite::realm(&w, Realm::Tickets)));
-    assert_eq!(
-        p.public(),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
-    let mut h = p.handle().unwrap();
+    assert_eq!(p.public(), Err(Outcome::Refused(Refusal::Unsupported)));
+    let h = p.handle().unwrap();
     assert_eq!(
         h.sign_in_link(&SignInState::new("s")),
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -362,7 +371,12 @@ fn the_access_check_reads_the_ports_answers_as_it_read_githubs() {
     let v = check(&p, Level::Write, "alice", Some(&id_of(&w, "rob"))).unwrap();
     assert_eq!(v.user, None);
     // Maintain is more than she has; rob reads only.
-    assert_eq!(check(&p, Level::Maintain, "alice", Some(&alice)).unwrap().user, None);
+    assert_eq!(
+        check(&p, Level::Maintain, "alice", Some(&alice))
+            .unwrap()
+            .user,
+        None
+    );
     assert_eq!(check(&p, Level::Write, "rob", None).unwrap().user, None);
     // A public project lets no one in at read or triage, with no permission
     // asked.
