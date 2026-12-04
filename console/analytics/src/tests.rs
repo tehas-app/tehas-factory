@@ -14,7 +14,26 @@ use tehas_core::testdir::TestDir;
 const DAY: i64 = 86_400;
 
 fn scratch(name: &str) -> TestDir {
-    let dir = TestDir::new(&format!("analytics-{name}"));
+    home_in(TestDir::new(&format!("analytics-{name}")))
+}
+
+/// A scratch home on the file system Linux keeps in memory, for a test of
+/// the open's wait on a holder's progress. Such a test judges progress by
+/// the database file moving within a wait, and on a disk a write can stall
+/// for seconds while the host's other programs fill it, though the holder
+/// is working: the open then answers no progress, rightly, and the test
+/// fails on the host's disk. In memory a write moves the file when it is
+/// made. Where there is no such file system, the scratch home of the rest.
+fn scratch_in_memory(name: &str) -> TestDir {
+    let shm = Path::new("/dev/shm");
+    let writable = fs::metadata(shm).is_ok_and(|m| m.is_dir() && !m.permissions().readonly());
+    if !writable {
+        return scratch(name);
+    }
+    home_in(TestDir::new_under(shm, &format!("tehas-analytics-{name}")))
+}
+
+fn home_in(dir: TestDir) -> TestDir {
     fs::create_dir_all(h(&dir).cycles_dir()).unwrap();
     fs::create_dir_all(dir.join("logs")).unwrap();
     fs::create_dir_all(dir.join("docs")).unwrap();
@@ -1617,7 +1636,7 @@ fn a_write_lock_held_past_the_busy_timeout_is_waited_out() {
 /// holder is on the file for many of their waits.
 #[test]
 fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
-    let home = scratch("turn-progressing");
+    let home = scratch_in_memory("turn-progressing");
     let now = 1_792_000_000;
     let (made, _) = db::open(&home, now).unwrap();
     drop(made);
@@ -1626,15 +1645,19 @@ fn openers_queued_behind_a_holder_that_makes_progress_all_get_the_database() {
     let wait = std::time::Duration::from_secs(2);
     // The holder commits dozens of times under one wait and stays on the
     // file for about four waits: an opener that did not restart its deadline
-    // on progress would time out while the queue is still held. The wait is
-    // long enough that a loaded runner is unlikely to starve the holder past it.
+    // on progress would time out while the queue is still held.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let holder_file = db::path(&home);
     let holder = std::thread::spawn(move || {
         let conn = Connection::open(&holder_file).unwrap();
         conn.busy_timeout(std::time::Duration::from_secs(60))
             .unwrap();
-        conn.execute_batch("CREATE TABLE holder_progress (seq INTEGER)")
+        // No sync: a commit moves the file when it writes, not when the disk
+        // confirms it. Where the home falls back to a disk, a commit with the
+        // default sync waited on it, and on a host whose disk was busy one
+        // commit took a second or more, so the holder made no progress for a
+        // whole wait and the test failed on the host's disk, not on the open.
+        conn.execute_batch("PRAGMA synchronous = OFF; CREATE TABLE holder_progress (seq INTEGER)")
             .unwrap();
         let mut seq = 0i64;
         while stop_r.try_recv().is_err() {
@@ -1769,7 +1792,7 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
 /// fail.
 #[test]
 fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
-    let home = scratch("busy-progressing");
+    let home = scratch_in_memory("busy-progressing");
     let file = db::path(&home);
     // Schema 4 and the delete journal: a writer holds the file, so both the
     // check and the migration of the open come back Busy while it holds.
@@ -1785,7 +1808,12 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             let conn = Connection::open(&file).unwrap();
             conn.busy_timeout(std::time::Duration::from_secs(60))
                 .unwrap();
-            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // No sync, as for the queue test's holder: where the home falls
+            // back to a disk, a commit that waits on a busy one can stall
+            // past the whole wait, and the open would time out on the host's
+            // disk, not on its own deadline.
+            conn.execute_batch("PRAGMA synchronous = OFF; BEGIN IMMEDIATE")
+                .unwrap();
             // The open starts only once the write lock is really held.
             held_s.send(()).unwrap();
             let start = std::time::Instant::now();
