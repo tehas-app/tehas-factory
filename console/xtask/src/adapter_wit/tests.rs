@@ -480,6 +480,17 @@ fn a_generic_type_without_its_arguments_has_no_wit() {
 }
 
 #[test]
+fn a_type_generic_over_a_lifetime_alone_has_no_wit() {
+    let err = people_with(
+        "fn me(&mut self) -> Got<Person>;",
+        "fn me(&mut self) -> Got<Lent>;",
+        "/// A borrowed name.\npub struct Lent<'a> {\n    /// It.\n    pub name: &'a str,\n}\n",
+    )
+    .unwrap_err();
+    assert!(err.contains("generic"), "{err}");
+}
+
+#[test]
 fn a_number_is_its_decimal_text() {
     let text = people_with(
         "fn count(&mut self, since: At) -> Got<u64>;",
