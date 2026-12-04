@@ -383,6 +383,33 @@ fn a_block_opened_before_the_cursor_stays_masked() {
 }
 
 #[test]
+fn the_line_after_a_footer_is_answered() {
+    // The footer closes the block: the lines after it are events again, in
+    // the same read and in a later poll. #4110.
+    let env = Env::new("block-closes");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n",
+            line(T0, "key -----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            body,
+            line(T0 + 1, "-----END PGP PRIVATE KEY BLOCK-----"),
+            line(T0 + 2, "wait #7: the next line stands"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(!a.raw.to_string().contains("aB3kQ7rT"));
+    assert!(texts(&a.events)
+        .iter()
+        .any(|t| t.contains("the next line stands")));
+    let mut after = a.next;
+    env.append("dispatch.log", &line(T0 + 3, "wait #8: a later poll"));
+    let seen = drain(&env.dirs, &mut after, None);
+    assert!(texts(&seen).iter().any(|t| t.contains("a later poll")));
+}
+
+#[test]
 fn a_public_key_block_stands() {
     // The armor's label says PUBLIC: its lines are no secret and no block is
     // opened by them. The events answer leaves every line as it came, as the
