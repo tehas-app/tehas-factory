@@ -9,7 +9,7 @@ use tehas_ports::{
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::tickets::{bound, first, whole};
-use super::{arg, got, Ctx, HeldCodeHost, Host, Lie};
+use super::{arg, got, twice_took, twice_whole, Ctx, HeldCodeHost, Host, Lie};
 
 type Handles = Box<dyn CodeHost + Send>;
 type H = Resource<HeldCodeHost>;
@@ -108,8 +108,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]code-host.changes",
         |mut s: Ctx<'_>, (h, filter, b): (H, w::ChangeFilter, u32)| {
             let filter = arg(from::change_filter(filter))?;
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.changes(&filter, bound(b)?);
-            Ok(whole(answer, to::change_digest))
+            Ok(whole(twice_whole(&lie, answer), to::change_digest))
         },
     )?;
     i.func_wrap(
@@ -122,37 +123,42 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.changed-files",
         |mut s: Ctx<'_>, (h, n, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.changed_files(no(&n)?, bound(b)?);
-            Ok(whole(answer, to::changed_file))
+            Ok(whole(twice_whole(&lie, answer), to::changed_file))
         },
     )?;
     i.func_wrap(
         "[method]code-host.activity",
         |mut s: Ctx<'_>, (h, n, window): (H, String, w::Window)| {
             let window = arg(from::window(window))?;
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.activity(no(&n)?, window);
-            Ok(got(answer, |t| to::took_change_event(&t)))
+            Ok(got(twice_took(&lie, answer), |t| to::took_change_event(&t)))
         },
     )?;
     i.func_wrap(
         "[method]code-host.reviews",
         |mut s: Ctx<'_>, (h, n, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.reviews(no(&n)?, bound(b)?);
-            Ok(whole(answer, to::change_review))
+            Ok(whole(twice_whole(&lie, answer), to::change_review))
         },
     )?;
     i.func_wrap(
         "[method]code-host.review-comments",
         |mut s: Ctx<'_>, (h, n, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.review_comments(no(&n)?, bound(b)?);
-            Ok(whole(answer, to::review_comment))
+            Ok(whole(twice_whole(&lie, answer), to::review_comment))
         },
     )?;
     i.func_wrap(
         "[method]code-host.conversation",
         |mut s: Ctx<'_>, (h, n, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.conversation(no(&n)?, bound(b)?);
-            Ok(whole(answer, to::comment))
+            Ok(whole(twice_whole(&lie, answer), to::comment))
         },
     )?;
     i.func_wrap(
@@ -183,15 +189,17 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.tags",
         |mut s: Ctx<'_>, (h, b): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.tags(bound(b)?);
-            Ok(whole(answer, to::tag))
+            Ok(whole(twice_whole(&lie, answer), to::tag))
         },
     )?;
     i.func_wrap(
         "[method]code-host.recent-tags",
         |mut s: Ctx<'_>, (h, n): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.recent_tags(first(n)?);
-            Ok(got(answer, |t| to::took_tag(&t)))
+            Ok(got(twice_took(&lie, answer), |t| to::took_tag(&t)))
         },
     )?;
     i.func_wrap(
@@ -209,15 +217,17 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.releases",
         |mut s: Ctx<'_>, (h, b): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.releases(bound(b)?);
-            Ok(whole(answer, to::release))
+            Ok(whole(twice_whole(&lie, answer), to::release))
         },
     )?;
     i.func_wrap(
         "[method]code-host.recent-releases",
         |mut s: Ctx<'_>, (h, n): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.recent_releases(first(n)?);
-            Ok(got(answer, |t| to::took_release(&t)))
+            Ok(got(twice_took(&lie, answer), |t| to::took_release(&t)))
         },
     )?;
     i.func_wrap(
