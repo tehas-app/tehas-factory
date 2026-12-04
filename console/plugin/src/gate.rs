@@ -160,7 +160,6 @@ fn is_html(name: &str) -> bool {
     kind(name).starts_with("text/html")
 }
 
-/// A page with the policy `policy`.
 /// The error page in place of a plugin's page that is refused, and why.
 fn refused(why: &str) -> Response {
     Response::with(
@@ -173,6 +172,7 @@ fn refused(why: &str) -> Response {
     )
 }
 
+/// A page with the policy `policy`.
 fn document(status: u16, bytes: Vec<u8>, policy: &str) -> Response {
     let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
     r.set("Content-Security-Policy", policy);
