@@ -1801,7 +1801,12 @@ fn seeing(d: &Dev, name: &str, rc: u8) -> String {
 fn a_disposable_session_starts_in_a_fresh_clone_and_leaves_nothing_of_its_name() {
     let d = Dev::new("disposable");
     d.w.stub(DOCKER_BIN, &seeing(&d, "p-alice", 0));
-    let r = d.dev(&["p-alice", "--disposable", "--author", "Alice <alice@example.com>"]);
+    let r = d.dev(&[
+        "p-alice",
+        "--disposable",
+        "--author",
+        "Alice <alice@example.com>",
+    ]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(d.containers(), 1);
     assert_eq!(read(d.t().join("calls/docker.seen")), "clone\nmarked\n");
@@ -1835,10 +1840,18 @@ fn a_disposable_session_reads_no_stored_author_and_stores_none() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(d.passed("GIT_CONFIG_VALUE_2"), "Test Bot");
     // An author file it did not write is not its own to remove.
-    assert_eq!(read(d.devs.join("p-carol.author")), "Mallory <m@example.com>\n");
+    assert_eq!(
+        read(d.devs.join("p-carol.author")),
+        "Mallory <m@example.com>\n"
+    );
     fs::remove_file(d.devs.join("p-carol.author")).unwrap();
     d.again();
-    let r = d.dev(&["p-carol", "--disposable", "--author", "Carol <c@example.com>"]);
+    let r = d.dev(&[
+        "p-carol",
+        "--disposable",
+        "--author",
+        "Carol <c@example.com>",
+    ]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(d.passed("GIT_CONFIG_VALUE_2"), "Carol");
     assert!(!d.devs.join("p-carol.author").exists());
