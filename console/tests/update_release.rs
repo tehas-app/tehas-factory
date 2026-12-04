@@ -16,7 +16,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
-use tehas_core::home::{Home, State};
+use tehas_core::home::{Home, State, TokenDir};
 
 /// install.sh of a release: it records its tag and arguments; INSTALL_RC
 /// fails it after the switch, INSTALL_SAYS is what it says then.
@@ -677,6 +677,34 @@ fn tehas_release_repo_in_the_instance_names_where_releases_come_from() {
     host_at(&h, "v1.0.0");
     h.update(&["--check"]);
     assert_eq!(listed(&h), ["someone/fork"]);
+}
+
+// #3338: the read of an instance's own release repository asks with that
+// repository's token (Contents read, `tehasbot github-token --release`),
+// never with the host's.
+#[test]
+fn the_release_read_asks_with_the_release_repositorys_own_token() {
+    let mut h = host();
+    instance_rel(&mut h, &["TEHAS_RELEASE_REPO=someone/fork"]);
+    host_at(&h, "v1.0.0");
+    let dir = Home::new(&h.home).token_dir(TokenDir::Release);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("token"), "ghs_release\n").unwrap();
+    fs::write(dir.join("token.expires"), "4000000000\n").unwrap();
+    h.gh(&format!(
+        "printf '%s %s\\n' \"${{TEHAS_GH_TOKEN:-none}}\" \"$*\" >>\"$T/calls/gh-token\"\n{GH}"
+    ));
+    h.update(&["--check"]);
+    assert_eq!(listed(&h), ["someone/fork"]);
+    let asked = h.calls("gh-token");
+    let reads: Vec<_> = asked
+        .lines()
+        .filter(|l| l.contains("someone/fork"))
+        .collect();
+    assert!(!reads.is_empty(), "{asked}");
+    for read in reads {
+        assert!(read.starts_with("ghs_release "), "{read}");
+    }
 }
 
 #[test]

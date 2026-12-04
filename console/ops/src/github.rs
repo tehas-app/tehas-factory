@@ -987,18 +987,25 @@ pub fn token_env() -> Result<String, u8> {
 /// the host finds, as before, and a private release repository it cannot
 /// read says so.
 pub fn release_token() -> Option<String> {
-    let setting = env::var("TEHAS_RELEASE_REPO").unwrap_or_default();
-    if setting.is_empty()
-        || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo())
-        || NEEDS
-            .iter()
-            .any(|name| env::var_os(name).is_none_or(|v| v.is_empty()))
+    if NEEDS
+        .iter()
+        .any(|name| env::var_os(name).is_none_or(|v| v.is_empty()))
     {
         return None;
     }
-    let narrowing = Narrowing::of(&setting, Caller::Release, false)?;
+    let narrowing = release_narrowing(&env::var("TEHAS_RELEASE_REPO").unwrap_or_default())?;
     let dir = token_dir(TokenDir::Release);
     token(&App::loaded(), &dir, &dir, &narrowing)
+}
+
+/// The release read's narrowing for the instance's TEHAS_RELEASE_REPO: None
+/// when it is empty or names the repository built in, which is public and
+/// read as before, or is not `<owner>/<name>`.
+fn release_narrowing(setting: &str) -> Option<Narrowing> {
+    if setting.is_empty() || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+        return None;
+    }
+    Narrowing::of(setting, Caller::Release, false)
 }
 
 /// Give the gh children of this process the app's credential when the
@@ -2366,16 +2373,16 @@ mod tests {
 
     #[test]
     fn a_release_token_is_asked_only_for_a_release_repository_of_the_instances_own() {
-        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
-        let before = env::var_os("TEHAS_RELEASE_REPO");
-        for none in ["", tehas_core::release::pinned_repo()] {
-            env::set_var("TEHAS_RELEASE_REPO", none);
-            assert_eq!(release_token(), None, "{none}");
+        let pinned = tehas_core::release::pinned_repo();
+        for none in ["", pinned, &pinned.to_uppercase(), "releases"] {
+            assert_eq!(release_narrowing(none), None, "{none}");
         }
-        match before {
-            Some(v) => env::set_var("TEHAS_RELEASE_REPO", v),
-            None => env::remove_var("TEHAS_RELEASE_REPO"),
-        }
+        let n = release_narrowing("tehas-co/releases").unwrap();
+        assert_eq!(n.repo(), "tehas-co/releases");
+        assert_eq!(
+            n.body(),
+            r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#
+        );
     }
 
     // The MCP server mints nothing until #3325: no token command, no
