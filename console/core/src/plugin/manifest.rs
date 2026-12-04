@@ -684,10 +684,17 @@ fn is_world(s: &str) -> bool {
     }
 }
 
+/// The adapter world at a version: what a manifest's `adapter.world`
+/// names, and the package the world's WIT declares (`cargo xtask
+/// adapter-wit`).
+pub fn adapter_world(version: &str) -> String {
+    format!("{WORLD_SCHEME}{WORLD_LOCAL}@{version}")
+}
+
 /// The adapter world at a version, for the tests of the read.
 #[cfg(test)]
 fn world(version: &str) -> String {
-    format!("{WORLD_SCHEME}{WORLD_LOCAL}@{version}")
+    adapter_world(version)
 }
 
 /// A realm's, a port's or a module's name: a letter, then letters, digits
