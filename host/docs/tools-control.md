@@ -536,29 +536,40 @@ certain:
   8 MiB for each module. A file of any other part is read up to 8 MiB.
 - The plugin's own code, every JavaScript file but a listed library's: no
   line over 1,000 characters. Each file is parsed as a module by oxc, a
-  parser of JavaScript, and a file with any error that parser reports is
-  refused. In the parsed code vetting refuses `eval`, `Function` and
+  parser of JavaScript, with the early errors of strict code (a legacy
+  octal, a parameter named twice, `delete` of a name), and a file with any
+  error the parser reports is refused. In the parsed code vetting refuses `eval`, `Function` and
   `constructor` as any name, property or string (the name of a class's own
   constructor is allowed), a `with` statement, an `import()` of anything
   but a plain string, `<!--` and `-->` outside strings, comments and
   regular expressions, and a source map. Names and strings are read as the
   parser decodes them, so an escape or a space beyond ASCII does not change
   what vetting sees. A parse cannot see every way to run a string as code
-  (a property computed at run time, a string given to a timer), and the
-  parser leaves some errors of strict code to the engine: those are left
-  to the checks at run time.
+  (a property computed at run time, a string given to a timer): those are
+  left to the checks at run time.
 - A driver imports only files of `dist/` and `tehas`. A view imports only
   files of `dist/view/`, the files `vendor` lists, the kit at
-  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`.
-- A page or a sheet loads nothing from outside: no address with a scheme or
-  a host. A page is read by html5ever, the tokenizer of the HTML standard,
-  so its tags, comments, character references and the text of its raw text
-  elements are what a browser reads. A page's addresses are read from
+  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
+  listed library's JavaScript is read too, as a module or else as a
+  classic script, and imports only the files `vendor` lists, `solid-js`
+  and `@solidjs/web`, never `tehas`, a `node:` module or a URL, and no
+  `import()` of a computed name; it keeps no other rule of the plugin's
+  own code. Each address is resolved by the URL parser of the URL
+  standard, as a browser resolves it, and one holding a backslash or an
+  ASCII control character is refused outright, as a browser reads it as
+  another address.
+- A page or a sheet loads nothing from outside: no address that resolves to
+  another origin, nor to a file out of `dist/view/` but a listed library's. A page is read by html5ever, the
+  tokenizer and the tree builder of the HTML standard, so its tags,
+  comments, character references, the text of its raw text elements and
+  what `<svg>` and `<math>` hold are what a browser builds; a sheet is read
+  by cssparser, the tokenizer of the CSS standard. A page's addresses are read from
   `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
   `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
   `content`, its `style` attributes and tags, and the page in a `srcdoc`;
   a sheet's from `@import`, `url()`, `image-set()` and `src()`, read
-  through its escapes. A `data:` address is kept only for an image or a
+  through its escapes and comments as a browser reads them, and a string a
+  line's end cuts is refused. A `data:` address is kept only for an image or a
   medium. A page holds no script of its own: no `<script>` body and no
   event handler such as `onload`, and every `<script>` is `type=module`.
   The gate's policy names every inline block of a page by its hash, so for
@@ -567,8 +578,8 @@ certain:
   (a `<` that starts no tag, a character reference with no `;`, an
   attribute given twice), an HTML comment or what a browser reads as one
   (`<?`, `<!x`, `</ `), a `<` in the text of a `textarea`, `title`,
-  `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup or an `&`
-  in a style tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
+  `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup in a style
+  tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
   `<set>`, and `attributionsrc`.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`

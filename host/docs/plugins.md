@@ -240,10 +240,12 @@ signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. tehas reads a page as
-a browser's tokenizer reads it (html5ever), so a comment inside a `textarea`
-or a character reference in an attribute hides no event handler and no
-refresh from it, and a block's hash is of its text with each line end as a
-line feed, the text a browser takes the hash of. A page of a 2.x view
+a browser builds it (html5ever's tokenizer and tree builder), so a comment
+inside a `textarea`, a character reference in an attribute or a `title`
+inside an `<svg>` hides no event handler and no refresh from it, every page
+the earlier reader refused stays refused, and a block's hash is of its text
+with each line end as a line feed and, inside an `<svg>`, its references
+decoded, the text a browser takes the hash of. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, and the policy
 names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
