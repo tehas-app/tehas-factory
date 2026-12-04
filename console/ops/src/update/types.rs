@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fixtures_hold_the_five_misuses_and_the_kit_its_eight_modules() {
+    fn the_fixtures_hold_the_five_misuses_and_the_kit_its_nine_modules() {
         assert_eq!(
             names(&misuses(&root())),
             [
@@ -488,6 +488,7 @@ mod tests {
                 "feed.js",
                 "island.js",
                 "parts.js",
+                "plugin-view.js",
                 "press.js",
                 "request.js",
                 "state.js",

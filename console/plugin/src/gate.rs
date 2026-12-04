@@ -40,6 +40,12 @@ pub const VERDICT_MAX: u64 = 64 * 1024;
 /// The answer to a name that is none of the settings' names, as the edge
 /// router says it for a name no plugin can have.
 pub const NO_PLUGIN: &str = "No plugin is set at this address.\n";
+/// The import map of a 2.x view's pages: compiled JSX imports Solid's
+/// helpers from `@solidjs/web` and the author's names from `solid-js`, and
+/// both are the kit's one library (docs/specs/2026-11-25-plugins-operator-floating.md,
+/// part 6, "JSX").
+const KIT_MAP: &str =
+    r#"{"imports":{"@solidjs/web":"/_kit/vendor/solid.js","solid-js":"/_kit/vendor/solid.js"}}"#;
 /// The edge name of the sign-in.
 const SIGNIN: &str = "plugins";
 
@@ -628,9 +634,9 @@ impl Gate {
         };
         match (route, get) {
             (Route::File(segs), true) if facts.view && catalog::covered(&facts.paths, &segs) => {
-                self.file(name, &segs)
+                self.file(name, &segs, catalog::spec_2(&facts.paths, &segs))
             }
-            (Route::Kit(file), true) if facts.kit => self.kit(&file),
+            (Route::Kit(file), true) if catalog::serves_kit(&facts) => self.kit(&file),
             (Route::Frame(segs), true) if facts.keep => frame::serve(
                 &self.settings.home,
                 name,
@@ -746,8 +752,9 @@ impl Gate {
     }
 
     /// A file of the view: `index.html` for a directory, never through a
-    /// link, never outside `view/`.
-    fn file(&self, name: &str, segs: &[String]) -> Response {
+    /// link, never outside `view/`. A page of a 2.x view (`map`) gets the
+    /// kit's import map.
+    fn file(&self, name: &str, segs: &[String], map: bool) -> Response {
         let mut at = catalog::dir(&self.settings.home, name).join("view");
         for s in segs {
             at.push(s);
@@ -758,10 +765,10 @@ impl Gate {
         if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
             at.push("index.html");
         }
-        self.serve_file(&at)
+        self.serve_file(&at, map)
     }
 
-    fn serve_file(&self, at: &std::path::Path) -> Response {
+    fn serve_file(&self, at: &std::path::Path, map: bool) -> Response {
         let Ok(meta) = std::fs::symlink_metadata(at) else {
             return Response::empty(404);
         };
@@ -777,6 +784,11 @@ impl Gate {
                 return Response::empty(404);
             }
             return match std::fs::read(at) {
+                Ok(bytes) if map => document(
+                    200,
+                    csp::with_import_map(&bytes, KIT_MAP),
+                    &self.dashboard(),
+                ),
                 Ok(bytes) => document(200, bytes, &self.dashboard()),
                 Err(_) => Response::empty(404),
             };
@@ -809,7 +821,7 @@ impl Gate {
                 return Response::empty(404);
             }
         }
-        self.serve_file(&at)
+        self.serve_file(&at, false)
     }
 
     /// The findings of the plugin's last hook on `pr`, in a page the gate

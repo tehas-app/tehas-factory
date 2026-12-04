@@ -237,7 +237,12 @@ changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. Every answer of the
+inline blocks tehas saw when the view was swapped in. A page of a 2.x view
+(`view:<id>`) gets the kit's import map as its first script, and the policy
+names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
+Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
+compiled by its builder runs on the kit. The gate serves the kit to a plugin
+with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the
 gate, a page, a file, an error or a redirect, denies the camera, the
 microphone, geolocation, USB, payment and reading the clipboard. A page that
 names another site loads nothing from it. No address carries a secret: the
