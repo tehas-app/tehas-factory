@@ -317,6 +317,8 @@ pub(crate) mod tests {
             name: "demo".into(),
             label: "Demo".into(),
             spec: "2.0.0-r8".into(),
+            version: None,
+            requires: vec![],
             kind: manifest::Kind::Plugin,
             runtime: Runtime::StarlingMonkey,
             asks: asks.iter().map(|a| a.to_string()).collect(),
@@ -324,6 +326,7 @@ pub(crate) mod tests {
             timeout: Some(600),
             actions: vec![],
             views: vec![],
+            groups: vec![],
             skills: vec![],
             hooks: asks
                 .iter()
