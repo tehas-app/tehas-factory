@@ -607,11 +607,11 @@ fn a_trap_is_the_ports_failure_and_its_report() {
         h.several(&[w.key(1)]),
         vec![(w.key(1), Err(trapped.clone()))]
     );
-    // A method of `&self` has no handle to count its trap on.
+    // A method of `&self` counts its trap too, as a counted read does.
     assert_eq!(h.cite(&Cite::Ticket(Ref::Here(w.key(1)))), "");
     assert_eq!(h.link(&Cite::Ticket(Ref::Here(w.key(1)))), None);
     let mut want = Report::new(PortName::Tickets, trapped);
-    want.calls = 3;
+    want.calls = 5;
     assert_eq!(h.take_reports(), vec![want]);
 }
 

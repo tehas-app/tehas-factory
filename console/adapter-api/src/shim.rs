@@ -9,6 +9,7 @@
 //! sign-in) is answered here and never asked of the adapter, and so is
 //! what is not in the world yet (a stream, a git remote).
 
+use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -65,7 +66,10 @@ const HOST: usize = 64 << 20;
 /// A string counts its bytes in the adapter's own encoding, and the host
 /// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
 /// at most three, and the string grows by doubling as it is decoded, so
-/// the host holds at most three times the count, `HOST`. Read whole, an
+/// the host holds about three times the count, `HOST`. The hold is a near
+/// bound, not a strict one: growing the last string may move its block, so
+/// the old and new buffers are held together for a moment, up to about
+/// 1.25 times `HOST`, still under a run's memory cap. Read whole, an
 /// answer is then moved into the ports' types: its strings are moved, and
 /// its lists' items, counted once here, are held twice for a moment.
 const ANSWER: usize = HOST / 3;
@@ -214,8 +218,8 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
                 pass: Arc::clone(&self.pass),
                 port,
                 handle,
-                trapped: 0,
-                past: 0,
+                trapped: Cell::new(0),
+                past: Cell::new(0),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(_) => Err(TRAPPED),
@@ -249,13 +253,14 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
 
 /// A handle of the adapter's: its port, its resource in the pass's
 /// instance, and the calls of it that trapped, and that answered past
-/// `ANSWER`, since the last take.
+/// `ANSWER`, since the last take. The counters are `Cell`s so that the
+/// methods of `Cites` (`&self`) count a fault as a `&mut self` method does.
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
     handle: ResourceAny,
-    trapped: u32,
-    past: u32,
+    trapped: Cell<u32>,
+    past: Cell<u32>,
 }
 
 impl<T> Drop for Handle<T> {
@@ -280,19 +285,19 @@ impl<T: Send + 'static> Handle<T> {
 
     /// What a call that gave no answer answers; a trap, and an answer
     /// past `ANSWER`, is counted.
-    fn failed(&mut self, fault: &Fault) -> Outcome {
+    fn failed(&self, fault: &Fault) -> Outcome {
         let count = match fault {
-            Fault::Trapped => &mut self.trapped,
-            Fault::Past => &mut self.past,
+            Fault::Trapped => &self.trapped,
+            Fault::Past => &self.past,
         };
-        *count = count.saturating_add(1);
+        count.set(count.get().saturating_add(1));
         fault.outcome()
     }
 
     /// A call of the handle's resource, as it answered, or how it gave
-    /// none. Uncounted: for a method of `&self` and an answer that is no
-    /// `Got`. An answer past `ANSWER` leaves the instance as a trap does:
-    /// wasmtime enters it no more, and later calls trap.
+    /// none. It counts nothing itself: its callers count a fault through
+    /// `failed`. An answer past `ANSWER` leaves the instance as a trap
+    /// does: wasmtime enters it no more, and later calls trap.
     fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
         let Pass { store, world } = &mut *pass;
@@ -343,8 +348,8 @@ impl<T: Send + 'static> Handle<T> {
             _ => Vec::new(),
         };
         for (fault, calls) in [
-            (Fault::Trapped, std::mem::take(&mut self.trapped)),
-            (Fault::Past, std::mem::take(&mut self.past)),
+            (Fault::Trapped, self.trapped.take()),
+            (Fault::Past, self.past.take()),
         ] {
             if calls > 0 {
                 let mut own = Report::new(self.port, fault.outcome());
@@ -355,25 +360,36 @@ impl<T: Send + 'static> Handle<T> {
         reports
     }
 
-    /// `Cites::cite`: a cite the world does not hold, or a call that traps,
-    /// names nothing.
+    /// `Cites::cite`: a cite the world does not hold, or a call that gave
+    /// no answer, names nothing; how it gave none, a trap or an answer
+    /// past `ANSWER`, is counted as a counted read counts it.
     fn cite(&self, what: &Cite, call: CiteCall<T, String>) -> String {
         let Some(what) = to::cite(what) else {
             return String::new();
         };
-        self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok)))
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+        match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => String::new(),
+            Err(fault) => {
+                self.failed(&fault);
+                String::new()
+            }
+        }
     }
 
-    /// `Cites::link`: None where the call traps or its link does not read.
+    /// `Cites::link`: None where the call gave no answer or its link does
+    /// not read; how it gave none, a trap or an answer past `ANSWER`, is
+    /// counted as a counted read counts it.
     fn link(&self, what: &Cite, call: CiteCall<T, Option<String>>) -> Option<WebLink> {
         let what = to::cite(what)?;
-        let link = self
-            .raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok)))
-            .ok()?
-            .ok()??;
+        let link = match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+            Ok(Ok(link)) => link?,
+            Ok(Err(_)) => return None,
+            Err(fault) => {
+                self.failed(&fault);
+                return None;
+            }
+        };
         from::web_link(link).ok()
     }
 }
