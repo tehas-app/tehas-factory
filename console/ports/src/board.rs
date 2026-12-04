@@ -220,7 +220,8 @@ pub trait Board: Reports {
 
 /// The join over three read handles and the links, for a split setup.
 /// Pure code over the traits; each supplier keeps its own budget. It owns
-/// its handles, which may come from two sites, and borrows nothing.
+/// its handles, which may come from up to three sites, and borrows
+/// nothing.
 pub struct Join {
     /// The tickets handle.
     pub tickets: Box<dyn Tickets + Send>,
