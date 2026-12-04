@@ -676,10 +676,6 @@ impl Narrowing {
     /// `repositories`, the caller's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
     pub fn body(&self) -> String {
-        // Tests first: today only the cycle's token is narrowed.
-        if self.caller != Caller::Cycle {
-            return "{}".to_string();
-        }
         let quote = |w: &str| Value::String(w.to_string()).to_string();
         let name = self.repo.split_once('/').map_or("", |(_, name)| name);
         let permissions: Vec<String> = self
@@ -932,10 +928,15 @@ fn chosen(
     release: &str,
     read_only: bool,
 ) -> Result<(Narrowing, TokenDir, TokenDir), String> {
-    // Tests first: today the gate and the release read take the host's token.
-    let _ = release;
-    let (on, caller, dir, lookup) = if ask.release || ask.access {
-        (repo, Caller::Writer, TokenDir::App, TokenDir::App)
+    let (on, caller, dir, lookup) = if ask.release {
+        (
+            release,
+            Caller::Release,
+            TokenDir::Release,
+            TokenDir::Release,
+        )
+    } else if ask.access {
+        (repo, Caller::Access, TokenDir::Access, TokenDir::App)
     } else if ask.session {
         (repo, Caller::Cycle, TokenDir::Session, TokenDir::App)
     } else if ask.cycle {
@@ -986,10 +987,6 @@ pub fn token_env() -> Result<String, u8> {
 /// the host finds, as before, and a private release repository it cannot
 /// read says so.
 pub fn release_token() -> Option<String> {
-    // Tests first: today the release read has no token of its own.
-    if !cfg!(test) || cfg!(test) {
-        return None;
-    }
     let setting = env::var("TEHAS_RELEASE_REPO").unwrap_or_default();
     if setting.is_empty()
         || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo())
