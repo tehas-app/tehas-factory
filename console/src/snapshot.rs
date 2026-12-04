@@ -527,20 +527,22 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
-    tail(live, &issue, name, ended, lines)
+    tail(live, &issue, name, ended, lines, false)
 }
 
 /// The tail of one file of the live tree, by the one rule: only a plain
 /// name is opened, the bytes are read from the end as the core reads them
 /// (a console only grows), sanitized, and the last `lines` non-empty whole
 /// lines are kept. A first line the read cut is left out, so every kept
-/// line is whole for the mask of the caller.
+/// line is whole. With `mask` the read is masked whole before the cut, so
+/// a key opened above the cut keeps its state into the kept lines (#4019).
 fn tail(
     live: &Path,
     issue: &str,
     name: String,
     ended: bool,
     lines: usize,
+    mask: bool,
 ) -> Option<ConsoleSection> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
@@ -559,9 +561,15 @@ fn tail(
         Some((_, rest)) if !whole => rest,
         _ => text.as_str(),
     };
-    let kept: Vec<String> = text
+    let mut all: Vec<String> = text
         .split_inclusive('\n')
         .map(|l| l.trim_end_matches('\n').to_string())
+        .collect();
+    if mask {
+        all = tehas_core::mask::mask_lines(&all);
+    }
+    let kept: Vec<String> = all
+        .into_iter()
         .filter(|l| !l.is_empty())
         .rev()
         .take(lines)
@@ -644,10 +652,7 @@ pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
         Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
         _ => format!("console-{issue}.txt"),
     };
-    let mut section = tail(live, issue, name, ended, lines)?;
-    for line in &mut section.lines {
-        *line = tehas_core::mask::mask(line);
-    }
+    let section = tail(live, issue, name, ended, lines, true)?;
     Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 

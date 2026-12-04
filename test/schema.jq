@@ -9,7 +9,8 @@
 
 def known: ["$schema", "$id", "title", "description", "type", "const", "enum",
   "required", "additionalProperties", "properties", "items", "minimum", "maximum",
-  "minLength", "maxLength", "pattern", "maxItems", "minProperties", "format"];
+  "minLength", "maxLength", "pattern", "maxItems", "minProperties", "format",
+  "allOf", "if", "then"];
 
 def kind: if type == "number" then (if . == floor then "integer" else "number" end) else type end;
 
@@ -41,6 +42,9 @@ def check($s; $p):
      then ["\(where($p)): more than \($s.maxItems) items"] else [] end)
   + (if ($v | type) == "object" and $s.minProperties != null and ($v | length) < $s.minProperties
      then ["\(where($p)): fewer than \($s.minProperties) properties"] else [] end)
+  + (if ($s | has("allOf")) then [$s.allOf[] as $sub | $v | check($sub; $p)] | add // [] else [] end)
+  + (if ($s | has("if")) then (if ($v | check($s.if; $p)) | length == 0
+       then ($v | check($s.then // {}; $p)) else [] end) else [] end)
   + (if $s.format == null then []
      elif $s.format != "date-time" then ["\(where($p)): the format \($s.format) is not checked"]
      elif ($v | type) != "string" or ($v | try (fromdateiso8601 | true) catch false) then []

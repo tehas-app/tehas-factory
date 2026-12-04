@@ -228,29 +228,11 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
 }
 
 /// How many times the body editor of #7 was asked of the site, among the
-/// calls made before tehas work ran, from the `before`-th line on.
+/// calls the start made before tehas work ran.
 fn editor_asks(w: &World, before: usize) -> usize {
-    let text = w.gh();
-    let taken: Vec<&str> = text.lines().take(before).collect();
-    count_having(&taken.join("\n"), "lastEditedAt")
-}
-
-/// The line of the first call asking the body editor of #7, in the calls
-/// made before tehas work ran. None when none asks.
-fn editor_ask_line(w: &World, before: usize) -> Option<usize> {
-    w.gh()
-        .lines()
-        .take(before)
-        .position(|l| l.contains("lastEditedAt"))
-}
-
-/// The line of the first beside question, in the calls made before tehas
-/// work ran.
-fn beside_ask_line(w: &World, before: usize) -> Option<usize> {
-    w.gh()
-        .lines()
-        .take(before)
-        .position(|l| l.contains("subIssues(first: 100"))
+    let gh = w.gh();
+    let start = gh.lines().take(before).collect::<Vec<_>>().join("\n");
+    count_having(&start, "lastEditedAt")
 }
 
 /// How many times the beside question of the labels read was asked.
@@ -277,13 +259,15 @@ fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() 
         let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
         assert_eq!(editor_asks(&w, before), usize::from(touched), "{name}");
         if touched {
-            // The one ask comes first: the read of the labels, beside
-            // questions and all, follows it.
-            let asked = editor_ask_line(&w, before).expect("the touched issue is asked");
-            let beside = beside_ask_line(&w, before).expect("the labels are read");
+            let gh = w.gh();
+            let start = gh.lines().take(before).collect::<Vec<_>>();
+            let asked = start.iter().position(|l| l.contains("lastEditedAt"));
+            let read = start
+                .iter()
+                .position(|l| l.contains("subIssues(first: 100"));
             assert!(
-                asked < beside,
-                "{name}: the editor ask is not before the labels read"
+                matches!((asked, read), (Some(a), Some(r)) if a < r),
+                "{name}: the ask of the editor must come before the read of the labels"
             );
         }
         // The report asks the body editor no second time, touched or not:

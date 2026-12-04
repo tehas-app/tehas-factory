@@ -51,12 +51,7 @@ fresh
 instance
 # A checkout missing one source: put() stops the run with no report, but what the
 # files it did copy call for was recorded, for tehas update and --check.
-part=$T/partial
-rm -rf "$part"
-mkdir -p "$part"
-cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-  "$fixture/libexec" "$part/"
-t_console_source "$part" "$fixture"
+checkout "$T/partial"
 chmod +x "$part/install.sh"
 rm "$part/host/pi/mcp.json"
 t_run "$part/install.sh"

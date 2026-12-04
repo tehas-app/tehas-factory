@@ -668,11 +668,7 @@ fn without_a_repository_to_name_its_pull_requests_it_is_exit_78_and_reads_nothin
         T0,
         r#"{"kind":"work","rc":0,"status":"merged","pr":"https://github.com/acme/widget/pull/9"}"#,
     );
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
-        "TEHAS_ALLOWED_LABELERS=alice",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     w.store_answers(
         "history-show",
         0,

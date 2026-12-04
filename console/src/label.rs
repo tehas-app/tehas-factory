@@ -125,6 +125,7 @@ pub fn allowed(
         history: &history,
         consumed: Consumed::Never,
         approve: None,
+        board: None,
     };
     let credits = credit::judge(CreditRead {
         pins: &PinState::of(&label_pins::load(home)),
@@ -141,6 +142,7 @@ pub fn allowed(
             | Why::PinsUnreadable
             | Why::MarksUnread
             | Why::PinChangedBetweenReads
+            | Why::PinChangedAtBoard
             | Why::HistoryUnread
             | Why::HistoryCut
             | Why::Unordered

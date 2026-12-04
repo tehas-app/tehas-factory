@@ -154,7 +154,11 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's or --lab-build was given a release tree (nothing was
-# changed), 64 an argument it does not take (nothing was changed).
+# changed), 69 the pause of the old control issue could not be carried to
+# the host flag: a failed read wrote the host pause flag (fail closed), or
+# the flag or its marker could not be written (nothing was installed, no
+# unit was started, and the next run reads again),
+# 64 an argument it does not take (nothing was changed).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -970,6 +974,24 @@ if [ "$check" != 1 ]; then
   # has installed nothing.
   copy_files --preflight --sync docs --sync fun </dev/null
   dispatch_hold
+  # The one carry of a live pause left on the old control issue: the
+  # console of the tree being installed reads it under the dispatcher's
+  # hold, before the first copy of a program. The console of the home may
+  # be the old one, which knows no carry, while this script is always the
+  # new one. The read has its once: the marker says the issue was read,
+  # whether or not a pause was found; a flag or a carry-marker already
+  # there reads nothing, and so does no control issue, or one that cannot
+  # hold a mark. A read that fails writes the host pause flag (fail
+  # closed) and ends the run with 69 without the marker, so the next run
+  # reads again; nothing has been copied yet, so the old programs and the
+  # old dispatcher, which honours the labels, stand on a failed carry and
+  # no unit starts. See console/ops/src/update/carry.rs.
+  carry_rc=0
+  (export "${!TEHAS_@}"; exec "$loaded_console" update carry) || carry_rc=$?
+  if [ "$carry_rc" != 0 ]; then
+    echo "tehas: the pause of the old control issue is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
+    exit "$carry_rc"
+  fi
   for i in "${!program_puts[@]}"; do
     copy_files <<<"${program_puts[$i]}"
     to=${program_puts[$i]#*|}

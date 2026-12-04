@@ -293,7 +293,7 @@ impl Tickets for StubTickets {
     fn parts(&mut self, _: &TicketKey) -> Got<Whole<Part>> {
         Err(unsupported())
     }
-    fn closed_since(&mut self, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(&mut self, _: &Filter, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
         let closed = self
             .tickets
             .iter()
