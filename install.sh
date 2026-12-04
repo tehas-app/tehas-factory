@@ -1324,7 +1324,7 @@ plugin_units() {
       return 0
     fi
     sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||
-      echo "later: sudo /usr/bin/systemctl restart $unit   (the restart through the instance's rule failed)"
+      echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
   done
 }
 

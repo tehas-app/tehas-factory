@@ -26,7 +26,9 @@ t_stub chown 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null |
 u=$(getent passwd "${1%%:*}" | cut -d: -f3); g=$(getent group "${1#*:}" | cut -d: -f3)
 echo "$u $g ${o##* }" >"$f"'
 t_stub chmod 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755"); echo "${o% *} $1" >"$f"'
-t_stub visudo 'grep -v "^#" "$2" | grep -qvE "^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop|restart) tehas-(ad|op|af)-[0-9a-f]{8}\.service$" && exit 1; exit 0'
+# visudo accepts only comments and literal systemctl lines of the three units.
+visudo='! grep -v "^#" "$2" | grep -vE "^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop|restart) tehas-(ad|op|af)-[0-9a-f]{8}\.service$" >/dev/null'
+t_stub visudo "$visudo"
 t_stub systemctl
 
 # A host with alice and bob, no records and nothing of the plugin part.
@@ -91,8 +93,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-op-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-op-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
 t_eq "$(t_calls systemctl)" "daemon-reload
-enable --now tehas-ad-$a.service tehas-op-$a.service
-enable --now tehas-af-$a.timer"
+enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
 
 t_case "plugins run again changes nothing"
@@ -299,7 +300,7 @@ t_run "$bootstrap plugins alice"
 t_eq "$t_rc" 1
 t_contains "$t_out" "visudo does not accept the rule"
 t_eq "$([ -e "$etc/sudoers.d/tehas-$a" ] && echo there)" ""
-t_stub visudo 'grep -v "^#" "$2" | grep -qvE "^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop|restart) tehas-(ad|op|af)-[0-9a-f]{8}\.service$" && exit 1; exit 0'
+t_stub visudo "$visudo"
 
 t_case "plugins must run as root, for a plain user that exists, and with the arguments it knows"
 fresh

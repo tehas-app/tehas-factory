@@ -52,6 +52,6 @@ plugin_host tehas-operator yes
 t_stub sudo 'exit 1'
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "later: sudo /usr/bin/systemctl restart tehas-op-0a1b2c3d.service"
+t_contains "$t_out" "later: restart tehas-op-0a1b2c3d.service through the instance's sudo rule"
 
 t_done

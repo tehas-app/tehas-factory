@@ -589,12 +589,10 @@ plugin_rule_text() { # <id> <login> <instance>
   local id=$1 verb unit
   echo "# Written by bootstrap.sh for the instance $id ($3). Run it again to change this file: an edit here is lost."
   echo "# $2 may start, stop and restart the plugin units of the instance, and nothing else."
-  for unit in "tehas-ad-$id.service" "tehas-op-$id.service"; do
-    for verb in start stop restart; do
-      echo "$2 ALL=(root) NOPASSWD: /usr/bin/systemctl $verb $unit"
-    done
+  for unit in ad-start ad-stop ad-restart op-start op-stop op-restart af-start; do
+    verb=${unit#*-}
+    echo "$2 ALL=(root) NOPASSWD: /usr/bin/systemctl $verb tehas-${unit%-*}-$id.service"
   done
-  echo "$2 ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$id.service"
 }
 
 # The first line of every file this writes for the instance <id>.
@@ -745,7 +743,7 @@ plugin_apply() { # <user>
     *",$user,"*) ;;
     *)
       usermod -aG "tehas-$id" "$user" || die "could not add $user to the group tehas-$id"
-      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager starts again (a reboot, or: sudo systemctl restart user@${plug_login_ids% *}.service)"
+      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager, user@${plug_login_ids% *}.service, starts again (a reboot does it)"
       ;;
   esac
   install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
@@ -774,11 +772,9 @@ plugin_apply() { # <user>
   fi
   rm -f "$tmp"
   if [ "$changed" = 1 ]; then
-    systemctl daemon-reload || die "systemctl daemon-reload failed"
-    systemctl enable --now "tehas-ad-$id.service" "tehas-op-$id.service" >/dev/null 2>&1 ||
+    systemctl daemon-reload || die "the system manager's daemon-reload failed"
+    systemctl enable --now "tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer" >/dev/null 2>&1 ||
       die "could not enable the units of the instance $id"
-    systemctl enable --now "tehas-af-$id.timer" >/dev/null 2>&1 ||
-      die "could not enable tehas-af-$id.timer"
   fi
   echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
 }
