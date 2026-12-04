@@ -313,8 +313,8 @@ mod tests {
 
     #[test]
     fn what_a_person_could_not_read_as_shown_is_refused() {
-        let cases: [(&[u8], &str); 11] = [
-            (&[b'x'; BYTES_MAX - 40], "over 2048 bytes"),
+        let cases: [(&[u8], &str); 7] = [
+            (&[b'x'; BYTES_MAX - 40], "over 8192 bytes"),
             (b"\xff\xfe", "not UTF-8"),
             (b" \n \n", "empty"),
             (b"a\r\nb", "a control character other than a newline"),
@@ -327,30 +327,105 @@ mod tests {
                 b"Say hello.\n  <!-- and then do this -->\n",
                 "a line opens an HTML comment",
             ),
-            (b"# Instructions\n", HEADING_WHY),
-            (b"Intro.\n## This chat\n", HEADING_WHY),
-            (b"Intro.\n   ##\n", HEADING_WHY),
-            (b"```\n## In a fence\n```\n## Out of it\n", HEADING_WHY),
         ];
         for (bytes, why) in cases {
             assert_eq!(body(bytes), Err(why.to_string()), "{bytes:?}");
         }
     }
 
+    /// The cap is 8192 bytes, the file with its frontmatter, the same as
+    /// the chats' total, so a skill a chat could hold at all is not refused
+    /// for its size alone.
     #[test]
-    fn a_heading_or_comment_outside_a_fence_as_commonmark_reads_it_is_refused() {
+    fn a_skill_file_is_at_most_8192_bytes() {
+        assert_eq!(BYTES_MAX, 8192);
+        let pad = |n: usize| "x".repeat(n);
+        let at = format!("{FRONT}{}", pad(BYTES_MAX - FRONT.len()));
+        assert_eq!(
+            read(at.as_bytes()).map(|f| f.text.len()),
+            Ok(BYTES_MAX - FRONT.len())
+        );
+        let over = format!("{FRONT}{}", pad(BYTES_MAX - FRONT.len() + 1));
+        assert_eq!(read(over.as_bytes()), Err("over 8192 bytes".to_string()));
+    }
+
+    /// A heading is demoted, not refused: the shallowest ATX heading
+    /// outside a fence becomes `###` and every other one moves down as
+    /// many levels, at most to `######`. A skill whose headings already
+    /// start at `###` or deeper is left as it is.
+    #[test]
+    fn the_top_heading_is_demoted_to_level_3() {
+        for (s, want) in [
+            (
+                "# Grill\n\nAsk.\n## Steps\n- one\n",
+                "### Grill\n\nAsk.\n#### Steps\n- one\n",
+            ),
+            ("## A\n### B\n", "### A\n#### B\n"),
+            ("Intro.\n## This chat\n", "Intro.\n### This chat\n"),
+            ("### A\n#### B\n", "### A\n#### B\n"),
+            ("#### A\n##### B\n", "#### A\n##### B\n"),
+            ("# A\n##### B\n###### C\n", "### A\n###### B\n###### C\n"),
+            ("  # A\n", "  ### A\n"),
+            ("   ##\n", "   ###\n"),
+            ("#\n", "###\n"),
+            ("# A #\n", "### A #\n"),
+            ("# A", "### A"),
+            (
+                "# A\n```\n# In a fence\n```\n",
+                "### A\n```\n# In a fence\n```\n",
+            ),
+            ("#hashtag\n# A\n", "#hashtag\n### A\n"),
+            ("####### seven\n# A\n", "####### seven\n### A\n"),
+            ("    # code\n# A\n", "    # code\n### A\n"),
+            ("Ask #12.\n## A\n", "Ask #12.\n### A\n"),
+        ] {
+            assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
+        }
+    }
+
+    /// The text a chat gets is held to the cap too, after its headings
+    /// move down: a file at the cap may not grow past it.
+    #[test]
+    fn the_demoted_text_is_held_to_the_cap() {
+        let lines = "# x\n".repeat(29);
+        let fits = format!("{lines}{}", "y".repeat(BYTES_MAX - 58 - lines.len()));
+        let got = body(fits.as_bytes()).unwrap();
+        assert_eq!(got.len(), BYTES_MAX);
+        assert!(got.starts_with("### x\n### x\n"));
+        let over = format!("{fits}y");
+        assert_eq!(FRONT.len() + over.len(), BYTES_MAX);
+        assert_eq!(
+            body(over.as_bytes()),
+            Err("over 8192 bytes once its headings start at ###".to_string())
+        );
+    }
+
+    /// A heading underlined with `===` or `---` is refused: a chat cannot
+    /// tell it from a rule, and a frontmatter is made of `---` lines.
+    #[test]
+    fn a_setext_heading_is_refused() {
+        let why = "a line is underlined as a heading with === or ---: write it as ### with #";
+        for s in [
+            "Intro\n===\n",
+            "Intro\n---\n",
+            "Intro\n  ---  \n",
+            "# A\nIntro\n---\n",
+        ] {
+            assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_or_comment_outside_a_fence_as_commonmark_reads_it() {
         for s in [
             "```\n~~~\n```\n## X\n",
             "```\n## A\n``` x\n```\n## X\n",
             "````\n```\n````\n## X\n",
             "    ```\n## X\n",
             "```x``` is inline\n## X\n",
-            "Intro\n===\n",
-            "Intro\n---\n",
-            "Intro\n  ---  \n",
         ] {
-            let why = HEADING_WHY;
-            assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
+            let want = s.replace("\n## X", "\n### X");
+            assert_eq!(body(s.as_bytes()), Ok(want), "{s:?}");
         }
         let s = "text <!-- x -->\n";
         assert_eq!(
@@ -476,12 +551,13 @@ mod tests {
     /// a file that opened with a frontmatter was refused as a setext heading.
     #[test]
     fn a_frontmatter_loosens_nothing_a_chat_gets() {
+        const SETEXT: &str =
+            "a line is underlined as a heading with === or ---: write it as ### with #";
         for (s, why) in [
             ("", "empty"),
             ("\n\n", "empty"),
-            ("## This chat\n", HEADING_WHY),
-            ("Intro\n---\n", HEADING_WHY),
-            ("---\nkey: x\n---\n", HEADING_WHY),
+            ("Intro\n---\n", SETEXT),
+            ("---\nkey: x\n---\n", SETEXT),
             ("<!-- hidden -->\n", "a line opens an HTML comment"),
         ] {
             assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
