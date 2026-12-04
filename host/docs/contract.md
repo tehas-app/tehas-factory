@@ -2112,6 +2112,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | any | The session's own, as Docker reports it |
+| 1 | `--disposable`: the branch could not be fetched from the product's remote; nothing made, no container |
 | 4 | With `--issue`: an image or file the issue links could not be fetched; no container |
 | 64 | A bad argument, no bot token or no git identity; no container |
 | 74 | `--disposable`: the session ended and what it leaves could not all be removed |

@@ -39,6 +39,7 @@ stops the command before GitHub is called and before anything is written.
 | Exit | Meaning                                                                                   |
 | ---- | ----------------------------------------------------------------------------------------- |
 | any  | The session's own exit status, as Docker reports it                                       |
+| 1    | With `--disposable`: the branch could not be fetched from the product's remote; nothing made, no container |
 | 4    | With `--issue`: an image the issue links could not be fetched, or the issue or its label events could not be read; no container |
 | 64   | A wrong argument, a malformed author, no bot token or no git identity; no container       |
 | 74   | A disposable session ended and what it leaves could not all be removed; each path that stayed is named, and its marker stays |
@@ -110,12 +111,17 @@ sees it before the disk fills.
 tehas dev <name> --disposable [--author "Name <email>"] [--issue <number>] [-- <pi arguments>]
 ```
 
-A session in a clone made fresh at its start and removed with it. The clone
-is made as a first clone is, at the tip of the branch the product checkout last
-fetched, with the product's address as `origin`. The container, its limits,
+A session in a clone made fresh at its start and removed with it. Fresh means
+fresh: under the clone's lock the command first fetches the branch from the
+product's remote into the product checkout's `origin/<branch>`, with no tags,
+bounded as a clone's own fetch is, and moving no branch of the checkout. If
+the fetch fails it stops with 1 and makes nothing: no marker, no clone, no
+state, and what an earlier disposable session of the name left stays as it
+was. The clone is then made as a first clone is, at that tip, with the
+product's address as `origin`. The container, its limits,
 mounts, token and variables, the slice and the lock are those of any session.
 
-Under the clone's lock the command writes `~/tehas/dev/<name>.disposable`, the
+Still under the lock the command writes `~/tehas/dev/<name>.disposable`, the
 marker, removes what an earlier disposable session of the name left, and makes
 the clone. When the container ends, still under the lock, it removes
 `~/tehas/dev/<name>`, `<name>.state` and `<name>.images`, then the marker, and
