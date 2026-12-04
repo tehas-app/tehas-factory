@@ -4,7 +4,10 @@
 //! choosing. It prepares its call on the run's thread from the run's data
 //! alone, and the call runs through `Run::call`, on a thread of its own and
 //! cut to the run's end. No host function holds the run's store, so none
-//! can block the run past its deadline or touch its limits.
+//! can touch the run's limits, and its call runs under the deadline. Its
+//! prepare step runs on the run's thread, outside any deadline, so it must
+//! only read the run's data and the arguments: no I/O, no waiting on a
+//! lock and no sleep.
 
 use std::time::Duration;
 
@@ -94,7 +97,10 @@ impl<T: 'static> Imports<T> {
     /// Links the function `name` of the world, which answers `result<R,
     /// error>`. `prepare` takes the call's arguments and the run's data and
     /// answers the call to make, or the error that stops it; the call
-    /// answers within the function's deadline or is `timeout`.
+    /// answers within the function's deadline or is `timeout`. `prepare`
+    /// runs on the run's thread, outside any deadline, so it must not
+    /// block: no I/O, no waiting on a lock and no sleep. Those belong in
+    /// the call it answers.
     pub fn func<P, R, J>(
         &mut self,
         name: &str,
