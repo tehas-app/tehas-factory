@@ -20,6 +20,8 @@ pub mod manifest;
 pub mod narrow;
 pub mod needs;
 pub mod out;
+#[cfg(feature = "mask")]
+pub mod page;
 pub mod params;
 pub mod review;
 pub mod run;

@@ -1,9 +1,13 @@
 //! What vetting reads of a page or a style sheet of a plugin's `dist/`
 //! (plugin spec 2.0.0, part 3): each address it loads, so none is outside,
 //! and no script written into the page, which no rule of part 3 could read.
-//! A vetting aid, not the fence: what it cannot read as a browser would (a
-//! character reference, a comment, markup in a raw text element, a
-//! `<base>`, a classic script, SVG animation) is refused, not guessed at.
+//! A page is read by the tokenizer browsers follow (`plugin::page`); what
+//! a browser reads only by recovering from an error, a comment, markup in
+//! raw text, a `<base>`, a classic script and SVG animation are refused,
+//! not guessed at. A vetting aid: the gate's content security policy, the
+//! frame's sandbox and the run's grants are the boundary.
+
+use crate::plugin::page::{self, Part};
 
 /// One address a page or a style sheet names, and its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,12 +43,6 @@ const LOADS: [&str; 9] = [
 /// size.
 const SETS: [&str; 2] = ["srcset", "imagesrcset"];
 
-/// The elements whose text a browser reads as text, not markup, to their
-/// closing tag: a `<` in one is refused, as a `<!--` there is no comment.
-const RAW: [&str; 7] = [
-    "textarea", "title", "noscript", "xmp", "noembed", "noframes", "iframe",
-];
-
 /// The tags whose `src`, `srcset`, `poster` or `href` is an image or a
 /// medium, which a `data:` address may give.
 const MEDIA: [&str; 8] = [
@@ -55,105 +53,81 @@ const MEDIA: [&str; 8] = [
 /// attributes, a page in `srcdoc`, and any script written into it.
 pub fn html(text: &str) -> Read {
     let mut r = Read::default();
-    let lower = text.to_ascii_lowercase();
-    let mut i = 0;
-    while let Some(off) = text[i..].find('<') {
-        i += off;
-        if lower[i..].starts_with("<!--") {
-            r.refusals.push(format!(
-                "line {}: an HTML comment, which vetting does not read past",
-                line_at(text, i)
-            ));
-            i += 4;
-            continue;
-        }
-        let name_len = text[i + 1..]
-            .find(|c: char| !c.is_ascii_alphanumeric())
-            .unwrap_or(text.len() - i - 1);
-        if name_len == 0 {
-            i += 1;
-            continue;
-        }
-        let tag = lower[i + 1..i + 1 + name_len].to_string();
-        let tag_line = line_at(text, i);
-        if text[i + 1 + name_len..].starts_with('&') {
-            r.refusals.push(format!(
-                "line {tag_line}: a character reference (&) in a tag's name"
-            ));
-        }
-        let (attrs, end) = attributes(text, i + 1 + name_len);
-        if tag == "base" {
-            r.refusals.push(format!(
-                "line {tag_line}: a <base>, which would change what every other address names"
-            ));
-        } else if tag == "animate" || tag == "set" {
-            r.refusals.push(format!(
-                "line {tag_line}: an SVG <{tag}>, which can set an address no attribute holds"
-            ));
-        } else {
-            tag_attributes(&mut r, text, &tag, &attrs);
-        }
-        i = end;
-        let script = tag == "script";
-        if script
-            && !attrs.iter().any(|(n, v, _)| {
-                n == "type"
-                    && v.as_deref()
-                        .is_some_and(|v| v.eq_ignore_ascii_case("module"))
-            })
-        {
-            r.refusals.push(format!(
-                "line {tag_line}: a classic script, where every script is a module"
-            ));
-        }
-        if RAW.contains(&tag.as_str()) {
-            let stop = closing(&lower, i, &tag);
-            if text[i..stop].contains('<') {
+    for part in page::parts(text) {
+        let (tag, attrs, line, body) = match part {
+            Part::Comment { line } => {
                 r.refusals.push(format!(
-                    "line {}: a < in a <{tag}>, whose text a browser does not read as markup",
-                    line_at(text, i)
+                    "line {line}: an HTML comment, which vetting does not read past"
                 ));
+                continue;
             }
-            i = stop;
-            continue;
-        }
-        if script || tag == "style" {
-            let stop = closing(&lower, i, &tag);
-            let body = &text[i..stop];
-            if script && !body.trim().is_empty() {
+            Part::Error { why, line } => {
                 r.refusals.push(format!(
-                    "line {}: a script written into the page",
-                    line_at(text, i)
+                    "line {line}: markup a browser reads only by recovering from an error ({why})"
                 ));
-            } else if !script && body.contains('<') {
-                r.refusals
-                    .push(format!("line {}: markup in a style tag", line_at(text, i)));
-            } else if !script {
-                merge(&mut r, css(body), line_at(text, i));
+                continue;
             }
-            i = stop;
+            Part::Tag {
+                name,
+                attrs,
+                line,
+                body,
+            } => (name, attrs, line, body),
+        };
+        match tag.as_str() {
+            "base" => r.refusals.push(format!(
+                "line {line}: a <base>, which would change what every other address names"
+            )),
+            "animate" | "set" => r.refusals.push(format!(
+                "line {line}: an SVG <{tag}>, which can set an address no attribute holds"
+            )),
+            "plaintext" => r.refusals.push(format!(
+                "line {line}: a <plaintext>, whose text runs to the end of the page"
+            )),
+            _ => tag_attributes(&mut r, &tag, &attrs, line),
+        }
+        let Some(body) = body else { continue };
+        match tag.as_str() {
+            "script" => {
+                if !attrs
+                    .iter()
+                    .any(|(n, v)| n == "type" && v.eq_ignore_ascii_case("module"))
+                {
+                    r.refusals.push(format!(
+                        "line {line}: a classic script, where every script is a module"
+                    ));
+                }
+                if !body.trim().is_empty() {
+                    r.refusals
+                        .push(format!("line {line}: a script written into the page"));
+                }
+            }
+            "style" if body.contains('<') => r
+                .refusals
+                .push(format!("line {line}: markup in a style tag")),
+            // Inside an `<svg>` a browser decodes a character reference in
+            // a style tag, which a tokenizer alone does not.
+            "style" if body.contains('&') => r.refusals.push(format!(
+                "line {line}: an & in a style tag, which a browser decodes inside an <svg>"
+            )),
+            "style" => merge(&mut r, css(&body), line),
+            _ if body.contains('<') => r.refusals.push(format!(
+                "line {line}: a < in a <{tag}>, whose text a browser does not read as markup"
+            )),
+            _ => {}
         }
     }
     r
 }
 
 /// What the attributes of one tag load, and the script they hold.
-fn tag_attributes(r: &mut Read, text: &str, tag: &str, attrs: &[Attr]) {
+fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], line: usize) {
     let media = MEDIA.contains(&tag);
     let refresh = tag == "meta"
-        && attrs.iter().any(|(n, v, _)| {
-            n == "http-equiv"
-                && v.as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
-        });
-    for (name, value, at) in attrs {
-        let line = line_at(text, *at);
-        if name.contains('&') {
-            r.refusals.push(format!(
-                "line {line}: a character reference (&) in an attribute's name"
-            ));
-            continue;
-        }
+        && attrs
+            .iter()
+            .any(|(n, v)| n == "http-equiv" && v.trim().eq_ignore_ascii_case("refresh"));
+    for (name, value) in attrs {
         if name.starts_with("on") {
             r.refusals.push(format!(
                 "line {line}: a script written into the page: {name}"
@@ -163,13 +137,6 @@ fn tag_attributes(r: &mut Read, text: &str, tag: &str, attrs: &[Attr]) {
         if name == "attributionsrc" {
             r.refusals.push(format!(
                 "line {line}: attributionsrc, which a browser fetches"
-            ));
-            continue;
-        }
-        let Some(value) = value else { continue };
-        if value.contains('&') {
-            r.refusals.push(format!(
-                "line {line}: {name} holds a character reference (&), which vetting does not decode"
             ));
             continue;
         }
@@ -197,7 +164,7 @@ fn tag_attributes(r: &mut Read, text: &str, tag: &str, attrs: &[Attr]) {
                 .split(',')
                 .filter_map(|c| c.split_ascii_whitespace().next())
                 .collect(),
-            _ => vec![value.as_str()],
+            _ => vec![value.trim()],
         };
         r.refs.extend(urls.into_iter().map(|url| Ref {
             url: url.to_string(),
@@ -230,21 +197,6 @@ fn refresh_url(content: &str) -> Option<&str> {
     (!url.is_empty()).then_some(url)
 }
 
-/// Where the body of a `<tag>` opened before `i` ends: at `</tag` followed
-/// by a space, a `/` or a `>`, as a browser ends it, or at the end.
-fn closing(lower: &str, mut i: usize, tag: &str) -> usize {
-    let close = format!("</{tag}");
-    while let Some(e) = lower[i..].find(&close) {
-        let at = i + e;
-        match lower.as_bytes().get(at + close.len()) {
-            None => return at,
-            Some(b) if b.is_ascii_whitespace() || *b == b'/' || *b == b'>' => return at,
-            Some(_) => i = at + close.len(),
-        }
-    }
-    lower.len()
-}
-
 /// `part`'s addresses and refusals, read at `line` of the file, into `r`.
 fn merge(r: &mut Read, part: Read, line: usize) {
     let base = line - 1;
@@ -262,60 +214,6 @@ fn merge(r: &mut Read, part: Read, line: usize) {
             None => w,
         }
     }));
-}
-
-/// One attribute: its lower-cased name, its value (None: written with no
-/// value), and where it starts.
-type Attr = (String, Option<String>, usize);
-
-/// A tag's attributes from `i`, each lower-cased name with its value and
-/// where the value starts, and where the tag ends.
-fn attributes(text: &str, mut i: usize) -> (Vec<Attr>, usize) {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    loop {
-        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
-            i += 1;
-        }
-        if i >= b.len() {
-            return (out, i);
-        }
-        if b[i] == b'>' {
-            return (out, i + 1);
-        }
-        let from = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() && !b"=>/".contains(&b[i]) {
-            i += 1;
-        }
-        let name = text[from..i].to_ascii_lowercase();
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= b.len() || b[i] != b'=' {
-            out.push((name, None, from));
-            continue;
-        }
-        i += 1;
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let (value, at, next) = match b.get(i) {
-            Some(q @ (b'"' | b'\'')) => {
-                let stop = text[i + 1..]
-                    .find(*q as char)
-                    .map_or(b.len(), |e| i + 1 + e);
-                (&text[i + 1..stop], i + 1, (stop + 1).min(b.len()))
-            }
-            _ => {
-                let stop = text[i..]
-                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
-                    .map_or(b.len(), |e| i + e);
-                (&text[i..stop], i, stop)
-            }
-        };
-        out.push((name, Some(value.trim().to_string()), at));
-        i = next;
-    }
 }
 
 /// One character of a sheet, its escapes decoded, with its line.
@@ -502,15 +400,6 @@ pub fn css(text: &str) -> Read {
     r
 }
 
-/// The line of the byte at `i`.
-fn line_at(text: &str, i: usize) -> usize {
-    text.as_bytes()[..i.min(text.len())]
-        .iter()
-        .filter(|b| **b == b'\n')
-        .count()
-        + 1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,23 +542,28 @@ mod tests {
         assert_eq!(r.refusals, ["line 1: a script written into the page"]);
     }
 
-    /// A character reference could spell any address, and a `<base>` would
-    /// change what every other one names: both are refused, not decoded.
+    /// A character reference is decoded as a browser decodes it, in an
+    /// address, a page in `srcdoc` and a style; a `<base>` would change
+    /// what every other address names and is refused.
     #[test]
-    fn a_character_reference_in_an_address_and_a_base_are_refused() {
+    fn a_character_reference_is_decoded_and_a_base_is_refused() {
         let r = html(
             "<script type=module src=\"https&colon;//evil.example/x.js\"></script>\n\
-             <iframe srcdoc=\"&lt;script&gt;go()&lt;/script&gt;\"></iframe>\n\
+             <iframe srcdoc=\"&lt;script type=module&gt;go()&lt;/script&gt;\"></iframe>\n\
              <div style=\"background: url(https&#58;//evil.example/a.png)\"></div>\n\
              <base href=\"./\">\n",
         );
-        assert!(r.refs.is_empty(), "{:?}", r.refs);
+        assert_eq!(
+            urls(&r),
+            [
+                ("https://evil.example/x.js", 1, true),
+                ("https://evil.example/a.png", 3, false),
+            ]
+        );
         assert_eq!(
             r.refusals,
             [
-                "line 1: src holds a character reference (&), which vetting does not decode",
-                "line 2: srcdoc holds a character reference (&), which vetting does not decode",
-                "line 3: style holds a character reference (&), which vetting does not decode",
+                "line 2: a script written into the page",
                 "line 4: a <base>, which would change what every other address names",
             ]
         );
@@ -748,20 +642,31 @@ mod tests {
         ] {
             assert!(!html(page).refusals.is_empty(), "{page}");
         }
-        let r = html("<title>plain</title><textarea>a &gt b</textarea>");
+        let r = html("<title>plain</title><textarea>a &gt; b</textarea>");
         assert!(r.refusals.is_empty(), "{:?}", r.refusals);
     }
 
-    /// A character reference anywhere in an attribute's value, or in a tag's
-    /// or an attribute's name, is refused: `&#82;efresh` is a refresh.
+    /// `&#82;efresh` is a refresh to a browser and so to vetting; a
+    /// reference in a tag's name is not decoded by either.
     #[test]
-    fn a_character_reference_in_any_attribute_or_name_is_refused() {
+    fn a_character_reference_in_an_attribute_is_read_decoded() {
+        let r = html("<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">");
+        assert_eq!(urls(&r), [("https://evil.example/", 1, true)]);
+        let r = html("<scr&#105;pt type=module>go()</scr&#105;pt>");
+        assert!(r.refusals.is_empty() && r.refs.is_empty(), "{r:?}");
+    }
+
+    /// What a browser reads only by recovering from an error is refused:
+    /// a `<` that starts no tag, a reference with no `;`, a doubled
+    /// attribute, a `<plaintext>`.
+    #[test]
+    fn a_page_the_tokenizer_reads_with_an_error_is_refused() {
         for page in [
-            "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">",
-            "<p title=\"a &amp; b\">x</p>",
-            "<p data-&#x61;=\"1\">x</p>",
-            "<p &#x61;>x</p>",
-            "<scr&#105;pt type=module src=a.js></scr&#105;pt>",
+            "<p>a < b</p>",
+            "<p title=\"a &amp b\">x</p>",
+            "<p id=a id=b>x</p>",
+            "<plaintext><p>",
+            "<svg><style>.a{background:url(https&colon;//x.example/a.png)}</style></svg>",
         ] {
             assert!(!html(page).refusals.is_empty(), "{page}");
         }
