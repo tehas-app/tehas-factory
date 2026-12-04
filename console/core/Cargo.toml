@@ -61,6 +61,10 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.10", optional = true }
+# The headings and HTML of a plugin's skill as CommonMark reads them
+# (src/plugin/skill.rs). The same version as tehas-wiki-render, with no
+# feature: only the parser.
+pulldown-cmark = { version = "0.13", default-features = false }
 # The envelope of the event that asks a plugin's hook (src/plugin/hook.rs,
 # src/plugin/run.rs): the ports are inward of everything in core.
 tehas-ports = { path = "../ports" }
@@ -72,6 +76,10 @@ attach = { path = "../attach" }
 # The patterns of api/plugin-manifest.schema.json, which the manifest's tests
 # hold the reader to.
 regex = "1"
+# A second reader of CommonMark, which the skill's tests hold the text a
+# chat gets to (src/plugin/skill.rs): the same version as tehas-github, with
+# no feature. Tests only: a build for shipping leaves it out.
+comrak = { version = "=0.28.0", default-features = false }
 
 # Kani proofs sit in #[cfg(kani)] modules; the Kani job of
 # the release gate (.github/workflows/release-gate.yml) runs them.

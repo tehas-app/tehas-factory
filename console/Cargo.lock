@@ -3218,6 +3218,7 @@ name = "tehas-core"
 version = "0.1.0"
 dependencies = [
  "attach",
+ "comrak",
  "cssparser",
  "html5ever",
  "libc",
@@ -3227,6 +3228,7 @@ dependencies = [
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
+ "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",

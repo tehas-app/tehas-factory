@@ -319,6 +319,30 @@ mod tests {
         assert_eq!(list(&mut x, &home, &get, None), Listing::default());
     }
 
+    /// A skill written with `#` headings is listed with them moved down so
+    /// they start at `###`, and its sha256 is of the text a chat gets.
+    #[test]
+    fn a_skill_is_listed_with_its_headings_demoted() {
+        let top = "---\ndescription: Interview the person\nchats: [obeya]\n---\n# Interview\n\n## Steps\n";
+        let files = [
+            ("skills/grill/SKILL.md", top),
+            ("skills/spec/SKILL.md", SPEC),
+        ];
+        let (home, mut x) = ready("skills-demote", &manifest(), &files);
+        let get = settings("skill:grill");
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.left_out, []);
+        let want = "### Interview\n\n#### Steps\n";
+        assert_eq!(l.entries[0].text, want);
+        assert_eq!(l.entries[0].sha256, prepare::sha256(want.as_bytes()));
+    }
+
+    /// One skill at its file cap still fits the total on its own.
+    #[test]
+    fn a_skill_at_its_cap_fits_the_total() {
+        assert_eq!(fits_total(0, tehas_core::plugin::skill::BYTES_MAX), Ok(()));
+    }
+
     /// The total bound: one byte under is in, one over is out whole.
     #[test]
     fn skills_past_the_total_leave_their_plugin_out_whole() {

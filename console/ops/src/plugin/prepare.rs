@@ -945,7 +945,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("skill skills/grill/SKILL.md: a line opens an HTML comment")
+            Some("skill skills/grill/SKILL.md: a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}")
         );
         // #3371's fallback: a skill with no chats is ready and shows in no
         // chat; ops/src/plugin/skills.rs holds the listing's test.
