@@ -66,7 +66,10 @@ const HOST: usize = 64 << 20;
 /// A string counts its bytes in the adapter's own encoding, and the host
 /// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
 /// at most three, and the string grows by doubling as it is decoded, so
-/// the host holds at most three times the count, `HOST`. Read whole, an
+/// the host holds about three times the count, `HOST`. The hold is a near
+/// bound, not a strict one: growing the last string may move its block, so
+/// the old and new buffers are held together for a moment, up to about
+/// 1.25 times `HOST`, still under a run's memory cap. Read whole, an
 /// answer is then moved into the ports' types: its strings are moved, and
 /// its lists' items, counted once here, are held twice for a moment.
 const ANSWER: usize = HOST / 3;
