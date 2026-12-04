@@ -16,7 +16,9 @@ use std::sync::{Arc, OnceLock};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::{cross, Adapter};
-use tehas_ports::{AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site};
+use tehas_ports::{
+    AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site, Took, Unread, Whole,
+};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{Config, Engine, Store, StoreContextMut};
 use wit_parser::abi::{AbiVariant, WasmType};
@@ -242,6 +244,11 @@ pub enum Lie {
     File(Vec<u8>),
     /// `resolve-tag` answers this text.
     ResolveTag(String),
+    /// Every list read with a bound or a first n, and a ticket's history,
+    /// answers each item the fake gives twice.
+    Twice,
+    /// `ticket` answers the ticket's whole history, whatever was asked.
+    WholeHistory,
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -312,6 +319,67 @@ impl Host {
 /// A port's answer as the world writes it.
 pub(crate) fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w::Outcome>,) {
     (answer.map(to).map_err(|o| cross::to::outcome(&o)),)
+}
+
+/// Each item twice, where the host lies so.
+fn twice<T: Clone>(lie: &Lie, items: Vec<T>) -> Vec<T> {
+    if !matches!(lie, Lie::Twice) {
+        return items;
+    }
+    items.into_iter().flat_map(|i| [i.clone(), i]).collect()
+}
+
+/// A whole list's answer, each item twice where the host lies so.
+pub(crate) fn twice_whole<T: Clone>(lie: &Lie, answer: Got<Whole<T>>) -> Got<Whole<T>> {
+    answer.map(|w| Whole::new(twice(lie, w.into_items())))
+}
+
+/// The items taken, each twice where the host lies so.
+pub(crate) fn twice_took<T: Clone>(lie: &Lie, answer: Got<Took<T>>) -> Got<Took<T>> {
+    answer.map(|mut t| {
+        t.items = twice(lie, t.items);
+        t
+    })
+}
+
+/// A list read and its `more`, a whole list's always false.
+pub type Read<T> = Got<(Vec<T>, bool)>;
+
+/// A whole list's answer as a `Read`.
+pub fn of_whole<T>(answer: Got<Whole<T>>) -> Read<T> {
+    answer.map(|w| (w.into_items(), false))
+}
+
+/// A `Took` answer as a `Read`.
+pub fn of_took<T>(answer: Got<Took<T>>) -> Read<T> {
+    answer.map(|t| (t.items, t.more))
+}
+
+/// What a list read asked of n answers, read straight from the fake and
+/// through a host that answers each item twice (`Lie::Twice`): asked for
+/// as many as the fake holds, twice that is `Unread(Cut)`; asked for twice
+/// as many, it is the fake's answer with each item twice.
+pub fn held_to_what_was_asked<T: Clone + PartialEq + std::fmt::Debug>(
+    what: &str,
+    mut direct: impl FnMut(u32) -> Read<T>,
+    mut through: impl FnMut(u32) -> Read<T>,
+) {
+    let (items, _) = direct(50).unwrap_or_else(|o| panic!("{what}: {o:?}"));
+    let held = u32::try_from(items.len()).expect("a small world");
+    assert!(held > 0, "{what}: the world gives it nothing");
+    assert_eq!(
+        through(held),
+        Err(Outcome::Unread(Unread::Cut)),
+        "{what}: {held} asked"
+    );
+    let (items, more) = direct(2 * held).unwrap_or_else(|o| panic!("{what}: {o:?}"));
+    let items = twice(&Lie::Twice, items);
+    assert_eq!(
+        through(2 * held),
+        Ok((items, more)),
+        "{what}: {} asked",
+        2 * held
+    );
 }
 
 /// A value the probe was given, read as the port's, or a trap.
