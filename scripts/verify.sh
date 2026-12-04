@@ -11,7 +11,8 @@
 #                              mask feature and, where node is installed,
 #                              the tests of the front page
 #   scripts/verify.sh --full   the above, and the front page's tests even
-#                              where node is missing
+#                              where node is missing, and a missing rustfmt
+#                              or clippy a failure rather than a skip
 #   scripts/verify.sh --changed  only what the change since the merge base with
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked

@@ -17,6 +17,7 @@ Usage:
   tehas disk [--full] [--json]     how full this host is, and what fills it
   tehas preview [--json]           the previews of the open pull requests
   tehas limit [set ...|clear]      an outside cap on what this factory starts
+  tehas config set <NAME=VALUE>    change the counts of a running factory
   tehas order [set ...|clear]      the order ready issues start in
   tehas blockers [--json]          which issues hold which, as the last poll read them
   tehas epics [--json]             the open epics, and what is labelled epic without links

@@ -336,7 +336,7 @@ fn a_poll_that_starts_nothing_a_held_poll_and_a_paused_poll_take_no_sample_a_pol
     assert_eq!(analytics(&w), "");
     w.reset();
     analytics_stub(&w, "");
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"weekend"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
