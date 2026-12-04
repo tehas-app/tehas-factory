@@ -1,11 +1,13 @@
 //! Who has access to the factory's repository, one check for the plugins'
 //! gate and for a call of a tool with `--login`
 //! (docs/specs/2026-11-21-plugins-web.md, "Who gets in"). What is asked of
-//! the code host is behind [`GitHub`], which the adapter answers
-//! (`tehas_github::Access`) and the tests stub: the person's permission on
-//! the repository, and the repository's visibility, both with the
-//! installation token, the permission read as the identity port's
-//! [`Standing`], so a custom role counts as read at most. A person's
+//! the code host is behind [`GitHub`], which the tests stub and two
+//! callers answer: a call's `--login` through the adapter's access
+//! questions (`tehas_github::Access`), with the installation token, and the
+//! plugins' gate through the ports' `Site` (`tehas_plugin::gate::ports`),
+//! as the factory's account. Both ask the person's permission on the
+//! repository, read as the identity port's [`Standing`], so a custom role
+//! counts as read at most, and the repository's visibility. A person's
 //! sign-in is no question of this port: the adapter's `Identity::signed_in`
 //! of its own answers who a person is, so the sign-in's HTTP has one owner.
 //! [`check`] compares the answer with `TEHAS_PLUGIN_ACCESS` and the person
