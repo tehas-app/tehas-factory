@@ -185,6 +185,38 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
     Ok(out)
 }
 
+/// `doc` with the import map `map` as its first script: just after the
+/// `<head>` start tag, or else just after the doctype and an `<html>` start
+/// tag, before any other tag. The browser's policy then names the map by
+/// its hash, as any inline script.
+pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
+    let mut at = 0;
+    let mut i = 0;
+    while let Some(lt) = find(doc, b"<", i) {
+        if doc[lt..].starts_with(b"<!--") {
+            i = comment_end(doc, lt + 4);
+            continue;
+        }
+        if doc.get(lt + 1) == Some(&b'!') {
+            at = find(doc, b">", lt).map_or(doc.len(), |e| e + 1);
+            i = at;
+            continue;
+        }
+        let (name, _, end) = tag(doc, lt + 1);
+        if name == b"html" || name == b"head" {
+            at = end;
+            i = end;
+            if name == b"head" {
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    let block = format!("<script type=\"importmap\">{map}</script>");
+    [&doc[..at], block.as_bytes(), &doc[at..]].concat()
+}
+
 /// The policy of a document whose blocks are `b`, framed by the view itself
 /// and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
 pub fn policy(b: &Blocks, dashboard: &str) -> String {

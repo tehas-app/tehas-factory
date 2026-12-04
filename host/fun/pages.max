@@ -40,6 +40,10 @@
 # 85587 31182 and the manual to 23627.
 # F1-4: the empty queue of the plain dashboard names the act of starting
 # instead of the ready label, which lowers the issues island to 3725.
+# Plugin views (#3305): the kit's Solid exports the 14 helpers that Solid 2's
+# compiler imports for a view's JSX, which raises library solid from 123689
+# to 124278, as the plugin specification's part 6 counts it. The raise is
+# asked of a person in the pull request.
 page dashboard 85587 31182
 page manual 0 23627
 island factory/tehas-factory-console 4156
@@ -48,4 +52,4 @@ island factory/tehas-factory-issues 3725
 island factory/tehas-factory-previews 4073
 island factory/tehas-factory-readonly 2877
 island factory/tehas-factory-state 3008
-library solid 123689
+library solid 124278
