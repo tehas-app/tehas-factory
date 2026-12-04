@@ -228,11 +228,10 @@ where
     Ok(true)
 }
 
-// How the answer's scalars are read, per the ruling on this work (the PM,
-// 2026-12-02): a number written as a string is read; a field of a wrong
-// type is a bad answer and refuses the page; and a field that is absent or
-// null reads as no value, as GitHub's GraphQL says absent with null — it is
-// never a silently invented default. Nodes of no number join neither list,
+// How the answer's scalars are read: a number written as a string is
+// read; a field of a wrong type is a bad answer and refuses the page; and a
+// field that is absent or null reads as no value, as GitHub's GraphQL says
+// absent with null; it is never a silently invented default. Nodes of no number join neither list,
 // as the old untyped read left them out.
 
 /// A JSON list, or no list when the field is null; another type, and nodes
@@ -872,7 +871,7 @@ mod tests {
         assert_eq!(lines(&none), Vec::<String>::new());
     }
 
-    // The read's leniency, as ruled: a number written as a string is read.
+    // The read's leniency: a number written as a string is read.
     #[test]
     fn a_number_written_as_a_string_is_read() {
         let n = node(
