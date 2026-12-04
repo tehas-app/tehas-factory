@@ -721,6 +721,7 @@ mod tests {
             &mut stub,
             &open,
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
