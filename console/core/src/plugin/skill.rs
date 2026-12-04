@@ -415,6 +415,8 @@ mod tests {
             ("####### seven\n# A\n", "####### seven\n### A\n"),
             ("    # code\n# A\n", "    # code\n### A\n"),
             ("Ask #12.\n## A\n", "Ask #12.\n### A\n"),
+            ("Intro\n# A\n---\n", "Intro\n### A\n---\n"),
+            ("Intro\n###### A\n---\n", "Intro\n###### A\n---\n"),
         ] {
             assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
         }
