@@ -4571,10 +4571,11 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         bl.blueprint(bp(1), Depth::All).map(|_| ()),
         Err(Outcome::NotFound)
     );
-    // The setup the world gives a split's two sites joins through its links.
+    // The setup the world gives a split's three sites joins through its links.
     let w = w.link(1, 101);
     let setup = Setup::Split(Split {
         code_host: Arc::new(FakeSite::realm(&w, Realm::CodeHost)),
+        issues: Arc::new(FakeSite::realm(&w, Realm::Issues)),
         tickets: Arc::new(FakeSite::realm(&w, Realm::Tickets)),
         links: Arc::new(w.clone()),
     });
@@ -4585,6 +4586,70 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         .unwrap();
     assert_eq!(item.blueprints.len(), 1);
     assert_eq!(item.blueprints[0].no, bp(101));
+}
+
+/// A split world's three sites, one for each role: each makes its own
+/// role's handles and refuses another role's, so a caller that asks a
+/// role's handles of the wrong site fails (Decided 132).
+#[test]
+fn a_split_worlds_site_of_one_role_refuses_the_handles_of_another() {
+    let w = World::split();
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let code_host = FakeSite::realm(&w, Realm::CodeHost);
+    let issues = FakeSite::realm(&w, Realm::Issues);
+    let tickets = FakeSite::realm(&w, Realm::Tickets);
+    assert_eq!(code_host.realms(), [Realm::CodeHost]);
+    assert_eq!(issues.realms(), [Realm::Issues]);
+    assert_eq!(tickets.realms(), [Realm::Tickets]);
+
+    assert!(code_host.code_host(&full(), C).is_ok());
+    assert!(code_host.code_host_writes(&full(), C).is_ok());
+    assert_eq!(code_host.blueprints(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(
+        code_host.blueprint_writes(&full(), C).map(|_| ()),
+        unsupported
+    );
+    assert_eq!(code_host.tickets(&full(), C).map(|_| ()), unsupported);
+
+    assert!(issues.blueprints(&full(), C).is_ok());
+    assert!(issues.blueprint_writes(&full(), C).is_ok());
+    assert_eq!(issues.code_host(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.code_host_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.tickets(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.ticket_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.board(&full(), C).map(|_| ()), unsupported);
+
+    assert!(tickets.tickets(&full(), C).is_ok());
+    assert_eq!(tickets.blueprints(&full(), C).map(|_| ()), unsupported);
+
+    // While issues come from the code host, an issue's accounts are the
+    // code host's: the issues site writes as the code host's account.
+    let mut bl = issues.blueprint_writes(&full(), C).unwrap();
+    bl.open(&NewBlueprint {
+        title: "b".into(),
+        body: Body::Text(String::new()),
+        markers: vec![],
+    })
+    .unwrap();
+    let wrote = w.wrote();
+    assert_eq!(wrote.len(), 1);
+    assert_eq!(wrote[0].by.realm, Realm::CodeHost);
+    assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    // And so is its identity's: the issues site's own account is the code
+    // host's, the tickets site's the ticket realm's.
+    let me = issues.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::CodeHost);
+    let me = tickets.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::Tickets);
+
+    // The one site of a same-item world serves all three roles.
+    let one = FakeSite::new(&World::same_item());
+    assert_eq!(
+        one.realms(),
+        [Realm::CodeHost, Realm::Issues, Realm::Tickets]
+    );
+    assert!(one.blueprints(&full(), C).is_ok());
+    assert!(one.board(&full(), C).is_ok());
 }
 
 // `Faulty`, through the resilience cases.

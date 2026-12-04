@@ -926,6 +926,7 @@ impl State {
 pub(crate) fn account_id(login: &str, realm: Realm) -> crate::AccountId {
     match realm {
         Realm::CodeHost => crate::AccountId::new(format!("id-{login}")),
+        Realm::Issues => crate::AccountId::new(format!("iid-{login}")),
         Realm::Tickets => crate::AccountId::new(format!("tid-{login}")),
     }
 }
