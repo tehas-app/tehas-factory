@@ -444,20 +444,6 @@ fn remove_disposable(devs: &str, name: &str) -> Vec<String> {
     stayed
 }
 
-// The product checkout's origin/<branch>, fetched from the product's remote
-// now: a disposable session starts at the tip the remote has, not at the one
-// the checkout last fetched. Bounded as the clone's own fetch is, with no
-// tags and nothing of the checkout's branch moved. Run under the clone's lock.
-fn fetch_product(src: &str, branch: &str) -> bool {
-    let tip = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    Command::new("timeout")
-        .args(["-k", "10", tehas_core::depth::FETCH_WAIT, "git", "-C", src])
-        .args(["fetch", "-q", "--no-tags", "origin", &tip])
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 // Under the lock, before a disposable session's clone is made: its marker,
 // and nothing an earlier session of the name left. The build output directory
 // is made again, as the lock left it.
@@ -697,7 +683,9 @@ fn session(given: &Words, taken: &Taken) -> u8 {
 
     if given.disposable {
         let src = var("TEHAS_WORK_REPO");
-        if !fetch_product(&src, &branch) {
+        // The tip the product's remote has now, not the one the checkout
+        // last fetched.
+        if !tehas_core::depth::fetch_tip(&src, &branch) {
             // Nothing made: only what the lock made empty, and the images
             // fetched for this session.
             let _ = fs::remove_dir(&target);
