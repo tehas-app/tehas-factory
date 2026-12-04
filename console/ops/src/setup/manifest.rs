@@ -13,6 +13,13 @@ use tehas_core::file::base64;
 /// With a `callback`, GitHub sends a person who signs in to the plugins'
 /// views back there (docs/specs/2026-11-21-plugins-web.md).
 pub fn json(name: &str, owner_url: &str, redirect: &str, callback: Option<&str>) -> String {
+    // The host's own token asks for all of these and no more
+    // (`github::Caller::Writer`, #3338): one table for both.
+    let permissions: serde_json::Map<String, Value> = crate::github::Caller::Writer
+        .permissions(false)
+        .iter()
+        .map(|(what, level)| (what.to_string(), Value::from(*level)))
+        .collect();
     let mut manifest = json!({
         "name": name,
         "url": owner_url,
@@ -20,15 +27,7 @@ pub fn json(name: &str, owner_url: &str, redirect: &str, callback: Option<&str>)
         "public": false,
         "hook_attributes": {"url": owner_url, "active": false},
         "default_events": [],
-        "default_permissions": {
-            "contents": "write",
-            "issues": "write",
-            "pull_requests": "write",
-            "metadata": "read",
-            "actions": "read",
-            "checks": "read",
-            "statuses": "write"
-        }
+        "default_permissions": permissions,
     });
     if let Some(url) = callback {
         manifest["callback_urls"] = json!([url]);
