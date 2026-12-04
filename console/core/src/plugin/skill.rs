@@ -8,6 +8,8 @@
 //! it, with its headings moved down to start at `###` (#3544). Here is only
 //! the check of the bytes.
 
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
 use super::manifest::{ABOUT_MAX, CHATS};
 
 /// The most bytes of one skill's file, its frontmatter included, and of
@@ -220,157 +222,73 @@ fn not_text(v: &str) -> bool {
 const SETEXT_WHY: &str =
     "a line is underlined as a heading with === or ---: write it as ### with #";
 
+const COMMENT_WHY: &str = "a line opens an HTML comment";
+
 /// The deepest heading Markdown has.
 const DEEPEST: usize = 6;
 
-/// The text a chat gets: not blank, with no HTML comment outside a fenced
-/// block, which a chat would not show and a model would still read. A
-/// host's own sections are `#` and `##` headings, so a skill's ATX headings
-/// outside a fence move down until the shallowest is `###`, each by as many
-/// levels and at most to `######`; a skill already at `###` or deeper is
-/// kept as written. A heading in a list item or a blockquote is one too. A
+/// The text a chat gets: not blank, with no HTML comment, which a chat
+/// would not show and a model would still read. It is read as CommonMark
+/// reads it. A host's own sections are `#` and `##` headings, so a skill's
+/// ATX headings move down until the shallowest is `###`, each by as many
+/// levels and at most to `######`, at any depth of list items and
+/// blockquotes; a skill already at `###` or deeper is kept as written. A
 /// setext heading is refused, since a reader cannot tell its `---` from a
-/// rule. Fences are found as CommonMark finds them.
+/// rule.
 fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
     }
-    // Each ATX heading outside a fence: its line, its level and the bytes
-    // before its `#` run.
-    let mut headings: Vec<(usize, usize, usize)> = Vec::new();
-    let mut open: Option<(char, usize)> = None;
-    // A fence opened in a list item or a blockquote.
-    let mut inner: Option<(char, usize)> = None;
-    // The line before was text a setext underline would make a heading.
-    let mut para = false;
-    for (i, l) in s.lines().enumerate() {
-        let f = fence(l);
-        if let Some((c, n)) = open {
-            if f.is_some_and(|(d, m, rest)| {
-                d == c && m >= n && rest.trim_end_matches(' ').is_empty()
-            }) {
-                open = None;
-            }
-            para = false;
-            continue;
-        }
-        if let Some((c, n)) = inner {
-            // The fence's container goes on while a line is blank or starts
-            // with a space or a `>`; a line that does not ends it, and the
-            // fence with it, and is read as any other line.
-            if l.is_empty() || l.starts_with([' ', '>']) {
-                let u = l.trim_start_matches([' ', '>']);
-                if fence(u).is_some_and(|(d, m, rest)| {
-                    d == c && m >= n && rest.trim_end_matches(' ').is_empty()
-                }) {
-                    inner = None;
+    // Each ATX heading: the byte its `#` run starts at and its level.
+    let mut headings: Vec<(usize, usize)> = Vec::new();
+    let mut code = false;
+    // The text since the last other event: the parser cuts `<!--` up.
+    let mut words = String::new();
+    for (event, at) in Parser::new_ext(s, Options::empty()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let n = level as usize;
+                if atx(&s[at.start..]) != Some(n) {
+                    return Err(SETEXT_WHY.to_string());
                 }
-                para = false;
+                headings.push((at.start, n));
+            }
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Html(h) | Event::InlineHtml(h) if h.contains("<!--") => {
+                return Err(COMMENT_WHY.to_string())
+            }
+            Event::Text(t) if !code => {
+                words.push_str(&t);
+                if words.contains("<!--") {
+                    return Err(COMMENT_WHY.to_string());
+                }
                 continue;
             }
-            inner = None;
+            _ => {}
         }
-        // A backtick fence's info string holds no backtick.
-        let opens = |f: Option<(char, usize, &str)>| {
-            f.filter(|&(c, _, info)| c == '~' || !info.contains('`'))
-                .map(|(c, n, _)| (c, n))
-        };
-        if let Some(o) = opens(f) {
-            open = Some(o);
-            para = false;
-            continue;
-        }
-        if l.contains("<!--") {
-            return Err("a line opens an HTML comment".to_string());
-        }
-        let rest = container(l);
-        if let Some(o) = opens(fence(rest)) {
-            inner = Some(o);
-            para = false;
-            continue;
-        }
-        if let Some((t, level)) = indented(rest).and_then(|t| atx(t).map(|n| (t, n))) {
-            headings.push((i, level, l.len() - t.len()));
-            para = false;
-            continue;
-        }
-        let Some(t) = indented(l) else {
-            para = !l.trim().is_empty();
-            continue;
-        };
-        let u = t.trim_end_matches(' ');
-        if para && !u.is_empty() && (u.bytes().all(|b| b == b'=') || u.bytes().all(|b| b == b'-')) {
-            return Err(SETEXT_WHY.to_string());
-        }
-        para = !t.trim().is_empty();
+        words.clear();
     }
-    let top = headings.iter().map(|&(_, n, _)| n).min().unwrap_or(3);
+    let top = headings.iter().map(|&(_, n)| n).min().unwrap_or(3);
     let by = 3usize.saturating_sub(top);
-    if by == 0 {
-        return Ok(s.to_string());
-    }
-    let mut at = headings.iter().peekable();
     let mut out = String::with_capacity(s.len() + 2 * headings.len());
-    for (i, l) in s.split_inclusive('\n').enumerate() {
-        match at.next_if(|&&(h, _, _)| h == i) {
-            Some(&(_, n, p)) => {
-                out.push_str(&l[..p]);
-                out.push_str(&"#".repeat((n + by).min(DEEPEST)));
-                out.push_str(&l[p + n..]);
-            }
-            None => out.push_str(l),
-        }
+    let mut from = 0;
+    for (p, n) in headings {
+        out.push_str(&s[from..p]);
+        out.push_str(&"#".repeat((n + by).min(DEEPEST)));
+        from = p + n;
     }
+    out.push_str(&s[from..]);
     Ok(out)
 }
 
-/// The level of an ATX heading, a line already past its indent: 1 to 6
-/// `#` and then a space or the end of the line.
+/// The level of an ATX heading that `t` starts with: 1 to 6 `#` and then a
+/// space or the end of the line. A setext heading never starts so, as such
+/// a line is an ATX heading and cannot be a setext heading's text.
 fn atx(t: &str) -> Option<usize> {
     let n = t.len() - t.trim_start_matches('#').len();
     let rest = &t[n..];
-    ((1..=DEEPEST).contains(&n) && (rest.is_empty() || rest.starts_with(' '))).then_some(n)
-}
-
-/// A line after the markers that open its list items and blockquotes. A
-/// blockquote is `>` and an optional space; a list item is `-`,
-/// `*`, `+`, or 1 to 9 digits and `.` or `)`, then a space. Each may have
-/// 0 to 3 spaces before it, and they nest.
-fn container(l: &str) -> &str {
-    let mut rest = l;
-    while let Some(t) = indented(rest) {
-        if let Some(after) = t.strip_prefix('>') {
-            rest = after.strip_prefix(' ').unwrap_or(after);
-            continue;
-        }
-        let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let marker = match digits {
-            0 => t.starts_with(['-', '*', '+']).then_some(1),
-            1..=9 => t[digits..].starts_with(['.', ')']).then_some(digits + 1),
-            _ => None,
-        };
-        match marker.and_then(|m| t[m..].strip_prefix(' ')) {
-            Some(after) => rest = after,
-            None => break,
-        }
-    }
-    rest
-}
-
-/// The line after 0 to 3 leading spaces, or None if it has more.
-fn indented(l: &str) -> Option<&str> {
-    let t = l.trim_start_matches(' ');
-    (l.len() - t.len() <= 3).then_some(t)
-}
-
-/// The fence a line is: its character, the length of its run and what
-/// follows the run.
-fn fence(l: &str) -> Option<(char, usize, &str)> {
-    let t = indented(l)?;
-    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let rest = t.trim_start_matches(c);
-    let n = t.len() - rest.len();
-    (n >= 3).then_some((c, n, rest))
+    ((1..=DEEPEST).contains(&n) && (rest.is_empty() || rest.starts_with([' ', '\n']))).then_some(n)
 }
 
 #[cfg(test)]
@@ -591,8 +509,6 @@ mod tests {
         );
     }
 
-    const COMMENT_WHY: &str = "a line opens an HTML comment";
-
     /// A fence in a list item or a blockquote ends where CommonMark ends
     /// its container, and what follows is read as any other line: a
     /// heading there moves down, a comment there is refused.
@@ -677,6 +593,8 @@ mod tests {
             "`<!-- x -->`\n",
             "```\n<!-- x -->\n```\n",
             "    <!-- x -->\n",
+            "a <\n\n!-- b\n",
+            "a <`x`!-- b\n",
         ] {
             assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
         }
