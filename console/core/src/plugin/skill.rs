@@ -380,6 +380,7 @@ mod tests {
             ("  # A\n", "  ### A\n"),
             ("   ##\n", "   ###\n"),
             ("#\n", "###\n"),
+            ("#", "###"),
             ("# A #\n", "### A #\n"),
             ("# A", "### A"),
             (
@@ -586,6 +587,7 @@ mod tests {
             "<div>\n<!-- x -->\n</div>\n",
             "- a\n\n      text\n  <!-- x -->\n",
             "text <!--\nx -->\n",
+            "```\nx\n```\na <!-- b\n",
         ] {
             assert_eq!(body(s.as_bytes()), Err(COMMENT_WHY.to_string()), "{s:?}");
         }
