@@ -34,28 +34,64 @@ pub struct Facts {
 /// The module that is the plugins' API.
 pub const TEHAS: &str = "tehas";
 
-/// Words after which a `/` starts a regular expression, not a division.
-const BEFORE_REGEX: [&str; 14] = [
-    "return",
-    "typeof",
-    "instanceof",
-    "in",
-    "of",
-    "new",
-    "delete",
-    "void",
-    "throw",
+/// Reserved words that end no value: a `/` after one, where it is not a
+/// property's name, starts a regular expression.
+const BEFORE_REGEX: [&str; 31] = [
+    "break",
     "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
     "do",
     "else",
+    "enum",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "new",
+    "return",
+    "switch",
+    "throw",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+];
+
+/// Words that are keywords in some code and names in other: a `/` after
+/// one could divide or start a regular expression.
+const EITHER: [&str; 11] = [
+    "of",
     "yield",
     "await",
+    "let",
+    "static",
+    "implements",
+    "interface",
+    "package",
+    "private",
+    "protected",
+    "public",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tok {
     Name(String),
     Punct(char),
+    /// `++` or `--`, after which a `/` divides.
+    Step,
     Str(String),
     /// A number, a template's text or a regular expression: nothing vetting
     /// reads, but a value all the same.
@@ -81,7 +117,7 @@ pub fn read(text: &str) -> Result<Facts, String> {
         _ => None,
     };
     let punct = |k: usize, c: char| toks.get(k).is_some_and(|t| t.tok == Tok::Punct(c));
-    let is_prop = |k: usize| k > 0 && punct(k - 1, '.') && !(k > 1 && punct(k - 2, '.'));
+    let is_prop = |k: usize| is_prop(&toks, k);
     for k in 0..toks.len() {
         let line = toks[k].line;
         match name(k) {
@@ -227,6 +263,10 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
     let mut i = 0;
     // For each open `{`: whether it opened a template's `${`.
     let mut braces: Vec<bool> = Vec::new();
+    // For each open `(`: whether it opened the head of an `if`, `for`,
+    // `while` or `with`, after whose `)` a `/` starts a regular expression.
+    let mut parens: Vec<bool> = Vec::new();
+    let mut head_closed = false;
     if c.starts_with(&['#', '!']) {
         while i < c.len() && c[i] != '\n' {
             i += 1;
@@ -268,7 +308,7 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                     said.push(format!("line {start}: a source map"));
                 }
             }
-            '/' if regex_may_follow(toks.last().map(|t| &t.tok)) => {
+            '/' if slash(&toks, head_closed, start)? => {
                 i += 1;
                 let mut class = false;
                 loop {
@@ -381,7 +421,23 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
                     line: start,
                 });
             }
+            '+' | '-' if at(i + 1) == Some(ch) => {
+                i += 2;
+                toks.push(Token {
+                    tok: Tok::Step,
+                    line: start,
+                });
+            }
             _ => {
+                match ch {
+                    '(' => parens.push(opens_head(&toks)),
+                    ')' => {
+                        head_closed = parens
+                            .pop()
+                            .ok_or_else(|| format!("line {start}: a ) with no ("))?
+                    }
+                    _ => {}
+                }
                 i += 1;
                 toks.push(Token {
                     tok: Tok::Punct(ch),
@@ -392,6 +448,9 @@ fn lex(text: &str) -> Result<(Vec<Token>, Vec<String>), String> {
     }
     if !braces.is_empty() {
         return Err(format!("line {line}: a {{ not closed"));
+    }
+    if !parens.is_empty() {
+        return Err(format!("line {line}: a ( not closed"));
     }
     Ok((toks, said))
 }
@@ -425,13 +484,50 @@ fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
 }
 
-/// Whether a `/` after `prev` starts a regular expression.
-fn regex_may_follow(prev: Option<&Tok>) -> bool {
-    match prev {
-        None => true,
-        Some(Tok::Punct(p)) => !matches!(p, ')' | ']' | '}'),
-        Some(Tok::Name(n)) => BEFORE_REGEX.contains(&n.as_str()),
-        Some(Tok::Str(_) | Tok::Value) => false,
+/// Whether a `/` after `toks` starts a regular expression rather than
+/// divides; `head_closed`: whether the last `)` closed a statement's head.
+/// Err where what comes before it cannot tell, since a wrong reading could
+/// hide code in what it takes for a string or a pattern.
+fn slash(toks: &[Token], head_closed: bool, line: usize) -> Result<bool, String> {
+    let unsure = |after: &str| {
+        Err(format!(
+            "line {line}: a / after {after}, which could divide or start a regular expression"
+        ))
+    };
+    let Some(last) = toks.last() else {
+        return Ok(true);
+    };
+    match &last.tok {
+        Tok::Punct(')') => Ok(head_closed),
+        Tok::Punct(']') => Ok(false),
+        Tok::Punct('}') => unsure("}"),
+        Tok::Punct(_) => Ok(true),
+        Tok::Step | Tok::Str(_) | Tok::Value => Ok(false),
+        Tok::Name(_) if is_prop(toks, toks.len() - 1) => Ok(false),
+        Tok::Name(n) if EITHER.contains(&n.as_str()) => unsure(n),
+        Tok::Name(n) => Ok(BEFORE_REGEX.contains(&n.as_str())),
+    }
+}
+
+/// Whether the token at `k` is a property's name: after a `.` that is not
+/// a spread's.
+fn is_prop(toks: &[Token], k: usize) -> bool {
+    let punct = |k: usize| toks.get(k).is_some_and(|t| t.tok == Tok::Punct('.'));
+    k > 0 && punct(k - 1) && !(k > 1 && punct(k - 2))
+}
+
+/// Whether a `(` after `toks` opens the head of an `if`, `for`, `while`
+/// or `with` (`for await` among them).
+fn opens_head(toks: &[Token]) -> bool {
+    let n = toks.len();
+    let name = |k: usize| match toks.get(k).map(|t| &t.tok) {
+        Some(Tok::Name(w)) if !is_prop(toks, k) => Some(w.as_str()),
+        _ => None,
+    };
+    match n.checked_sub(1).and_then(name) {
+        Some("if" | "for" | "while" | "with") => true,
+        Some("await") => n.checked_sub(2).and_then(name) == Some("for"),
+        _ => false,
     }
 }
 
