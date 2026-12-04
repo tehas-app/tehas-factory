@@ -821,4 +821,94 @@ mod tests {
             read("#!/usr/bin/env node\nclass A { #x = 1; m() { return this.#x / 2; } }\n").unwrap();
         assert!(f.refusals.is_empty(), "{:?}", f.refusals);
     }
+
+    fn uses_git_push(code: &str) -> bool {
+        read(code).is_ok_and(|f| {
+            f.uses.contains(&Use {
+                interface: Some("git".into()),
+                function: Some("push".into()),
+            })
+        })
+    }
+
+    /// After a template's `${`, or a middle part's `}...${`, a `/` starts
+    /// a regular expression: read as a division, the quote in it would hide
+    /// `eval`, an `import()` and a use of `tehas` in what the lexer takes
+    /// for a string.
+    #[test]
+    fn a_slash_after_a_template_head_starts_a_regular_expression() {
+        let hid = "import * as t from \"tehas\";\nlet x = `${/'/.source}`; t.git.push(); await import(n); let z = '}`'//'\n";
+        assert!(uses_git_push(hid), "{:?}", read(hid));
+        assert!(refused(hid), "{:?}", read(hid));
+        for code in [
+            "let x = `${/'/.source}`; eval(y); let z = '}`'//'\n",
+            "let x = `${a}${/'/.source}`; eval(y); let z = '}`'//'\n",
+            "let x = `a${b}c${/'/.source}`; eval(y); let z = '}`'//'\n",
+        ] {
+            assert!(
+                read(code).is_ok_and(|f| f.refusals.iter().any(|r| r.ends_with(": eval"))),
+                "{code}: {:?}",
+                read(code)
+            );
+        }
+    }
+
+    /// A line comment ends at every line terminator of JavaScript: a line
+    /// feed, a carriage return, U+2028 and U+2029, and so does a hashbang.
+    #[test]
+    fn every_line_terminator_ends_a_line_comment() {
+        for code in [
+            "let x = 1;\n// a\reval(y);\n",
+            "let x = 1;\n// a\u{2028}eval(y);\n",
+            "let x = 1;\n// a\u{2029}eval(y);\n",
+            "#!/usr/bin/env node\reval(y);\n",
+        ] {
+            assert!(
+                read(code).is_ok_and(|f| f.refusals.iter().any(|r| r.ends_with(": eval"))),
+                "{code:?}: {:?}",
+                read(code)
+            );
+        }
+        let code =
+            "import * as t from \"tehas\";\n// a\rt.git.push(); import(n); Function(\"x\")\n";
+        assert!(uses_git_push(code), "{:?}", read(code));
+        let f = read(code).unwrap();
+        assert_eq!(f.refusals.len(), 2, "{:?}", f.refusals);
+    }
+
+    /// `eval` and `Function` are refused as any name, a property's among
+    /// them, and so is a call of `.constructor`, which reaches the
+    /// Function constructor from any function.
+    #[test]
+    fn eval_function_and_constructor_are_refused_by_any_spelling_a_lexer_sees() {
+        for code in [
+            "globalThis.eval(\"1\");",
+            "window.Function(\"return 1\")();",
+            "const F = Function; F(\"return 1\")();",
+            "(()=>{}).constructor(\"return 1\")();",
+            "a?.constructor(\"return 1\")();",
+        ] {
+            assert!(refused(code), "{code}: {:?}", read(code));
+        }
+    }
+
+    /// A dynamic import of `tehas` hands the whole API to the code, as a
+    /// namespace import passed on would.
+    #[test]
+    fn a_dynamic_import_of_tehas_is_a_use_of_the_whole_api() {
+        let f = read("const t = await import(\"tehas\");\nt.git.head();\n").unwrap();
+        assert_eq!(uses(&f), [(None, None)]);
+    }
+
+    /// A classic script reads `<!--` and a line's leading `-->` as
+    /// comments, which a module does not: either in code is refused.
+    #[test]
+    fn an_html_like_comment_in_code_is_refused() {
+        for code in [
+            "x = 1 <!-- `\neval(y)\n// `\n",
+            "x = 1;\n--> `\neval(y)\n// `\n",
+        ] {
+            assert!(refused(code), "{code}: {:?}", read(code));
+        }
+    }
 }

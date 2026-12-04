@@ -658,4 +658,73 @@ mod tests {
         assert_eq!(r.refs.len(), 1);
         assert_eq!(r.refs[0].url, "\u{e4}.png");
     }
+
+    /// A browser ends a comment at `--!>`, and reads `<!--` as text in a
+    /// raw text element: a page holding a comment, or a `<` in such an
+    /// element, is refused rather than read as the browser would.
+    #[test]
+    fn a_comment_and_markup_in_raw_text_are_refused() {
+        for page in [
+            "<!-- x --!> <script type=module src=\"https://evil.example/x.js\"></script> <!-- -->",
+            "<textarea><!--</textarea><script type=module src=\"https://evil.example/x.js\"></script><!-- --></textarea>",
+            "<title><!--</title><img src=x onerror=\"go()\"><!-- --></title>",
+            "<noscript><!--</noscript><script src=\"https://evil.example/x.js\"></script>--></noscript>",
+            "<p>a</p><!-- a note -->",
+            "<textarea>a < b</textarea>",
+            "<title>a<b</title>",
+            "<xmp><p></xmp>",
+            "<noembed><p></noembed>",
+            "<noframes><p></noframes>",
+            "<iframe><p></iframe>",
+        ] {
+            assert!(!html(page).refusals.is_empty(), "{page}");
+        }
+        let r = html("<title>plain</title><textarea>a &gt b</textarea>");
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    }
+
+    /// A character reference anywhere in an attribute's value, or in a tag's
+    /// or an attribute's name, is refused: `&#82;efresh` is a refresh.
+    #[test]
+    fn a_character_reference_in_any_attribute_or_name_is_refused() {
+        for page in [
+            "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">",
+            "<p title=\"a &amp; b\">x</p>",
+            "<p data-&#x61;=\"1\">x</p>",
+            "<p &#x61;>x</p>",
+            "<scr&#105;pt type=module src=a.js></scr&#105;pt>",
+        ] {
+            assert!(!html(page).refusals.is_empty(), "{page}");
+        }
+    }
+
+    /// Every script is a module: a classic script, by `src` or with
+    /// another type, is refused.
+    #[test]
+    fn a_classic_script_is_refused() {
+        for page in [
+            "<script src=\"a.js\"></script>",
+            "<script type=\"text/javascript\" src=\"a.js\"></script>",
+            "<svg><script href=\"a.js\"></script></svg>",
+        ] {
+            assert!(!html(page).refusals.is_empty(), "{page}");
+        }
+        let r = html("<script type=\"Module\" src=\"a.js\"></script>");
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    }
+
+    /// SVG `<animate>` and `<set>` can set an address no attribute holds,
+    /// and `attributionsrc` fetches one: all three are refused.
+    #[test]
+    fn svg_animation_and_attributionsrc_are_refused() {
+        for page in [
+            "<svg><a href=\"#\"><animate attributeName=\"href\" to=\"javascript:go()\"/>x</a></svg>",
+            "<svg><image href=\"a.png\"><set attributeName=\"xlink:href\" to=\"https://evil.example/x.png\"/></image></svg>",
+            "<svg><a><ANIMATE attributeName=href values=\"https://evil.example/\"/></a></svg>",
+            "<img src=\"a.png\" attributionsrc=\"https://evil.example/r\">",
+            "<a href=\"#\" attributionsrc>x</a>",
+        ] {
+            assert!(!html(page).refusals.is_empty(), "{page}");
+        }
+    }
 }
