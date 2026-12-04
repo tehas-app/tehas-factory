@@ -372,6 +372,7 @@ fn rich(w: World) -> World {
         .change(n, "work", |c| {
             c.title("work")
                 .closes(blueprint)
+                .file("src/lib.rs", 3, 1)
                 .mark(Mark::State(State::Refreshing))
                 .comment("alice", "go on")
                 .review(11, "alice", At::new(900_000), "looks well done")
@@ -602,4 +603,46 @@ fn a_code_host_handle_the_site_could_not_open_is_its_outcome() {
             sent: Sent::Maybe,
         })
     );
+}
+
+#[test]
+fn every_list_is_held_to_what_was_asked() {
+    use probe::{held_to_what_was_asked as held, of_took, of_whole};
+    for w in both() {
+        let w = rich(w);
+        let n = cn(first_change(&w));
+        let site = FakeSite::new(&w);
+        let (_a, mut through) = through(&w, Lie::Twice);
+        let mut direct = site.code_host(&full(), C).unwrap();
+        let all = ChangeFilter::default();
+        macro_rules! both_ways {
+            ($what:expr, $of:ident, |$h:ident, $k:ident| $read:expr) => {
+                held(
+                    $what,
+                    |$k| {
+                        let $h = &mut direct;
+                        $of($read)
+                    },
+                    |$k| {
+                        let $h = &mut through;
+                        $of($read)
+                    },
+                )
+            };
+        }
+        both_ways!("changes", of_whole, |h, k| h.changes(&all, b(k)));
+        both_ways!("changed_files", of_whole, |h, k| h.changed_files(n, b(k)));
+        both_ways!("reviews", of_whole, |h, k| h.reviews(n, b(k)));
+        both_ways!("review_comments", of_whole, |h, k| h
+            .review_comments(n, b(k)));
+        both_ways!("conversation", of_whole, |h, k| h.conversation(n, b(k)));
+        both_ways!("tags", of_whole, |h, k| h.tags(b(k)));
+        both_ways!("releases", of_whole, |h, k| h.releases(b(k)));
+        both_ways!("activity, the newest n", of_took, |h, k| h
+            .activity(n, Window::Last(n32(k))));
+        both_ways!("activity, whole", of_took, |h, k| h
+            .activity(n, Window::Whole(b(k))));
+        both_ways!("recent_tags", of_took, |h, k| h.recent_tags(n32(k)));
+        both_ways!("recent_releases", of_took, |h, k| h.recent_releases(n32(k)));
+    }
 }

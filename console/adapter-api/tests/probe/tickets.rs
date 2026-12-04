@@ -6,11 +6,11 @@ use std::num::{NonZeroU32, NonZeroU64};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    AccountId, At, Bound, ChangeToken, CommentId, Cursor, Got, MarkerKey, TargetId, Tickets,
+    AccountId, At, Bound, ChangeToken, CommentId, Cursor, Got, MarkerKey, TargetId, Tickets, Window,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
-use super::{arg, got, Ctx, HeldTickets, Host, Lie};
+use super::{arg, got, twice_took, twice_whole, Ctx, HeldTickets, Host, Lie};
 
 type Handles = Box<dyn Tickets + Send>;
 type H = Resource<HeldTickets>;
@@ -82,7 +82,18 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let key = arg(from::ticket_key(key))?;
             let depth = arg(from::depth(depth))?;
             let history = arg(history.map(from::window).transpose())?;
-            let answer = tickets(&mut s, &h)?.ticket(&key, depth, history);
+            let lie = s.data().lie().clone();
+            let mut answer = tickets(&mut s, &h)?.ticket(&key, depth, history);
+            if let (Lie::WholeHistory, Ok(t)) = (&lie, &mut answer) {
+                let all = Window::Whole(tehas_ports::ALL_MAX);
+                t.history = tickets(&mut s, &h)?
+                    .history(&key, all, None)
+                    .unwrap_or_default();
+            }
+            let answer = answer.map(|mut t| {
+                t.history = twice_took(&lie, Ok(t.history)).unwrap_or_default();
+                t
+            });
             Ok(got(answer, |t| to::ticket(&t)))
         },
     )?;
@@ -110,23 +121,30 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]tickets.list",
         |mut s: Ctx<'_>, (h, filter, b): (H, w::Filter, u32)| {
             let filter = arg(from::filter(filter))?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.list(&filter, bound(b)?);
-            Ok(whole(answer, to::ticket_digest))
+            Ok(whole(twice_whole(&lie, answer), to::ticket_digest))
         },
     )?;
     i.func_wrap(
         "[method]tickets.recent",
         |mut s: Ctx<'_>, (h, filter, n): (H, w::Filter, u32)| {
             let filter = arg(from::filter(filter))?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.recent(&filter, first(n)?);
-            Ok(got(answer, |t| to::took_ticket_digest(&t)))
+            Ok(got(twice_took(&lie, answer), |t| {
+                to::took_ticket_digest(&t)
+            }))
         },
     )?;
     i.func_wrap(
         "[method]tickets.recently-closed",
         |mut s: Ctx<'_>, (h, n): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.recently_closed(first(n)?);
-            Ok(got(answer, |t| to::took_closed_ticket(&t)))
+            Ok(got(twice_took(&lie, answer), |t| {
+                to::took_closed_ticket(&t)
+            }))
         },
     )?;
     i.func_wrap(
@@ -180,8 +198,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let key = arg(from::ticket_key(key))?;
             let window = arg(from::window(window))?;
             let only = arg(only.map(|o| from::list(o, from::happened_kind)).transpose())?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.history(&key, window, only.as_deref());
-            Ok(got(answer, |t| to::took_ticket_event(&t)))
+            Ok(got(twice_took(&lie, answer), |t| to::took_ticket_event(&t)))
         },
     )?;
     i.func_wrap(
@@ -189,15 +208,17 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, key, window): (H, w::TicketKey, w::Window)| {
             let key = arg(from::ticket_key(key))?;
             let window = arg(from::window(window))?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.notes(&key, window);
-            Ok(got(answer, |t| to::took_comment(&t)))
+            Ok(got(twice_took(&lie, answer), |t| to::took_comment(&t)))
         },
     )?;
     i.func_wrap(
         "[method]tickets.note-edits",
         |mut s: Ctx<'_>, (h, id, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.note_edits(&CommentId::new(id), bound(b)?);
-            Ok(whole(answer, to::edit))
+            Ok(whole(twice_whole(&lie, answer), to::edit))
         },
     )?;
     i.func_wrap(
@@ -220,24 +241,29 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]tickets.closed-since",
         |mut s: Ctx<'_>, (h, filter, since, b): (H, w::Filter, i64, u32)| {
             let filter = arg(from::filter(filter))?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.closed_since(&filter, At::new(since), bound(b)?);
-            Ok(whole(answer, to::closed_ticket))
+            Ok(whole(twice_whole(&lie, answer), to::closed_ticket))
         },
     )?;
     i.func_wrap(
         "[method]tickets.search",
         |mut s: Ctx<'_>, (h, words, within, open, n): (H, String, w::Within, Option<bool>, u32)| {
             let within = arg(from::within(within))?;
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.search(&words, within, open, first(n)?);
-            Ok(got(answer, |t| to::took_ticket_digest(&t)))
+            Ok(got(twice_took(&lie, answer), |t| {
+                to::took_ticket_digest(&t)
+            }))
         },
     )?;
     i.func_wrap(
         "[method]tickets.filed-by",
         |mut s: Ctx<'_>, (h, by, since, b): (H, String, i64, u32)| {
+            let lie = s.data().lie().clone();
             let answer =
                 tickets(&mut s, &h)?.filed_by(&AccountId::new(by), At::new(since), bound(b)?);
-            Ok(whole(answer, to::filed))
+            Ok(whole(twice_whole(&lie, answer), to::filed))
         },
     )?;
     i.func_wrap(
@@ -258,22 +284,25 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]tickets.marks",
         |mut s: Ctx<'_>, (h, b): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.marks(bound(b)?);
-            Ok(whole(answer, to::mark_held))
+            Ok(whole(twice_whole(&lie, answer), to::mark_held))
         },
     )?;
     i.func_wrap(
         "[method]tickets.targets",
         |mut s: Ctx<'_>, (h, b): (H, u32)| {
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.targets(bound(b)?);
-            Ok(whole(answer, to::target))
+            Ok(whole(twice_whole(&lie, answer), to::target))
         },
     )?;
     i.func_wrap(
         "[method]tickets.members",
         |mut s: Ctx<'_>, (h, target, b): (H, String, u32)| {
+            let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.members(&TargetId::new(target), bound(b)?);
-            Ok(whole(answer, to::ticket_digest))
+            Ok(whole(twice_whole(&lie, answer), to::ticket_digest))
         },
     )?;
     i.func_wrap(

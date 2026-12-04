@@ -645,3 +645,98 @@ fn a_dropped_tickets_handle_is_dropped_in_the_adapter_too() {
     drop(h);
     assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+#[test]
+fn every_list_is_held_to_what_was_asked() {
+    use probe::{held_to_what_was_asked as held, of_took, of_whole};
+    for w in both() {
+        let w = rich(w.same_item_notes());
+        let site = FakeSite::new(&w);
+        let (_a, mut through) = through(&w, Lie::Twice);
+        let mut direct = site.tickets(&full(), C).unwrap();
+        let notes = direct.notes(&w.key(3), Window::Whole(b(50))).unwrap();
+        let note = notes.items[0].id.clone();
+        w.edit_comment_elsewhere(&note, "edited", "alice");
+        w.edit_comment_elsewhere(&note, "edited again", "alice");
+        let all = Filter::default();
+        let author = direct.ticket(&w.key(1), Depth::All, None).unwrap();
+        let author = author.digest.author.and_then(|a| a.id).unwrap();
+        let key = w.key(1);
+        let t1 = TargetId::new("t1");
+        macro_rules! both_ways {
+            ($what:expr, $of:ident, |$h:ident, $n:ident| $read:expr) => {
+                held(
+                    $what,
+                    |$n| {
+                        let $h = &mut direct;
+                        $of($read)
+                    },
+                    |$n| {
+                        let $h = &mut through;
+                        $of($read)
+                    },
+                )
+            };
+        }
+        both_ways!("list", of_whole, |h, n| h.list(&all, b(n)));
+        both_ways!("note_edits", of_whole, |h, n| h.note_edits(&note, b(n)));
+        both_ways!("closed_since", of_whole, |h, n| h.closed_since(
+            &all,
+            At::new(0),
+            b(n)
+        ));
+        both_ways!("filed_by", of_whole, |h, n| h.filed_by(
+            &author,
+            At::new(0),
+            b(n)
+        ));
+        both_ways!("marks", of_whole, |h, n| h.marks(b(n)));
+        both_ways!("targets", of_whole, |h, n| h.targets(b(n)));
+        both_ways!("members", of_whole, |h, n| h.members(&t1, b(n)));
+        both_ways!("recent", of_took, |h, n| h.recent(&all, n32(n)));
+        both_ways!("recently_closed", of_took, |h, n| h.recently_closed(n32(n)));
+        both_ways!("search", of_took, |h, n| h.search(
+            "whole",
+            Within::Everything,
+            None,
+            n32(n)
+        ));
+        both_ways!("history, the newest n", of_took, |h, n| h.history(
+            &key,
+            Window::Last(n32(n)),
+            None
+        ));
+        both_ways!("history, whole", of_took, |h, n| h.history(
+            &key,
+            Window::Whole(b(n)),
+            None
+        ));
+        both_ways!("notes, the newest n", of_took, |h, n| h
+            .notes(&w.key(3), Window::Last(n32(n))));
+        both_ways!("notes, whole", of_took, |h, n| h
+            .notes(&w.key(3), Window::Whole(b(n))));
+        both_ways!("a ticket's history, the newest n", of_took, |h, n| h
+            .ticket(&key, Depth::All, Some(Window::Last(n32(n))))
+            .map(|t| t.history));
+        both_ways!("a ticket's history at its depth", of_took, |h, n| h
+            .ticket(&key, Depth::Last { notes: n32(n) }, None)
+            .map(|t| t.history));
+    }
+}
+
+#[test]
+fn a_ticket_read_without_history_holds_none() {
+    for w in both() {
+        let w = rich(w);
+        let (_a, mut h) = through(&w, Lie::WholeHistory);
+        let key = w.key(1);
+        assert_eq!(
+            h.ticket(&key, Depth::Cut { notes: 1 }, None).map(|_| ()),
+            Err(Outcome::Unread(Unread::Cut))
+        );
+        let whole = h.ticket(&key, Depth::All, None).unwrap();
+        let history = h.history(&key, Window::Whole(ALL_MAX), None).unwrap();
+        assert!(!history.items.is_empty());
+        assert_eq!(whole.history, history);
+    }
+}
