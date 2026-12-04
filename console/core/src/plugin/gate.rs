@@ -85,6 +85,11 @@ impl Gated {
         !matches!(self, Gated::Allow)
     }
 
+    /// Whether the plugin's answer came back and refused.
+    pub fn refused(&self) -> bool {
+        self.holds()
+    }
+
     /// The `held[].text` of an act `plugin` holds, None for an allow. It
     /// starts as part 1.2 says, "plugin <name> unavailable", and says why.
     pub fn text(&self, plugin: &str) -> Option<String> {
@@ -187,6 +192,7 @@ mod tests {
             let gate = gated(Reply::NoAnswer(no));
             assert_eq!(gate, Gated::Unavailable(no), "{no:?}");
             assert!(gate.holds(), "{no:?}");
+            assert!(!gate.refused(), "no answer is no refusal: {no:?}");
             assert_eq!(
                 gate.text(PLUGIN).as_deref(),
                 Some(format!("plugin guard unavailable: {}", no.reason()).as_str()),
@@ -204,6 +210,7 @@ mod tests {
             let gate = returned(&v.to_string());
             assert_eq!(gate, Gated::Allow, "{v}");
             assert!(!gate.holds());
+            assert!(!gate.refused());
             assert_eq!(gate.text(PLUGIN), None);
         }
         assert_eq!(
@@ -217,6 +224,7 @@ mod tests {
         let gate = returned(r#"{"api":1,"answer":"refuse","why":"the disk is full"}"#);
         assert_eq!(gate, Gated::Refused(Why::new("the disk is full").unwrap()));
         assert!(gate.holds());
+        assert!(gate.refused());
         assert_eq!(
             gate.text(PLUGIN).as_deref(),
             Some("plugin guard refused: the disk is full")
@@ -270,6 +278,8 @@ mod tests {
             json!({"api": 1, "answer": "allow", "why": long}),
             json!({"api": 1, "answer": "allow", "why": "a\nb"}),
             json!({"api": 1, "answer": "allow", "why": 7}),
+            json!({"api": 1, "answer": "allow", "why": null}),
+            json!({"api": 1, "answer": "refuse", "why": null}),
             json!({"api": 1, "answer": "allow", "later": true}),
             json!({"api": 1, "answer": "allow", "Answer": "refuse"}),
             json!({"api": 1, "answer": "allow", "data": {"answer": "allow"}}),
@@ -358,7 +368,7 @@ mod tests {
             br#"{"api":1,"answer":"allow","why":"ok"}"#,
             br#"{"api":1,"answer":"refuse","why":"no"}"#,
         ];
-        let alphabet = b"{}[]\":,1 0allowrefusewhyapi\\\x00\xff-.e";
+        let alphabet = b"{}[]\":,1 0allowrefusewhyapinul\\\x00\xff-.e";
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = move || {
             seed ^= seed << 13;

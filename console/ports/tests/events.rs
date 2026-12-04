@@ -551,6 +551,16 @@ fn a_gate_answer_allows_or_refuses_with_a_short_why() {
         ]);
         assert!(from_node::<GateAnswer>(open).is_err(), "{key}");
     }
+    // The schema's why is a string: a null why does not read, for an
+    // allow as for a refusal.
+    for word in ["allow", "refuse"] {
+        let null = map(vec![
+            ("api", Node::Uint(1)),
+            ("answer", text(word)),
+            ("why", Node::Null),
+        ]);
+        assert!(from_node::<GateAnswer>(null).is_err(), "{word}");
+    }
     assert!(
         Why::new("a\u{a0}b").is_ok(),
         "a no-break space is no control"
