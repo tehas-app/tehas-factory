@@ -130,10 +130,10 @@ still never touched.
                                        $TEHAS_HOME/dev, of that age, only
                                        under the minimum free and with no
                                        session open, under the clone's lock
-  8. a caller's token no session holds $TEHAS_HOME/state/github-logins/<login>
-                                       of a login whose session lock no one
-                                       holds, left by a session killed
-                                       before its end, under that lock
+  8. a caller's token left             the token directory of a login
+                                       whose session lock no one holds,
+                                       left by a session killed before
+                                       its end, under that lock
 
 The steps are the console's (console/ops/src/clean.rs); this checks the settings,
 reads the free disk and names the two images.
