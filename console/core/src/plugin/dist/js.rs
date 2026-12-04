@@ -804,4 +804,24 @@ mod tests {
             assert!(refused(code), "{code}: {:?}", read(code));
         }
     }
+
+    /// The early errors of strict code, which the engine raises before it
+    /// runs a module, are errors here too: a legacy octal number or escape,
+    /// a parameter named twice, `delete` of a name, an assignment to
+    /// `arguments`.
+    #[test]
+    fn a_strict_mode_early_error_is_an_error() {
+        let read_ok = [
+            "let a = 010;\n",
+            "let a = \"\\01\";\n",
+            "function f(a, a) {}\n",
+            "let x = 1;\ndelete x;\n",
+            "function f() { arguments = 1; }\n",
+            "let yield = 1;\n",
+        ]
+        .into_iter()
+        .filter(|code| read(code).is_ok())
+        .collect::<Vec<_>>();
+        assert!(read_ok.is_empty(), "read with no error: {read_ok:#?}");
+    }
 }
