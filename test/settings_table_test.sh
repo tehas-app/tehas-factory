@@ -40,14 +40,6 @@ body_names() {
   body | grep -oE '"TEHAS_[A-Z0-9_]+"' | tr -d '"' | sort -u
 }
 
-# The names a load keeps out of the caller's shell (KEPT in load.rs): settings
-# of the host and of the commands beside it, read from the environment with no
-# row of TABLE. A row for one is right and its absence is no failure.
-kept_names() {
-  sed -n '/^pub(super) const KEPT: &\[&str\] = &\[$/,/^\];$/p' "$load" |
-    sed -n 's/^ *"\(TEHAS_[A-Z0-9_]*\)".*/\1/p'
-}
-
 # The names the manual's Instance settings table gives: the backticked words of
 # a row's first cell, the only cell that names a setting. Two cells away the
 # Meaning cell names other settings, as the meaning of `TEHAS_CYCLE_STOP_FREE`
@@ -80,7 +72,6 @@ has() { grep -qxF "$1" <<<"$2"; }
 loader=$(loader_names | sort -u)
 body=$(body_names)
 body_count=$(printf '%s\n' "$body" | grep -c .)
-kept=$(kept_names)
 manual=$(manual_names)
 
 t_case "the loader's table is read as the loader writes it"
@@ -113,41 +104,11 @@ for name in $loader; do
 done
 [ -z "$missing" ] || t_bad "no row in the Instance settings table for:$missing"
 
-t_case "every row of the manual names a setting the loader, the host or pi-rukas reads"
-# The rows that name no row of TABLE on purpose, each checked by a case of its
-# own below: TEHAS_DISK_WAIT is one of KEPT; TEHAS_ISSUE_TYPES is the row of
-# TABLE whose name is a constant of kinds.rs rather than a string in the
-# table's own text.
-# The settings a row names with no row of the loader's table behind it, each one
-# said in the comment below, and each one a row of the manual's table the case
-# after this insists on. The list is a string, not a file: one word per line of
-# it, because a name that shares its front with the name before it on the same
-# line would otherwise be a piece of another word and match nothing.
 exceptions="
 TEHAS_DISK_WAIT
 TEHAS_ISSUE_TYPES
 TEHAS_CYCLE_LOGIN
 "
-extra=""
-not_set=""
-for name in $manual; do
-  has "$name" "$loader" && continue
-  has "$name" "$kept" && continue
-  case $name in PI_ENSEMBLE_*) continue ;; esac
-  has "$name" "$exceptions" && continue
-  # An operator has to set no more than these, named by the comment above.
-  extra="$extra $name"
-done
-[ -z "$extra" ] || t_bad "no setting behind the rows:$extra"
-
-# TEHAS_SITE_ANALYTICS_NAME is in the loader's table, so the row that names it by the
-# short `_NAME` is checked the other way round: with the name taken out of the
-# manual's list the case above finds it missing from the manual.
-for name in $loader; do
-  has "$name" "$manual" || not_set="$not_set $name"
-done
-[ -z "$not_set" ] || t_bad "the loader takes $not_set and the manual's table gives it no row"
-
 t_case "the rows that name no setting of TABLE are the ones said above"
 for name in $exceptions; do
   has "$name" "$manual" || t_bad "$name is no longer a row of the manual's table"

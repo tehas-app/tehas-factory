@@ -44,9 +44,7 @@
 //! - `plan_credit` takes the login the plan's record names and checks it
 //!   applied the label last; `last_application` returns the credit and the
 //!   caller compares.
-//! - `sole_application` reads the events after the plan's time;
-//!   `sole_since` reads them from the credit's time on, the credited event
-//!   and its account's applications in that second included.
+//! - `sole_application` reads the events after the plan's time.
 //! - `standing_past_bot`, as `events::standing_past_bot`, reads no consumed
 //!   mark: a start on the epic, such as a plan session, does not take its
 //!   ready grant from its parts.
@@ -253,6 +251,10 @@ struct Issue {
     consumed: Consumed,
     /// What the comment read says, when the poll gave one.
     approve: Option<Approval>,
+    /// The marks the board read saw the issue carry, each with the id the
+    /// board named, as [`IssueRead::board`]. None when the read gave no
+    /// ids, which enforces nothing.
+    board: Option<BTreeMap<String, String>>,
 }
 
 /// What the comment read says of an issue, as [`judge`] weighed it against
@@ -410,6 +412,13 @@ pub struct IssueRead<'a> {
     /// only when the setting is on. A comment credits a start when no
     /// label event does.
     pub approve: Option<&'a Approves>,
+    /// The marks it carries with the ids the board read saw, as the board's
+    /// own answer gives them: the pin must be the id the board named, when
+    /// the board names the label at all (#4020). None where the read gave
+    /// no ids, which enforces nothing. A second look at the same labels
+    /// from the board's read, not a new read: the poll makes no further
+    /// call for it.
+    pub board: Option<&'a [MarkHeld]>,
 }
 
 /// What the poll read of the issue's comments for the approval they may
@@ -518,6 +527,10 @@ pub enum Why {
     LabelNotPinned,
     /// The two reads of the marks differ for the label.
     PinChangedBetweenReads,
+    /// The board read saw the label under another id than the pin: the
+    /// label was recreated out from under the pins while the board still
+    /// saw the old one (#4020).
+    PinChangedAtBoard,
     HistoryUnread,
     HistoryCut,
     /// The history has no event of the label.
@@ -638,6 +651,12 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
         before: marks(read.marks_before),
         after: marks(read.marks_after),
     };
+    let board = |b: &[MarkHeld]| {
+        b.iter()
+            .map(|h| (name(&h.mark), h.id.as_str().to_string()))
+            .filter(|(n, _)| !n.is_empty())
+            .collect()
+    };
     let issues: Vec<Issue> = read
         .issues
         .iter()
@@ -660,6 +679,7 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
             transfer: Transfer::NoneSeen,
             consumed: i.consumed,
             approve: i.approve.map(|a| approval_of(a, i.number, read.approvers)),
+            board: i.board.map(board),
         })
         .collect();
     judge_issues(read.pins, &marks, read.approvers, &issues)
@@ -724,7 +744,7 @@ fn judged(pins: &PinState, marks: &MarksRead, issue: &Issue) -> Judged {
         labels: GrantLabel::ALL
             .into_iter()
             .map(|l| {
-                let pin = pinned(pins, marks, l);
+                let pin = pinned(pins, marks, issue.board.as_ref(), l);
                 let events = match &pin {
                     Ok(p) => events(issue, l, p),
                     Err(w) => Err(*w),
@@ -771,8 +791,15 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// The label's pin, when the pins and both reads of the marks agree on it.
-fn pinned(pins: &PinState, marks: &MarksRead, label: GrantLabel) -> Result<String, Why> {
+/// The label's pin, when the pins, both reads of the marks and the board's
+/// own ids agree on it. `board` names the marks the board read saw with the
+/// ids the board named, None where the board read gave no ids.
+fn pinned(
+    pins: &PinState,
+    marks: &MarksRead,
+    board: Option<&BTreeMap<String, String>>,
+    label: GrantLabel,
+) -> Result<String, Why> {
     let name = label.name();
     let pin = match &pins.0 {
         Pins::NoFile => return Err(Why::NoPin),
@@ -790,6 +817,14 @@ fn pinned(pins: &PinState, marks: &MarksRead, label: GrantLabel) -> Result<Strin
         (b, a) if b != a => return Err(Why::PinChangedBetweenReads),
         (id, _) if id != Some(pin) => return Err(Why::LabelNotPinned),
         _ => {}
+    }
+    // The board's own look at the same labels: when it names the label,
+    // the id it saw must be the pin too, or the label was recreated
+    // between the board's read and the pins (#4020).
+    if let Some(id) = board.and_then(|b| b.get(name)) {
+        if id != pin {
+            return Err(Why::PinChangedAtBoard);
+        }
     }
     Ok(pin.clone())
 }
@@ -1037,45 +1072,6 @@ impl Credits {
         )
     }
 
-    /// Whether `credited` is still the only event of `label` from its time
-    /// on, or with others of its second that are its account's applications
-    /// as [`Credits::standing`] allows them, the label's pin unchanged, the issue not moved since and its
-    /// account still allowed. The consumed mark is not read: a start that
-    /// used it up is what a retry follows.
-    pub fn sole_since(&self, issue: u64, label: GrantLabel, credited: &Credited) -> bool {
-        let Ok((j, span)) = self.lookup(issue, label, Reads::Now) else {
-            return false;
-        };
-        let by = Account {
-            login: credited.by.clone(),
-            id: Some(credited.by_id.clone()),
-        };
-        if credited.proof != Proof::LabelEvent
-            || credited.label != label
-            || credited.label_id != span.pin
-            || moved_since(j.transfer, credited.at).is_err()
-            || !self.approvers.allowed.contains(&credited.by_id)
-            || self.approvers.is_bot(&by)
-            || self.approvers.is_millwright(&by)
-        {
-            return false;
-        }
-        let since: Vec<&Event> = span
-            .events
-            .iter()
-            .filter(|e| e.at.is_some_and(|t| t >= credited.at))
-            .collect();
-        since
-            .iter()
-            .any(|e| e.event_id.as_deref() == Some(credited.event_id.as_str()))
-            && since.iter().all(|e| {
-                e.at == Some(credited.at)
-                    && e.change == Change::Applied
-                    && e.label_id.as_deref() == Some(span.pin)
-                    && account_id(e) == Some(credited.by_id.as_str())
-            })
-    }
-
     /// Whether the only event of `label` after `credited`'s time is one
     /// application by the factory's own account, of the label's pin: the
     /// bot's ready that a plan's start follows. Grants nothing: it says only
@@ -1259,6 +1255,7 @@ mod tests {
             transfer: Transfer::NoneSeen,
             consumed: Consumed::Never,
             approve: None,
+            board: None,
         }
     }
 
@@ -1310,6 +1307,67 @@ mod tests {
         assert_eq!(c.event_id(), "E1");
         assert_eq!(c.label(), Ready);
         assert_eq!(c.label_id(), pin(Ready));
+    }
+
+    /// The #4020 fixture judged with the board's own ids `board`: the
+    /// label was deleted, recreated and re-pinned between the board read
+    /// and the marks read, so the pins, both marks reads and the newest
+    /// application sit on the new id while the board may still have seen
+    /// the old label object on the issue.
+    fn recreated_with_board(board: Option<BTreeMap<String, String>>) -> Credit {
+        let mut p = pinned();
+        p.insert(Ready.name().to_string(), "LA_new".to_string());
+        let mut e = on(Ready, "E1", "ann", 100);
+        e.label_id = Some("LA_new".to_string());
+        let mut i = issue(&[Ready], vec![e]);
+        i.board = board;
+        judge_issues(
+            &PinState(Pins::Read(p.clone())),
+            &MarksRead {
+                before: MarkRead::Whole(p.clone()),
+                after: MarkRead::Whole(p),
+            },
+            &approvers(),
+            &[i],
+        )
+        .standing(7, Ready)
+    }
+
+    fn board_at(name: &str, id: &str) -> BTreeMap<String, String> {
+        [(name.to_string(), id.to_string())].into_iter().collect()
+    }
+
+    #[test]
+    fn the_judge_refuses_a_recreated_label_the_board_saw_under_another_id() {
+        // The board read named the label with the old id: the credit of
+        // the recreated one waits for the next poll, whose board read saw
+        // the new one. A delete and recreate after the board's read is
+        // caught only there, by the carried-name check.
+        assert_eq!(
+            why(recreated_with_board(Some(board_at(Ready.name(), "LA_old")))),
+            Some(Why::PinChangedAtBoard)
+        );
+    }
+
+    #[test]
+    fn the_judge_credits_a_recreated_label_whose_board_id_is_the_pin() {
+        let c = recreated_with_board(Some(board_at(Ready.name(), "LA_new")));
+        let c = c.credited().expect("the board saw the pinned label");
+        assert_eq!(c.label_id(), "LA_new");
+    }
+
+    #[test]
+    fn the_judge_credits_when_the_board_names_no_ids() {
+        let c = recreated_with_board(Some(BTreeMap::new()));
+        assert!(c.credited().is_some(), "no ids enforce nothing");
+    }
+
+    #[test]
+    fn the_board_check_leaves_a_label_it_does_not_name_to_the_other_reads() {
+        // The board names another label only: absent from the board, the
+        // credit stands on the pins and the marks reads as before.
+        let c = recreated_with_board(Some(board_at("bug", "LA_b")));
+        assert!(c.credited().is_some());
     }
 
     #[test]
@@ -1576,15 +1634,6 @@ mod tests {
             Some(Why::TransferUnread)
         );
         assert_eq!(why(c.last_application(7, Ready)), Some(Why::TransferUnread));
-
-        i.transfer = Transfer::NoneSeen;
-        let credited = judged(i.clone())
-            .standing(7, Ready)
-            .credited()
-            .cloned()
-            .expect("credited");
-        i.transfer = Transfer::Unread;
-        assert!(!judged(i).sole_since(7, Ready, &credited));
     }
 
     #[test]
@@ -1815,25 +1864,6 @@ mod tests {
     }
 
     #[test]
-    fn sole_since_holds_only_while_the_account_is_allowed() {
-        let i = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(i.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        let mut dropped = approvers();
-        dropped.allowed.remove("U_ann");
-        let c = judge_issues(&pins(), &marks(), &dropped, std::slice::from_ref(&i));
-        assert!(!c.sole_since(7, Plan, &credited));
-
-        let mut bot = approvers();
-        bot.bot = who("ann").expect("account");
-        let c = judge_issues(&pins(), &marks(), &bot, &[i]);
-        assert!(!c.sole_since(7, Plan, &credited));
-    }
-
-    #[test]
     fn a_deleted_account_credits_nothing() {
         // GitHub names a deleted account's events ghost, with ghost's id.
         let i = issue(&[Ready], vec![on(Ready, "E1", "ghost", 100)]);
@@ -1919,61 +1949,11 @@ mod tests {
     }
 
     #[test]
-    fn sole_since_holds_only_while_the_credited_event_is_alone() {
-        let first = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(first.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        assert!(judged(first.clone()).sole_since(7, Plan, &credited));
-        assert!(!judged(first.clone()).sole_since(7, Ready, &credited));
-        assert!(!judged(first.clone()).sole_since(8, Plan, &credited));
-
-        for later in [on(Plan, "E2", "ann", 200), off(Plan, "E2", "ann", 200)] {
-            let mut i = first.clone();
-            if let History::Whole(h) = &mut i.history {
-                h.push(later);
-            }
-            assert!(!judged(i).sole_since(7, Plan, &credited));
-        }
-
-        let mut moved = first.clone();
-        moved.transfer = Transfer::Seen(Some(150));
-        assert!(!judged(moved).sole_since(7, Plan, &credited));
-
-        let mut cut = first;
-        cut.history = History::Cut;
-        assert!(!judged(cut).sole_since(7, Plan, &credited));
-    }
-
-    #[test]
     fn an_issue_not_judged_grants_nothing() {
         let c = judged(ready_on());
         assert_eq!(why(c.standing(8, Ready)), Some(Why::NotJudged));
         assert_eq!(why(c.last_application(8, Ready)), Some(Why::NotJudged));
         assert_eq!(why(c.start_credit(8)), Some(Why::NotJudged));
-    }
-
-    #[test]
-    fn sole_since_confirms_one_accounts_applications_in_one_second() {
-        let i = issue(
-            &[Ready],
-            vec![on(Ready, "E1", "ann", 100), on(Ready, "E2", "ann", 100)],
-        );
-        let c = judged(i);
-        let credited = c.standing(7, Ready).credited().cloned().expect("credited");
-        assert!(c.sole_since(7, Ready, &credited));
-
-        let i = issue(
-            &[Ready],
-            vec![
-                on(Ready, "E1", "ann", 100),
-                on(Ready, "E2", "ann", 100),
-                on(Ready, "E3", "ann", 101),
-            ],
-        );
-        assert!(!judged(i).sole_since(7, Ready, &credited));
     }
 
     #[test]
@@ -2075,6 +2055,7 @@ mod tests {
                     history,
                     consumed: Consumed::Never,
                     approve,
+                    board: None,
                 }],
             })
         }
@@ -2126,6 +2107,7 @@ mod tests {
                 history: &one,
                 consumed: Consumed::Never,
                 approve: None,
+                board: None,
             }],
         });
         assert_eq!(why(c.standing(7, Ready)), Some(Why::NoPin));
@@ -2178,16 +2160,6 @@ mod tests {
             assert_eq!(why(c.standing_past_bot(7, Ready)), Some(Why::Millwright));
             assert_eq!(why(c.start_credit(7)), Some(Why::Millwright));
         }
-        let i = issue(&[Plan], vec![on(Plan, "E1", "ann", 100)]);
-        let credited = judged(i.clone())
-            .standing(7, Plan)
-            .credited()
-            .cloned()
-            .expect("credited");
-        let mut ann_is_mill = approvers();
-        ann_is_mill.millwright = who("ann");
-        let c = judge_issues(&pins(), &marks(), &ann_is_mill, &[i]);
-        assert!(!c.sole_since(7, Plan, &credited));
     }
 
     fn by(e: Event, login: &str, id: Option<&str>) -> Event {
@@ -2515,6 +2487,7 @@ mod tests {
                     history: &h,
                     consumed,
                     approve: None,
+                    board: None,
                 }],
             })
             .start_credit(7)

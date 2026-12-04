@@ -300,7 +300,10 @@
     "report": {
      "committed": 6442450944,
      "room": 1,
-     "why": ""
+     "why": "",
+     "maxCycles": 2,
+     "sliceContainers": 4,
+     "ceilingBytes": 2147483648
     }
    }
   },
@@ -422,6 +425,13 @@
     "nothing": true,
     "log": [
      "holding: no slice file on this host (sudo ./bootstrap.sh slice)"
+    ],
+    "report": {
+     "maxCycles": 1,
+     "sliceContainers": 4
+    },
+    "report_lacks": [
+     "ceilingBytes"
     ]
    }
   },

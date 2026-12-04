@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     use crate::home::Home;
     use crate::testdir::TestDir;
-    use crate::text::tables::label_of;
+    use crate::text::tables::{label_of, labels};
 
     const READY: &str = GRANTING[0];
     const PLAN: &str = GRANTING[1];
@@ -260,7 +260,9 @@ mod tests {
         ];
         assert_eq!(GRANTING, words.map(label_of));
         assert!(!granting(running()));
-        assert!(!granting(label_of("Act::Pause")));
+        // A pause label grants nothing because the table makes none: the
+        // 2.0 port freeze keeps only the word, in the adapter's table.
+        assert!(labels().all(|[_, _, _, port]| port != "Act::Pause"));
     }
 
     fn pins(home: &Path) -> Pins {

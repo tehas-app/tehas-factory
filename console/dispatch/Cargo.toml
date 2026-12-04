@@ -20,6 +20,8 @@ path = "src/main.rs"
 # The one link rule (src/text.rs).
 attach = { path = "../attach" }
 regex = "1"
+# The Serialize trait, for the page's timeline nodes (src/read/board.rs).
+serde = "1"
 serde_json = "1"
 sha2 = "0.10"
 tehas-core = { path = "../core", features = ["mask"] }

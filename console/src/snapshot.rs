@@ -527,20 +527,22 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
-    tail(live, &issue, name, ended, lines)
+    tail(live, &issue, name, ended, lines, true)
 }
 
 /// The tail of one file of the live tree, by the one rule: only a plain
 /// name is opened, the bytes are read from the end as the core reads them
 /// (a console only grows), sanitized, and the last `lines` non-empty whole
 /// lines are kept. A first line the read cut is left out, so every kept
-/// line is whole for the mask of the caller.
+/// line is whole. With `mask` the read is masked whole before the cut, so
+/// a key opened above the cut keeps its state into the kept lines (#4019).
 fn tail(
     live: &Path,
     issue: &str,
     name: String,
     ended: bool,
     lines: usize,
+    mask: bool,
 ) -> Option<ConsoleSection> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
@@ -559,9 +561,15 @@ fn tail(
         Some((_, rest)) if !whole => rest,
         _ => text.as_str(),
     };
-    let kept: Vec<String> = text
+    let mut all: Vec<String> = text
         .split_inclusive('\n')
         .map(|l| l.trim_end_matches('\n').to_string())
+        .collect();
+    if mask {
+        all = tehas_core::mask::mask_lines(&all).0;
+    }
+    let kept: Vec<String> = all
+        .into_iter()
         .filter(|l| !l.is_empty())
         .rev()
         .take(lines)
@@ -644,10 +652,7 @@ pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
         Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
         _ => format!("console-{issue}.txt"),
     };
-    let mut section = tail(live, issue, name, ended, lines)?;
-    for line in &mut section.lines {
-        *line = tehas_core::mask::mask(line);
-    }
+    let section = tail(live, issue, name, ended, lines, true)?;
     Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 
@@ -1322,6 +1327,33 @@ mod tests {
         );
         // No file of any name: no answer.
         assert_eq!(console_of(live, "3", 10), None);
+    }
+
+    /// The console section of the top view masks its kept lines as the
+    /// console verb does, with the one mask of the core (#4014).
+    #[test]
+    fn the_top_console_section_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-top-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let section = Cycle {
+            cycles: vec![Brief {
+                console: Echo::default(),
+                issue: Echo::of("7".to_string()),
+                running: Echo::of("false".to_string()),
+                status: Echo::default(),
+                step: Echo::default(),
+                started_at: None,
+                time: None,
+            }],
+            last: None,
+        };
+        let c = console(live, Some(&section), 10).expect("the console section");
+        assert_eq!(c.lines, ["first", "export DB_PASSWORD=***", "last line"]);
     }
 
     /// The tail bound keeps the last lines, and a name that is not a plain

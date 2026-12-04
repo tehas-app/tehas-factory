@@ -32,8 +32,8 @@ fn left(w: &World, n: &str, sha: &str) {
         r#"{{"number": {n}, "sha": "{sha}", "state": "serving", "reason": "", "time": "x"}}"#
     );
     fs::write(dir.join("state.json"), state).unwrap();
-    put(w, &format!("docker/container-{n}"), &format!("{sha}\n"));
-    put(w, &format!("docker/image-{n}"), &format!("sha256:img{n}\n"));
+    put_docker(w, &format!("container-{n}"), &format!("{sha}\n"));
+    put_docker(w, &format!("image-{n}"), &format!("sha256:img{n}\n"));
 }
 
 /// A list written long ago, with a figure that is not today's.

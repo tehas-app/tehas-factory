@@ -4,6 +4,7 @@
 //! each request they send in the world: every call that reaches it and
 //! every mint. An answer made with no request logs nothing.
 
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use super::faulty::{IdentityOp, Op};
@@ -11,12 +12,13 @@ use super::state::{lock, AccountRec, CommentRec, ItemRec, State};
 use super::world::{World, FACTORY, OPERATOR};
 use super::MemoryTokens;
 use crate::{
-    Account, AccountKind, Actor, At, Blueprint, BlueprintNo, BlueprintWrites, Blueprints, Board,
-    Bound, Caller, Cite, Cites, CodeHost, CodeHostWrites, Comment, CommentId, Covers, Depth, Got,
-    Identity, Join, Login, Marker, MarkerEdit, MeterRow, Outcome, Pool, PortName, ProjectName,
-    Realm, Ref, Refusal, Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site,
-    SiteId, Standing, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took,
-    Unread, WebLink, Whole, Window, Write, ALL_MAX,
+    Account, AccountKind, Actor, At, Blocker, Blueprint, BlueprintNo, BlueprintWrites, Blueprints,
+    Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, Cite, Cites, CodeHost, CodeHostWrites,
+    Comment, CommentId, Covers, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker,
+    MarkerEdit, MeterRow, OpenWork, Outcome, Pool, PortName, ProjectName, Realm, Ref, Refusal,
+    Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site, SiteId, Standing,
+    TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took, Unread,
+    WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -353,16 +355,111 @@ impl Site for FakeSite {
         if self.realms.len() < 2 {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
-        Ok(Box::new(Join {
-            tickets: self.tickets(by, caller)?,
-            blueprints: self.blueprints(by, caller)?,
-            code_host: self.code_host(by, caller)?,
-            links: Arc::new(self.world.clone()),
+        Ok(Box::new(FakeBoard {
+            join: Join {
+                tickets: self.tickets(by, caller)?,
+                blueprints: self.blueprints(by, caller)?,
+                code_host: self.code_host(by, caller)?,
+                links: Arc::new(self.world.clone()),
+            },
+            world: self.world.clone(),
         }))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
         lock(&self.meter).clone()
+    }
+}
+
+/// The site's board read: the default join over the site's handles,
+/// with its own `open_work`. A ticket whose board answer names a mark
+/// with no id is refused for its own key, as the site's board read
+/// refuses it (`digest_from_board`), and the rest of the page stands.
+/// The other reads are the join's: they take the label, as the site's
+/// other digest reads do (#4050).
+struct FakeBoard {
+    join: Join,
+    world: World,
+}
+
+impl FakeBoard {
+    /// Whether the item carries a named mark the board answers with no
+    /// id: the board read's own refusal, asked the way the site's board
+    /// read asks it (#4050).
+    fn board_refused(&self, key: &TicketKey) -> bool {
+        let s = self.world.lock();
+        s.ticket_at(key).is_some_and(|at| {
+            s.items[at].marks.iter().any(|m| {
+                let name = mark_name(m);
+                !name.is_empty() && s.board_id_of(&name).is_none()
+            })
+        })
+    }
+}
+
+impl Board for FakeBoard {
+    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        let filter = Filter {
+            open: Some(true),
+            ..ask.filter.clone()
+        };
+        let listed = self.join.tickets.list(&filter, bound)?;
+        let keys: Vec<TicketKey> = listed.items().iter().map(|d| d.key.clone()).collect();
+        let items = keys
+            .into_iter()
+            .map(|key| {
+                let answer = if self.board_refused(&key) {
+                    Err(Outcome::Unread(Unread::Malformed))
+                } else {
+                    self.join.work_item(&key, ask)
+                };
+                (key, answer)
+            })
+            .collect();
+        let control = ask
+            .control
+            .as_ref()
+            .map(|key| self.join.tickets.ticket(key, Depth::All, None));
+        Ok(OpenWork {
+            items: Whole::new(items),
+            control,
+        })
+    }
+
+    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        self.join.work_item(key, ask)
+    }
+
+    fn closed_work(
+        &mut self,
+        ask: &BoardAsk,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.join.closed_work(ask, since, bound)
+    }
+
+    fn target_work(
+        &mut self,
+        ask: &BoardAsk,
+        target: &TargetId,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.join.target_work(ask, target, bound)
+    }
+
+    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        self.join.open_changes(ask, bound)
+    }
+
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        self.join.as_blockers(numbers)
+    }
+}
+
+impl Reports for FakeBoard {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.join.take_reports()
     }
 }
 
@@ -1089,9 +1186,17 @@ pub(crate) fn blueprint(s: &State, item: &ItemRec, depth: Depth) -> Got<Blueprin
     })
 }
 
-/// A ticket's fields.
-pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
-    let key = item.ticket.clone()?;
+/// A ticket's fields, None for an item that is not a ticket. A named
+/// mark the board answers with no id: `need_ids` is the board's own
+/// read asking, as the site's board read does and its other reads do
+/// not (#4050). There the mark is refused, Err for the item; here the
+/// read takes the label and holds no id for it, as the site's other
+/// reads parse such an answer with the mark left out of `marks_held`.
+pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<TicketDigest>> {
+    let key = match item.ticket.clone() {
+        Some(key) => key,
+        None => return Ok(None),
+    };
     let state = match (&item.open, &item.reason) {
         (true, _) => crate::TicketState::Open,
         (false, reason) => {
@@ -1113,7 +1218,19 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         .find(|i| i.parts.contains(&key))
         .and_then(|i| i.ticket.clone())
         .map(Ref::Here);
-    Some(TicketDigest {
+    let mut marks_held: Vec<MarkHeld> = Vec::new();
+    for m in &item.marks {
+        let name = mark_name(m);
+        if name.is_empty() {
+            continue;
+        }
+        match s.board_id_of(&name) {
+            Some(id) => marks_held.push(MarkHeld::new(m.clone(), id)),
+            None if need_ids => return Err(Outcome::Unread(Unread::Malformed)),
+            None => {}
+        }
+    }
+    Ok(Some(TicketDigest {
         link: s.ticket_link(&key),
         parent,
         key,
@@ -1123,12 +1240,13 @@ pub(crate) fn digest(s: &State, item: &ItemRec) -> Option<TicketDigest> {
         priority: item.priority,
         marks: item.marks.clone(),
         labels: labels(item),
+        marks_held,
         target,
         author: item.author.clone(),
         created: item.created,
         updated: item.updated,
         revision: revision(item.revision),
-    })
+    }))
 }
 
 /// A ticket's label names in the order they were put on: each mark by

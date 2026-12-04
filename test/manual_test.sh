@@ -162,7 +162,7 @@ for page in "${TOOLS_PAGES[@]}"; do
 done
 
 # The set of sections, rather than the count of one page: the pages together
-# hold the 44 `## ` sections tools.md held on the base commit, each once. The
+# hold the 45 `## ` sections tools.md held on the base commit, each once. The
 # one heading the split adds is `## The pages`, the list the commands page
 # gives of them. A section left in two pages, or dropped with the page it was
 # moved out of, shows here. `## tehas github check` came after the split, when
@@ -171,9 +171,10 @@ done
 # with plugins and `## The commands of other parts` with the parts.
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
 # with the Protolab, `## tehas outsource` with outsource and `## tehasbot top`
-# with the host panel. `## tehas console` came with the console tail verb.
-t_case "the tools pages hold the 45 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 45
+# with the host panel, `## tehas console` with the tail verb, `## tehas preview`
+# with the previews read and `## tehas config` with the live change of the counts.
+t_case "the tools pages hold the 47 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 47
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 
@@ -237,7 +238,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 38
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 40
 t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 12
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"

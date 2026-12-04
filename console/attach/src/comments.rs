@@ -33,8 +33,17 @@ static URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
 // Format characters (bidi, zero-width) reach the runner as text, so tehas
 // leaves those items out too. The runner's own rule stops at the backtick
-// and the control characters.
-static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^`\p{Cc}\p{Cf}]{1,300}\z").unwrap());
+// and the control characters. Characters that show as nothing go further:
+// combining marks and variation selectors (Mn), the Hangul fillers U+115F
+// and U+3164, the line and paragraph separators, and the no-break space. A
+// plain space stays legal, as git paths hold them.
+static PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[^`\p{Cc}\p{Cf}\p{Mn}\u{A0}\u{2028}\u{2029}\u{115F}\u{3164}]{1,300}\z").unwrap()
+});
+// The text keeps its words but not characters that show as nothing: the
+// bidi controls and tag characters go, and with them the zero-width joiner,
+// so a joiner sequence reaches the runner as its parts.
+static CF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").unwrap());
 /// A record written before #1492 names a comment `pr-comment:<id>`.
 static OLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pr-comment:([0-9]{1,20})\z").unwrap());
 
@@ -58,7 +67,11 @@ fn pos(n: u64) -> bool {
 }
 
 fn cut(text: &str) -> String {
-    text.replace('\r', "").chars().take(CUT_ITEM).collect()
+    CF.replace_all(text, "")
+        .replace('\r', "")
+        .chars()
+        .take(CUT_ITEM)
+        .collect()
 }
 
 /// One entry of the record's `retry_context`, as this reads it: each field
@@ -240,7 +253,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
     let until = record
         .get("at")
         .and_then(Value::as_str)
-        .filter(|s| is(Some(s), &AT))?;
+        .filter(|s| AT.is_match(s))?;
     let mut dropped = 0;
     loop {
         let mut v = json!({"version": 1, "issue": issue, "until": until, "items": items});
@@ -613,6 +626,25 @@ mod tests {
         let mut fmt_path = inline.clone();
         fmt_path.path = Some("src/x\u{200e}.rs".to_string());
         assert_eq!(of("reply", &[fmt_path]), None);
+        // Characters that show as nothing leave too: an Mn mark, a variation
+        // selector, the Hangul fillers, the separators, the no-break space.
+        for hidden in [
+            "src/x\u{301}.rs",
+            "src/x\u{fe0f}.rs",
+            "src/x\u{115f}.rs",
+            "src/x\u{3164}.rs",
+            "src/x\u{2028}.rs",
+            "src/x\u{2029}.rs",
+            "src/x\u{a0}.rs",
+        ] {
+            let mut hidden_path = inline.clone();
+            hidden_path.path = Some(hidden.to_string());
+            assert_eq!(of("reply", &[hidden_path]), None, "{hidden:?}");
+        }
+        // A plain space is a git path: it stays.
+        let mut space_path = inline.clone();
+        space_path.path = Some("src/my file.rs".to_string());
+        assert_eq!(of("reply", &[space_path]).unwrap().count, 1);
         let mut long_path = inline.clone();
         long_path.path = Some(format!("src/{}.rs", "x".repeat(296)));
         assert_eq!(of("reply", &[long_path]), None);
@@ -697,6 +729,22 @@ mod tests {
                 "e0ebe3d002d0e2c5ea038c3a03cd94927b5709a94e722966b491b8aece0e204c"
             )
         );
+    }
+
+    /// A format character leaves the text, not the item: the bidi controls
+    /// and a tag character go, and with them the zero-width joiner, so a
+    /// joiner sequence reaches the runner as its parts.
+    #[test]
+    fn invisible_characters_leave_the_text_and_the_item_stays() {
+        let e = said(
+            "issue-comment",
+            7,
+            "2026-11-03T09:07:00Z",
+            "a\u{202b}b\u{202e}c\u{e0041}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        );
+        let b = of("reply", &[e]).unwrap();
+        assert_eq!((b.count, b.dropped), (1, 0));
+        assert_eq!(items(&b)[0].text, "abc\u{1f468}\u{1f469}\u{1f467}");
     }
 
     #[test]
