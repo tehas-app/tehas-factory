@@ -76,6 +76,21 @@ pub fn html(text: &str) -> Read {
                 ));
                 continue;
             }
+            Part::Large { line } => {
+                r.refusals.push(format!(
+                    "line {line}: past {} elements or {} attributes, the most vetting builds of a plugin's pages",
+                    page::MOST_ELEMENTS,
+                    page::MOST_ATTRIBUTES
+                ));
+                continue;
+            }
+            Part::Wide { line } => {
+                r.refusals.push(format!(
+                    "line {line}: an element with more than {} attributes",
+                    page::MOST_ON_ONE
+                ));
+                continue;
+            }
             Part::Tag {
                 name,
                 attrs,
@@ -644,5 +659,26 @@ mod tests {
         ] {
             assert!(!html(page).refusals.is_empty(), "{page}");
         }
+    }
+
+    /// A page in a `srcdoc` nested in another is read to four levels; a
+    /// fifth is refused, not read, so no page is read more than five times.
+    #[test]
+    fn a_srcdoc_nested_deeper_than_4_is_refused() {
+        let nest = |n: usize| {
+            let mut page = "<p onclick=go()>x</p>".to_string();
+            for _ in 0..n {
+                page = format!(
+                    "<iframe srcdoc=\"{}\"></iframe>",
+                    page.replace('&', "&amp;").replace('"', "&quot;")
+                );
+            }
+            html(&page).refusals
+        };
+        assert_eq!(nest(4), ["line 1: a script written into the page: onclick"]);
+        assert_eq!(
+            nest(5),
+            ["line 1: a srcdoc nested deeper than 4, which vetting does not read"]
+        );
     }
 }

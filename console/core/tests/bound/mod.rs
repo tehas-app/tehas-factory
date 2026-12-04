@@ -1,0 +1,228 @@
+//! What the tests of bounded work share: an allocator that counts the
+//! bytes held, the bounds, and the pages at the view's cap (512 KiB) that
+//! the sixth review found slow or large, and their mixes. Read by
+//! `tehas-core`'s `page_bound` (vetting) and `tehas-plugin`'s `gate_bound`
+//! (the gate's policy); each is a test binary of its own, so the counted
+//! bytes are its own.
+#![allow(dead_code)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Counts the bytes held and the most held since the last reset; past
+/// 1 GiB it gives no more, so a page that would take the machine's memory
+/// stops the test instead.
+pub struct Counted;
+
+pub static HELD: AtomicUsize = AtomicUsize::new(0);
+pub static PEAK: AtomicUsize = AtomicUsize::new(0);
+const CEILING: usize = 1 << 30;
+
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let now = HELD.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+        if now > CEILING {
+            HELD.fetch_sub(layout.size(), Ordering::SeqCst);
+            return std::ptr::null_mut();
+        }
+        PEAK.fetch_max(now, Ordering::SeqCst);
+        // SAFETY: the layout is the caller's, passed on unchanged.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        HELD.fetch_sub(layout.size(), Ordering::SeqCst);
+        // SAFETY: `ptr` was given by `alloc` above with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+pub const CAP: usize = 512 * 1024;
+pub const TIME: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(20)
+} else {
+    Duration::from_millis(250)
+};
+pub const MEMORY: usize = 128 << 20;
+
+/// `head`, then `unit` as often as the page stays within `cap`, then `tail`.
+pub fn fill(head: &str, unit: &str, tail: &str, cap: usize) -> String {
+    let n = (cap - head.len() - tail.len()) / unit.len();
+    format!("{head}{}{tail}", unit.repeat(n))
+}
+
+pub fn names(prefix: &str, n: usize) -> String {
+    (0..n).map(|i| format!(" {prefix}{i}")).collect::<String>()
+}
+
+pub const TOP: &str = "<!doctype html><title>x</title>";
+
+/// The sixth review's page: 505 bold elements, each with an attribute of
+/// its own, so the tree builder rebuilds all 505 for every paragraph.
+pub fn formatting(cap: usize) -> String {
+    formatting_of(505, cap)
+}
+
+/// `n` bold elements of attributes of their own, then paragraphs: the most
+/// elements a small page builds is with about as many bold elements as
+/// paragraphs.
+pub fn formatting_of(n: usize, cap: usize) -> String {
+    let mut head = format!("{TOP}<p>");
+    for i in 0..n {
+        head.push_str(&format!("<b c{i}>"));
+    }
+    head.push_str("</p>");
+    fill(&head, "<p>x</p>", "", cap)
+}
+
+/// The same with no attributes: each of the 14 formatting names three
+/// times, the most the list keeps of one.
+pub fn formatting_bare(cap: usize) -> String {
+    let mut head = format!("{TOP}<p>");
+    for name in [
+        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
+        "u",
+    ] {
+        for _ in 0..3 {
+            head.push_str(&format!("<{name}>"));
+        }
+    }
+    head.push_str("</p>");
+    fill(&head, "<p>x</p>", "", cap)
+}
+
+/// 100 bold elements of 256 attributes each, rebuilt for every paragraph.
+pub fn formatting_wide(cap: usize) -> String {
+    let mut head = format!("{TOP}<p>");
+    for i in 0..100 {
+        head.push_str(&format!("<b c{i}{}>", names("a", 255)));
+    }
+    head.push_str("</p>");
+    fill(&head, "<p>x</p>", "", cap)
+}
+
+/// The sixth review's other page: one tag of about 75,000 attributes.
+pub fn attributes(cap: usize) -> String {
+    let mut page = format!("{TOP}<div");
+    let mut i = 0;
+    while page.len() + 16 < cap {
+        page.push_str(&format!(" a{i}"));
+        i += 1;
+    }
+    page.push('>');
+    page
+}
+
+/// Tags of 256 attributes each, the most one may have, to the cap.
+pub fn tags_of_256(cap: usize) -> String {
+    fill(TOP, &format!("<div{}></div>", names("a", 256)), "", cap)
+}
+
+/// `<html>` tags that give the page's `html` element their attributes.
+pub fn html_merged(cap: usize) -> String {
+    let mut page = String::new();
+    let mut i = 0;
+    while page.len() + 2000 < cap {
+        page.push_str(&format!("<html{}>", names(&format!("h{i}_"), 200)));
+        i += 1;
+    }
+    page
+}
+
+/// 509 open elements, then end tags that match none of them, each of which
+/// the tree builder looks for down the whole stack.
+pub fn deep_end_tags(cap: usize) -> String {
+    fill(&format!("{TOP}{}", "<div>".repeat(509)), "</x>", "", cap)
+}
+
+pub fn nested(_cap: usize) -> String {
+    format!("{TOP}{}", "<div>".repeat(20_000))
+}
+
+pub fn tables(cap: usize) -> String {
+    fill(TOP, "<table>a<br>", "", cap)
+}
+
+pub fn escape(page: &str) -> String {
+    page.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+/// The formatting page in a `srcdoc` four levels down.
+pub fn srcdoc_nested(cap: usize) -> String {
+    let mut page = formatting(cap - 2000);
+    for _ in 0..4 {
+        page = format!("<iframe srcdoc=\"{}\"></iframe>", escape(&page));
+    }
+    page
+}
+
+/// A `srcdoc` nested as deep as the cap allows.
+pub fn srcdoc_deepest(cap: usize) -> String {
+    let mut page = "<p>x</p>".to_string();
+    loop {
+        let next = format!("<iframe srcdoc=\"{}\"></iframe>", escape(&page));
+        if next.len() > cap {
+            return page;
+        }
+        page = next;
+    }
+}
+
+/// Many small formatting pages, each in a `srcdoc` of its own.
+pub fn srcdoc_many(cap: usize) -> String {
+    let one = format!(
+        "<iframe srcdoc=\"{}\"></iframe>",
+        escape(&formatting_of(250, 4096))
+    );
+    fill(TOP, &one, "", cap)
+}
+
+/// What `f` gives, the time it took and the most memory it held beyond
+/// what was held before, on a thread of the default 2 MiB stack.
+pub fn measured<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T, Duration, usize) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let before = HELD.load(Ordering::SeqCst);
+            PEAK.store(before, Ordering::SeqCst);
+            let start = Instant::now();
+            let got = f();
+            let took = start.elapsed();
+            (got, took, PEAK.load(Ordering::SeqCst) - before)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// The pages of one file each, by name, and what refuses each: `None`
+/// where it is read whole.
+pub fn pages(
+    large: &'static str,
+    wide: &'static str,
+    deep: &'static str,
+) -> Vec<(&'static str, String, Option<&'static str>)> {
+    vec![
+        ("formatting", formatting(CAP), Some(large)),
+        (
+            "formatting, no attributes",
+            formatting_bare(CAP),
+            Some(large),
+        ),
+        (
+            "formatting of 256 attributes",
+            formatting_wide(CAP),
+            Some(large),
+        ),
+        ("75,000 attributes", attributes(CAP), Some(wide)),
+        ("tags of 256 attributes", tags_of_256(CAP), None),
+        ("html attributes merged", html_merged(CAP), Some(wide)),
+        ("end tags under 509 elements", deep_end_tags(CAP), None),
+        ("20,000 nested", nested(CAP), Some(deep)),
+        ("tables to the cap", tables(CAP), Some(large)),
+    ]
+}

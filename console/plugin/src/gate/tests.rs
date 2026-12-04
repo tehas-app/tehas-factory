@@ -2332,7 +2332,8 @@ fn a_1_x_view_s_page_is_served_without_the_import_map() {
 }
 
 /// A page nested past the 512 levels a browser builds gets no policy, a
-/// page of 43,000 foster-parented tables (504 KiB) gets one, and neither
+/// page of 32,000 foster-parented tables (375 KiB, under the 65,536
+/// elements a read builds) gets one, and neither
 /// overflows a thread of the default 2 MiB stack, as the gate's own
 /// threads are, or takes more than bounded time: the gate works the policy
 /// out on every request.
@@ -2342,7 +2343,7 @@ fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
     let fine = format!("<!doctype html><title>x</title>{}", "<div>".repeat(500));
     let wide = format!(
         "<!doctype html><title>x</title>{}",
-        "<table>a<br>".repeat(43_000)
+        "<table>a<br>".repeat(32_000)
     );
     let (deep, fine, wide, took) = std::thread::Builder::new()
         .stack_size(2 << 20)
@@ -2364,4 +2365,33 @@ fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
     assert!(fine.is_ok(), "{fine:?}");
     assert!(wide.is_ok(), "{wide:?}");
     assert!(took.as_secs() < 20, "{took:?}");
+}
+
+/// The sixth review: a page that builds more than 65,536 elements, those
+/// the tree builder rebuilds for reconstructed formatting among them, gets
+/// no policy, and neither does a tag with more than 256 attributes.
+#[test]
+fn a_page_past_the_work_a_read_does_gets_no_policy() {
+    let mut fmt = String::from("<!doctype html><title>x</title><p>");
+    for i in 0..505 {
+        fmt.push_str(&format!("<b c{i}>"));
+    }
+    fmt.push_str("</p>");
+    fmt.push_str(&"<p>x</p>".repeat(200));
+    let names: Vec<String> = (0..257).map(|i| format!("a{i}")).collect();
+    let wide = format!("<!doctype html><title>x</title><div {}>", names.join(" "));
+    let fine = format!(
+        "<!doctype html><title>x</title><div {}>",
+        names[..256].join(" ")
+    );
+    let why = |doc: &str| csp::of(doc.as_bytes(), "https://tehas.test").map_err(|r| r.why());
+    assert_eq!(
+        why(&fmt),
+        Err("it builds more than 65536 elements or 262144 attributes".to_string())
+    );
+    assert_eq!(
+        why(&wide),
+        Err("it has an element with more than 256 attributes".to_string())
+    );
+    assert!(why(&fine).is_ok(), "{:?}", why(&fine));
 }

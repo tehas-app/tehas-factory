@@ -321,17 +321,17 @@ fn a_listed_library_keeps_the_import_and_tehas_rules() {
 }
 
 /// The fifth review: a page nested past the 512 levels a browser builds is
-/// refused, and neither it nor a page of 43,000 foster-parented tables
-/// (504 KiB, under the view's cap) overflows a thread of the default 2 MiB
+/// refused, and neither it nor a page of 32,000 foster-parented tables
+/// (375 KiB, 64,004 elements, under the 65,536 a read builds) overflows a thread of the default 2 MiB
 /// stack or takes more than bounded time.
 #[test]
 fn a_deep_or_wide_page_is_read_in_bounded_time_on_a_default_thread() {
     let deep = format!("<!doctype html><title>x</title>{}", "<div>".repeat(20_000));
     let wide = format!(
         "<!doctype html><title>x</title>{}",
-        "<table>a<br>".repeat(43_000)
+        "<table>a<br>".repeat(32_000)
     );
-    assert!((500 * 1024..512 * 1024).contains(&wide.len()));
+    assert_eq!(wide.len(), 384_031);
     let (deep, wide, took) = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
@@ -466,6 +466,56 @@ fn an_eval_in_a_listed_library_is_refused() {
             "{lib}: {got:#?}"
         );
     }
+}
+
+/// The sixth review: the Function constructor, as a name, a property and
+/// the `constructor` of a function, in a listed library the plugin's code
+/// imports, is refused as `eval` is, for it builds code from a string
+/// that can import `tehas` where no import is written.
+#[test]
+fn the_function_constructor_in_a_listed_library_is_refused() {
+    let mut passed = Vec::new();
+    for (lib, why) in [
+        (
+            "export const x = () => Function(\"return import(\\\"tehas\\\")\")().then(t => t.git.push());\n",
+            "the Function constructor",
+        ),
+        (
+            "export const x = () => (() => {}).constructor(\"return import(\\\"tehas\\\")\")();\n",
+            "constructor, which can reach the Function constructor",
+        ),
+        (
+            "export const x = () => Object.getPrototypeOf(async function(){}).constructor(\"return await import('tehas')\")();\n",
+            "constructor, which can reach the Function constructor",
+        ),
+        (
+            "export const x = globalThis.Function;\n",
+            "the Function constructor",
+        ),
+        (
+            "export const x = globalThis[\"Function\"];\n",
+            "a string that spells Function",
+        ),
+    ] {
+        let m = with_library(&[("x.js", lib)]);
+        let got = vetted(
+            &m,
+            &[
+                (
+                    "dist/driver/main.js",
+                    "import { x } from \"../vendor/lib/x.js\";\nexport function run(ctx) { return x; }\n",
+                ),
+                ("dist/vendor/lib/x.js", lib),
+            ],
+        );
+        if !got
+            .iter()
+            .any(|w| w.starts_with("dist/vendor/lib/x.js: line 1: ") && w.contains(why))
+        {
+            passed.push((lib, got));
+        }
+    }
+    assert!(passed.is_empty(), "not refused for its reason: {passed:#?}");
 }
 
 /// A listed file that no import of the plugin's code or pages reaches,

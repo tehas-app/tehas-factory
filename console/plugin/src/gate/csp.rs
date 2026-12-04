@@ -24,6 +24,10 @@ pub enum Refused {
     /// Elements nested deeper than 512, where a browser stops nesting and
     /// the reader stops reading.
     Deep,
+    /// More elements or attributes than a read builds.
+    Large,
+    /// An element with more attributes than a read gives one.
+    Wide,
 }
 
 impl Refused {
@@ -32,6 +36,15 @@ impl Refused {
             Refused::Handler(name) => format!("it has an inline event handler ({name})"),
             Refused::Refresh => "it has a meta refresh".to_string(),
             Refused::Deep => "it nests elements deeper than 512".to_string(),
+            Refused::Large => format!(
+                "it builds more than {} elements or {} attributes",
+                page::MOST_ELEMENTS,
+                page::MOST_ATTRIBUTES
+            ),
+            Refused::Wide => format!(
+                "it has an element with more than {} attributes",
+                page::MOST_ON_ONE
+            ),
         }
     }
 }
@@ -165,6 +178,8 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
                     name, attrs, body, ..
                 } => (name, attrs, body),
                 Part::Deep { .. } => return Err(Refused::Deep),
+                Part::Large { .. } => return Err(Refused::Large),
+                Part::Wide { .. } => return Err(Refused::Wide),
                 Part::Comment { .. } | Part::Error { .. } => continue,
             };
             if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {

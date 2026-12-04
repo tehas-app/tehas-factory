@@ -45,7 +45,25 @@ pub enum Part {
     /// line of the first. The page past it is not read, so a
     /// reader refuses the page.
     Deep { line: usize },
+    /// More elements built than [`MOST_ELEMENTS`] or more attributes
+    /// given them than [`MOST_ATTRIBUTES`], those of the formatting the
+    /// tree builder reconstructs among them: the line where the read ran
+    /// out. The page past it is not read, so a reader refuses the page.
+    Large { line: usize },
+    /// An element with more than [`MOST_ON_ONE`] attributes: the line of
+    /// its tag. The page is not read, so a reader refuses the page.
+    Wide { line: usize },
 }
+
+/// The most elements a read builds, the formatting the tree builder
+/// reconstructs among them.
+pub const MOST_ELEMENTS: usize = 65_536;
+
+/// The most attributes a read gives its elements in all.
+pub const MOST_ATTRIBUTES: usize = 262_144;
+
+/// The most attributes of one element.
+pub const MOST_ON_ONE: usize = 256;
 
 /// How deep elements nest in a page that is read: a browser's own bound.
 /// Past it the reader stops building, so a page is read in time linear in
@@ -677,6 +695,94 @@ mod tests {
         let (deep, tags) = at(50_000);
         assert_eq!(deep, "[Deep { line: 2 }]");
         assert!(tags < 600, "{tags}");
+    }
+
+    fn said(got: &[Part]) -> Vec<String> {
+        got.iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    Part::Deep { .. } | Part::Large { .. } | Part::Wide { .. }
+                )
+            })
+            .map(|p| format!("{p:?}"))
+            .collect()
+    }
+
+    /// A read builds at most 65536 elements, those the tree builder
+    /// builds again for the formatting it reconstructs among them: one
+    /// more is said, at its line, and the page past it is not built.
+    #[test]
+    fn a_page_that_builds_more_than_65536_elements_is_said() {
+        // html, head and body, then the breaks.
+        let at = |n: usize| said(&parts(&format!("<p>\n{}", "<br>".repeat(n)), true));
+        assert!(at(65_532).is_empty(), "{:?}", at(65_532));
+        assert_eq!(at(65_533), ["Large { line: 2 }"]);
+        // 505 bold elements, each its own, reopened by every paragraph.
+        let mut doc = String::from("<!doctype html><title>x</title><p>");
+        for i in 0..505 {
+            doc.push_str(&format!("<b c{i}>"));
+        }
+        doc.push_str("</p>");
+        doc.push_str(&"<p>x</p>".repeat(200));
+        assert_eq!(said(&parts(&doc, true)), ["Large { line: 1 }"]);
+    }
+
+    /// A read gives an element at most 262144 attributes in all, those of
+    /// the formatting it reconstructs among them.
+    #[test]
+    fn a_page_that_builds_more_than_262144_attributes_is_said() {
+        let mut doc = String::from("<!doctype html><title>x</title><p>");
+        for i in 0..64 {
+            doc.push_str(&format!("<b c{i}"));
+            for a in 0..255 {
+                doc.push_str(&format!(" a{a}"));
+            }
+            doc.push('>');
+        }
+        doc.push_str("</p>");
+        doc.push_str(&"<p>x</p>".repeat(20));
+        assert_eq!(said(&parts(&doc, true)), ["Large { line: 1 }"]);
+    }
+
+    /// A tag with more than 256 attributes is said before the tokenizer
+    /// reads it, and so is an `<html>` or a `<body>` that more tags give
+    /// more than 256 attributes in all.
+    #[test]
+    fn a_tag_with_more_than_256_attributes_is_said() {
+        let tag = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            format!("<div {}>", names.join(" "))
+        };
+        assert!(said(&parts(&format!("<p>\n{}", tag(256)), true)).is_empty());
+        assert_eq!(
+            said(&parts(&format!("<p>\n{}", tag(257)), true)),
+            ["Wide { line: 2 }"]
+        );
+        // Quoted, unquoted and empty values, a slash, and a name a quote
+        // ends: each starts an attribute the tokenizer reads.
+        let mixed: String = (0..86)
+            .map(|i| format!("b{i}=\"x\"c{i}='y'/d{i}=z "))
+            .collect();
+        assert_eq!(
+            said(&parts(&format!("<div {mixed}>"), true)),
+            ["Wide { line: 1 }"]
+        );
+        // A tag a script's text seems to start does not hide the real one
+        // the script's end lets the tokenizer read.
+        let hidden = format!("<script>let a = '<i x=\"';</script>\n{}\"", tag(300));
+        assert_eq!(said(&parts(&hidden, true)), ["Wide { line: 2 }"]);
+        let half = |p: &str| {
+            let names: Vec<String> = (0..200).map(|i| format!("{p}{i}")).collect();
+            names.join(" ")
+        };
+        assert_eq!(
+            said(&parts(
+                &format!("<html {}><html {}>", half("a"), half("b")),
+                true
+            )),
+            ["Wide { line: 1 }"]
+        );
     }
 
     /// A template's contents count as deep as the template.
