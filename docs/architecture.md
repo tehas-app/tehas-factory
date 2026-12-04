@@ -183,6 +183,7 @@ of a manifest changes the table in the same commit.
 | tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
+| tehas-operator | tehas-plugin-api | |
 | tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |
