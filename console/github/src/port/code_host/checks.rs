@@ -88,7 +88,12 @@ enum Fold {
 /// filtered by the name: GitHub's `checkName` on `checkSuites` names the
 /// suite, not a run in it, and a workflow's suite is named for the
 /// workflow, so that filter answered no suites and no error.
-const BRANCH_CHECKS: &str = "query($owner: String!, $name: String!, $ref: String!, $check: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid ... on Commit { checkSuites(first: 100) { totalCount nodes { databaseId app { databaseId slug } workflowRun { event workflow { databaseId } } checkRuns(first: 100, filterBy: {checkName: $check, checkType: ALL}) { totalCount nodes { databaseId name status conclusion startedAt } } } } status { contexts { context state } } } } } } }";
+const BRANCH_CHECKS: &str = "query BranchChecks($owner: String!, $name: String!, $ref: String!, $check: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid ... on Commit { checkSuites(first: 100) { totalCount nodes { databaseId app { databaseId slug } workflowRun { event workflow { databaseId } } checkRuns(first: 100, filterBy: {checkName: $check, checkType: ALL}) { totalCount nodes { databaseId name status conclusion startedAt } } } } status { contexts { context state } } } } } } }";
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![BRANCH_CHECKS.to_string()]
+}
 
 /// The most of a list the one question takes as whole: a list this long
 /// may hold more than it gives, so the read is asked the long way.

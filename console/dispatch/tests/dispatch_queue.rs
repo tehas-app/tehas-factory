@@ -26,17 +26,17 @@ fn notes(w: &World, n: u64, list: &[Value]) {
     );
 }
 
-/// The blockers as GitHub gives them; an empty state is a number it does
-/// not know.
+/// The blockers as GitHub gives them, each in its slot, in the order the
+/// question asks them; an empty state is a number it does not know.
 fn states(w: &World, list: &[(u64, &str)]) {
     let mut repo = serde_json::Map::new();
-    for (n, s) in list {
+    for (k, (n, s)) in list.iter().enumerate() {
         let v = if s.is_empty() {
             Value::Null
         } else {
             json!({"__typename": "Issue", "number": n, "state": s})
         };
-        repo.insert(format!("n{n}"), v);
+        repo.insert(format!("s{k}"), v);
     }
     w.fx_json("blockers.json", &json!({"data": {"repository": repo}}));
 }
@@ -219,8 +219,11 @@ fn a_blocked_issue_starts_once_every_blocker_it_names_is_closed() {
     states(&w, &[(12, "CLOSED"), (34, "CLOSED")]);
     w.poll();
     assert_eq!(w.started(), "7 ");
-    has(&w.gh(), "n12: issueOrPullRequest(number: 12)");
-    has(&w.gh(), "n34: issueOrPullRequest(number: 34)");
+    has(&w.gh(), "-F n0=12 -F use0=true -F n1=34 -F use1=true ");
+    has(
+        &w.gh(),
+        "s0: issueOrPullRequest(number: $n0) @include(if: $use0)",
+    );
 }
 
 #[test]

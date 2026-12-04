@@ -38,10 +38,12 @@ fn field<'a>(args: &'a [&str], name: &str) -> Option<&'a str> {
         .find_map(|w| w[1].strip_prefix(&format!("{name}=")))
 }
 
-/// The words of `text` between `open` and the next `close`.
-fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let rest = &text[text.find(open)? + open.len()..];
-    Some(&rest[..rest.find(close)?])
+/// The values of the list field `name` gh is given, in order.
+fn list<'a>(args: &'a [&str], name: &str) -> Vec<&'a str> {
+    args.windows(2)
+        .filter(|w| w[0] == "-f")
+        .filter_map(|w| w[1].strip_prefix(&format!("{name}[]=")))
+        .collect()
 }
 
 /// The recording a call is answered from, in the state's directory:
@@ -55,6 +57,9 @@ fn recording(args: &[&str]) -> String {
         ["api", "graphql", ..] => {
             let query = field(args, "query").expect("a query");
             if query.contains("issues(states: [OPEN]") {
+                if query.contains("itemTypes: $types") {
+                    assert!(!list(args, "types").is_empty(), "{args:?}");
+                }
                 return format!("work-{}", cursor.unwrap_or("first"));
             }
             assert!(query.contains("issue(number: $number)"), "{query}");
@@ -62,8 +67,9 @@ fn recording(args: &[&str]) -> String {
             let read = if query.contains("closes:") {
                 "ticket".to_string()
             } else if query.contains("events:") {
-                let types = between(query, "itemTypes: [", "]").unwrap_or_default();
-                let mut name = format!("history-{}", types.to_ascii_lowercase().replace(", ", "+"));
+                assert!(query.contains("itemTypes: $types"), "{query}");
+                let types = list(args, "types").join("+");
+                let mut name = format!("history-{}", types.to_ascii_lowercase());
                 if query.contains("last: 100, before") {
                     name.push_str("-back");
                 }
@@ -532,9 +538,13 @@ fn the_queue_reads_each_open_issue_with_what_its_work_item_holds() {
         ]
     );
     let query = field(&strs(&asked[0]), "query").unwrap().to_string();
+    assert_eq!(
+        list(&strs(&asked[0]), "types"),
+        ["LABELED_EVENT", "UNLABELED_EVENT", "RENAMED_TITLE_EVENT"]
+    );
     for words in [
         "issues(states: [OPEN], first: 25, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC})",
-        "itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT], last: 100)",
+        "itemTypes: $types, last: 100)",
         "closedByPullRequestsReferences(first: 10)",
         "blockedBy(first: 100)",
         "subIssues(first: 100)",
@@ -695,12 +705,12 @@ fn a_mark_alone_asks_both_marks_and_takes_its_own() {
         )]
     );
     assert!(nine.more);
-    let query = field(&strs(&asked.lock().unwrap()[0]), "query")
-        .unwrap()
-        .to_string();
-    assert!(
-        query.contains("itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100)"),
-        "{query}"
+    let asked = asked.lock().unwrap();
+    let query = field(&strs(&asked[0]), "query").unwrap().to_string();
+    assert!(query.contains("itemTypes: $types, last: 100)"), "{query}");
+    assert_eq!(
+        list(&strs(&asked[0]), "types"),
+        ["LABELED_EVENT", "UNLABELED_EVENT"]
     );
 }
 

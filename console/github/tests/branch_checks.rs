@@ -166,7 +166,7 @@ fn the_head_and_its_checks_are_one_question() {
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
     assert!(
-        asked[0].starts_with("api graphql -F owner=tehas-app -F name=tehas-rec-branch-checks -f ref=refs/heads/main -f check=verify -f query=query("),
+        asked[0].starts_with("api graphql -F owner=tehas-app -F name=tehas-rec-branch-checks -f ref=refs/heads/main -f check=verify -f query=query BranchChecks("),
         "{}",
         asked[0]
     );
@@ -425,14 +425,18 @@ fn query_of(call: &str) -> &str {
 /// run's manifest gives it), without its leading `gh`.
 const RECORDED_CALL: &str = "api graphql -F owner=tehas-app -F name=tehas-rec-branch-checks -f ref=refs/heads/main -f check=verify -f query=query($owner: String!, $name: String!, $ref: String!, $check: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid ... on Commit { checkSuites(first: 100) { totalCount nodes { databaseId app { databaseId slug } workflowRun { event workflow { databaseId } } checkRuns(first: 100, filterBy: {checkName: $check, checkType: ALL}) { totalCount nodes { databaseId name status conclusion startedAt } } } } status { contexts { context state } } } } } } }";
 
-/// The question asked is the one the live answer was recorded for: a change
-/// to the question cannot replay an answer to another one.
+/// The question asked is the one the live answer was recorded for, the
+/// operation now named: a change to the question cannot replay an answer
+/// to another one.
 #[test]
 fn the_question_is_the_one_the_live_answer_was_recorded_for() {
     let (mut gh, asked) = scripted(vec![Ok(live())]);
     gh.branch_checks(&main(), Some("verify")).unwrap();
     let asked = asked.lock().unwrap();
-    assert_eq!(asked[0], RECORDED_CALL);
+    assert_eq!(
+        asked[0],
+        RECORDED_CALL.replacen("query=query(", "query=query BranchChecks(", 1)
+    );
 }
 
 /// A synthetic answer under `tests/synthetic/`.

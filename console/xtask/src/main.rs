@@ -15,6 +15,7 @@
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask gen-text-fixtures --out <fixtures dir>
+//!   xtask query-corpus [--check] --out <file>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -32,7 +33,9 @@
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
-//! src/gen.rs.
+//! src/gen.rs. query-corpus writes the corpus of the GraphQL documents
+//! the GitHub adapter sends, or with --check holds the file against it:
+//! src/query_corpus.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -49,6 +52,7 @@ mod notes;
 mod pack;
 mod plugin_types;
 mod polyfills;
+mod query_corpus;
 mod run;
 mod select;
 mod tag;
@@ -75,6 +79,7 @@ fn main() -> ExitCode {
         Some("config-check") => config_check(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
+        Some("query-corpus") => query_corpus(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -90,6 +95,19 @@ fn main() -> ExitCode {
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
+            eprintln!("       xtask query-corpus [--check] --out <file>");
+            ExitCode::from(64)
+        }
+    }
+}
+
+/// `query-corpus [--check] --out <file>`: the GitHub adapter's corpus of
+/// GraphQL documents (src/query_corpus.rs).
+fn query_corpus(args: &[String]) -> ExitCode {
+    match query_corpus::parse(args) {
+        Some(a) => ExitCode::from(query_corpus::run(&a, tehas_github::corpus::render())),
+        None => {
+            eprintln!("xtask: usage: xtask query-corpus [--check] --out <file>");
             ExitCode::from(64)
         }
     }

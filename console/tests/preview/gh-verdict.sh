@@ -1,14 +1,24 @@
 # The verdict question of the preview stub gh: the sweep and the run ask the
-# code-host port for one pull request by number, an alias each, and this
-# answers it from the same fixtures the read by number has, as one GraphQL
-# node each. A number whose fixture is there answers the node; one without it
+# code-host port for pull requests by number, each number in a slot of its
+# own (-F n<k>=<number> where -F use<k>=true), answered under the alias s<k>,
+# and this answers it from the same fixtures the read by number has, as one
+# GraphQL node each. A number whose fixture is there answers the node; one without it
 # answers NOT_FOUND, which is how GitHub says it knows no such pull request;
 # fx/pull-<n>.rc is a call that fails, as it is for the read by number.
 # Called by console/tests/preview/gh.sh and by console/tests/preview/gh-lite.sh.
 
 nodes='"databaseId":7001'
 errs=""
-for n in $(printf "%s\n" "$*" | tr ' ' '\n' | sed -n 's/^n\([0-9][0-9]*\):$/\1/p'); do
+# Each used slot as "<k> <number>".
+used=$(for a in "$@"; do
+  case "$a" in
+    use*=true)
+      k=${a#use}; k=${k%=true}
+      for b in "$@"; do case "$b" in "n$k="*) echo "$k ${b#n"$k"=}" ;; esac; done ;;
+  esac
+done)
+for slot in $(echo "$used" | tr ' ' ':'); do
+  k=${slot%%:*}; n=${slot#*:}
   if [ -f "$T/fx/pull-$n.rc" ]; then
     echo "gh: API rate limit exceeded (HTTP 403)" >&2
     exit 1
@@ -59,9 +69,9 @@ for n in $(printf "%s\n" "$*" | tr ' ' '\n' | sed -n 's/^n\([0-9][0-9]*\):$/\1/p
     }
   else
     node=null
-    errs="${errs:+,}{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"n$n\"]}"
+    errs="${errs:+,}{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"s$k\"]}"
   fi
-  nodes="$nodes,\"n$n\":$node"
+  nodes="$nodes,\"s$k\":$node"
 done
 if [ -n "$errs" ]; then
   printf '{"data":{"repository":{%s}},"errors":[%s]}\n' "$nodes" "$errs"
