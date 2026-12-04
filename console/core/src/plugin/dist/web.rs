@@ -52,11 +52,27 @@ const MEDIA: [&str; 8] = [
     "img", "picture", "source", "video", "audio", "track", "input", "image",
 ];
 
+/// How deep a page in a `srcdoc` is read inside another: one further is
+/// refused, not read, so no text is read more than five times.
+const SRCDOC_DEPTH: usize = 4;
+
 /// A page: the addresses each tag loads, the sheets of its `style` tags and
 /// attributes, a page in `srcdoc`, and any script written into it.
+#[cfg(test)]
 pub fn html(text: &str) -> Read {
+    html_within(text, &page::Budget::default())
+}
+
+/// A page as [`html`] reads it, building no more than `budget` has left,
+/// the pages in its `srcdoc`s with it.
+pub fn html_within(text: &str, budget: &page::Budget) -> Read {
+    html_at(text, budget, 0)
+}
+
+/// A page `depth` levels of `srcdoc` down.
+fn html_at(text: &str, budget: &page::Budget, depth: usize) -> Read {
     let mut r = Read::default();
-    for part in page::parts(text, true) {
+    for part in page::parts_within(text, true, budget) {
         let (tag, attrs, foreign, line, body) = match part {
             Part::Comment { line } => {
                 r.refusals.push(format!(
@@ -78,7 +94,7 @@ pub fn html(text: &str) -> Read {
             }
             Part::Large { line } => {
                 r.refusals.push(format!(
-                    "line {line}: past {} elements or {} attributes, the most vetting builds of a plugin's pages",
+                    "line {line}: past {} elements or {} attributes built or compared, the most vetting builds of a plugin's pages",
                     page::MOST_ELEMENTS,
                     page::MOST_ATTRIBUTES
                 ));
@@ -109,7 +125,7 @@ pub fn html(text: &str) -> Read {
             "plaintext" => r.refusals.push(format!(
                 "line {line}: a <plaintext>, whose text runs to the end of the page"
             )),
-            _ => tag_attributes(&mut r, &tag, &attrs, foreign, line),
+            _ => tag_attributes(&mut r, &tag, &attrs, foreign, line, (budget, depth)),
         }
         let Some(body) = body else { continue };
         match tag.as_str() {
@@ -144,7 +160,14 @@ pub fn html(text: &str) -> Read {
 /// or MathML element's other attributes are read as CSS where they hold a
 /// `(`: `fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and the
 /// markers take a `url()`.
-fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], foreign: bool, line: usize) {
+fn tag_attributes(
+    r: &mut Read,
+    tag: &str,
+    attrs: &[(String, String)],
+    foreign: bool,
+    line: usize,
+    (budget, depth): (&page::Budget, usize),
+) {
     let media = MEDIA.contains(&tag);
     let refresh = tag == "meta"
         && attrs
@@ -180,8 +203,14 @@ fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], foreign: 
                 merge(r, css(value), line);
                 continue;
             }
+            "srcdoc" if depth == SRCDOC_DEPTH => {
+                r.refusals.push(format!(
+                    "line {line}: a srcdoc nested deeper than {SRCDOC_DEPTH}, which vetting does not read"
+                ));
+                continue;
+            }
             "srcdoc" => {
-                merge(r, html(value), line);
+                merge(r, html_at(value, budget, depth + 1), line);
                 continue;
             }
             "ping" => value.split_ascii_whitespace().collect(),

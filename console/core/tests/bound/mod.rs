@@ -105,6 +105,50 @@ pub fn formatting_wide(cap: usize) -> String {
     fill(&head, "<p>x</p>", "", cap)
 }
 
+/// As many bold elements as nest, each of as many attributes as the cap
+/// leaves room for: the tree builder compares each with every one before
+/// it (the HTML standard's Noah's Ark clause).
+pub fn formatting_compared(cap: usize) -> String {
+    let mut head = format!("{TOP}<p>");
+    let mut i = 0;
+    let each = (cap - 4096) / 505;
+    while head.len() + each < cap - 2048 && i < 505 {
+        let mut tag = format!("<b c{i}");
+        let mut a = 0;
+        while tag.len() + 8 < each && a < 255 {
+            tag.push_str(&format!(" a{a}"));
+            a += 1;
+        }
+        head.push_str(&tag);
+        head.push('>');
+        i += 1;
+    }
+    head.push_str("</p>");
+    fill(&head, "<p>x</p>", "", cap)
+}
+
+/// 500 bold elements of attributes of their own, then one closed and
+/// another opened, each compared with the 500.
+pub fn formatting_reopened(cap: usize) -> String {
+    let mut head = format!("{TOP}<p>");
+    for i in 0..500 {
+        head.push_str(&format!("<b c{i}>"));
+    }
+    let mut page = head;
+    let mut i = 0;
+    while page.len() + 16 < cap {
+        page.push_str(&format!("</b><b d{i}>"));
+        i += 1;
+    }
+    page
+}
+
+/// 509 open elements, then 64,000 formatting elements opened and closed
+/// under them, for each of which the tree builder's elements are counted.
+pub fn formatting_under_509(_cap: usize) -> String {
+    format!("{TOP}{}{}", "<div>".repeat(509), "<i></i>".repeat(64_000))
+}
+
 /// The sixth review's other page: one tag of about 75,000 attributes.
 pub fn attributes(cap: usize) -> String {
     let mut page = format!("{TOP}<div");
@@ -148,16 +192,30 @@ pub fn tables(cap: usize) -> String {
 }
 
 pub fn escape(page: &str) -> String {
-    page.replace('&', "&amp;").replace('"', "&quot;")
+    page.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-/// The formatting page in a `srcdoc` four levels down.
+/// The formatting page in a `srcdoc` four levels down, as large as the
+/// cap allows.
 pub fn srcdoc_nested(cap: usize) -> String {
-    let mut page = formatting(cap - 2000);
-    for _ in 0..4 {
-        page = format!("<iframe srcdoc=\"{}\"></iframe>", escape(&page));
+    let nest = |inner: usize| {
+        let mut page = formatting_of(250, inner);
+        for _ in 0..4 {
+            page = format!("<iframe srcdoc=\"{}\"></iframe>", escape(&page));
+        }
+        page
+    };
+    let mut inner = cap;
+    loop {
+        let page = nest(inner);
+        if page.len() <= cap {
+            return page;
+        }
+        inner = inner * cap / page.len() - 64;
     }
-    page
 }
 
 /// A `srcdoc` nested as deep as the cap allows.
@@ -199,8 +257,10 @@ pub fn measured<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T
         .unwrap()
 }
 
-/// The pages of one file each, by name, and what refuses each: `None`
-/// where it is read whole.
+/// A page by its name, and what refuses it: `None` where it is read whole.
+pub type Case = (&'static str, String, Option<&'static str>);
+
+/// The pages of one file each.
 pub fn pages(
     large: &'static str,
     wide: &'static str,
@@ -217,6 +277,13 @@ pub fn pages(
             "formatting of 256 attributes",
             formatting_wide(CAP),
             Some(large),
+        ),
+        ("formatting compared", formatting_compared(CAP), Some(large)),
+        ("formatting reopened", formatting_reopened(CAP), Some(large)),
+        (
+            "formatting under 509 elements",
+            formatting_under_509(CAP),
+            None,
         ),
         ("75,000 attributes", attributes(CAP), Some(wide)),
         ("tags of 256 attributes", tags_of_256(CAP), None),

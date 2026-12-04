@@ -7,7 +7,7 @@
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
-    BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+    BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use html5ever::tree_builder::{
     ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeBuilderOpts, TreeSink,
@@ -46,9 +46,10 @@ pub enum Part {
     /// reader refuses the page.
     Deep { line: usize },
     /// More elements built than [`MOST_ELEMENTS`] or more attributes
-    /// given them than [`MOST_ATTRIBUTES`], those of the formatting the
-    /// tree builder reconstructs among them: the line where the read ran
-    /// out. The page past it is not read, so a reader refuses the page.
+    /// given them or compared than [`MOST_ATTRIBUTES`], those of the
+    /// formatting the tree builder reconstructs and compares among them:
+    /// the line where the read ran out. The page past it is not read, so a
+    /// reader refuses the page.
     Large { line: usize },
     /// An element with more than [`MOST_ON_ONE`] attributes: the line of
     /// its tag. The page is not read, so a reader refuses the page.
@@ -59,15 +60,15 @@ pub enum Part {
 /// reconstructs among them.
 pub const MOST_ELEMENTS: usize = 65_536;
 
-/// The most attributes a read gives its elements in all.
+/// The most attributes a read gives its elements in all, and compares of
+/// its formatting elements.
 pub const MOST_ATTRIBUTES: usize = 262_144;
 
 /// The most attributes of one element.
 pub const MOST_ON_ONE: usize = 256;
 
 /// How deep elements nest in a page that is read: a browser's own bound.
-/// Past it the reader stops building, so a page is read in time linear in
-/// its length and no walk of its tree goes deeper.
+/// Past it the reader stops building, so no walk of its tree goes deeper.
 const DEEPEST: usize = 512;
 
 /// The HTML elements whose text a browser reads as raw text to their end
@@ -88,11 +89,51 @@ const TEXT: [&str; 10] = [
 
 const HTML: &str = "http://www.w3.org/1999/xhtml";
 
+/// What reads may still build: the elements and the attributes left of
+/// [`MOST_ELEMENTS`] and [`MOST_ATTRIBUTES`]. Reads that share one share
+/// the bound, as vetting's reads of a plugin's pages and of the pages in
+/// their `srcdoc`s do.
+#[derive(Debug)]
+pub struct Budget {
+    elements: Cell<usize>,
+    attributes: Cell<usize>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            elements: Cell::new(MOST_ELEMENTS),
+            attributes: Cell::new(MOST_ATTRIBUTES),
+        }
+    }
+}
+
 /// The parts of `doc`, as a browser with scripting on (`scripting`) or off
 /// builds it: with scripting off, a `<noscript>` holds markup.
 pub fn parts(doc: &str, scripting: bool) -> Vec<Part> {
+    parts_within(doc, scripting, &Budget::default())
+}
+
+/// The parts of `doc` as [`parts`] reads them, building no more than
+/// `budget` has left, and taking what it builds from it. A tag with more
+/// than [`MOST_ON_ONE`] attributes is found before the tokenizer reads the
+/// page ([`widest`]); then the tree builder is fed no more once an element
+/// is put deeper than [`DEEPEST`], once the budget runs out, or once an
+/// `<html>` or `<body>` tag gives its element more than [`MOST_ON_ONE`]
+/// attributes in all, and the tree is not walked past the last two. So the
+/// work of a read is bounded by its length and the budget: the tokenizer's
+/// own check of a name given twice takes time as the square of a tag's
+/// attributes, and the tree builder rebuilds the formatting elements still
+/// open (`<b>`, `<i>` and the like) for each paragraph, hundreds an element.
+pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
+    if let Some(line) = widest(doc) {
+        return vec![Part::Wide { line }];
+    }
+    let sink = Sink::default();
+    sink.elements.set(budget.elements.get());
+    sink.attributes.set(budget.attributes.get());
     let builder = TreeBuilder::new(
-        Sink::default(),
+        sink,
         TreeBuilderOpts {
             scripting_enabled: scripting,
             ..TreeBuilderOpts::default()
@@ -112,14 +153,139 @@ pub fn parts(doc: &str, scripting: bool) -> Vec<Part> {
     while !matches!(tok.feed(&input), TokenizerResult::Done) {}
     tok.end();
     let sink = &tok.sink.inner.sink;
+    budget.elements.set(sink.elements.get());
+    budget.attributes.set(sink.attributes.get());
     let mut out = Vec::new();
-    let deep = walk(&sink.doc, &mut out);
-    if let Some(line) = sink.deep.get().or(deep) {
-        out.push(Part::Deep { line });
+    if let Some(line) = sink.wide.get() {
+        out.push(Part::Wide { line });
+    } else if let Some(line) = sink.large.get() {
+        out.push(Part::Large { line });
+    } else {
+        let deep = walk(&sink.doc, &mut out);
+        if let Some(line) = sink.deep.get().or(deep) {
+            out.push(Part::Deep { line });
+        }
     }
     out.extend(tok.sink.said.take());
     out
 }
+
+/// Where the HTML standard's tokenizer is inside a tag, from its name to
+/// its `>`.
+#[derive(Clone, Copy)]
+enum In {
+    Open,
+    EndOpen,
+    Name,
+    BeforeAttr,
+    Attr,
+    AfterAttr,
+    BeforeValue,
+    Double,
+    Single,
+    Unquoted,
+    AfterQuoted,
+    SelfClosing,
+}
+
+const STATES: usize = 12;
+
+/// Where a tag in `state` is after the byte `c`, and whether `c` starts an
+/// attribute's name; None: the tag has ended, or what began with `<` is no
+/// tag. As the HTML standard's tokenizer reads a tag, a reconsumed byte
+/// read again in the next state.
+fn step(state: In, c: u8) -> Option<(In, bool)> {
+    let space = matches!(c, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+    Some(match state {
+        In::Open if c.is_ascii_alphabetic() => (In::Name, false),
+        In::Open if c == b'/' => (In::EndOpen, false),
+        In::EndOpen if c.is_ascii_alphabetic() => (In::Name, false),
+        In::Open | In::EndOpen => return None,
+        _ if c == b'>' && !matches!(state, In::Double | In::Single) => return None,
+        In::Name if space => (In::BeforeAttr, false),
+        In::Name | In::AfterAttr | In::AfterQuoted | In::BeforeAttr | In::SelfClosing
+            if c == b'/' =>
+        {
+            (In::SelfClosing, false)
+        }
+        In::Name => (In::Name, false),
+        In::BeforeAttr | In::AfterQuoted | In::SelfClosing if space => (In::BeforeAttr, false),
+        In::BeforeAttr | In::AfterQuoted | In::SelfClosing => (In::Attr, true),
+        In::Attr if space => (In::AfterAttr, false),
+        In::Attr | In::AfterAttr if c == b'=' => (In::BeforeValue, false),
+        In::Attr if c == b'/' => (In::SelfClosing, false),
+        In::Attr => (In::Attr, false),
+        In::AfterAttr if space => (In::AfterAttr, false),
+        In::AfterAttr => (In::Attr, true),
+        In::BeforeValue if space => (In::BeforeValue, false),
+        In::BeforeValue if c == b'"' => (In::Double, false),
+        In::BeforeValue if c == b'\'' => (In::Single, false),
+        In::BeforeValue => (In::Unquoted, false),
+        In::Unquoted if space => (In::BeforeAttr, false),
+        In::Unquoted => (In::Unquoted, false),
+        In::Double if c == b'"' => (In::AfterQuoted, false),
+        In::Single if c == b'\'' => (In::AfterQuoted, false),
+        In::Double => (In::Double, false),
+        In::Single => (In::Single, false),
+    })
+}
+
+/// The line of a tag of `doc` with more than [`MOST_ON_ONE`] attributes,
+/// if one is, read before the tokenizer reads the page. Every `<` is read
+/// as the start of a tag, whatever the tokenizer reads it as (text, a
+/// comment, an attribute's value), with the tokenizer's states from the
+/// tag's name to its `>`, so every tag the tokenizer reads is counted as
+/// it counts it, names given twice among them, and more tags besides.
+/// Starts in the same state at the same byte go on as one, with the larger
+/// count, so the read takes time linear in the page's length.
+fn widest(doc: &str) -> Option<usize> {
+    let mut at: [Option<(usize, usize)>; STATES] = [None; STATES];
+    let mut line = 1;
+    let mut cr = false;
+    for &c in doc.as_bytes() {
+        let mut next: [Option<(usize, usize)>; STATES] = [None; STATES];
+        for (i, from) in at.iter().enumerate() {
+            let Some((count, start)) = *from else {
+                continue;
+            };
+            let Some((to, starts)) = step(STATE_OF[i], c) else {
+                continue;
+            };
+            let count = count + usize::from(starts);
+            if count > MOST_ON_ONE {
+                return Some(start);
+            }
+            let slot = &mut next[to as usize];
+            if slot.is_none_or(|(n, _)| n < count) {
+                *slot = Some((count, start));
+            }
+        }
+        if c == b'\n' && !cr || c == b'\r' {
+            line += 1;
+        }
+        cr = c == b'\r';
+        if c == b'<' {
+            next[In::Open as usize] = Some((0, line));
+        }
+        at = next;
+    }
+    None
+}
+
+const STATE_OF: [In; STATES] = [
+    In::Open,
+    In::EndOpen,
+    In::Name,
+    In::BeforeAttr,
+    In::Attr,
+    In::AfterAttr,
+    In::BeforeValue,
+    In::Double,
+    In::Single,
+    In::Unquoted,
+    In::AfterQuoted,
+    In::SelfClosing,
+];
 
 /// The parts of `doc`'s descendants, in the order of the tree, into `out`,
 /// with no recursion; the line of the first element deeper than
@@ -197,7 +363,8 @@ fn kids(node: &Handle) -> Vec<Handle> {
 /// The tokenizer's own errors, said apart from the tree builder's: the
 /// tree is what a browser builds, recovering, and a tokenizer's error is
 /// where the markup is not what it looks like. Once an element is nested
-/// past [`DEEPEST`], no more tokens reach the tree builder.
+/// past [`DEEPEST`], or the read has built all it may, no more tokens
+/// reach the tree builder.
 struct Errors {
     inner: TreeBuilder<Handle, Sink>,
     said: RefCell<Vec<Part>>,
@@ -214,8 +381,27 @@ impl TokenSink for Errors {
             });
             return TokenSinkResult::Continue;
         }
-        if self.inner.sink.deep.get().is_some() {
+        let sink = &self.inner.sink;
+        let stopped =
+            || sink.deep.get().is_some() || sink.large.get().is_some() || sink.wide.get().is_some();
+        if stopped() {
             return TokenSinkResult::Continue;
+        }
+        if let Token::TagToken(tag) = &token {
+            let at = FORMATTING.iter().position(|n| **n == *tag.name);
+            if let (TagKind::StartTag, Some(at)) = (tag.kind, at) {
+                // The tree builder compares a formatting element with each
+                // of its name in its list (the HTML standard's Noah's Ark
+                // clause), copying and sorting both lists of attributes:
+                // that work is taken from the budget of attributes, as if
+                // each list were built again.
+                let cost = sink.compared(at, tag.attrs.len());
+                sink.set_current_line(line);
+                sink.spend(0, cost);
+                if stopped() {
+                    return TokenSinkResult::Continue;
+                }
+            }
         }
         self.inner.process_token(token, line)
     }
@@ -229,6 +415,13 @@ impl TokenSink for Errors {
             .adjusted_current_node_present_but_not_in_html_namespace()
     }
 }
+
+/// The elements the HTML standard calls formatting: a list of them stays
+/// open past their end, and each new one is compared with those of its
+/// name in it.
+const FORMATTING: [&str; 14] = [
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
 
 type Handle = Rc<Node>;
 
@@ -306,6 +499,17 @@ struct Sink {
     line: Cell<usize>,
     /// The line of the first element put deeper than [`DEEPEST`].
     deep: Cell<Option<usize>>,
+    /// The elements and the attributes the read may still build.
+    elements: Cell<usize>,
+    attributes: Cell<usize>,
+    /// The line where the read ran out of either.
+    large: Cell<Option<usize>>,
+    /// The line of a tag that gave its element more than [`MOST_ON_ONE`]
+    /// attributes in all.
+    wide: Cell<Option<usize>>,
+    /// The elements of each formatting name built that the tree builder
+    /// may still hold.
+    formatting: RefCell<[Vec<Weak<Node>>; FORMATTING.len()]>,
     /// The name asked of a node that is no element, which the builder
     /// never asks.
     none: QualName,
@@ -317,12 +521,58 @@ impl Default for Sink {
             doc: node(Kind::Document),
             line: Cell::new(1),
             deep: Cell::new(None),
+            elements: Cell::new(MOST_ELEMENTS),
+            attributes: Cell::new(MOST_ATTRIBUTES),
+            large: Cell::new(None),
+            wide: Cell::new(None),
+            formatting: RefCell::new(Default::default()),
             none: QualName::new(None, "".into(), "".into()),
         }
     }
 }
 
 impl Sink {
+    /// Takes `elements` and `attributes` from what the read may still
+    /// build; once either runs out, says where.
+    fn spend(&self, elements: usize, attributes: usize) {
+        match (
+            self.elements.get().checked_sub(elements),
+            self.attributes.get().checked_sub(attributes),
+        ) {
+            (Some(e), Some(a)) => {
+                self.elements.set(e);
+                self.attributes.set(a);
+            }
+            _ => {
+                if self.large.get().is_none() {
+                    self.large.set(Some(self.line.get()));
+                }
+            }
+        }
+    }
+
+    /// The work of the tree builder's comparing a new element of the
+    /// `at`th formatting name, of `adding` attributes, with each it holds
+    /// of the name, open or in its list of formatting elements: both lists
+    /// of attributes and one more, for each place it holds one. What holds
+    /// an element is the tree (one link, while it has a parent) and the
+    /// tree builder, so the tree builder holds it as often as its count of
+    /// holders less that link; one it holds no more it never holds again.
+    fn compared(&self, at: usize, adding: usize) -> usize {
+        let mut cost = 0;
+        self.formatting.borrow_mut()[at].retain(|w| {
+            let Some(n) = w.upgrade() else { return false };
+            let linked = usize::from(n.parent.borrow().upgrade().is_some());
+            // Less the one just taken here.
+            let held = Rc::strong_count(&n).saturating_sub(1 + linked);
+            if let Kind::Element { attrs, .. } = &n.kind {
+                cost += held * (adding + attrs.borrow().len() + 1);
+            }
+            held > 0
+        });
+        cost
+    }
+
     /// `target` out of its parent's children.
     fn detach(target: &Handle) {
         let Some(parent) = target.parent.replace(Weak::new()).upgrade() else {
@@ -410,13 +660,21 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
-        node(Kind::Element {
+        self.spend(1, attrs.len());
+        let at = (&*name.ns == HTML)
+            .then(|| FORMATTING.iter().position(|n| **n == *name.local))
+            .flatten();
+        let new = node(Kind::Element {
             name,
             attrs: RefCell::new(attrs),
             line: self.line.get(),
             contents: flags.template.then(|| node(Kind::Document)),
             integration: flags.mathml_annotation_xml_integration_point,
-        })
+        });
+        if let Some(at) = at {
+            self.formatting.borrow_mut()[at].push(Rc::downgrade(&new));
+        }
+        new
     }
 
     fn create_comment(&self, _text: StrTendril) -> Handle {
@@ -470,13 +728,20 @@ impl TreeSink for Sink {
         self.insert(&parent, Some(sibling), new_node);
     }
 
+    /// An `<html>` or a `<body>` tag's attributes its element lacks: each
+    /// is taken from the budget, and an element given more than
+    /// [`MOST_ON_ONE`] in all is said.
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        self.spend(0, attrs.len());
         if let Kind::Element { attrs: have, .. } = &target.kind {
             let mut have = have.borrow_mut();
             for a in attrs {
                 if !have.iter().any(|h| h.name == a.name) {
                     have.push(a);
                 }
+            }
+            if have.len() > MOST_ON_ONE && self.wide.get().is_none() {
+                self.wide.set(Some(self.line.get()));
             }
         }
     }

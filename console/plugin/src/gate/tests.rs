@@ -2387,7 +2387,7 @@ fn a_page_past_the_work_a_read_does_gets_no_policy() {
     let why = |doc: &str| csp::of(doc.as_bytes(), "https://tehas.test").map_err(|r| r.why());
     assert_eq!(
         why(&fmt),
-        Err("it builds more than 65536 elements or 262144 attributes".to_string())
+        Err("it builds or compares more than 65536 elements or 262144 attributes".to_string())
     );
     assert_eq!(
         why(&wide),

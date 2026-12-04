@@ -13,6 +13,7 @@ mod samples;
 
 use super::grant::is_model_budget;
 use super::manifest::Manifest;
+use super::page;
 use crate::sum::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -140,6 +141,8 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
     // code or pages reach it (`reached`), through its imports or a load.
     let mut libraries: BTreeMap<&str, &[u8]> = BTreeMap::new();
     let mut reached: BTreeSet<String> = BTreeSet::new();
+    // What every page of the plugin may still build, one bound for all.
+    let budget = page::Budget::default();
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
@@ -195,7 +198,8 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             "html" | "css" => {
-                let said = page(path, bytes, ext == "html", side, &paths, &listed, &mut reached);
+                let html = (ext == "html").then_some(&budget);
+                let said = page(path, bytes, html, side, &paths, &listed, &mut reached);
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             _ => out.push(format!(
@@ -489,12 +493,13 @@ fn scheme(spec: &str) -> Option<&str> {
     .then_some(s)
 }
 
-/// The rules of a page or a style sheet: what it loads stays in the
-/// plugin, and a page holds no script of its own.
+/// The rules of a page (`html`: what all the pages may still build) or a
+/// style sheet: what it loads stays in the plugin, and a page holds no
+/// script of its own.
 fn page(
     path: &str,
     bytes: &[u8],
-    html: bool,
+    html: Option<&page::Budget>,
     side: Side,
     paths: &BTreeSet<&str>,
     listed: &BTreeMap<String, (&str, &str)>,
@@ -503,8 +508,8 @@ fn page(
     let Ok(text) = std::str::from_utf8(bytes) else {
         return vec!["not UTF-8 text".to_string()];
     };
-    let read = if html {
-        web::html(text)
+    let read = if let Some(budget) = html {
+        web::html_within(text, budget)
     } else {
         web::css(text)
     };
@@ -952,9 +957,10 @@ mod tests {
     }
 
     /// A listed library the plugin imports keeps its exemption from the
-    /// readable-code rules but `eval`, is read as a classic script where it
-    /// is no module, and keeps the rules of imports: its own listed files,
-    /// Solid, nothing else.
+    /// readable-code rules but `eval`, `Function` and `constructor` (a
+    /// `with` here), is read as a classic script where it is no module, and
+    /// keeps the rules of imports: its own listed files, Solid, nothing
+    /// else.
     #[test]
     fn a_listed_library_is_read_for_its_imports() {
         let script = "var self = this; with (self) { eval(\"1\"); }\nimport(\"./b.js\");\n";
@@ -978,6 +984,7 @@ mod tests {
             [
                 "dist/vendor/lib/a.js: line 1: eval",
                 "dist/vendor/lib/a.js: line 2: imports ./b.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/m.js: line 4: the Function constructor",
                 "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
             ]
         );

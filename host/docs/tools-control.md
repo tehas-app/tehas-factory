@@ -554,8 +554,10 @@ certain:
   an import or a load, is read too, as a module or else as a classic
   script: its imports as written are only the files `vendor` lists,
   `solid-js` and `@solidjs/web`, never `tehas`, a `node:` module or a URL,
-  with no `import()` of a computed name, and it holds no `eval` as a name,
-  a property or a string; it keeps no other rule of the plugin's own code.
+  with no `import()` of a computed name, and it holds no `eval`, `Function`
+  or `constructor` as a name, a property or a string, as the plugin's own
+  code does not, for code built from a string can import what no import
+  shows; it keeps no other rule of the plugin's own code.
   A listed file nothing of the plugin's reaches, such as a library's own
   tools, runs in no driver and no view and is held to its sha256 alone.
   Each address is resolved by the URL parser of the URL standard, as a
@@ -572,7 +574,8 @@ certain:
   by cssparser, the tokenizer of the CSS standard. A page's addresses are read from
   `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
   `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
-  `content`, its `style` attributes and tags, the page in a `srcdoc`, and
+  `content`, its `style` attributes and tags, the page in a `srcdoc` (four
+  levels of `srcdoc` deep; a fifth is refused, not read), and
   each other attribute of an SVG or MathML element that holds a `(`, read
   as CSS (`fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and
   the markers take a `url()`);
@@ -591,6 +594,16 @@ certain:
   tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
   `<set>`, `attributionsrc`, and elements nested deeper than 512, past
   what a browser builds.
+- The work of reading pages is bounded. The plugin's pages, with the pages
+  in their `srcdoc`s, build no more than 65,536 elements and give them no
+  more than 262,144 attributes in all, counting the formatting elements
+  (`<b>`, `<i>`, `<a>` and the like) a browser opens again for each
+  paragraph, and the attributes the tree builder compares when a new one
+  opens: a plugin past it is refused at the page where it ran out. An
+  element with more than 256 attributes is refused; every `<` is counted as
+  the start of a tag for it, so a `<` and a letter followed by more than 256
+  words before a `>`, in a script, a comment or an attribute's value, is
+  refused too.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
   `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a

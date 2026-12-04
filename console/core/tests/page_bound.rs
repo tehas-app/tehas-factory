@@ -21,13 +21,16 @@ fn manifest() -> manifest::Manifest {
     .unwrap()
 }
 
+/// A plugin's view files, each by its path and with its text.
+type Files = Vec<(String, String)>;
+
 const MAIN: &str =
     "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
 
 #[test]
 fn every_page_at_the_cap_is_vetted_in_bounded_time_and_memory() {
     let large = "past 65536 elements or 262144 attributes";
-    let mut cases: Vec<(&str, Vec<(String, String)>, Option<&str>)> = pages(
+    let mut cases: Vec<(&str, Files, Option<&str>)> = pages(
         large,
         "an element with more than 256 attributes",
         "elements nested deeper than 512",

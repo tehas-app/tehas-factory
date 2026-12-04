@@ -17,7 +17,7 @@ use tehas_plugin::gate::csp;
 fn every_page_at_the_cap_is_answered_in_bounded_time_and_memory() {
     let mut wrong = Vec::new();
     for (name, page, why) in pages(
-        "it builds more than 65536 elements or 262144 attributes",
+        "it builds or compares more than 65536 elements or 262144 attributes",
         "it has an element with more than 256 attributes",
         "it nests elements deeper than 512",
     ) {

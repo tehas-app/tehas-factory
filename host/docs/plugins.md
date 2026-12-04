@@ -247,7 +247,13 @@ the earlier reader refused stays refused, and a block's hash is of its text
 with each line end as a line feed and, inside an `<svg>`, its references
 decoded, the text a browser takes the hash of. A page whose elements nest
 deeper than 512, past what a browser builds, gets an error page in its
-place, so the policy is worked out in time linear in the page's length. A page of a 2.x view
+place, and so does a page that builds more than 65,536 elements or gives
+them more than 262,144 attributes (the formatting elements a browser opens
+again for each paragraph, and the attributes the tree builder compares,
+counted) and a page with an element of more than 256 attributes, so the work
+of a policy is bounded: in the tests, a page of the view's cap (512 KiB) of
+any shape found so far gets its answer in under 250 ms and 128 MiB in a
+release build. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, and the policy
 names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and

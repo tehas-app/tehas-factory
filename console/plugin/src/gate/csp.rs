@@ -37,7 +37,7 @@ impl Refused {
             Refused::Refresh => "it has a meta refresh".to_string(),
             Refused::Deep => "it nests elements deeper than 512".to_string(),
             Refused::Large => format!(
-                "it builds more than {} elements or {} attributes",
+                "it builds or compares more than {} elements or {} attributes",
                 page::MOST_ELEMENTS,
                 page::MOST_ATTRIBUTES
             ),
@@ -162,11 +162,13 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
 /// scripting on and off, and a block's text, its line ends as line feeds
 /// and its references decoded where a browser decodes them, is the text a
 /// browser takes the hash of. A page nested deeper than 512 elements, past
-/// what a browser builds, is refused, so the reader stops building there
-/// and a page is read in time linear in its length on any thread. What
-/// the reader before it refused stays
-/// refused ([`earlier`]): a handler or a refresh in what a browser reads as
-/// text or a comment serves an error page all the same.
+/// what a browser builds, is refused, and so is a page past the work a
+/// read does (more than 65,536 elements or 262,144 attributes built or
+/// compared, or an element of more than 256 attributes), so the reader
+/// stops there and its work on any thread is bounded. What the reader
+/// before it refused stays refused ([`earlier`]): a handler or a refresh in
+/// what a browser reads as text or a comment serves an error page all the
+/// same.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
     let text = String::from_utf8_lossy(doc);
     earlier(doc)?;
