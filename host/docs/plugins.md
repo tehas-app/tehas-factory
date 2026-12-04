@@ -192,6 +192,8 @@ chats: [obeya, wizard]
 - `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
   with no empty item. A skill with no `chats` shows in no chat; the plugin
   is not refused. An empty list, `chats: []`, is refused.
+- `description` holds no HTML, by the same rule as the text below: a
+  `<` with a letter, `/`, `!` or `?` right after it is refused.
 - Any other key, a missing `description`, or an unknown chat refuses the
   plugin at `tehas update`, and the reason names the field.
 
@@ -199,9 +201,9 @@ A chat gets only the text after the frontmatter, and the chats hold at
 most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
 letter, `/`, `!` or `?` right after it is refused anywhere, in code too,
 so `<name>`, `<b>`, `</p>`, `<!--` and `<https://example.com>` are
-refused. Write `&lt;` outside code, or a placeholder without the pair in
-code, such as `NAME` or `< name>`. A `<` before a space, a digit or `=`
-is kept.
+refused. Write `&lt;` outside code, and a placeholder in braces, such
+as `{name}`. A `<` before a space, a digit or `=` is kept. One skill
+that breaks a rule refuses its whole plugin, its other skills too.
 
 tehas reads the rest of the text as CommonMark does. A chat's own
 sections are `#` and `##` headings, so a skill's headings move down when

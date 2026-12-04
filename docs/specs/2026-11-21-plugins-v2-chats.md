@@ -84,7 +84,9 @@ skill beside it is not, so a person weighs the two together.
   refused anywhere in it, code included. The rule reads the characters,
   not what a parser makes of them, since readers of CommonMark end some
   HTML in different places and HTML can hide text a model still reads. A
-  skill that needs the character writes `&lt;`, or puts a space after it.
+  skill that needs the character writes `&lt;`, and a placeholder in
+  braces, such as `{name}`. The frontmatter's `description`, which a chat
+  shows too, is held to the same rule.
   The text is then read as CommonMark reads it, with no heading
   underlined with `===` or `---`, in a list item or a blockquote too.
   Where readers of CommonMark differ in other ways the text is refused
