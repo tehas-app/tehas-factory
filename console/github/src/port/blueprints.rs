@@ -126,7 +126,7 @@ impl Blueprints for GitHub {
         one(self.comment_edits_of(std::slice::from_ref(id), bound))
     }
 
-    /// One GraphQL question for each `edits::CHUNK` numbers, each number
+    /// One GraphQL question for each `edits::BODIES` numbers, each number
     /// asked once (`edits`).
     fn body_edits_of(
         &mut self,
@@ -496,7 +496,13 @@ impl GitHub {
     /// unedited. One GraphQL question; its failure is the read's.
     fn body_edit(&mut self, no: BlueprintNo) -> Got<(Option<At>, Option<tehas_ports::Account>)> {
         let out = self
-            .ask("the issue's editor", BODY_EDIT, Some(no.get()), None)
+            .ask(
+                "the issue's editor",
+                BODY_EDIT,
+                &Default::default(),
+                Some(no.get()),
+                None,
+            )
             .map_err(|e| priced(self.outcome(&e)))?;
         let edit: Edited = answer(&out, "/data/repository/issue", (self.now)())?;
         edit.read(self.bot.as_ref())
@@ -510,10 +516,11 @@ impl GitHub {
         if touched.is_empty() {
             return Ok(());
         }
-        let ids: Vec<String> = touched.iter().map(|(_, id)| format!("\"{id}\"")).collect();
-        let question = COMMENT_EDITS.replace("IDS", &ids.join(", "));
+        let ids: Vec<&str> = touched.iter().map(|(_, id)| id.as_str()).collect();
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("ids", &ids);
         let out = self
-            .ask("the comments' editors", &question, None, None)
+            .ask("the comments' editors", COMMENT_EDITS, &vars, None, None)
             .map_err(|e| priced(self.outcome(&e)))?;
         let nodes: Vec<Option<Edited>> = answer(&out, "/data/nodes", (self.now)())?;
         if nodes.len() != touched.len() {
@@ -588,12 +595,19 @@ struct Stamp {
 }
 
 /// The question of an issue's last body edit.
-const BODY_EDIT: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+const BODY_EDIT: &str = "query BodyEdit($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
 
-/// The question of the last edit of comments by node id, `IDS` their
-/// quoted ids. It names the repository so the adapter's one way to ask
-/// GitHub, which always gives it, asks no variable it does not use.
-const COMMENT_EDITS: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } nodes(ids: [IDS]) { __typename ...on IssueComment { id lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+/// The question of the last edit of comments by node id, `$ids`. It names
+/// the repository so the adapter's one way to ask GitHub, which always
+/// gives it, asks no variable it does not use.
+const COMMENT_EDITS: &str = "query CommentEdits($owner: String!, $name: String!, $ids: [ID!]!) { repository(owner: $owner, name: $name) { id } nodes(ids: $ids) { __typename ...on IssueComment { id lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+
+/// The documents this module and `edits` send.
+pub(super) fn corpus() -> Vec<String> {
+    let mut all = vec![BODY_EDIT.to_string(), COMMENT_EDITS.to_string()];
+    all.extend(edits::corpus());
+    all
+}
 
 /// A text's last edit as GraphQL answers it.
 #[derive(Deserialize)]

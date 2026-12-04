@@ -127,7 +127,7 @@ fn last_of(err: &[u8]) -> String {
     s[at..].to_string()
 }
 
-fn command(cmd: &Cmd) -> Command {
+pub(crate) fn command(cmd: &Cmd) -> Command {
     let mut c = Command::new(&cmd.program);
     c.args(&cmd.args).stdin(Stdio::null());
     if cmd.git != Git::No {

@@ -313,7 +313,10 @@ fn an_open_pull_request_one_of_an_earlier_cycle_or_one_of_another_issue_stops_no
     w.poll();
     assert_eq!(w.calls("fake-stop"), "");
     assert_eq!(w.calls("fake-start"), "");
-    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     lacks(&w.gh(), "pr list --repo acme/widget --author");
 }
 

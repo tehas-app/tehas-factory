@@ -25,9 +25,11 @@ tehasbot preview              # keep the previews; what tehas-preview.timer runs
 tehasbot preview --sweep      # the second check; what tehas-preview-sweep.timer runs
 tehasbot refresh --pr N       # tehas refresh --pr N, by its old name
 tehasbot clean                # remove what the host can make again; what tehas-clean.timer runs
-tehasbot github-token         # the GitHub App's token; what the gh shim runs
+tehasbot github-token         # the GitHub App's token for the product repository only; what the gh shim runs
 tehasbot github-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot github-token --session [--check]  # the same body, for a planning turn or a manual session
+tehasbot github-token --access [--check]  # the plugin gate's token: the product repository's metadata, read only
+tehasbot github-token --release [--check]  # the update's token: the contents of TEHAS_RELEASE_REPO, read only
 tehasbot github-writes        # tehas github writes, by its old name
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs

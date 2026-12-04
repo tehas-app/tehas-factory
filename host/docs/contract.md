@@ -1729,6 +1729,10 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are not contract until it ships.
+- `tehasbot github-token --access`, the gate's token, belongs to the
+  feature and is not contract until it ships. Like every token the host
+  makes from the app, it names one repository and only what its caller
+  needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 

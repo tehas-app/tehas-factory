@@ -145,7 +145,7 @@ fn me_answers_as_each_sample_says() {
         let (mut gh, asked) = adapter(&s.case);
         assert_eq!(gh.me(), s.answer, "{}: {}", s.case, s.fixture);
         let mut want =
-            vec!["api graphql -f query=query { viewer { login databaseId } }".to_string()];
+            vec!["api graphql -f query=query Viewer { viewer { login databaseId } }".to_string()];
         want.extend(s.kind_from.map(|id| format!("api user/{id}")));
         assert_eq!(*asked.lock().unwrap(), want, "{}", s.case);
     }

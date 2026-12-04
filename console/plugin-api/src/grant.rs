@@ -11,6 +11,9 @@
 //!   run's own. Only `/out` and `/state` take writes.
 //! - A call its grants do not cover fails `not-granted`; a call no grant
 //!   could allow fails `refused`.
+//! - A listing of `/given` names the issues and nothing under them
+//!   (`Host`): a file's name is read under its issue, which counts against
+//!   `files:<n>`.
 
 use std::collections::BTreeSet;
 use std::fmt;
