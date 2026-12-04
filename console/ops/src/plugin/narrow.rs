@@ -40,7 +40,7 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
     let listed = command(&git(clone, &["ls-tree", "-r", "-z", "--full-tree", &at]))
         .stderr(Stdio::null())
         .output()
-        .map_err(|e| format!("git ls-tree: {e}"))?;
+        .map_err(|e| format!("cannot list the tree: {e}"))?;
     if !listed.status.success() {
         return Err(format!("no commit {commit} in {}", clone.display()));
     }
@@ -143,7 +143,7 @@ impl Blobs {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("git cat-file: {e}"))?;
+            .map_err(|e| format!("cannot read the blobs: {e}"))?;
         let input = child.stdin.take();
         let output = child.stdout.take().map(BufReader::new);
         match (input, output) {
@@ -155,7 +155,7 @@ impl Blobs {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                Err("git cat-file: no pipes".to_string())
+                Err("the blob reader has no pipes".to_string())
             }
         }
     }
@@ -163,8 +163,8 @@ impl Blobs {
     /// The blob `object` into `to`. Ok(false): it is longer than `max`, and
     /// nothing of it was written. Err: not a blob, or git stopped.
     fn read(&mut self, object: &str, max: u64, to: &mut dyn Write) -> Result<bool, String> {
-        let fail = |e: io::Error| format!("git cat-file {object}: {e}");
-        let input = self.input.as_mut().ok_or("git cat-file closed")?;
+        let fail = |e: io::Error| format!("blob {object}: {e}");
+        let input = self.input.as_mut().ok_or("the blob reader is closed")?;
         input
             .write_all(format!("{object}\n").as_bytes())
             .and_then(|()| input.flush())
@@ -176,7 +176,7 @@ impl Blobs {
             [o, "blob", size] if *o == object => size.parse::<u64>().ok(),
             _ => None,
         }
-        .ok_or_else(|| format!("git cat-file {object}: not a blob: {}", head.trim_end()))?;
+        .ok_or_else(|| format!("{object} is not a blob: {}", head.trim_end()))?;
         let body = (&mut self.output).take(size);
         let kept = size <= max;
         let copied = if kept {
@@ -188,7 +188,7 @@ impl Blobs {
         let mut end = [0u8; 1];
         self.output.read_exact(&mut end).map_err(fail)?;
         if copied != size || end != *b"\n" {
-            return Err(format!("git cat-file {object}: cut short"));
+            return Err(format!("blob {object} cut short"));
         }
         Ok(kept)
     }
