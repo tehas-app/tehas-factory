@@ -81,16 +81,25 @@ skill beside it is not, so a person weighs the two together.
 - Each file is UTF-8, at most 8 KiB (8192 bytes, the whole file),
   with no control character but newline. The text after the frontmatter
   is read as CommonMark reads it (1.7.1): it holds no HTML comment, as an
-  HTML block, as inline HTML, or as text that reads `<!--`, outside code,
-  and no heading underlined with `===` or `---`, in a list item or a
-  blockquote too. `#` and `##` are the hosts' own sections, so a skill's
+  HTML block, as inline HTML, as text that reads `<!--`, or in a link
+  reference definition, outside code, and no heading underlined with `===`
+  or `---`, in a list item or a blockquote too. HTML holds no heading tag,
+  `<h1>` to `<h6>` in any case, and no line that reads as a heading or a
+  setext underline once the markers of its blockquotes and list items are
+  set aside: readers differ on where an HTML block that opens with `<pre`,
+  `<script`, `<style` or `<textarea` ends. Where readers of CommonMark
+  differ in other ways the text is refused too: an end tag of one of those
+  four outside an HTML block, a list item that opens with a blank line and
+  holds nothing, and a `---` or `===` line right under a link reference
+  definition. `#` and `##` are the hosts' own sections, so a skill's
   headings start at `###` when a chat gets it: the shallowest ATX heading
   becomes `###` and each other one moves down as many levels, at most to
   `######`. That holds at any depth of list items and blockquotes, such as
   `- # Steps` or `> ## Note`; only the heading's run of `#` changes. A line
-  CommonMark does not read as a heading, such as one in code or in an HTML
-  block, is kept. A skill whose headings already start at `###` or deeper
-  is kept byte for byte. The moved text is what a chat gets, what `tehas
+  CommonMark does not read as a heading, such as one in code, is kept. A
+  skill whose headings already start at `###` or deeper is kept byte for
+  byte. Other text a link reference definition holds is hidden from a
+  person reading the rendered skill and is not refused yet (#4216). The moved text is what a chat gets, what `tehas
   plugin skills` lists with its sha256, and it is held to 8192 bytes too.
   Code, such as a template in a fenced block, may hold any line and is
   never changed. A file that breaks a rule refuses the plugin, naming the

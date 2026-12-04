@@ -207,6 +207,14 @@ deeper is kept as written. After the move the text is still at most 8192
 bytes. A heading underlined with `===` or `---` is refused, in a list
 item or a blockquote too: write it with `#`.
 
+HTML in a skill may not hold a heading tag, `<h1>` to `<h6>`, or a line
+that reads as a heading, since chats differ on where some HTML ends. A
+few shapes that readers of Markdown read in different ways are refused
+too: an end tag of `pre`, `script`, `style` or `textarea` outside an HTML
+block, a list item with nothing in it after a marker on a line of its
+own, and a `---` or `===` line right under a link reference definition. A
+link reference definition may not hold `<!--`. The reason names the rule.
+
 ### The build
 
 The image is built at `tehas update` from the pinned commit and nothing
