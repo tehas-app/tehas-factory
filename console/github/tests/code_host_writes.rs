@@ -173,7 +173,7 @@ const NAME_QUESTION: [&str; 8] = [
     "-f",
     "name=widget",
     "-f",
-    "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
+    "query=query Repository($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }",
 ];
 
 /// Each call as `name` where it is exactly that question, else `call`.

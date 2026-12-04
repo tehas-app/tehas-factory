@@ -36,10 +36,18 @@ const TARGET: &str =
     "__typename oid ... on Tag { tagger { date } target { __typename oid ... on Tag { target { __typename oid ... on Tag { target { __typename oid } } } } } }";
 
 /// A page of the tags.
-const TAGS: &str = "query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { {TARGET} } } } } }";
+const TAGS: &str = "query Tags($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { {TARGET} } } } } }";
 
 /// One tag, by its whole ref.
-const ONE_TAG: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name target { {TARGET} } } } }";
+const ONE_TAG: &str = "query OneTag($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name target { {TARGET} } } } }";
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![
+        TAGS.replace("{TARGET}", TARGET),
+        ONE_TAG.replace("{TARGET}", TARGET),
+    ]
+}
 
 /// An answer that does not parse.
 const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);

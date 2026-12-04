@@ -169,12 +169,19 @@ struct Site {
 
 impl Site {
     fn list(&self, args: &[&str], q: &str) -> Result<String, String> {
-        let states = q.split("states: [").nth(1).ok_or("no states")?;
-        let states = &states[..states.find(']').ok_or("no states")?];
+        assert!(q.contains("states: $states"), "{q}");
+        let states: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-f")
+            .filter_map(|w| w[1].strip_prefix("states[]="))
+            .collect();
+        if states.is_empty() {
+            return Err("no states".into());
+        }
         let taken: Vec<&Pr> = self
             .prs
             .iter()
-            .filter(|p| states.contains(p.state))
+            .filter(|p| states.contains(&p.state))
             .collect();
         let from: usize = args
             .iter()

@@ -261,7 +261,10 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
     let gh = w.gh();
     has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
     has(&gh, "viewer { databaseId }");
-    has(&gh, "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &gh,
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     has(&said, "Tehas cycle stopped with pull request #67 open (draft): status `running`, last step `commit-pr`");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     lacks(&said, "without a pull request");

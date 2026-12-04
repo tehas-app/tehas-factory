@@ -449,7 +449,7 @@ case "$1 $2" in
       # $fx/pulls-fails makes the retry's list of them unreadable: it fails
       # only the code host's read of the bot's changes, the question that
       # names all three states, and not the queue's open list.
-      *"pullRequests(first: 100"*) case "$*" in *"states: [OPEN, CLOSED, MERGED]"*) [ ! -e "$T/fx/pulls-fails" ] || exit 1 ;; esac; "$T/pulls-stub" || exit 1 ;;
+      *"pullRequests(first: 100"*) case "$*" in *"-f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED "*) [ ! -e "$T/fx/pulls-fails" ] || exit 1 ;; esac; "$T/pulls-stub" || exit 1 ;;
       # The repository's marks with their node ids.
       *"labels(first: 100, after"* ) if [ -r "$T/fx/labels.json" ]; then
           jq -c . "$T/fx/labels.json" | page_of labels
@@ -473,7 +473,7 @@ case "$1 $2" in
         if [ -e "$T/fx/comment-edits.json" ]; then
           cat "$T/fx/comment-edits.json"
         else
-          ids=$(printf '%s' "$*" | sed -n 's/.*nodes(ids: \[\([^]]*\)\].*/\1/p' | tr ',' '\n' | tr -d ' "[]')
+          ids=$(printf '%s\n' "$@" | sed -n 's/^ids\[\]=//p')
           all=$(all_comment_answers)
           acc='[]'
           for id in $ids; do
@@ -509,17 +509,18 @@ case "$1 $2" in
           printf '{"data":{"nodes":%s}}' "$acc"
         fi ;;
       # The body edit histories of a chunk of issues, as the GitHub adapter
-      # asks them, one alias i<n> an issue: edits-<n>.json when a case wrote
+      # asks them, one slot s<k> an issue: edits-<n>.json when a case wrote
       # it, else the last edit of edit-<n>.json (or edit.json) alone, each
       # with the text as created, oldest and last. edits-errors.json, when a
       # case wrote it, is GitHub's errors beside the data, and gh exits 1.
       *"userContentEdits(first"*) [ ! -e "$T/fx/edits-fail" ] || exit 1
         acc="{}"
-        for k in $(printf "%s\n" "$*" | grep -o "i[0-9]*: issue(number:" | sed "s/^i\([0-9]*\):.*/\1/"); do
+        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+          s=${kn%%:*}; k=${kn#*:}
           f="$T/fx/edit-$k.json"
           [ -r "$f" ] || f="$T/fx/edit.json"
           one=$(jq -c --argjson k "$k" --slurpfile e <(cat "$T/fx/edits-$k.json" 2>/dev/null || echo null) ".data.repository.issue | (.createdAt // \"2000-01-01T00:00:00Z\") as \$c | {number: \$k, createdAt: \$c, lastEditedAt, userContentEdits: (\$e[0] // if .lastEditedAt then {totalCount: 2, nodes: [{editedAt: .lastEditedAt, editor, diff: \"\"}, {editedAt: \$c, editor: .author, diff: \"\"}]} else {totalCount: 0, nodes: []} end)}" "$f") || exit 1
-          acc=$(jq -c --arg k "i$k" --argjson one "$one" ". + {(\$k): \$one}" <<<"$acc") || exit 1
+          acc=$(jq -c --arg k "s$s" --argjson one "$one" ". + {(\$k): \$one}" <<<"$acc") || exit 1
         done
         if [ -r "$T/fx/edits-errors.json" ]; then
           jq -c --slurpfile e "$T/fx/edits-errors.json" "{data: {repository: .}, errors: \$e[0]}" <<<"$acc"
@@ -527,13 +528,14 @@ case "$1 $2" in
         fi
         echo "{\"data\":{\"repository\":$acc}}" ;;
       # The states of the issues a tehas:blocked comment names.
-      # Pull requests by number, an alias n<no> each, as the code host
+      # Pull requests by number, a slot s<k> each, as the code host
       # reads a few changes: each node as pulls.json's list gives it, or
       # null for a number it does not hold.
       *": pullRequest(number: "*) all=$("$T/pulls-stub") || exit 1
         acc='{"databaseId":111}'
-        for k in $(printf "%s\n" "$*" | grep -o "n[0-9]*: pullRequest(number:" | sed "s/^n\([0-9]*\):.*/\1/"); do
-          acc=$(jq -c --argjson all "$all" --arg k "$k" '. + {("n" + $k): ([$all.data.repository.pullRequests.nodes[] | select(.number == ($k | tonumber))] | first)}' <<<"$acc") || exit 1
+        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+          s=${kn%%:*}; k=${kn#*:}
+          acc=$(jq -c --argjson all "$all" --arg s "$s" --arg k "$k" '. + {("s" + $s): ([$all.data.repository.pullRequests.nodes[] | select(.number == ($k | tonumber))] | first)}' <<<"$acc") || exit 1
         done
         echo "{\"data\":{\"repository\":$acc}}" ;;
       # One pull request, as a refresh reads it at the start.
@@ -550,10 +552,11 @@ case "$1 $2" in
       *"events: timelineItems"*) "$T/issue-stub" "$n" || exit 1 ;;
       
       # The ticket each issue is a part of, as the GitHub adapter asks it
-      # beside the issues' REST reads, one alias n<n> an issue: none.
+      # beside the issues' REST reads, one slot s<k> an issue: none.
       *") { number parent { number repository"*) acc=""
-        for k in $(printf "%s\n" "$*" | grep -o " n[0-9][0-9]*: issue(number:" | sed "s/^ n\([0-9]*\):.*/\1/"); do
-          acc="$acc,\"n$k\":{\"number\":$k,\"parent\":null}"
+        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+          s=${kn%%:*}; k=${kn#*:}
+          acc="$acc,\"s$s\":{\"number\":$k,\"parent\":null}"
         done
         echo "{\"data\":{\"repository\":{${acc#,}}}}" ;;
       *) cat "$T/fx/edit-$n.json" 2>/dev/null || cat "$T/fx/edit.json" || exit 1 ;;

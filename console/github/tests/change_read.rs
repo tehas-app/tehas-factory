@@ -221,12 +221,15 @@ impl Site {
             node["updatedAt"] = self.pull["updated_at"].clone();
             data["repository"]["pullRequest"] = node;
         }
-        if let Some(ids) = q.split("nodes(ids: [").nth(1) {
-            let ids = &ids[..ids.find(']').ok_or("no ids")?];
+        if q.contains("nodes(ids: $ids)") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
             let nodes: Vec<Value> = ids
-                .split(", ")
+                .into_iter()
                 .map(|id| {
-                    let id = id.trim_matches('"');
                     let mut e = edit_of(id);
                     e["__typename"] = "IssueComment".into();
                     e["id"] = id.into();
@@ -826,7 +829,7 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
     assert_eq!(asked(&calls).iter().filter(|c| *c == "graphql").count(), 1);
     let q = calls.lock().unwrap().last().unwrap().clone();
     assert!(
-        q.contains("\"IC_kwDOAbCdEf6Vt0000\", \"IC_kwDOAbCdEf6Vt0001\""),
+        q.contains(" -f ids[]=IC_kwDOAbCdEf6Vt0000 -f ids[]=IC_kwDOAbCdEf6Vt0001 "),
         "{q}"
     );
 }
