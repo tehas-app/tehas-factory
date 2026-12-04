@@ -9,12 +9,15 @@
 //! - `budget`: what a run has left of its token and issue budgets, shared
 //!   with its `run.module` children.
 //! - `host`: the imports, each call held to `grant` before its port.
+//! - `fake`: the ports again, in memory, for a plugin's tests.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`, those of the grants in
-//! `tests/grant_laws.rs`.
+//! `tests/grant_laws.rs`, those of the fakes, through a WAT component, in
+//! `tests/fake_laws.rs`.
 
 pub mod bindings;
 pub mod budget;
+pub mod fake;
 pub mod grant;
 pub mod host;
 pub mod port;
