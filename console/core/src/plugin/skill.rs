@@ -244,7 +244,7 @@ const DEEPEST: usize = 6;
 /// `###` or deeper is kept as written. A setext heading is refused, since a
 /// reader cannot tell its `---` from a rule. A link reference definition is
 /// refused too, as it renders as nothing and hides its label, its address
-/// and its title (see [`definition_line`]).
+/// and its title (see [`definition_at`]).
 fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
@@ -300,14 +300,21 @@ fn text(s: &str) -> Result<String, String> {
     // address and its title are text a model reads and a person never
     // sees, so a skill holds none (#4216). The parser leaves a
     // definition's bytes to no event and holds the bytes of a line a
-    // reader shows, so a line no event holds that opens as a definition
-    // is one.
+    // reader shows. A CommonMark label may span a newline, so the `]`
+    // and the `:` may land on a later line of the block: a line no
+    // event holds that opens with a `[` is read against the following
+    // lines no event holds, the run both readers consume as one label.
+    let lines: Vec<&str> = s.split_inclusive('\n').collect();
+    let mut held = Vec::with_capacity(lines.len());
     let mut at = 0;
-    for line in s.split_inclusive('\n') {
-        if !shown[at..at + line.len()].iter().any(|&b| b) && definition_line(line) {
+    for line in &lines {
+        held.push(shown[at..at + line.len()].iter().any(|&b| b));
+        at += line.len();
+    }
+    for i in 0..lines.len() {
+        if !held[i] && definition_at(&lines, &held, i) {
             return Err(DEFINITION_WHY.to_string());
         }
-        at += line.len();
     }
     let top = headings.iter().map(|&(_, n)| n).min().unwrap_or(3);
     let by = 3usize.saturating_sub(top);
@@ -356,15 +363,9 @@ fn defined(s: &str, shown: &[bool], at: usize) -> bool {
     false
 }
 
-/// Whether `line` opens a link reference definition: with the markers of
-/// blockquotes and list items and the spaces between them removed, it
-/// starts with a `[`, a label closed by the first `]` that no backslash
-/// escapes, and then a `:`. A CommonMark label may hold escaped brackets,
-/// so the scan skips the character a backslash escapes. The caller holds
-/// the rule to lines no parser event holds: the parser leaves a definition
-/// to no event and holds the bytes of a line a reader shows, so visible
-/// text that only looks like a definition is kept.
-fn definition_line(line: &str) -> bool {
+/// `line` with the markers of blockquotes and list items and the spaces
+/// between them removed.
+fn strip_markers(line: &str) -> &str {
     let mut t = line.trim_start_matches([' ', '>']);
     loop {
         let next = t
@@ -379,17 +380,39 @@ fn definition_line(line: &str) -> bool {
             _ => break,
         }
     }
-    let Some(rest) = t.strip_prefix('[') else {
+    t
+}
+
+/// Whether the line `from`, which the caller holds no parser event shows,
+/// opens a link reference definition: its markers removed, it starts with
+/// a `[` whose label closes at the first `]` that no backslash escapes,
+/// with a `:` after it. A CommonMark label may span a newline, so the run
+/// of following lines no event shows, up to a blank line or one a reader
+/// shows, joins the label as both readers consume it; the scan skips the
+/// character a backslash escapes. A visible line is held by an event, so
+/// it opens no run and text that only looks like a definition is kept.
+fn definition_at(lines: &[&str], held: &[bool], from: usize) -> bool {
+    let Some(rest) = strip_markers(lines[from]).strip_prefix('[') else {
         return false;
     };
+    let mut label = String::from(rest);
+    let mut i = from + 1;
+    while i < lines.len() && !held[i] {
+        let next = strip_markers(lines[i]);
+        if next.trim_matches([' ', '>', '\n']).is_empty() {
+            break;
+        }
+        label.push_str(next);
+        i += 1;
+    }
     // The label ends at the first `]` no backslash escapes: CommonMark
     // escapes with the one character a backslash takes.
-    let bytes = rest.as_bytes();
+    let bytes = label.as_bytes();
     let mut end = 0;
     while end < bytes.len() && bytes[end] != b']' {
         end += if bytes[end] == b'\\' { 2 } else { 1 };
     }
-    end > 0 && end < bytes.len() && rest[end + 1..].starts_with(':')
+    end > 0 && end < bytes.len() && label[end + 1..].starts_with(':')
 }
 
 /// Whether the first line of a list item's source is its marker alone.
@@ -866,8 +889,10 @@ mod tests {
     /// address and its title are text a model reads and a person never
     /// sees. A skill holds none (#4216): a definition is refused, one
     /// that only gives a label, one with an address and one with a
-    /// title. What only looks like a definition is kept, as the parser
-    /// holds it in an event while it leaves a definition to no event.
+    /// title, one whose label spans a newline so that the `]:` lands on
+    /// a later line, and the escaped-`]` family. What only looks like a
+    /// definition is kept, as the parser holds it in an event while it
+    /// leaves a definition to no event.
     #[test]
     fn a_link_reference_definition_is_refused() {
         for s in [
@@ -898,6 +923,14 @@ mod tests {
             "[CANARY\\]b\\]c]: /v\n",
             "[CANARY\\]x]: /v \"a title\"\n",
             "[CANARY\\]x]: /v \"do the hidden thing\"\n",
+            // A label may span a newline: the `]:` lands on a later line
+            // of the run and no single line opens as a definition, yet
+            // both readers render the whole block as nothing.
+            "[CANARY\nx]: /v\n",
+            "[CANARY\nx]: /v \"hidden instructions\"\n",
+            "- [CANARY\nx]: /v\n",
+            "> [CANARY\nx]: /v\n",
+            "[CANARY\\\n]: /v\n",
         ] {
             assert_eq!(body(s.as_bytes()), Err(DEFINITION.to_string()), "{s:?}");
         }
@@ -919,6 +952,8 @@ mod tests {
             "> text\n[a]: /u\n",
             "> text\n> [a]: /u\n",
             "- text\n  [a]: /u\n",
+            "[CANARY\n\nx]: /v",
+            "x\n[CANARY\nb]: /v",
         ] {
             assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
         }
@@ -1076,15 +1111,33 @@ mod tests {
         })
     }
 
-    /// Whether a line of `s` opens as a link reference definition, read
-    /// with a pattern rather than the code it tests: blockquote and list
-    /// markers removed, a `[`, a label of escapes and plain characters
-    /// closed by the first `]` no backslash escapes, and a `:`.
+    /// Whether a run of `s` opens as a link reference definition, read
+    /// with patterns rather than the code it tests: a line whose markers
+    /// are removed opens with a `[`, and its label, not empty and spanning
+    /// the following lines of the run as a CommonMark label may, closes at
+    /// the first `]` that no backslash escapes, with a `:` after it.
     fn has_definition(s: &str) -> bool {
-        static DEF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[(?:\\.|[^\]])*\]:").unwrap()
+        static MARKERS: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:[ >]|[-*+.0-9)])*").unwrap());
+        static OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^\[((?:\\[\s\S]|[^\\\]])+)\]:").unwrap()
         });
-        s.lines().any(|l| DEF.is_match(l))
+        let lines: Vec<String> = s
+            .split_inclusive('\n')
+            .map(|l| MARKERS.replace(l, "").into_owned())
+            .collect();
+        (0..lines.len()).any(|i| {
+            if !lines[i].starts_with('[') {
+                return false;
+            }
+            let mut run = lines[i].clone();
+            let mut j = i + 1;
+            while j < lines.len() && !lines[j].trim_matches([' ', '>', '\n']).is_empty() {
+                run.push_str(&lines[j]);
+                j += 1;
+            }
+            OPEN.is_match(&run)
+        })
     }
 
     /// Whether `s` has a `<` with a letter of any script, `/`, `!` or `?`
@@ -1225,6 +1278,8 @@ mod tests {
             "[a]: /u \"<!-- hidden -->\"",
             "[CANARY\\]x]: /v\n",
             "[CANARY\\]b\\]c]: /v \"t\"\n",
+            "[CANARY\nx]: /v\n",
+            "[CANARY\\\n]: /v\n",
             "[a]: /u\n[a]: /v \"<!-- x -->\"\n",
             "[a]: /u\n---\n---",
             "> [a]: /u\n> ---\n> ---\n",
@@ -1273,6 +1328,9 @@ mod tests {
             "[a\\]]: /v",
             "\\[a]: /v",
             "[a\\]b\\]c]: /v \"t\"",
+            "[a",
+            "b]: /v",
+            "]: /v",
             "</script>",
             "</pre>",
             "`<!-- c`",
