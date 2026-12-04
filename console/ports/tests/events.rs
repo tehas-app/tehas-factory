@@ -541,6 +541,16 @@ fn a_gate_answer_allows_or_refuses_with_a_short_why() {
     assert_eq!(from_node::<GateAnswer>(node).unwrap(), because);
     let later = map(vec![("api", Node::Uint(2)), ("answer", text("allow"))]);
     assert!(from_node::<GateAnswer>(later).is_err());
+    // The schema's object is closed: a field this copy does not know does
+    // not read, and so holds.
+    for key in ["later", "Answer", "data"] {
+        let open = map(vec![
+            ("api", Node::Uint(1)),
+            ("answer", text("allow")),
+            (key, text("refuse")),
+        ]);
+        assert!(from_node::<GateAnswer>(open).is_err(), "{key}");
+    }
     assert!(
         Why::new("a\u{a0}b").is_ok(),
         "a no-break space is no control"

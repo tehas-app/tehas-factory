@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use tehas_core::plugin::gate::NoAnswer;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use wasmtime::component::{Component, ComponentNamedList, Instance, Lift, Lower};
 use wasmtime::{Config, Engine, Store, Trap};
@@ -38,6 +39,15 @@ pub enum Ended {
     /// The run failed on its own: a trap of its code, or a component that
     /// does not link or instantiate.
     Failed(wasmtime::Error),
+}
+
+impl Ended {
+    /// The way a gate asking this run got no answer: each ending holds the
+    /// gate (part 1.2), and none reads as an answer.
+    pub fn no_answer(&self) -> NoAnswer {
+        let _ = self;
+        NoAnswer::Garbage
+    }
 }
 
 impl fmt::Display for Ended {
@@ -355,6 +365,16 @@ mod tests {
         assert_eq!(run_time(MAX_TIME + Duration::from_nanos(1)), MAX_TIME);
         assert_eq!(run_time(Duration::from_secs(3)), Duration::from_secs(3));
         assert_eq!(run_time(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn every_end_is_no_answer_to_a_gate() {
+        let failed = || Ended::Failed(wasmtime::format_err!("boom"));
+        assert_eq!(Ended::Full.no_answer(), NoAnswer::Busy);
+        for cause in [Cause::Memory, Cause::Time, Cause::Fuel] {
+            assert_eq!(Ended::Trapped(cause).no_answer(), NoAnswer::Trapped);
+        }
+        assert_eq!(failed().no_answer(), NoAnswer::Failed);
     }
 
     #[test]
