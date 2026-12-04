@@ -100,6 +100,8 @@ test("an address is http or https, carries no credentials and is on another orig
     "data:text/html,<p>x</p>",
     "blob:https://example.org/1",
     "https://u:p@plugin-a.example.org/",
+    "https://u@plugin-a.example.org/",
+    "https://:p@plugin-a.example.org/",
     "/relative",
     `https://plugin-a.example.org/${"a".repeat(600)}`,
     null,
@@ -120,6 +122,7 @@ test("the frame is sandboxed with scripts alone, sends no referrer and is loadin
   const el = view();
   const [frame] = frames(el);
   assert.equal(SANDBOX, "allow-scripts");
+  assert.equal(READY_MS, 10000);
   assert.equal(frame.attrs.sandbox, "allow-scripts");
   assert.equal(frame.attrs.referrerpolicy, "no-referrer");
   assert.equal(frame.src, SRC);
@@ -314,11 +317,22 @@ test("leaving the page takes the frame, the port and the wait away", async () =>
   }
 });
 
+test("a name is a letter and then letters or digits, twelve at most", () => {
+  for (const name of ["h", "h0", "abcdefghijkl"]) {
+    const el = view({ name, src: SRC });
+    assert.equal(state(el), "loading", name);
+    assert.equal(frames(el).length, 1, name);
+    el.disconnect();
+  }
+});
+
 test("a bad name or address loads nothing and has failed", () => {
   for (const attrs of [
     { name: "hoststats", src: "https://example.org/fun/x.html" },
     { name: "hoststats" },
     { name: "Host Stats", src: SRC },
+    { name: "abcdefghijklm", src: SRC },
+    { name: "1hoststats", src: SRC },
     { src: SRC },
   ]) {
     const before = made.filter((n) => n.tag === "iframe").length;
