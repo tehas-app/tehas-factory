@@ -1097,9 +1097,13 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             ));
         }
     }
-    // What was kept for another app, or made with the key before this one.
-    for name in stale {
-        let _ = fs::remove_file(lookups.join(name));
+    // What was kept for another app, or made with the key before this one,
+    // in the app's own place and in the places of its narrowed reads.
+    for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        let kept = Home::new(&tehas_home).token_dir(dir);
+        for name in stale {
+            let _ = fs::remove_file(kept.join(name));
+        }
     }
     set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     // The first poll knows the bot from this file.

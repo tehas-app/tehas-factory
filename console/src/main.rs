@@ -513,9 +513,6 @@ mod wiring {
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
-    /// The runner maker of one bound's calls on `gh`: the one place of this
-    /// wiring the program's own reads name that program, so a caller asks
-    /// for a bound and never names it.
     /// The gh of the release read: the host's, handed the release read's own
     /// token when the instance has one (`github::release_token`, Contents
     /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of
@@ -528,6 +525,9 @@ mod wiring {
         })
     }
 
+    /// The runner maker of one bound's calls on `gh`: the one place of this
+    /// wiring the program's own reads name that program, so a caller asks
+    /// for a bound and never names it.
     fn gh_make(bound: Duration) -> tehas_github::MakeRunner {
         std::sync::Arc::new(move |_| {
             Ok(Box::new(Bounded::new(host_gh(), bound)) as Box<dyn tehas_core::forge::GhRunner>)
