@@ -1,0 +1,484 @@
+//! The narrow repository view (plugin spec 2.0.0, part 1.5 H1 and part 5):
+//! what of the product a plugin's `product` and `history` may read. Tracked
+//! files at one commit, the left-out paths gone, symlinks resolved. This
+//! decides; `tehas_ops::plugin::narrow` reads the clone and writes the view.
+
+use std::collections::BTreeMap;
+
+/// Left out of every view, matched against each part of a path, so a
+/// directory of the name goes with all under it. A repository may add to
+/// these and never remove one.
+pub const LEFT_OUT: [&str; 13] = [
+    ".git",
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "id_rsa*",
+    "id_ed25519*",
+    "credentials*",
+    "*.p12",
+    "*.keystore",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+];
+
+/// The most symlinks one path is resolved through, as the kernel's limit.
+pub const HOPS: usize = 40;
+
+/// The longest path an added rule may name.
+const RULE_MAX: usize = 256;
+
+/// What a tracked entry is, by its mode in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    File,
+    Exec,
+    Link,
+    /// A submodule's commit, or a mode git does not write: never in a view.
+    Other,
+}
+
+/// One entry of `git ls-tree -r -z --full-tree`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tracked {
+    pub path: String,
+    pub mode: Mode,
+    pub object: String,
+}
+
+/// A file of the view: its path, the blob that fills it, and whether it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub path: String,
+    pub object: String,
+    pub exec: bool,
+}
+
+/// One rule: a pattern for one part of a path, or a path from the root
+/// whose parts are patterns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Rule {
+    Part(String),
+    Path(Vec<String>),
+}
+
+/// The rules of one view: the defaults and what the repository added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rules {
+    added: Vec<Rule>,
+}
+
+impl Rules {
+    /// The defaults and `added`, each a pattern for any part of a path, or,
+    /// with a `/`, a path from the root. `*` matches any run of characters
+    /// within one part. Err: the first rule that is not one.
+    pub fn new(added: &[String]) -> Result<Rules, String> {
+        let _ = (added, RULE_MAX);
+        Ok(Rules { added: Vec::new() })
+    }
+
+    /// The rules as one text, the same for the same rules in any order: what
+    /// names a prepared view beside its commit.
+    pub fn key(&self) -> String {
+        String::new()
+    }
+
+    /// Whether `path` stays out of the view: a part of it matches a default
+    /// or an added pattern, or it or a directory above it is an added path.
+    /// A path that is not a plain relative one stays out too.
+    pub fn left_out(&self, path: &str) -> bool {
+        let _ = (path, Rule::Part(String::new()), Rule::Path(Vec::new()));
+        false
+    }
+}
+
+/// The parts of a plain relative path: no empty part, no `.` or `..`, no
+/// control character, no backslash. None when it is not one.
+fn parts(path: &str) -> Option<Vec<&str>> {
+    let _ = path;
+    None
+}
+
+/// `pattern` against one part, `*` any run of characters, ASCII case
+/// folded so `.ENV` and `KEY.PEM` stay out as well.
+fn matches(pattern: &str, part: &str) -> bool {
+    let _ = (pattern, part);
+    false
+}
+
+/// The tree's entries from `git ls-tree -r -z --full-tree <commit>`:
+/// `<mode> <type> <object>\t<path>` ended by NUL. A path that is not UTF-8
+/// is dropped, as a plugin's paths are strings. Err: a record not of that
+/// shape.
+pub fn tracked(listing: &[u8]) -> Result<Vec<Tracked>, String> {
+    let _ = listing;
+    Ok(Vec::new())
+}
+
+/// The links whose targets [`plan`] needs: those not left out themselves.
+pub fn links<'a>(tracked: &'a [Tracked], rules: &Rules) -> Vec<&'a Tracked> {
+    let _ = (tracked, rules);
+    Vec::new()
+}
+
+/// The files of the view, in the tree's order. A file or link left out by
+/// `rules` is not in it. A link becomes a copy of the file it resolves to,
+/// through links in the tree up to [`HOPS`]; one that leaves the view, is
+/// absolute, reaches a path left out, a directory or nothing, or whose
+/// target is not in `targets` (by the link's path), is left out too.
+pub fn plan(tracked: &[Tracked], targets: &BTreeMap<String, String>, rules: &Rules) -> Vec<Placed> {
+    let _ = (
+        tracked,
+        targets,
+        rules,
+        Mode::File,
+        Mode::Exec,
+        Mode::Link,
+        Mode::Other,
+    );
+    Vec::new()
+}
+
+/// The file `link` resolves to, or None.
+fn resolve<'a>(
+    link: &'a Tracked,
+    by_path: &BTreeMap<&str, &'a Tracked>,
+    targets: &BTreeMap<String, String>,
+    rules: &Rules,
+) -> Option<&'a Tracked> {
+    let _ = (link, by_path, targets, rules);
+    None
+}
+
+/// `target` read from the directory of the link at `link`, as a path from
+/// the root: None when it is absolute or climbs above the root.
+fn joined(link: &str, target: &str) -> Option<String> {
+    let _ = (link, target);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "1111111111111111111111111111111111111111";
+    const B: &str = "2222222222222222222222222222222222222222";
+    const C: &str = "3333333333333333333333333333333333333333";
+
+    fn entry(path: &str, mode: Mode, object: &str) -> Tracked {
+        Tracked {
+            path: path.to_string(),
+            mode,
+            object: object.to_string(),
+        }
+    }
+
+    fn rules(added: &[&str]) -> Rules {
+        Rules::new(&added.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn paths(placed: &[Placed]) -> Vec<&str> {
+        placed.iter().map(|p| p.path.as_str()).collect()
+    }
+
+    fn links_to(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(l, t)| (l.to_string(), t.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn every_default_is_left_out_at_any_depth_and_its_directory_with_it() {
+        let r = rules(&[]);
+        for p in [
+            ".env",
+            ".env.local",
+            "deploy/.env.production",
+            "tls/server.pem",
+            "a/b/c.key",
+            "id_rsa",
+            "home/id_rsa.pub",
+            "id_ed25519",
+            "credentials",
+            "aws/credentials.json",
+            "cert.p12",
+            "android/release.keystore",
+            ".npmrc",
+            "py/.pypirc",
+            ".netrc",
+            ".git/config",
+            "sub/.git/hooks/pre-commit",
+            ".env/inside",
+            "KEY.PEM",
+            ".ENV",
+        ] {
+            assert!(r.left_out(p), "{p} should be left out");
+        }
+    }
+
+    #[test]
+    fn ordinary_paths_stay_and_near_names_are_not_taken_for_secrets() {
+        let r = rules(&[]);
+        for p in [
+            "README.md",
+            "src/main.rs",
+            "environment.md",
+            "docs/key.md",
+            "pem.txt",
+            "keys/readme",
+            "my.env",
+            "id_rs",
+            "credential",
+            "netrc",
+            ".gitignore",
+            ".github/workflows/check.yml",
+        ] {
+            assert!(!r.left_out(p), "{p} should stay");
+        }
+    }
+
+    #[test]
+    fn a_path_that_is_not_plain_and_relative_is_left_out() {
+        let r = rules(&[]);
+        for p in [
+            "",
+            "/etc/passwd",
+            "a//b",
+            "./a",
+            "a/./b",
+            "../a",
+            "a/../b",
+            "a/",
+            "a\\b",
+            "a\nb",
+        ] {
+            assert!(r.left_out(p), "{p:?} should be left out");
+        }
+    }
+
+    #[test]
+    fn a_repository_adds_parts_and_paths_and_never_removes_a_default() {
+        let r = rules(&["secrets.yml", "config/prod", "data/*.sql"]);
+        assert!(r.left_out("secrets.yml"));
+        assert!(r.left_out("deep/secrets.yml"));
+        assert!(r.left_out("config/prod"));
+        assert!(r.left_out("config/prod/db.toml"));
+        assert!(!r.left_out("config/dev/db.toml"));
+        assert!(!r.left_out("x/config/prod"));
+        assert!(r.left_out("data/dump.sql"));
+        assert!(!r.left_out("data/dump.csv"));
+        assert!(!r.left_out("data"));
+        assert!(r.left_out(".env"), "a default stays whatever is added");
+        assert!(rules(&["*"]).left_out("anything"));
+    }
+
+    #[test]
+    fn an_added_rule_that_is_not_a_plain_path_is_refused() {
+        for bad in ["", "/abs", "a//b", "../up", "a/../b", "./a", "a\\b"] {
+            assert!(
+                Rules::new(&[bad.to_string()]).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+        assert!(Rules::new(&["x".repeat(RULE_MAX + 1)]).is_err());
+        assert!(Rules::new(&["x".repeat(RULE_MAX)]).is_ok());
+        assert!(Rules::new(&["dir/".to_string()]).is_ok());
+    }
+
+    #[test]
+    fn the_key_is_the_same_for_the_same_rules_in_any_order() {
+        assert_eq!(rules(&["b", "a/c"]).key(), rules(&["a/c", "b", "b"]).key());
+        assert_ne!(rules(&["b"]).key(), rules(&["a"]).key());
+        assert_eq!(rules(&[]).key(), "");
+        assert_eq!(rules(&["dir/"]).key(), rules(&["dir"]).key());
+    }
+
+    #[test]
+    fn patterns_match_a_whole_part() {
+        assert!(matches("*.pem", "a.pem"));
+        assert!(matches("*.pem", ".pem"));
+        assert!(!matches("*.pem", "a.pem.txt"));
+        assert!(matches("id_rsa*", "id_rsa"));
+        assert!(!matches("id_rsa*", "xid_rsa"));
+        assert!(matches("a*b*c", "aXbYc"));
+        assert!(matches("a*b*c", "abc"));
+        assert!(!matches("a*b*c", "acb"));
+        assert!(!matches("a*a", "a"));
+        assert!(matches("a*a", "aa"));
+        assert!(matches(".env", ".env"));
+        assert!(!matches(".env", ".envx"));
+        assert!(!matches(".env", "x.env"));
+    }
+
+    #[test]
+    fn the_listing_is_read_and_a_bad_record_refused() {
+        let listing = format!(
+            "100644 blob {A}\tREADME.md\0100755 blob {B}\tbin/run\0120000 blob {C}\tlink\0160000 commit {A}\tsub\0"
+        );
+        let got = tracked(listing.as_bytes()).unwrap();
+        assert_eq!(
+            got,
+            vec![
+                entry("README.md", Mode::File, A),
+                entry("bin/run", Mode::Exec, B),
+                entry("link", Mode::Link, C),
+                entry("sub", Mode::Other, A),
+            ]
+        );
+        let mut odd = b"100644 blob ".to_vec();
+        odd.extend_from_slice(A.as_bytes());
+        odd.extend_from_slice(b"\tbad\xff\0");
+        assert_eq!(
+            tracked(&odd).unwrap(),
+            Vec::new(),
+            "a path not UTF-8 is dropped"
+        );
+        for bad in [
+            "100644 blob\tx\0".to_string(),
+            format!("100644 blob {A}x\tx\0"),
+            format!("100644 blob {A} extra\tx\0"),
+            format!("100644 blob {A} x\0"),
+            "100644 blob zz\tx\0".to_string(),
+        ] {
+            assert!(tracked(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+        assert_eq!(tracked(b"").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn the_plan_keeps_files_drops_secrets_and_submodules() {
+        let t = vec![
+            entry("README.md", Mode::File, A),
+            entry("bin/run", Mode::Exec, B),
+            entry(".env", Mode::File, C),
+            entry("tls/k.pem", Mode::File, C),
+            entry("sub", Mode::Other, A),
+        ];
+        let got = plan(&t, &BTreeMap::new(), &rules(&[]));
+        assert_eq!(
+            got,
+            vec![
+                Placed {
+                    path: "README.md".into(),
+                    object: A.into(),
+                    exec: false
+                },
+                Placed {
+                    path: "bin/run".into(),
+                    object: B.into(),
+                    exec: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_inside_becomes_a_copy_of_its_file() {
+        let t = vec![
+            entry("docs/guide.md", Mode::File, A),
+            entry("bin/tool", Mode::Exec, B),
+            entry("GUIDE.md", Mode::Link, C),
+            entry("docs/up/tool", Mode::Link, C),
+        ];
+        let targets = links_to(&[
+            ("GUIDE.md", "docs/guide.md"),
+            ("docs/up/tool", "../../bin/./tool"),
+        ]);
+        let got = plan(&t, &targets, &rules(&[]));
+        let guide = got.iter().find(|p| p.path == "GUIDE.md").unwrap();
+        assert_eq!((guide.object.as_str(), guide.exec), (A, false));
+        let tool = got.iter().find(|p| p.path == "docs/up/tool").unwrap();
+        assert_eq!((tool.object.as_str(), tool.exec), (B, true));
+    }
+
+    #[test]
+    fn a_link_out_of_the_view_or_to_a_secret_is_left_out() {
+        let t = vec![
+            entry("a.md", Mode::File, A),
+            entry(".env", Mode::File, B),
+            entry("dir/x.md", Mode::File, A),
+            entry("abs", Mode::Link, C),
+            entry("up", Mode::Link, C),
+            entry("deep/up", Mode::Link, C),
+            entry("secret", Mode::Link, C),
+            entry("to-dir", Mode::Link, C),
+            entry("nowhere", Mode::Link, C),
+            entry("unread", Mode::Link, C),
+            entry("loop1", Mode::Link, C),
+            entry("loop2", Mode::Link, C),
+            entry("to-sub", Mode::Link, C),
+            entry("sub", Mode::Other, A),
+            entry("ok", Mode::Link, C),
+        ];
+        let targets = links_to(&[
+            ("abs", "/etc/passwd"),
+            ("up", "../outside"),
+            ("deep/up", "../../a.md"),
+            ("secret", ".env"),
+            ("to-dir", "dir"),
+            ("nowhere", "missing.md"),
+            ("loop1", "loop2"),
+            ("loop2", "loop1"),
+            ("to-sub", "sub"),
+            ("ok", "a.md"),
+        ]);
+        let got = plan(&t, &targets, &rules(&[]));
+        assert_eq!(paths(&got), vec!["a.md", "dir/x.md", "ok"]);
+    }
+
+    #[test]
+    fn a_link_resolves_through_links_up_to_the_hop_limit() {
+        let mut t = vec![entry("f", Mode::File, A)];
+        let mut targets = BTreeMap::new();
+        // l0 -> l1 -> ... -> l{n-1} -> f: n hops in all.
+        let chain =
+            |n: usize, t: &mut Vec<Tracked>, targets: &mut BTreeMap<String, String>, tag: &str| {
+                for i in 0..n {
+                    let name = format!("{tag}{i}");
+                    t.push(entry(&name, Mode::Link, C));
+                    let to = if i + 1 == n {
+                        "f".to_string()
+                    } else {
+                        format!("{tag}{}", i + 1)
+                    };
+                    targets.insert(name, to);
+                }
+            };
+        chain(HOPS, &mut t, &mut targets, "in");
+        chain(HOPS + 1, &mut t, &mut targets, "out");
+        let got = plan(&t, &targets, &rules(&[]));
+        assert!(got.iter().any(|p| p.path == "in0"), "{HOPS} hops resolve");
+        assert!(
+            !got.iter().any(|p| p.path == "out0"),
+            "{} hops do not",
+            HOPS + 1
+        );
+        assert!(got.iter().any(|p| p.path == "out1"));
+    }
+
+    #[test]
+    fn only_links_not_left_out_are_read() {
+        let t = vec![
+            entry("a", Mode::Link, A),
+            entry("x.pem", Mode::Link, B),
+            entry("f", Mode::File, C),
+        ];
+        let got: Vec<&str> = links(&t, &rules(&[]))
+            .iter()
+            .map(|t| t.path.as_str())
+            .collect();
+        assert_eq!(got, vec!["a"]);
+    }
+
+    #[test]
+    fn joined_reads_from_the_links_directory() {
+        assert_eq!(joined("a/b/l", "c").as_deref(), Some("a/b/c"));
+        assert_eq!(joined("a/b/l", "../c").as_deref(), Some("a/c"));
+        assert_eq!(joined("l", "./c//d").as_deref(), Some("c/d"));
+        assert_eq!(joined("l", "../c"), None);
+        assert_eq!(joined("a/l", "/c"), None);
+    }
+}

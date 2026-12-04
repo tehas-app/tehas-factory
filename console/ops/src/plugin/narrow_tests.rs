@@ -1,0 +1,240 @@
+use super::*;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::process::Command;
+use tehas_core::testdir::TestDir;
+use tehas_core::testing::GIT_BIN;
+
+const TOKEN: &str = "ghp_narrowviewtesttoken0000000000000000";
+const HOOK: &str = "echo the hook ran";
+
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new(GIT_BIN)
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn put(repo: &Path, path: &str, text: &str) {
+    let p = repo.join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// A clone with a credential in its config, a hook, secrets, links in and
+/// out, an untracked and an ignored file and a change not committed. Its
+/// commit.
+fn fixture(t: &TestDir) -> (PathBuf, String) {
+    let repo = t.join("clone");
+    fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "-b", "main"]);
+    git_in(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("https://x:{TOKEN}@example.invalid/p.git"),
+        ],
+    );
+    put(&repo, ".git/hooks/post-checkout", HOOK);
+    put(&repo, "README.md", "committed\n");
+    put(&repo, "src/a.rs", "fn a() {}\n");
+    put(&repo, "bin/run", "#!/bin/sh\n");
+    fs::set_permissions(repo.join("bin/run"), fs::Permissions::from_mode(0o755)).unwrap();
+    put(&repo, ".env", "SECRET=1\n");
+    put(&repo, "keys/server.pem", "-----BEGIN-----\n");
+    put(&repo, "config/prod/db.toml", "password = 1\n");
+    put(&repo, ".gitignore", "ignored.txt\n");
+    symlink("README.md", repo.join("readme-link")).unwrap();
+    symlink("../src/a.rs", repo.join("bin/a-link")).unwrap();
+    symlink("../../outside", repo.join("out-link")).unwrap();
+    symlink("/etc/hostname", repo.join("abs-link")).unwrap();
+    symlink(".env", repo.join("env-link")).unwrap();
+    symlink("src", repo.join("dir-link")).unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "one"]);
+    put(&repo, "README.md", "changed, not committed\n");
+    put(&repo, "untracked.txt", "u\n");
+    put(&repo, "ignored.txt", "i\n");
+    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    (repo, head)
+}
+
+/// Every path under `dir`, files and directories, sorted.
+fn listing(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(at).unwrap() {
+            let p = e.unwrap().path();
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if fs::symlink_metadata(&p).unwrap().is_dir() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn no_rules() -> Rules {
+    Rules::new(&[]).unwrap()
+}
+
+#[test]
+fn the_view_holds_the_tracked_files_at_the_commit_and_nothing_else() {
+    let t = TestDir::new("narrow-view");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert_eq!(view, dir(&root, &head, &no_rules()));
+    assert_eq!(
+        listing(&view),
+        vec![
+            ".gitignore",
+            "README.md",
+            "bin",
+            "bin/a-link",
+            "bin/run",
+            "config",
+            "config/prod",
+            "config/prod/db.toml",
+            "readme-link",
+            "src",
+            "src/a.rs",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(view.join("README.md")).unwrap(),
+        "committed\n"
+    );
+    for p in listing(&view) {
+        let path = view.join(&p);
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(!meta.file_type().is_symlink(), "{p} is a link");
+        if meta.is_file() {
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains(TOKEN) && !text.contains(HOOK),
+                "{p} holds the clone's config or hook"
+            );
+        }
+    }
+    let name = view.file_name().unwrap().to_string_lossy().into_owned();
+    let mut whole = vec![name.clone()];
+    whole.extend(listing(&view).iter().map(|p| format!("{name}/{p}")));
+    assert_eq!(
+        listing(&root),
+        whole,
+        "no work directory is left beside the view"
+    );
+}
+
+#[test]
+fn a_link_inside_is_a_copy_and_modes_are_kept() {
+    let t = TestDir::new("narrow-links");
+    let (clone, head) = fixture(&t);
+    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    assert_eq!(
+        fs::read_to_string(view.join("readme-link")).unwrap(),
+        "committed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(view.join("bin/a-link")).unwrap(),
+        "fn a() {}\n"
+    );
+    let mode = |p: &str| fs::metadata(view.join(p)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("bin/run"), 0o755);
+    assert_eq!(mode("README.md"), 0o644);
+    assert_eq!(mode("src"), 0o755);
+}
+
+#[test]
+fn a_second_prepare_keeps_the_first_view() {
+    let t = TestDir::new("narrow-again");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    let first = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    let before = listing(&root);
+    fs::remove_dir_all(&clone).unwrap();
+    let second = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(listing(&root), before);
+}
+
+#[test]
+fn rules_a_repository_adds_leave_out_more_in_a_view_of_their_own() {
+    let t = TestDir::new("narrow-added");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    let plain = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    let rules = Rules::new(&["config/prod".to_string(), "*.rs".to_string()]).unwrap();
+    let narrower = prepare(&clone, &head, &rules, &root).unwrap();
+    assert_ne!(plain, narrower);
+    assert!(plain.join("config/prod/db.toml").is_file());
+    let got = listing(&narrower);
+    assert!(
+        !got.iter()
+            .any(|p| p.starts_with("config/prod") || p.ends_with(".rs")),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter().any(|p| p == "bin/a-link"),
+        "a link to a left-out file goes too: {got:?}"
+    );
+}
+
+#[test]
+fn a_bad_or_missing_commit_leaves_nothing() {
+    let t = TestDir::new("narrow-bad");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    assert!(prepare(&clone, "HEAD", &no_rules(), &root).is_err());
+    assert!(prepare(&clone, &head.to_uppercase(), &no_rules(), &root).is_err());
+    let missing = "0".repeat(40);
+    assert!(prepare(&clone, &missing, &no_rules(), &root).is_err());
+    let tree = git_in(&clone, &["rev-parse", "HEAD^{tree}"]);
+    assert!(
+        prepare(&clone, &tree, &no_rules(), &root).is_err(),
+        "a tree is not a commit"
+    );
+    assert!(
+        !root.exists() || listing(&root).is_empty(),
+        "{:?}",
+        listing(&root)
+    );
+}
+
+#[test]
+fn the_view_of_an_older_commit_is_that_commits_tree() {
+    let t = TestDir::new("narrow-older");
+    let (clone, first) = fixture(&t);
+    git_in(&clone, &["rm", "--quiet", "src/a.rs"]);
+    put(&clone, "new.md", "new\n");
+    git_in(&clone, &["add", "new.md"]);
+    git_in(&clone, &["commit", "--quiet", "-m", "two"]);
+    let second = git_in(&clone, &["rev-parse", "HEAD"]);
+    let root = t.join("views");
+    let old = prepare(&clone, &first, &no_rules(), &root).unwrap();
+    let new = prepare(&clone, &second, &no_rules(), &root).unwrap();
+    assert!(old.join("src/a.rs").is_file() && !old.join("new.md").exists());
+    assert!(!new.join("src/a.rs").exists() && new.join("new.md").is_file());
+    assert!(
+        !new.join("bin/a-link").exists(),
+        "its target is gone at the second commit"
+    );
+}
