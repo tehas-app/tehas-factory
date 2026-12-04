@@ -1,13 +1,18 @@
 //! The deadline of a host call (H2). Epoch and fuel interrupt WebAssembly,
 //! not a host function that blocks, so the call runs on a thread of its
 //! own and is abandoned at its deadline. The run then goes on, or ends on
-//! its own limits.
+//! its own limits. An abandoned call holds its run's slot until it ends,
+//! so the cap on runs at once bounds them too, and a run has at most
+//! `CALLS` of them.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+
+use crate::slots::Slot;
 
 /// Each `fs.*` and `wasm.load` call.
 pub const FS_CALL: Duration = Duration::from_secs(5);
@@ -16,6 +21,11 @@ pub const GIT_CALL: Duration = Duration::from_secs(10);
 /// Each `model.chat` call, within the run's remaining time.
 pub const MODEL_CALL: Duration = Duration::from_secs(300);
 
+/// The calls a run may have running at once: the one it waits on and those
+/// abandoned at their deadline. With the run's slot they hold, the
+/// operator has at most `RUNS` times as many.
+pub const CALLS: usize = 4;
+
 /// A call's own deadline, cut to what is left of the run.
 pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration {
     own.min(end.saturating_duration_since(now))
@@ -23,10 +33,12 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
 
 /// `call`'s answer, or `timeout` once `limit` has passed. A call with no
 /// time left answers `timeout` and never starts, so nothing it does lands
-/// after the run. A call that ends with no answer, as by a panic, is
-/// `unavailable`.
+/// after the run. A call past the run's `CALLS` is `unavailable` and never
+/// starts. A call that ends with no answer, as by a panic, is
+/// `unavailable`. `slot` is the run's: each call holds it until it ends.
 pub(crate) fn call<R: Send + 'static>(
     limit: Duration,
+    slot: &Arc<Slot>,
     call: impl FnOnce() -> Result<R, Error> + Send + 'static,
 ) -> Result<R, Error> {
     if limit.is_zero() {
@@ -34,12 +46,23 @@ pub(crate) fn call<R: Send + 'static>(
             "the run has no time left for the call".into(),
         ));
     }
+    // The run holds one; only its own thread adds more, so the count can
+    // only fall while it is read.
+    if Arc::strong_count(slot) > CALLS {
+        return Err(Error::Unavailable(format!(
+            "the run has {CALLS} host calls still running past their deadline"
+        )));
+    }
+    let held = slot.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("tehas-host-call".into())
         .spawn(move || {
+            let answer = call();
+            // Before the answer, so a call that answered holds no place.
+            drop(held);
             // The run stopped waiting when this fails.
-            let _ = tx.send(call());
+            let _ = tx.send(answer);
         })
         .map_err(|e| Error::Unavailable(format!("no thread for the call: {e}")))?;
     match rx.recv_timeout(limit) {

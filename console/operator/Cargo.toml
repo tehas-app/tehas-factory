@@ -1,7 +1,8 @@
 # tehas-operator, the program that runs every plugin on wasmtime
-# (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 1). This first
-# step is the library of a run's limits: memory, time, fuel, the deadline
-# of a host call, one instance for each run and the cap on runs at once.
+# (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 1). So far the
+# library of a run's limits: memory, time, fuel, the deadline of every
+# host call of the world, one instance for each run and the cap on runs at
+# once.
 # A library member of the workspace in ../Cargo.toml.
 [package]
 name = "tehas-operator"

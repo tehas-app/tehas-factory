@@ -1,3 +1,162 @@
+//! The host functions a run's component imports (H2). A host function is
+//! linked only here, under a function of the world (`api/wit/functions.txt`)
+//! and with the deadline of its row in `HOST_CALLS`, not one of its own
+//! choosing. It prepares its call on the run's thread from the run's data
+//! alone, and the call runs through `Run::call`, on a thread of its own and
+//! cut to the run's end. No host function holds the run's store, so none
+//! can block the run past its deadline or touch its limits.
+
+use std::time::Duration;
+
+use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use wasmtime::component::{ComponentNamedList, ComponentType, Lift, Linker, Lower};
+use wasmtime::StoreContextMut;
+
+use crate::deadline::{FS_CALL, GIT_CALL, MODEL_CALL};
+use crate::limits::MAX_TIME;
+use crate::run::{Operator, Run};
+
+/// The world, which names its package and version once.
+const WIT: &str = include_str!("../../../api/wit/plugin.wit");
+
+/// The world's package and its version, from its `package <name>@<version>;`.
+fn package() -> Option<(&'static str, &'static str)> {
+    WIT.lines().find_map(|l| {
+        l.strip_prefix("package ")?
+            .strip_suffix(';')?
+            .split_once('@')
+    })
+}
+
+/// Every function of the world and its deadline (H2), which the run's end
+/// cuts. Part 1.4 gives `fs.*`, `wasm.load`, `git` and `model.chat`. It has
+/// no row for the rest: `run.module` and a module's calls run under the
+/// run's own limits (part 1.1), so they have its time, and a log line is a
+/// write, so it has a file's.
+pub const HOST_CALLS: [(&str, Duration); 22] = [
+    ("fs.read", FS_CALL),
+    ("fs.list", FS_CALL),
+    ("fs.stat", FS_CALL),
+    ("fs.write", FS_CALL),
+    ("fs.remove", FS_CALL),
+    ("git.head", GIT_CALL),
+    ("git.diff", GIT_CALL),
+    ("git.show", GIT_CALL),
+    ("git.tree", GIT_CALL),
+    ("git.blob", GIT_CALL),
+    ("git.is-ancestor", GIT_CALL),
+    ("git.default-branch", GIT_CALL),
+    ("git.status", GIT_CALL),
+    ("git.log", GIT_CALL),
+    ("git.files", GIT_CALL),
+    ("model.chat", MODEL_CALL),
+    ("run.module", MAX_TIME),
+    ("wasm.load", FS_CALL),
+    ("wasm.module.call", MAX_TIME),
+    ("wasm.module.copy-in", MAX_TIME),
+    ("wasm.module.copy-out", MAX_TIME),
+    ("log.log", FS_CALL),
+];
+
+/// The deadline of a function of the world.
+fn deadline(name: &str) -> Option<Duration> {
+    HOST_CALLS
+        .iter()
+        .find(|(function, _)| *function == name)
+        .map(|(_, deadline)| *deadline)
+}
+
+/// Where a function of the world is linked: its interface's instance, and
+/// its name there, a resource's method as `[method]<resource>.<method>`.
+fn place(name: &str) -> Option<(String, String)> {
+    deadline(name)?;
+    let (package, version) = package()?;
+    let (interface, function) = name.split_once('.')?;
+    let function = match function.contains('.') {
+        true => format!("[method]{function}"),
+        false => function.to_string(),
+    };
+    Some((format!("{package}/{interface}@{version}"), function))
+}
+
+/// The host functions of a run whose data is `T`.
+pub struct Imports<T: 'static> {
+    linker: Linker<Run<T>>,
+}
+
+impl<T: 'static> Imports<T> {
+    pub fn new(operator: &Operator) -> wasmtime::Result<Imports<T>> {
+        let Some((package, version)) = package() else {
+            wasmtime::bail!("the world names no package");
+        };
+        let mut linker = Linker::new(operator.engine());
+        // The world's types, which every interface uses; it has no functions.
+        linker.instance(&format!("{package}/types@{version}"))?;
+        Ok(Imports { linker })
+    }
+
+    /// Links the function `name` of the world, which answers `result<R,
+    /// error>`. `prepare` takes the call's arguments and the run's data and
+    /// answers the call to make, or the error that stops it; the call
+    /// answers within the function's deadline or is `timeout`.
+    pub fn func<P, R, J>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut T, P) -> Result<J, Error> + Send + Sync + 'static,
+    ) -> wasmtime::Result<()>
+    where
+        P: ComponentNamedList + Lift + 'static,
+        R: ComponentType + Lower + Send + 'static,
+        J: FnOnce() -> Result<R, Error> + Send + 'static,
+    {
+        let (deadline, interface, function) = Self::of_world(name)?;
+        self.linker.instance(&interface)?.func_wrap(
+            &function,
+            move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
+                let run = store.data_mut();
+                let answer =
+                    prepare(run.data_mut(), params).and_then(|call| run.call(deadline, call));
+                Ok((answer,))
+            },
+        )
+    }
+
+    /// Links the function `name` of the world that answers nothing, as
+    /// `log.log`: it is held as `func` holds one, and an error or a
+    /// timeout is dropped.
+    pub fn quiet<P, J>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut T, P) -> Result<J, Error> + Send + Sync + 'static,
+    ) -> wasmtime::Result<()>
+    where
+        P: ComponentNamedList + Lift + 'static,
+        J: FnOnce() -> Result<(), Error> + Send + 'static,
+    {
+        let (deadline, interface, function) = Self::of_world(name)?;
+        self.linker.instance(&interface)?.func_wrap(
+            &function,
+            move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
+                let run = store.data_mut();
+                // Nothing to answer: the world gives the plugin no error here.
+                let _ = prepare(run.data_mut(), params).and_then(|call| run.call(deadline, call));
+                Ok(())
+            },
+        )
+    }
+
+    fn of_world(name: &str) -> wasmtime::Result<(Duration, String, String)> {
+        match (deadline(name), place(name)) {
+            (Some(deadline), Some((interface, function))) => Ok((deadline, interface, function)),
+            _ => wasmtime::bail!("{name:?} is not a function of the world"),
+        }
+    }
+
+    pub(crate) fn linker(&self) -> &Linker<Run<T>> {
+        &self.linker
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6,25 +165,19 @@ mod tests {
 
     #[test]
     fn a_name_is_its_interface_and_its_function() {
-        assert_eq!(
-            place("git.head"),
-            Some(("tehas:plugin/git@2.0.0".to_string(), "head".to_string()))
-        );
-        assert_eq!(
-            place("git.is-ancestor"),
-            Some((
-                "tehas:plugin/git@2.0.0".to_string(),
-                "is-ancestor".to_string()
-            ))
-        );
+        let (package, version) = package().expect("the world names its package");
+        assert_eq!(version, "2.0.0");
+        assert!(package.ends_with(":plugin"), "{package}");
+        let at = |interface: &str, function: &str| {
+            Some((format!("{package}/{interface}@2.0.0"), function.to_string()))
+        };
+        assert_eq!(place("fs.read"), at("fs", "read"));
+        assert_eq!(place("wasm.load"), at("wasm", "load"));
         assert_eq!(
             place("wasm.module.copy-in"),
-            Some((
-                "tehas:plugin/wasm@2.0.0".to_string(),
-                "[method]module.copy-in".to_string()
-            ))
+            at("wasm", "[method]module.copy-in")
         );
-        for outside in ["fs.chmod", "git", "head", "", ".", "git.head.x"] {
+        for outside in ["fs.chmod", "fs", "head", "", ".", "fs.read.x"] {
             assert_eq!(place(outside), None, "{outside}");
         }
     }

@@ -434,9 +434,8 @@ fn every_function_of_the_world_has_the_deadline_of_its_h2_row() {
             .split_whitespace()
             .collect::<Vec<_>>()
             .windows(2)
-            .filter(|w| w[1] == "s")
+            .rfind(|w| w[1] == "s")
             .map(|w| w[0].parse().expect("seconds"))
-            .last()
             .unwrap_or_else(|| panic!("no seconds in {row}"));
         rows += 1;
         for name in cells[1].split('`').skip(1).step_by(2) {
@@ -491,7 +490,7 @@ fn only_the_worlds_functions_link() {
         "fs.chmod",
         "wasi:clocks/monotonic-clock.now",
         "head",
-        "git",
+        "fs",
         "",
     ] {
         let linked = imports.func(name, |_: &mut (), (): ()| Ok(|| Ok(String::new())));
