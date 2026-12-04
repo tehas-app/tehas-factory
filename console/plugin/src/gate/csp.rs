@@ -8,6 +8,7 @@
 
 use sha2::{Digest, Sha256};
 use tehas_core::file::base64;
+use tehas_core::plugin::page::{self, Part};
 
 /// `Permissions-Policy` of every answer of the gate, a page or not.
 pub const PERMISSIONS: &str =
@@ -137,49 +138,37 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
     }
 }
 
-/// The document's inline blocks, or why it is refused. A tag is read as a
-/// browser's tokenizer reads it, near enough to find every attribute name:
-/// comments are skipped, and a `<script>` or `<style>` element's text runs to
-/// its end tag, whatever it holds.
+/// The document's inline blocks, or why it is refused. The page is read by
+/// the tokenizer browsers follow (`tehas_core::plugin::page`): comments,
+/// raw text, character references and every attribute's name are what a
+/// browser reads, and a block's text, its line ends as line feeds, is the
+/// text a browser hashes.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
     let mut out = Blocks::default();
-    let ldoc = lower(doc);
-    let mut i = 0;
-    while let Some(lt) = find(doc, b"<", i) {
-        if doc[lt..].starts_with(b"<!--") {
-            i = comment_end(doc, lt + 4);
+    for part in page::parts(&String::from_utf8_lossy(doc)) {
+        let Part::Tag {
+            name, attrs, body, ..
+        } = part
+        else {
             continue;
+        };
+        if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
+            return Err(Refused::Handler(k.clone()));
         }
-        let next = doc.get(lt + 1).copied().unwrap_or(b' ');
-        if !next.is_ascii_alphabetic() {
-            i = lt + 1;
-            continue;
-        }
-        let (name, attrs, end) = tag(doc, lt + 1);
-        if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with(b"on")) {
-            return Err(Refused::Handler(String::from_utf8_lossy(k).into_owned()));
-        }
-        let attr = |n: &[u8]| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| lower(v));
-        if name == b"meta" && attr(b"http-equiv").is_some_and(|v| v.trim_ascii() == b"refresh") {
+        let attr = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+        if name == "meta"
+            && attr("http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+        {
             return Err(Refused::Refresh);
         }
-        i = end;
-        if name == b"script" || name == b"style" {
-            let close = [b"</".as_slice(), &name].concat();
-            let stop = find(&ldoc, &close, end).unwrap_or(doc.len());
-            let src = name == b"script" && attr(b"src").is_some();
-            if !src {
-                let h = hash(&doc[end..stop]);
-                let list = if name == b"script" {
-                    &mut out.scripts
-                } else {
-                    &mut out.styles
-                };
-                if !list.contains(&h) {
-                    list.push(h);
-                }
-            }
-            i = stop;
+        let list = match name.as_str() {
+            "script" if attr("src").is_none() => &mut out.scripts,
+            "style" => &mut out.styles,
+            _ => continue,
+        };
+        let h = hash(body.unwrap_or_default().as_bytes());
+        if !list.contains(&h) {
+            list.push(h);
         }
     }
     Ok(out)
