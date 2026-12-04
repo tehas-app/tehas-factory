@@ -3,7 +3,7 @@ in the sandbox image, in a clone of the product that is kept between
 sessions, on the factory's models. Outside the queue: no labels, no comments.
 
 Usage: tehas dev [<name>] [--author "Name <email>"] [--issue <number>]
-                 [--disposable] [-- <pi arguments>]
+                 [--disposable] [--login <login>] [-- <pi arguments>]
        tehas dev --help
 
   <name>     names the clone, $TEHAS_HOME/dev/<name>: letters, digits, _ and
@@ -17,13 +17,19 @@ Usage: tehas dev [<name>] [--author "Name <email>"] [--issue <number>]
   --disposable
              a fresh clone, made at start and removed with the session:
              see "A disposable session" below.
+  --login    with --disposable: act on GitHub as this GitHub login, with
+             the token its caller keeps, not the bot's: see "A session
+             that acts as its caller" below.
   --         what follows is passed to pi, for example: tehas dev -- -r
 
 Exit status: the session's own, as docker reports it, or
             64 a wrong argument, a malformed author, no bot token or no git
-               identity; no container was started.
+               identity; with --login: no --disposable, no token kept for
+               the login, or a token GitHub does not take as the login's;
+               no container was started.
              1 a disposable session could not fetch its branch from the
-               product's remote; nothing was made and no container was
+               product's remote, or with --login GitHub could not be asked
+               whose the token is; nothing was made and no container was
                started.
              4 with --issue: an image the issue links could not be
                fetched, or the issue or its label events could not be read;
@@ -35,7 +41,8 @@ Exit status: the session's own, as docker reports it, or
                clone, --disposable names a kept clone, a session without
                it names what a disposable one left, <name>.disposable is not
                a regular file, its lock stayed held
-               for five minutes, the build output
+               for five minutes, with --login a session that acts as the
+               login is open, the build output
                directory cannot be made or is not a directory of the user the
                container runs as, or --issue was given and the instance gives
                no images; no container was started.
@@ -102,6 +109,28 @@ it waited for the lock, and a session without --disposable refuses what a
 disposable one left. Only a regular file is a marker; anything else at its
 name is refused. The cleaner
 treats its build output as any clone's: never while the session is open.
+
+A session that acts as its caller (--login, with --disposable) acts on
+GitHub as a person, with a GitHub App user access token its caller gives
+for them. The caller, as the factory's user, gives it on standard input,
+never as an argument:
+
+  console dev token <login> < token
+
+checks with one question to GitHub that the token is the login's (64 when
+it is another's or GitHub does not take it, 1 when GitHub cannot be asked)
+and keeps it in $TEHAS_HOME/state/github-logins/<login>/token, mode 600,
+written in one rename, in directories only the factory's user reads. The
+login is folded to lower case and names the directory; nothing else does.
+The factory never renews the token: the caller writes it again the same
+way before it expires, also while the session runs. The session asks
+GitHub the same question once at its start. Its container is given that
+directory read-only at /run/tehas/github, in place of the bot's token,
+where the image's gh and git's credential helper read the file each time;
+it is given no GH_TOKEN, and the token is in no environment and on no
+command line. The commits still carry --author or the bot's name. One
+session acts as a login at a time. When it ends, the login's token is
+removed with the clone; a refusal before the container starts leaves it.
 
 A session shares the model endpoint with a running cycle and does not hold
 the queue, beyond the room its memory takes in the slice. One session per

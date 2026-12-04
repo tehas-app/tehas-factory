@@ -12,7 +12,7 @@ the product that is kept. For working by hand; see
 [Operating](/operating).
 
 ```
-tehas dev [<name>] [--author "Name <email>"] [--issue <number>] [--disposable] [-- <pi arguments>]
+tehas dev [<name>] [--author "Name <email>"] [--issue <number>] [--disposable] [--login <login>] [-- <pi arguments>]
 tehas dev --help
 ```
 
@@ -39,11 +39,11 @@ stops the command before GitHub is called and before anything is written.
 | Exit | Meaning                                                                                   |
 | ---- | ----------------------------------------------------------------------------------------- |
 | any  | The session's own exit status, as Docker reports it                                       |
-| 1    | With `--disposable`: the branch could not be fetched from the product's remote; nothing made, no container |
+| 1    | With `--disposable`: the branch could not be fetched from the product's remote, or with `--login` GitHub could not be asked whose the token is; nothing made, no container |
 | 4    | With `--issue`: an image the issue links could not be fetched, or the issue or its label events could not be read; no container |
-| 64   | A wrong argument, a malformed author, no bot token or no git identity; no container       |
+| 64   | A wrong argument, a malformed author, no bot token or no git identity; with `--login`: no `--disposable`, no token kept for the login, or a token GitHub does not take as the login's; no container |
 | 74   | A disposable session ended and what it leaves could not all be removed; each path that stayed is named, and its marker stays |
-| 78   | The instance settings are invalid, the clone's directory is not a clone, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, another session of that clone holds its lock and none is given within five minutes, the clone's cargo target directory cannot be made or is not a directory of the user the session runs as, `tehas.slice` cannot be used, or `--issue` was given and the instance gives no images; no container |
+| 78   | The instance settings are invalid, the clone's directory is not a clone, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, another session of that clone holds its lock and none is given within five minutes, with `--login` a session that acts as the login is open, the clone's cargo target directory cannot be made or is not a directory of the user the session runs as, `tehas.slice` cannot be used, or `--issue` was given and the instance gives no images; no container |
 
 Arguments are checked before the settings are read, so `--help` works on a
 host with no instance and a mistyped argument makes no clone.
@@ -151,6 +151,50 @@ wait is refused as well. Only a regular file is a marker: a link, a directory
 or anything else at `<name>.disposable` stops the command with 78, and nothing
 it points to is read or written. The marker is never written through a link. `tehasbot clean` treats its build
 output as any clone's, and takes nothing while its session is open.
+
+### A session that acts as its caller
+
+```
+tehas dev <name> --disposable --login <login> [--author "Name <email>"] [-- <pi arguments>]
+```
+
+A disposable session that acts on GitHub as a person, with a GitHub App user
+access token its caller gives for them, in place of the bot's. The caller, as
+the factory's user, gives the token on standard input, never as an argument:
+
+```
+console dev token <login> < token
+```
+
+`console` is `~/tehas/libexec/console`. It checks with one question to GitHub
+(`GET /user`) that the token is the login's, and keeps it in
+`~/tehas/state/github-logins/<login>/token`, mode 600, written beside it and
+renamed over it in one step, in directories of mode 700. The login is folded to
+lower case and names the directory; nothing the caller gives names a path.
+Exit 0 kept; 64 not a login, no token on standard input, or a token GitHub
+says is another's or does not take; 1 GitHub could not be asked or the file
+could not be written; 78 the settings. A token that is not kept leaves the
+one before it.
+
+The factory never renews the token. The caller writes it again the same way
+before it expires (about eight hours), also while the session runs: the
+session reads the new one at its next use.
+
+The session asks GitHub the same question once at its start, and refuses
+with 64 when no token is kept for the login or GitHub does not take it as the
+login's, before anything is written. Its container is given the login's
+directory read-only at `/run/tehas/github`, in place of
+`~/tehas/state/github-session`, where the image's `gh` and git's credential
+helper (`gh auth git-credential`) read the file each time. It is given no
+`GH_TOKEN`: the token is in no environment and on no command line. Nothing
+else changes: the same mounts, limits and variables, and the commits carry
+`--author` or the bot's name.
+
+One session acts as a login at a time: it holds
+`~/tehas/state/github-logins/<login>.lock` for its life, and a second stops
+with 78. When the session ends, the login's token is removed with the clone;
+a refusal before the container starts leaves it for the caller.
+`tehas state pack` never packs `~/tehas/state/github-logins`.
 
 ### From another account
 

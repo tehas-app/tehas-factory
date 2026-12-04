@@ -8,6 +8,8 @@
 //!                                            the same for another account, as
 //!                                            the tehas user: libexec/dev-login
 //!   console dev table                        its row of the table of runs
+//!   console dev token <login> < token        keep a caller's token for the
+//!                                            login: src/login_token.rs
 //!
 //! Every refusal that needs neither GitHub nor a write comes first. bin/tehas
 //! and libexec/dev-login exec this, so the pid, the terminal and the signal
@@ -19,7 +21,7 @@
 //! clone's lock is held here for the session's life, on a file that closes on
 //! exec, so the docker client does not hold it past this program.
 
-use crate::{account, attach, clean, github, label};
+use crate::{account, attach, clean, github, label, login_token};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -33,7 +35,7 @@ use std::sync::Arc;
 use tehas_core::home::{Home, Live};
 use tehas_core::lock;
 use tehas_core::models;
-use tehas_core::sandbox::{self, Identity, Kind, Paths, Taken};
+use tehas_core::sandbox::{self, Identity, Kind, Paths, Taken, Token};
 use tehas_core::settings;
 use tehas_core::slice::{self, Host, Load, Reading};
 
@@ -55,6 +57,9 @@ pub struct Words {
     pub pi: Vec<String>,
     /// A fresh clone, removed with the session.
     pub disposable: bool,
+    /// The login, folded, whose token its caller keeps for the session to
+    /// act with in place of the App's; empty for the App's.
+    pub login: String,
 }
 
 fn control(s: &str) -> bool {
@@ -130,6 +135,16 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
                 words.disposable = true;
                 at += 1;
             }
+            "--login" => {
+                let Some(login) = next else {
+                    return Err("--login needs a GitHub login".to_string());
+                };
+                let Some(folded) = login_token::login_of(login) else {
+                    return Err(format!("not a GitHub login: {login}"));
+                };
+                words.login = folded;
+                at += 2;
+            }
             "--" => {
                 words.pi = given[at + 1..].to_vec();
                 break;
@@ -148,6 +163,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             "not a name for a clone (letters, digits, _ and -): {}",
             words.name
         ));
+    }
+    if !words.login.is_empty() && !words.disposable {
+        return Err(
+            "--login needs --disposable: a caller's token goes only into a disposable session"
+                .to_string(),
+        );
     }
     Ok(Some(words))
 }
@@ -554,6 +575,26 @@ fn images(given: &Words) -> Result<(), u8> {
     Ok(())
 }
 
+// With --login: the token its caller keeps for the login is there, and
+// GitHub, asked once, says it is the login's. Err is the exit status.
+fn caller(given: &Words) -> Result<(), u8> {
+    if given.login.is_empty() {
+        return Ok(());
+    }
+    let login = &given.login;
+    let home = Home::of_text(&env::var("TEHAS_HOME").unwrap_or_default());
+    let Some(token) = login_token::kept(&home, login) else {
+        eprintln!("tehas dev: no token of {login} is kept; its caller writes it first, not starting a session");
+        return Err(64);
+    };
+    let whose = crate::wiring::token_login(&env::var("TEHAS_REPO").unwrap_or_default());
+    let whose = whose.ok_or_else(|| refuse("tehas dev: TEHAS_REPO is not owner/name".into()))?;
+    login_token::belongs(login, &token, &*whose).map_err(|(rc, why)| {
+        eprintln!("tehas dev: {why}, not starting a session");
+        rc
+    })
+}
+
 // Up to the point the container's words can be made. Err is the exit status.
 fn prepared(given: &Words) -> Result<Taken, u8> {
     crate::settings::loaded(&NEEDS)?;
@@ -561,6 +602,7 @@ fn prepared(given: &Words) -> Result<Taken, u8> {
     settings::checkout().map_err(refuse)?;
     settings::branch().map_err(refuse)?;
     let taken = ready(given)?;
+    caller(given)?;
     token()?;
     if env::var("GH_TOKEN").unwrap_or_default().is_empty() {
         eprintln!("tehas dev: GH_TOKEN is not set (source ~/tehas/env.sh)");
@@ -683,6 +725,25 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     {
         return refuse(format!("tehas dev: cannot write {stored}"));
     }
+    // One session acts with a login's token at a time: the one that ends
+    // removes it.
+    let token = if given.login.is_empty() {
+        Token::App
+    } else {
+        Token::Caller(&given.login)
+    };
+    let _login_lock = match token {
+        Token::App => None,
+        Token::Caller(login) => match login_token::lock(&Home::of_text(&home), login) {
+            Ok(Some(held)) => Some(held),
+            Ok(None) => {
+                return refuse(format!(
+                    "tehas dev: a session that acts as {login} is open, not starting another"
+                ))
+            }
+            Err(why) => return refuse(format!("tehas dev: {why}")),
+        },
+    };
 
     // The clone's lock, held for the session's life, so no session meets a
     // target half removed.
@@ -763,11 +824,12 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         name: &who.name,
         email: &who.email,
     };
-    let envs = sandbox::env_options(
+    let envs = sandbox::env_options_with(
         Kind::Session,
         &who_git,
         &sandbox::ensemble(Kind::Session),
         &sandbox::tokens(),
+        token,
     );
     let paths = Paths {
         tree: &tree,
@@ -775,7 +837,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         state: &state,
         runs: &runs,
     };
-    let mounts = sandbox::prepared_mounts(Kind::Session, &paths).map_err(|why| {
+    let mounts = sandbox::prepared_mounts_with(Kind::Session, &paths, token).map_err(|why| {
         if !why.is_empty() {
             eprintln!("{why}");
         }
@@ -791,6 +853,11 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     };
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
+    if let Token::Caller(login) = token {
+        tehas_core::outln!(
+            "tehas dev: acts on GitHub as {login}, with the token its caller keeps fresh"
+        );
+    }
     let view = fs::read_to_string(Home::of_text(&home).live(Live::Running)).unwrap_or_default();
     if let Some(said) = running_said(&view) {
         tehas_core::outln!("tehas dev: {said}");
@@ -823,7 +890,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
-    let status = sandbox::give_cycle_token(&mut Command::new("docker"))
+    let status = sandbox::give_token(&mut Command::new("docker"), token)
         .args(line.words())
         .status();
     let rc = status.map_or(127, |s| {
@@ -831,11 +898,24 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     });
     terminal_back();
     if given.disposable {
-        let stayed = remove_disposable(&devs, name);
+        let mut stayed = remove_disposable(&devs, name);
+        if let Token::Caller(login) = token {
+            if !login_token::remove(&Home::of_text(&home), login) {
+                stayed.push(
+                    Home::of_text(&home)
+                        .login_token_dir(login)
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
         if said_stayed(name, &stayed) {
             return 74;
         }
         tehas_core::outln!("tehas dev: removed {tree}, its state and its marker");
+        if let Token::Caller(login) = token {
+            tehas_core::outln!("tehas dev: removed the token of {login}");
+        }
     }
     rc as u8
 }
@@ -856,8 +936,9 @@ pub fn main(given: &[String]) -> u8 {
             tehas_core::outln!("{}", table());
             0
         }
+        [verb, login] if verb == "token" => login_token::command(login, crate::wiring::token_login),
         _ => {
-            eprintln!("console dev: usage: table");
+            eprintln!("console dev: usage: table | token <login> < token");
             64
         }
     }
@@ -913,6 +994,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((once.name.as_str(), once.disposable), ("p-alice", true));
+        assert_eq!(once.login, "");
+        let caller = parse(&given(&["p-alice", "--disposable", "--login", "Alice"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.login, "alice");
         assert_eq!(parse(&given(&["--help"])).unwrap(), None);
     }
 
@@ -930,6 +1016,11 @@ mod tests {
             vec!["--issue", "x"],
             vec!["--issue", "07"],
             vec!["--issue", ""],
+            vec!["--login"],
+            vec!["--disposable", "--login", "a/b"],
+            vec!["--disposable", "--login", "../x"],
+            vec!["--disposable", "--login", ""],
+            vec!["--login", "alice"],
         ] {
             assert!(parse(&given(&bad)).is_err(), "{bad:?}");
         }
