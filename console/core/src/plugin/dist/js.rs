@@ -63,9 +63,9 @@ const REFUSED: [(&str, &str); 3] = [
 pub fn read(text: &str) -> Result<Facts, String> {
     let alloc = Allocator::default();
     let parsed = Parser::new(&alloc, text, SourceType::mjs()).parse();
-    if let Some(d) = parsed.diagnostics.first() {
-        let at = d.labels.first().map_or(0, |l| l.offset());
-        return Err(format!("line {}: {}", line_of(text, at), d.message));
+    if let Some(error) = parsed.diagnostics.first() {
+        let at = error.labels.first().map_or(0, |l| l.offset());
+        return Err(format!("line {}: {}", line_of(text, at), error.message));
     }
     if parsed.fatal_error {
         return Err("line 1: the parser stopped".to_string());
