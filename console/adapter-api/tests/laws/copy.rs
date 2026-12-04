@@ -9,6 +9,7 @@
 //! the adapter's fault: a trap.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::*;
@@ -124,6 +125,58 @@ fn an_aliased_answer_within_the_budget_is_read_whole() {
         assert_eq!(tag.name.as_str().len(), ALIASED as usize);
         assert_eq!(tag.commit.as_str(), "a".repeat(40));
     }
+}
+
+/// A text past the budget: each byte counts one, so reading it spends the
+/// budget before the answer is whole.
+fn past() -> String {
+    "a".repeat(BUDGET + (1 << 20))
+}
+
+/// An adapter whose `cite` and `link` answer `past()`.
+fn citing(site: impl Site + 'static) -> tehas_adapter_api::Adapter<probe::Host> {
+    probe::made(site, Lie::Cite(past()), Arc::default(), HOST, Kind::Forward)
+        .expect("the probe answers the world")
+}
+
+#[test]
+fn a_cite_past_the_budget_names_nothing_and_is_counted() {
+    let w = World::new();
+    let adapter = citing(FakeSite::new(&w));
+    let mut h = adapter.tickets(&Actor::Ours(Scope::Full), C).unwrap();
+    // Refused as a counted read is: no name, and the cut counted apart
+    // from traps.
+    assert_eq!(h.cite(&Cite::Account(Login::new("carol"))), "");
+    let mut cut = Report::new(PortName::Tickets, Outcome::Unread(Unread::Cut));
+    cut.calls = 1;
+    assert_eq!(h.take_reports(), vec![cut]);
+}
+
+#[test]
+fn a_link_past_the_budget_answers_none_and_is_counted() {
+    let w = World::new();
+    let adapter = citing(FakeSite::new(&w));
+    let mut h = adapter.tickets(&Actor::Ours(Scope::Full), C).unwrap();
+    assert_eq!(h.link(&Cite::Account(Login::new("carol"))), None);
+    // The cut leaves the instance, as a trap does: it answers no more.
+    let n = NonZeroU64::new(1).unwrap();
+    assert_eq!(h.what_is(n).map(|_| ()), Err(TRAPPED));
+    let mut trapped = Report::new(PortName::Tickets, TRAPPED);
+    trapped.calls = 1;
+    let mut cut = Report::new(PortName::Tickets, Outcome::Unread(Unread::Cut));
+    cut.calls = 1;
+    assert_eq!(h.take_reports(), vec![trapped, cut]);
+}
+
+#[test]
+fn a_code_host_cite_past_the_budget_names_nothing_and_is_counted() {
+    let w = World::new();
+    let adapter = citing(FakeSite::new(&w));
+    let mut h = adapter.code_host(&Actor::Ours(Scope::Full), C).unwrap();
+    assert_eq!(h.cite(&Cite::Account(Login::new("carol"))), "");
+    let mut cut = Report::new(PortName::CodeHost, Outcome::Unread(Unread::Cut));
+    cut.calls = 1;
+    assert_eq!(h.take_reports(), vec![cut]);
 }
 
 #[test]

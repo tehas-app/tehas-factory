@@ -59,14 +59,22 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.cite",
         |mut s: Ctx<'_>, (h, what): (H, w::Cite)| {
+            let lie = s.data().lie().clone();
             let what = arg(from::cite(what))?;
+            if let Lie::Cite(text) = lie {
+                return Ok((text,));
+            }
             Ok((code_host(&mut s, &h)?.cite(&what),))
         },
     )?;
     i.func_wrap(
         "[method]code-host.link",
         |mut s: Ctx<'_>, (h, what): (H, w::Cite)| {
+            let lie = s.data().lie().clone();
             let what = arg(from::cite(what))?;
+            if let Lie::Cite(text) = lie {
+                return Ok((Some(text),));
+            }
             let link = code_host(&mut s, &h)?.link(&what);
             Ok((link.map(|l| l.as_str().to_string()),))
         },
