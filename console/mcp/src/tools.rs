@@ -27,6 +27,7 @@ use tehas_core::hold;
 use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
+use tehas_core::text::bidi;
 
 /// The most of a console a call returns, and the default.
 pub const CONSOLE_MAX: u64 = 65536;
@@ -784,9 +785,7 @@ const TITLE_MAX: usize = 200;
 pub(crate) fn title(v: Option<&str>) -> Option<String> {
     let t: String = v?
         .chars()
-        .filter(|c| {
-            !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        .filter(|c| !bidi(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(TITLE_MAX)
         .collect();

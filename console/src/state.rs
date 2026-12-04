@@ -884,32 +884,124 @@ fn unpack(home: &Path, rehearse: bool) -> Result<(), Fail> {
     no_active_unit()?;
     // From here a signal must not take the directory that holds the old state.
     *clean() = Clean::Hold;
-    for t in TokenDir::ALL {
-        let own_token = Home::new(home).token_dir(t);
-        if fs::symlink_metadata(&own_token).is_ok() {
-            fs::rename(&own_token, Home::new(&new).token_dir(t))
-                .map_err(io_fail("could not keep this host's token"))?;
-        }
-    }
-    let done = swap(home, &new, &scratch.dir.join("old"));
-    if let Err(e) = done {
-        // The target's tokens go back where they were found.
-        for t in TokenDir::ALL {
-            let _ = fs::rename(Home::new(&new).token_dir(t), Home::new(home).token_dir(t));
-        }
-        if e.1.contains("left in ") {
+    if let Err(u) = keep_tokens(home, &new, &scratch.dir) {
+        if u.keep_scratch {
             scratch.keep = true;
         }
-        return Err(e);
+        return Err(u.why);
+    }
+    if let Err(u) = swap(home, &new, &scratch.dir.join("old")) {
+        // The target's tokens go back where they were found.
+        let stuck = tokens_back(home, &new);
+        let u = if stuck.is_empty() {
+            u
+        } else {
+            UnpackFail {
+                why: (u.why.0, rollback_tokens_line(&u.why.1, &stuck)),
+                keep_scratch: true,
+            }
+        };
+        if u.keep_scratch {
+            scratch.keep = true;
+        }
+        return Err(u.why);
     }
     Ok(())
+}
+
+/// What a failed path of an unpack says about the scratch: the rest of the
+/// state stands in it, so the caller keeps it when `keep_scratch` is set.
+#[derive(Debug)]
+struct UnpackFail {
+    why: Fail,
+    keep_scratch: bool,
+}
+
+/// The words of a failure whose put-back left things in the scratch.
+fn left_in(why: Fail, stuck: &[&str], scratch: &Path) -> UnpackFail {
+    UnpackFail {
+        why: (
+            why.0,
+            format!(
+                "{}; could not put back {}, they are left in {}",
+                why.1,
+                stuck.join(" "),
+                scratch.display()
+            ),
+        ),
+        keep_scratch: true,
+    }
+}
+
+/// This host's token directories move into the unpacked store before the
+/// swap. If a later move fails, the ones already moved go back where they
+/// were found; a put-back that fails leaves them in the scratch, named.
+fn keep_tokens(home: &Path, new: &Path, scratch: &Path) -> Result<(), UnpackFail> {
+    let mut moved: Vec<TokenDir> = Vec::new();
+    let failure: Option<Fail> = (|| {
+        for t in TokenDir::ALL {
+            let own_token = Home::new(home).token_dir(t);
+            if fs::symlink_metadata(&own_token).is_ok() {
+                if let Err(e) = fs::rename(&own_token, Home::new(new).token_dir(t)) {
+                    return Some(io_fail("could not keep this host's token")(e));
+                }
+                moved.push(t);
+            }
+        }
+        None
+    })();
+    let Some((rc, why)) = failure else {
+        return Ok(());
+    };
+    let mut stuck = Vec::new();
+    for t in moved {
+        if fs::rename(Home::new(new).token_dir(t), Home::new(home).token_dir(t)).is_err() {
+            stuck.push(t.relative());
+        }
+    }
+    if stuck.is_empty() {
+        return Err(UnpackFail {
+            why: (rc, why),
+            keep_scratch: false,
+        });
+    }
+    Err(left_in((rc, why), &stuck, scratch))
+}
+
+/// The failure line when a token cannot be put back: it names the exact
+/// path of each token that stands stuck, where a person can find it.
+fn rollback_tokens_line(why: &str, stuck: &[PathBuf]) -> String {
+    let names: Vec<String> = stuck.iter().map(|p| p.display().to_string()).collect();
+    format!("{why}; could not put back the tokens {}", names.join(" "))
+}
+
+/// The target's tokens go back where they were found: each one the staging
+/// directory `new` holds moves under `home` again, as the forward loop left
+/// them. The paths of the moves that failed come back: their directories
+/// stand where they are, and the failure keeps and names the exact path
+/// each stands at, rather than dropping the word.
+fn tokens_back(home: &Path, new: &Path) -> Vec<PathBuf> {
+    let mut stuck = Vec::new();
+    for t in TokenDir::ALL {
+        let in_new = Home::new(new).token_dir(t);
+        if fs::symlink_metadata(&in_new).is_err() {
+            continue;
+        }
+        if fs::rename(&in_new, Home::new(home).token_dir(t)).is_err() {
+            stuck.push(in_new);
+        }
+    }
+    stuck
 }
 
 /// Each directory of the state moves out of the home and its new one moves in;
 /// if any move fails, what moved is put back, and if a put-back fails the
 /// directory holding the rest is kept and named.
-fn swap(home: &Path, new: &Path, old: &Path) -> Result<(), Fail> {
-    fs::create_dir(old).map_err(io_fail("could not make the directory for the old state"))?;
+fn swap(home: &Path, new: &Path, old: &Path) -> Result<(), UnpackFail> {
+    fs::create_dir(old).map_err(|e| UnpackFail {
+        why: io_fail("could not make the directory for the old state")(e),
+        keep_scratch: false,
+    })?;
     let there = |p: PathBuf| fs::symlink_metadata(p).is_ok();
     let mut aside: Vec<&str> = Vec::new();
     let mut placed: Vec<&str> = Vec::new();
@@ -943,17 +1035,13 @@ fn swap(home: &Path, new: &Path, old: &Path) -> Result<(), Fail> {
         }
     }
     if stuck.is_empty() {
-        return Err((rc, why));
+        return Err(UnpackFail {
+            why: (rc, why),
+            keep_scratch: false,
+        });
     }
     let scratch = old.parent().unwrap_or(old);
-    Err((
-        rc,
-        format!(
-            "{why}; could not put back {}, they are left in {}",
-            stuck.join(" "),
-            scratch.display()
-        ),
-    ))
+    Err(left_in((rc, why), &stuck, scratch))
 }
 
 #[cfg(test)]
@@ -981,6 +1069,169 @@ mod tests {
         let mut got = Vec::new();
         receive(&mut sent.as_slice(), &mut got).unwrap();
         assert_eq!(got, sent);
+    }
+
+    /// A home holding the given tokens, each with a file naming itself.
+    fn home_with_tokens(names: &[TokenDir]) -> tehas_core::testdir::TestDir {
+        let base = tehas_core::testdir::TestDir::new("keep-tokens");
+        for t in names {
+            let dir = Home::new(base.path()).token_dir(*t);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("token"), format!("{}\n", t.relative())).unwrap();
+        }
+        base
+    }
+
+    #[test]
+    fn every_host_token_moves_into_the_unpacked_store() {
+        let base = home_with_tokens(&TokenDir::ALL);
+        let home = base.path();
+        let new = base.join("new");
+        let scratch = base.join("scratch");
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::App).parent().unwrap()).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        keep_tokens(home, &new, &scratch).unwrap();
+        for t in TokenDir::ALL {
+            assert!(
+                !Home::new(home).token_dir(t).exists(),
+                "{} left behind",
+                t.relative()
+            );
+            assert_eq!(
+                fs::read_to_string(Home::new(&new).token_dir(t).join("token")).unwrap(),
+                format!("{}\n", t.relative())
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_token_move_failure_puts_the_moved_token_back() {
+        let base = home_with_tokens(&[TokenDir::App, TokenDir::Cycle]);
+        let home = base.path();
+        let new = base.join("new");
+        let scratch = base.join("scratch");
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::App).parent().unwrap()).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        // The cycle token's place in the unpacked store is held by other
+        // contents, so the second move fails after the first has succeeded.
+        let block = Home::new(&new).token_dir(TokenDir::Cycle);
+        fs::create_dir_all(&block).unwrap();
+        fs::write(block.join("block"), "x").unwrap();
+        let u = keep_tokens(home, &new, &scratch).expect_err("the cycle's move is blocked");
+        assert!(!u.keep_scratch, "nothing is stuck: {}", u.why.1);
+        // The app's token is back where it was found, with its file.
+        assert_eq!(
+            fs::read_to_string(Home::new(home).token_dir(TokenDir::App).join("token")).unwrap(),
+            format!("{}\n", TokenDir::App.relative())
+        );
+    }
+
+    #[test]
+    fn the_left_in_answer_keeps_the_scratch_and_names_it() {
+        // A stuck put-back is not reachable through keep_tokens in one
+        // call: a token whose move succeeded has vacated its place in
+        // the home, so the rename back always finds it free. The stuck
+        // path guards the race where a unit starts in the gap and writes
+        // a fresh token there; the put-back then fails and the scratch
+        // must stand with the token in it. What that answer says is the
+        // contract tested here; the move itself is tested above.
+        let u = left_in(
+            (
+                1,
+                "could not keep this host's token: Permission denied".to_string(),
+            ),
+            &[TokenDir::App.relative(), TokenDir::Cycle.relative()],
+            Path::new("/home/tehas/tehas-incoming-7"),
+        );
+        assert!(u.keep_scratch, "a left-in failure keeps the scratch");
+        assert_eq!(
+            u.why,
+            (
+                1,
+                "could not keep this host's token: Permission denied; could not put back state/github state/github-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+            )
+        );
+    }
+
+    /// The rollback's token moves answer by path: only the ones the staging
+    /// directory holds are moved back, a move that fails is kept, its token
+    /// stays where it stands and the home's own token stays home, and the
+    /// failure names the exact path the stuck token stands at.
+    #[test]
+    fn a_token_the_rollback_cannot_put_back_is_named() {
+        let d = tehas_core::testdir::TestDir::new("state-tokens-back");
+        let home = d.join("home");
+        let new = d.join("new");
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::App)).unwrap();
+        fs::create_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&home).token_dir(TokenDir::Cycle).join("keep"),
+            "k\n",
+        )
+        .unwrap();
+        fs::create_dir_all(Home::new(&new).token_dir(TokenDir::Cycle)).unwrap();
+        fs::write(
+            Home::new(&new).token_dir(TokenDir::Cycle).join("token"),
+            "t\n",
+        )
+        .unwrap();
+        // The app's token is nowhere under the staging directory: no word
+        // about it. The cycle's cannot land on the home's own full
+        // directory: it is stuck where it stands.
+        assert_eq!(
+            tokens_back(&home, &new),
+            [Home::new(&new).token_dir(TokenDir::Cycle)]
+        );
+        assert!(Home::new(&new)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+        // The home's own token stayed home: the blocked move took nothing
+        // out of it.
+        assert!(Home::new(&home)
+            .token_dir(TokenDir::Cycle)
+            .join("keep")
+            .exists());
+        // A free way back puts it home and says nothing.
+        fs::remove_dir_all(Home::new(&home).token_dir(TokenDir::Cycle)).unwrap();
+        assert!(tokens_back(&home, &new).is_empty());
+        assert!(Home::new(&home)
+            .token_dir(TokenDir::Cycle)
+            .join("token")
+            .exists());
+        // The failure line for a stuck token names the exact path it
+        // stands at, so no one has to search the staging tree for it.
+        assert_eq!(
+            rollback_tokens_line(
+                "could not place state",
+                &[Home::new(&new).token_dir(TokenDir::Cycle)]
+            ),
+            format!(
+                "could not place state; could not put back the tokens {}",
+                Home::new(&new).token_dir(TokenDir::Cycle).display()
+            )
+        );
+    }
+
+    /// A scratch is made under its parent and removed when dropped, and
+    /// left in place when kept: the words of a failure that says what is
+    /// left in it must stay true.
+    #[test]
+    fn a_scratch_is_removed_when_not_kept_and_left_when_kept() {
+        let d = tehas_core::testdir::TestDir::new("state-scratch-keep");
+        let parent = d.join("work");
+        fs::create_dir_all(&parent).unwrap();
+        let gone = Scratch::new(&parent, "gone").unwrap();
+        fs::write(gone.dir.join("token"), "t\n").unwrap();
+        let gone_dir = gone.dir.clone();
+        drop(gone);
+        assert!(!gone_dir.exists());
+        let mut held = Scratch::new(&parent, "held").unwrap();
+        fs::write(held.dir.join("token"), "t\n").unwrap();
+        let held_dir = held.dir.clone();
+        held.keep = true;
+        drop(held);
+        assert!(held_dir.join("token").exists());
     }
 
     #[test]

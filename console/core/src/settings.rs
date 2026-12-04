@@ -3,6 +3,7 @@
 //! is left of `tehas_require` is whether the name is set: a command that needs
 //! a setting stops with 78 before it does anything else.
 
+use crate::exit;
 use crate::home::{Home, State};
 use std::env;
 use std::path::Path;
@@ -19,9 +20,8 @@ pub mod unruled;
 /// GitHub, Docker or git or writes a file checks this one list: `tehas_load`
 /// hands it to a shell as `_tehas_required`, so lib/config.sh, install.sh,
 /// `console run` and tehas setup hold no copy of it.
-pub const INSTANCE_SETTINGS: [&str; 5] = [
+pub const INSTANCE_SETTINGS: [&str; 4] = [
     "TEHAS_REPO",
-    "TEHAS_CONTROL_ISSUE",
     "TEHAS_ALLOWED_LABELERS",
     "PI_ENSEMBLE_SUBAGENT_MODEL",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER",
@@ -52,7 +52,7 @@ pub fn require(names: &[&str]) -> Result<(), u8> {
             let dir = get("TEHAS_INSTANCE_DIR");
             let dir = if dir.is_empty() { "?" } else { &dir };
             eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
-            Err(78)
+            Err(exit::SETTINGS)
         }
         None => Ok(()),
     }

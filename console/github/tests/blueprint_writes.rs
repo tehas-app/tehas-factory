@@ -1034,9 +1034,14 @@ fn an_open_or_a_comment_that_may_have_landed_stays_maybe() {
 }
 
 /// A tickets port read of issue 7 answered `why`: the adapter's one reading
-/// of a failed call, `GitHub::outcome`.
+/// of a failed call, `GitHub::outcome`. The repository's own read answers
+/// beside it, so a 404's verdict is the one this pins: a visible repository
+/// makes it the issue's absence (#4083).
 fn read_outcome(why: &str) -> Outcome {
-    let (mut gh, _) = adapter(vec![Err(why.to_string())]);
+    let (mut gh, _) = adapter(vec![
+        Err(why.to_string()),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
     let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
     tehas_ports::Tickets::several(&mut gh, &[key])
         .remove(0)

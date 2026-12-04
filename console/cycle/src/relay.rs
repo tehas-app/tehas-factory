@@ -67,6 +67,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tehas_core::approval::used_mark_of;
 use tehas_core::call::gh_why;
 use tehas_core::forge::{GhRunner, GH_NO_RETRY};
 use tehas_core::text::has_marker;
@@ -228,12 +229,23 @@ pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, Stri
         return Err(no("got no body file for --body-file"));
     }
     let input = if file { body.map(String::from) } else { text };
-    let texts = [title.as_deref(), input.as_deref()];
+    let title = title.as_deref().map(posted);
+    let body = input.as_deref().map(posted);
+    // The checks read the text as it will be posted: the mask drops
+    // characters, so the text as given is not what goes out.
+    let texts = [title.as_deref(), body.as_deref()];
     if texts.into_iter().flatten().any(has_marker) {
         return Err(MARKER.to_string());
     }
-    let title = title.as_deref().map(posted);
-    let body = input.as_deref().map(posted);
+    // Only the factory posts a used mark: one from a cycle, posted as the
+    // bot, would read as the factory's and spend a person's approval.
+    if texts
+        .into_iter()
+        .flatten()
+        .any(|t| used_mark_of(t.trim_start()).is_some())
+    {
+        return Err(no("refuses text that reads as a used approval mark"));
+    }
     let issue = number
         .and_then(|n| n.parse().ok())
         .and_then(BlueprintNo::new);
@@ -662,7 +674,9 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// (the ports spec, "How a row left unknown is settled", `OpenBlueprint`).
 /// Some(Some) is the factory's own, with its link; Some(None) is none, or only
 /// a person's copy, so it was not made; None is a read that cannot tell: a
-/// match by an account that could be ours but is not vouched for among them.
+/// match by an account that could be ours but is not vouched for among them,
+/// or a hit list with nothing in it, the index lagging a write the site may
+/// have taken.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
@@ -674,6 +688,11 @@ fn opened(
     let hits = writes
         .search(title, Within::Titles, Some(true), first)
         .ok()?;
+    // An empty list settles nothing: the index lags a write the site may
+    // have taken, so only a list that answers can say the open is not in it.
+    if hits.items.is_empty() {
+        return None;
+    }
     for hit in hits.items.iter().filter(|h| h.title == title) {
         if scope.created.contains(&hit.no.get()) {
             continue;
@@ -1295,8 +1314,102 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
+        let mark = tehas_core::approval::used_mark_text("2501240001");
+        let refused = Err(super::no("refuses text that reads as a used approval mark"));
+        for (argv, file) in [
+            (vec!["issue", "comment", "3", "--body", mark.as_str()], None),
+            (
+                vec!["issue", "comment", "3", "--body-file", "b"],
+                Some(mark.as_str()),
+            ),
+            (
+                vec!["issue", "create", "--title", mark.as_str(), "--body", "b"],
+                None,
+            ),
+        ] {
+            assert_eq!(plan(&args(&argv), file, REPO), refused, "{argv:?}");
+        }
+        let led = format!("\n  {mark}");
+        assert_eq!(
+            plan(
+                &args(&["issue", "comment", "3", "--body", &led]),
+                None,
+                REPO
+            ),
+            refused
+        );
+        // A character the posted text drops gets no mark past the check.
+        for hidden in [
+            format!("\u{200b}{mark}"),
+            mark.replacen("used", "us\u{200b}ed", 1),
+            mark.replacen("approval", "appr\u{2060}oval", 1),
+        ] {
+            assert_eq!(
+                plan(
+                    &args(&["issue", "comment", "3", "--body", &hidden]),
+                    None,
+                    REPO
+                ),
+                refused,
+                "{hidden:?}"
+            );
+            assert_eq!(
+                plan(
+                    &args(&["issue", "create", "--title", &hidden, "--body", "b"]),
+                    None,
+                    REPO
+                ),
+                refused,
+                "{hidden:?}"
+            );
+        }
+        // The words inside other text are no mark, and go through.
+        let quoted = format!("Note: {mark}");
+        assert!(plan(
+            &args(&["issue", "comment", "3", "--body", &quoted]),
+            None,
+            REPO
+        )
+        .is_ok());
+    }
+
+    /// A marker of another item, as a cycle could write one.
+    const MARKED: &str = "<!-- tehas:millwright issue=3 action=change -->";
+
+    #[test]
+    fn a_marker_with_a_character_the_posted_text_drops_is_refused() {
+        let marker = MARKER.to_string();
+        for body in [
+            MARKED.replacen("<!--", "<!--\u{200b}", 1),
+            MARKED.replacen("te", "te\u{2060}", 1),
+            format!("\u{feff}{MARKED}"),
+        ] {
+            let body = body.as_str();
+            assert_eq!(
+                plan(
+                    &args(&["issue", "comment", "3", "--body", body]),
+                    None,
+                    REPO
+                ),
+                Err(marker.clone()),
+                "{body:?}"
+            );
+            assert_eq!(
+                plan(
+                    &args(&["issue", "create", "--title", body, "--body", "b"]),
+                    None,
+                    REPO
+                ),
+                Err(marker.clone()),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_marker_anywhere_is_refused() {
-        let body = "text\n```\n<!-- tehas:millwright issue=3 action=change -->\n```";
+        let body = &format!("text\n```\n{MARKED}\n```");
         let marker = MARKER.to_string();
         assert_eq!(
             plan(
@@ -1935,7 +2048,14 @@ mod tests {
     #[test]
     fn an_open_that_may_have_been_made_and_was_not_says_it_failed() {
         use tehas_ports::fake::{BlueprintsOp, Fault, Op};
-        let w = world();
+        // A list that answers: its one hit shares words with the title and
+        // is none of ours with this text, so the open was not made. An
+        // empty list settles nothing, the test below.
+        let w = world().blueprint(70, |b| {
+            b.title("A new issue too")
+                .body("Another text.")
+                .author("alice")
+        });
         let mut scope = Scope::new(3);
         let mut writes = faulty_handle(
             &w,
@@ -1946,6 +2066,29 @@ mod tests {
         assert_eq!((out.as_str(), rc), ("", 1));
         assert!(
             err.starts_with("gh-shim: the relay could not create the issue: "),
+            "{err}"
+        );
+        assert!(scope.created.is_empty());
+    }
+
+    #[test]
+    fn an_open_whose_title_search_answers_empty_is_not_settled() {
+        use tehas_ports::fake::{BlueprintsOp, Fault, Op};
+        // The index lags a write the site may have taken: a title search
+        // with nothing in it cannot tell an open that landed from one that
+        // did not, as a failed read cannot.
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = faulty_handle(
+            &w,
+            Op::Blueprints(BlueprintsOp::Open),
+            Fault::TimeoutMaybe { applied: false },
+        );
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!(rc, 1);
+        assert!(
+            err.contains("may have created the issue but could not read it back")
+                && err.contains("before you create it again"),
             "{err}"
         );
         assert!(scope.created.is_empty());

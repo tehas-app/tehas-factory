@@ -35,7 +35,7 @@
      "expect": {"exit": 0, "picked": [8], "starts": ["9 not-ready", "8 start", "7 not-in-order"]}},
     {"case": "a paused factory records every ranked issue as paused",
      "queue": [7],
-     "snapshot": {"control": {"labels": [{"name": "tehas:pause"}]}, "order": {"state": "ok", "issues": [7], "only": false}},
+     "snapshot": {"pause_flag": {"by": "boss", "at": "2026-10-15T10:00:00Z", "reason": "weekend"}, "order": {"state": "ok", "issues": [7], "only": false}},
      "expect": {"exit": 0, "picked": [], "starts": ["7 paused"]}},
     {"case": "a factory with no room records the ranked issues as held, with the hold's line",
      "queue": [7],

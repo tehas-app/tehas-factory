@@ -610,7 +610,7 @@ fn a_poll_that_starts_nothing_runs_no_analytics_and_a_poll_that_starts_one_sampl
     // poll that started something still samples the queue (#1769).
     let w = world();
     analytics_stub(&w);
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.fx("ready.json", "[]");
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");

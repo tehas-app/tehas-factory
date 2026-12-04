@@ -92,21 +92,8 @@ The dispatcher fails the same way under systemd; the line is then in
 
 Run `tehas dispatch --dry-run` and read what it prints.
 
-- `paused: issue #N carries tehas:pause`: the control issue holds the pause
-  label. Only an account named in `TEHAS_ALLOWED_LABELERS` can lift it: apply
-  the label and take it off again, or run `tehas resume` on the host.
 - `paused: the flag tehas pause wrote at <time> holds this host`: this host is
   paused by `tehas pause`. `tehas resume` lifts it.
-- `paused: tehas:pause was taken off #N by 'x', who may not authorise work here`:
-  an account outside `TEHAS_ALLOWED_LABELERS` removed the label, and removing a
-  pause is work an allowed account authorises. An allowed account applies
-  `tehas:pause` and takes it off again.
-- `paused: tehas:pause is not on #N, but its last tehas:pause event only applied
-  it: nothing has taken the pause off`: the label left the control issue without
-  any account taking it off, which is what deleting or renaming the label itself
-  looks like. No account was asked to lift the pause, so the factory stays
-  paused. An allowed account applies `tehas:pause` and takes it off again, and
-  `tehas labels` puts a deleted label back.
 - `WARN: ~/tehas/state/pause.json is not a pause flag: taking it as paused`: the
   flag file is damaged, a link, or over 1 MiB, and a switch that cannot be read
   is taken as closed.
@@ -397,8 +384,8 @@ Run `tehas dispatch --dry-run` and read what it prints.
   holds when the lock was taken, in seconds since 1970.
 - `ERROR: the label events of #7 could not be read`, `ERROR: the issues
   marked as running could not be read`, `ERROR: the name of the repository
-  could not be read` and the like: a read the poll needs did not answer, or
-  the control issue does not exist. The line names what tehas was doing.
+  could not be read` and the like: a read the poll needs did not answer. The
+  line names what tehas was doing.
   When a gh call is what failed, the read's own line comes just before it
   and names the gh command:
   `ERROR: gh issue list failed: HTTP 502 (tried 2 times)`. After `failed`,
