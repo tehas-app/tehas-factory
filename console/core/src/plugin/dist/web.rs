@@ -1,13 +1,16 @@
 //! What vetting reads of a page or a style sheet of a plugin's `dist/`
 //! (plugin spec 2.0.0, part 3): each address it loads, so none is outside,
 //! and no script written into the page, which no rule of part 3 could read.
-//! A page is read by the tokenizer browsers follow (`plugin::page`); what
-//! a browser reads only by recovering from an error, a comment, markup in
+//! A page is read as a browser builds it (`plugin::page`, html5ever's
+//! tokenizer and tree builder), and a sheet as a browser tokenizes it
+//! (cssparser, the tokenizer of CSS Syntax Level 3); what a browser reads
+//! only by recovering from an error of the tokenizer, a comment, markup in
 //! raw text, a `<base>`, a classic script and SVG animation are refused,
 //! not guessed at. A vetting aid: the gate's content security policy, the
 //! frame's sandbox and the run's grants are the boundary.
 
 use crate::plugin::page::{self, Part};
+use cssparser::{ParseError, Parser, Token};
 
 /// One address a page or a style sheet names, and its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +56,7 @@ const MEDIA: [&str; 8] = [
 /// attributes, a page in `srcdoc`, and any script written into it.
 pub fn html(text: &str) -> Read {
     let mut r = Read::default();
-    for part in page::parts(text) {
+    for part in page::parts(text, true) {
         let (tag, attrs, line, body) = match part {
             Part::Comment { line } => {
                 r.refusals.push(format!(
@@ -105,11 +108,6 @@ pub fn html(text: &str) -> Read {
             "style" if body.contains('<') => r
                 .refusals
                 .push(format!("line {line}: markup in a style tag")),
-            // Inside an `<svg>` a browser decodes a character reference in
-            // a style tag, which a tokenizer alone does not.
-            "style" if body.contains('&') => r.refusals.push(format!(
-                "line {line}: an & in a style tag, which a browser decodes inside an <svg>"
-            )),
             "style" => merge(&mut r, css(&body), line),
             _ if body.contains('<') => r.refusals.push(format!(
                 "line {line}: a < in a <{tag}>, whose text a browser does not read as markup"
@@ -164,7 +162,7 @@ fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], line: usi
                 .split(',')
                 .filter_map(|c| c.split_ascii_whitespace().next())
                 .collect(),
-            _ => vec![value.trim()],
+            _ => vec![value.trim_ascii()],
         };
         r.refs.extend(urls.into_iter().map(|url| Ref {
             url: url.to_string(),
@@ -179,21 +177,21 @@ fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], line: usi
 /// page.
 fn refresh_url(content: &str) -> Option<&str> {
     let rest = content
-        .trim_start()
+        .trim_ascii_start()
         .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
-        .trim_start()
+        .trim_ascii_start()
         .trim_start_matches([';', ','])
-        .trim_start();
+        .trim_ascii_start();
     let rest = match rest.get(..3) {
         Some(u) if u.eq_ignore_ascii_case("url") => {
-            match rest[3..].trim_start().strip_prefix('=') {
-                Some(after) => after.trim_start(),
+            match rest[3..].trim_ascii_start().strip_prefix('=') {
+                Some(after) => after.trim_ascii_start(),
                 None => rest,
             }
         }
         _ => rest,
     };
-    let url = rest.trim_matches(['"', '\'']).trim();
+    let url = rest.trim_matches(['"', '\'']).trim_ascii();
     (!url.is_empty()).then_some(url)
 }
 
@@ -216,188 +214,94 @@ fn merge(r: &mut Read, part: Read, line: usize) {
     }));
 }
 
-/// One character of a sheet, its escapes decoded, with its line.
-#[derive(Clone, Copy)]
-struct Ch {
-    ch: char,
-    /// Written as an escape: never a quote, a bracket or a comment's mark.
-    esc: bool,
-    line: usize,
-}
-
-/// A sheet's characters, each escape decoded as a browser decodes it: a
-/// backslash and up to six hex digits (and one space after them), or a
-/// backslash and any other character but a line's end.
-fn decode(text: &str) -> Vec<Ch> {
-    let s: Vec<char> = text.chars().collect();
-    let mut out = Vec::with_capacity(s.len());
-    let mut line = 1;
-    let mut i = 0;
-    while i < s.len() {
-        let here = line;
-        if s[i] == '\\' && s.get(i + 1).is_some_and(|c| *c != '\n') {
-            let hex: String = s[i + 1..]
-                .iter()
-                .take(6)
-                .take_while(|c| c.is_ascii_hexdigit())
-                .collect();
-            let ch = if hex.is_empty() {
-                i += 2;
-                s[i - 1]
-            } else {
-                i += 1 + hex.len();
-                if s.get(i).is_some_and(|c| c.is_whitespace()) {
-                    if s[i] == '\n' {
-                        line += 1;
-                    }
-                    i += 1;
-                }
-                u32::from_str_radix(&hex, 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .filter(|c| *c != '\0')
-                    .unwrap_or('\u{fffd}')
-            };
-            out.push(Ch {
-                ch,
-                esc: true,
-                line: here,
-            });
-            continue;
-        }
-        if s[i] == '\n' {
-            line += 1;
-        }
-        out.push(Ch {
-            ch: s[i],
-            esc: false,
-            line: here,
-        });
-        i += 1;
-    }
-    out
-}
-
 /// The functions whose strings are addresses, as `url()`'s are.
 const LOADING: [&str; 3] = ["image-set", "-webkit-image-set", "src"];
 
 /// A style sheet: what each `@import`, `url()`, `image-set()` and `src()`
-/// loads, read through its escapes and comments.
+/// loads, read by the tokenizer browsers follow (cssparser), so escapes,
+/// comments and the ends of strings are where a browser reads them. A
+/// string or a `url()` a browser reads as bad (cut by a line's end) is
+/// refused.
 pub fn css(text: &str) -> Read {
     let mut r = Read::default();
-    let c = decode(text);
-    let plain = |i: usize, ch: char| c.get(i).is_some_and(|x| x.ch == ch && !x.esc);
-    let name_char = |i: usize| {
-        c.get(i).is_some_and(|x| {
-            x.esc || x.ch.is_alphanumeric() || x.ch == '-' || x.ch == '_' || !x.ch.is_ascii()
-        })
-    };
-    let add = |r: &mut Read, url: String, line: usize, code: bool| {
-        r.refs.push(Ref { url, line, code });
-    };
+    let mut p = Parser::new(text);
+    tokens(&mut p, &mut r, None);
+    r
+}
+
+/// The tokens of `p` to its end, into `r`. `loads`: the strings here are
+/// addresses, code (a sheet) or not.
+fn tokens(p: &mut Parser<'_>, r: &mut Read, loads: Option<bool>) {
     // After an `@import`, its string or `url()` is a sheet.
     let mut import = false;
-    // The depth of brackets, and the depths of open functions whose strings
-    // load.
-    let mut depth = 0usize;
-    let mut loading: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i < c.len() {
-        let line = c[i].line;
-        if plain(i, '/') && plain(i + 1, '*') {
-            let from = i + 2;
-            i = from;
-            while i < c.len() && !(plain(i, '*') && plain(i + 1, '/')) {
-                i += 1;
-            }
-            let body: String = c[from..i.min(c.len())].iter().map(|x| x.ch).collect();
-            let body = body.trim_start();
-            if (body.starts_with('#') || body.starts_with('@'))
-                && body[1..].trim_start().starts_with("sourceMappingURL=")
-            {
-                r.refusals.push(format!("line {line}: a source map"));
-            }
-            i += 2;
-            continue;
-        }
-        if plain(i, '"') || plain(i, '\'') {
-            let q = c[i].ch;
-            let mut s = String::new();
-            i += 1;
-            while i < c.len() && !plain(i, q) && !plain(i, '\n') {
-                if plain(i, '\\') {
-                    i += 2;
-                    continue;
+    loop {
+        let line = p.current_source_location().line as usize + 1;
+        let Ok(token) = p.next_including_whitespace_and_comments() else {
+            break;
+        };
+        let add = |r: &mut Read, url: &str, code: bool| {
+            r.refs.push(Ref {
+                url: url.to_string(),
+                line,
+                code,
+            });
+        };
+        let nested: Option<Option<bool>> = match token {
+            Token::WhiteSpace(_) => continue,
+            Token::Comment(c) => {
+                let body = c.trim_start();
+                if (body.starts_with('#') || body.starts_with('@'))
+                    && body[1..].trim_start().starts_with("sourceMappingURL=")
+                {
+                    r.refusals.push(format!("line {line}: a source map"));
                 }
-                s.push(c[i].ch);
-                i += 1;
-            }
-            i += 1;
-            if import || !loading.is_empty() {
-                add(&mut r, s, line, import);
-            }
-            import = false;
-            continue;
-        }
-        if plain(i, '@') {
-            let from = i + 1;
-            i = from;
-            while name_char(i) {
-                i += 1;
-            }
-            let word: String = c[from..i].iter().map(|x| x.ch).collect();
-            import = word.eq_ignore_ascii_case("import");
-            continue;
-        }
-        if name_char(i) {
-            let from = i;
-            while name_char(i) {
-                i += 1;
-            }
-            if !plain(i, '(') {
-                import = false;
                 continue;
             }
-            let word: String = c[from..i]
-                .iter()
-                .map(|x| x.ch.to_ascii_lowercase())
-                .collect();
-            i += 1;
-            let mut open = i;
-            while c.get(open).is_some_and(|x| x.ch.is_whitespace() && !x.esc) {
-                open += 1;
-            }
-            if word == "url" && !(plain(open, '"') || plain(open, '\'')) {
-                let mut stop = open;
-                while stop < c.len() && !plain(stop, ')') {
-                    stop += 1;
-                }
-                let url: String = c[open..stop].iter().map(|x| x.ch).collect();
-                add(&mut r, url.trim().to_string(), line, import);
-                import = false;
-                i = stop + 1;
+            Token::AtKeyword(k) => {
+                import = k.eq_ignore_ascii_case("import");
                 continue;
             }
-            depth += 1;
-            if word == "url" || LOADING.contains(&word.as_str()) {
-                loading.push(depth);
+            Token::QuotedString(s) => {
+                if import {
+                    add(r, s, true);
+                } else if let Some(code) = loads {
+                    add(r, s, code);
+                }
+                None
             }
-            continue;
-        }
-        if plain(i, '(') {
-            depth += 1;
-        } else if plain(i, ')') {
-            if loading.last() == Some(&depth) {
-                loading.pop();
-                import = false;
+            Token::UnquotedUrl(u) => {
+                add(r, u, import);
+                None
             }
-            depth = depth.saturating_sub(1);
-        } else if !c[i].ch.is_whitespace() {
-            import = false;
+            Token::BadUrl(_) | Token::BadString(_) => {
+                r.refusals.push(format!(
+                    "line {line}: a string or a url() a line's end cuts, which a browser reads as bad"
+                ));
+                None
+            }
+            Token::Function(name) => {
+                let name = name.to_ascii_lowercase();
+                Some(if name == "url" {
+                    Some(import)
+                } else if LOADING.contains(&name.as_str()) {
+                    Some(false)
+                } else {
+                    None
+                })
+            }
+            Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
+                Some(None)
+            }
+            _ => None,
+        };
+        if let Some(inner) = nested {
+            let _ = p.parse_nested_block(|p| {
+                tokens(p, r, inner);
+                Ok::<(), ParseError<()>>(())
+            });
         }
-        i += 1;
+        import = false;
     }
-    r
 }
 
 #[cfg(test)]
@@ -475,15 +379,16 @@ mod tests {
     }
 
     /// An event handler is script written into the page, as a `<script>`
-    /// body is.
+    /// body is. A second `<body>` tag's attributes join the body a browser
+    /// has already built, at the line it was built at.
     #[test]
     fn an_event_handler_is_a_script_written_into_the_page() {
         let r = html("<img src=a.png onerror=\"alert(1)\">\n<body ONLOAD=go()>\n<p on=1>");
         assert_eq!(
             r.refusals,
             [
+                "line 1: a script written into the page: onload",
                 "line 1: a script written into the page: onerror",
-                "line 2: a script written into the page: onload",
                 "line 3: a script written into the page: on",
             ]
         );
@@ -569,15 +474,22 @@ mod tests {
         );
     }
 
-    /// A tag that only starts with `</script` does not end a script, and a
-    /// style tag holds no markup, which inside an `<svg>` would be read as
-    /// tags.
+    /// A tag that only starts with `</script` does not end a script; a
+    /// style tag holds no markup, and inside an `<svg>` its markup is read
+    /// as the tags a browser builds, its references decoded.
     #[test]
     fn a_script_or_a_style_ends_only_at_its_own_closing_tag() {
         let r = html("<script type=module></scripty>go()</script>");
         assert_eq!(r.refusals, ["line 1: a script written into the page"]);
-        let r = html("<svg><style><img src=x onerror=go()></style></svg>");
+        let r = html("<style><img src=x onerror=go()></style>");
         assert_eq!(r.refusals, ["line 1: markup in a style tag"]);
+        let r = html("<svg><style><img src=x onerror=go()></style></svg>");
+        assert_eq!(
+            r.refusals,
+            ["line 1: a script written into the page: onerror"]
+        );
+        let r = html("<svg><style>.a{background:url(https&colon;//x.example/a.png)}</style></svg>");
+        assert_eq!(urls(&r), [("https://x.example/a.png", 1, false)]);
         let r =
             html("<style>a > b { color: red }</style\n><script type=module src=a.js></script >");
         assert!(r.refusals.is_empty(), "{:?}", r.refusals);
@@ -609,6 +521,26 @@ mod tests {
             ]
         );
         assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    }
+
+    /// A sheet is read by the tokenizer browsers follow: no escape inside a
+    /// comment, a string ended by a CR, a form feed or a line feed is bad
+    /// and refused, and what follows it is read as rules.
+    #[test]
+    fn a_sheet_is_tokenized_as_a_browser_tokenizes_it() {
+        let r = css("/* \\*/ @import url(https://x.example/a.css); /* */\n");
+        assert_eq!(urls(&r), [("https://x.example/a.css", 1, true)]);
+        for cut in ['\n', '\r', '\u{c}'] {
+            let r = css(&format!(
+                "a{{content:\"x{cut}}} b{{background:url(https://x.example/b.png)}} /*\"}}\n"
+            ));
+            assert_eq!(urls(&r), [("https://x.example/b.png", 2, false)], "{cut:?}");
+            assert_eq!(
+                r.refusals,
+                ["line 1: a string or a url() a line's end cuts, which a browser reads as bad"],
+                "{cut:?}"
+            );
+        }
     }
 
     /// Text that is not ASCII is read past, not cut inside a character.
@@ -666,7 +598,6 @@ mod tests {
             "<p title=\"a &amp b\">x</p>",
             "<p id=a id=b>x</p>",
             "<plaintext><p>",
-            "<svg><style>.a{background:url(https&colon;//x.example/a.png)}</style></svg>",
         ] {
             assert!(!html(page).refusals.is_empty(), "{page}");
         }

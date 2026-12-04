@@ -138,40 +138,83 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
     }
 }
 
-/// The document's inline blocks, or why it is refused. The page is read by
-/// the tokenizer browsers follow (`tehas_core::plugin::page`): comments,
-/// raw text, character references and every attribute's name are what a
-/// browser reads, and a block's text, its line ends as line feeds, is the
-/// text a browser takes the hash of.
+/// The document's inline blocks, or why it is refused. The page is read as
+/// a browser builds it (`tehas_core::plugin::page`, html5ever's tokenizer
+/// and tree builder): comments, raw text, character references, `<svg>`
+/// and `<math>` and every attribute's name are what a browser reads, with
+/// scripting on and off, and a block's text, its line ends as line feeds
+/// and its references decoded where a browser decodes them, is the text a
+/// browser takes the hash of. What the reader before it refused stays
+/// refused ([`earlier`]): a handler or a refresh in what a browser reads as
+/// text or a comment serves an error page all the same.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
+    let text = String::from_utf8_lossy(doc);
+    earlier(doc)?;
     let mut out = Blocks::default();
-    for part in page::parts(&String::from_utf8_lossy(doc)) {
-        let Part::Tag {
-            name, attrs, body, ..
-        } = part
-        else {
-            continue;
-        };
-        if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
-            return Err(Refused::Handler(k.clone()));
-        }
-        let attr = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v);
-        if name == "meta"
-            && attr("http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
-        {
-            return Err(Refused::Refresh);
-        }
-        let list = match name.as_str() {
-            "script" if attr("src").is_none() => &mut out.scripts,
-            "style" => &mut out.styles,
-            _ => continue,
-        };
-        let h = hash(body.unwrap_or_default().as_bytes());
-        if !list.contains(&h) {
-            list.push(h);
+    for scripting in [false, true] {
+        for part in page::parts(&text, scripting) {
+            let Part::Tag {
+                name, attrs, body, ..
+            } = part
+            else {
+                continue;
+            };
+            if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
+                return Err(Refused::Handler(k.clone()));
+            }
+            let attr = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+            if name == "meta"
+                && attr("http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+            {
+                return Err(Refused::Refresh);
+            }
+            let list = match name.as_str() {
+                _ if !scripting => continue,
+                "script" if attr("src").is_none() => &mut out.scripts,
+                "style" => &mut out.styles,
+                _ => continue,
+            };
+            let h = hash(body.unwrap_or_default().as_bytes());
+            if !list.contains(&h) {
+                list.push(h);
+            }
         }
     }
     Ok(out)
+}
+
+/// The refusals of the reader `blocks` had before it read the tree, kept
+/// so that no page it refused is served: a tag is read near enough to find
+/// every attribute name, comments are skipped, and a `<script>` or
+/// `<style>` element's text runs to its end tag, whatever it holds.
+fn earlier(doc: &[u8]) -> Result<(), Refused> {
+    let ldoc = lower(doc);
+    let mut i = 0;
+    while let Some(lt) = find(doc, b"<", i) {
+        if doc[lt..].starts_with(b"<!--") {
+            i = comment_end(doc, lt + 4);
+            continue;
+        }
+        let next = doc.get(lt + 1).copied().unwrap_or(b' ');
+        if !next.is_ascii_alphabetic() {
+            i = lt + 1;
+            continue;
+        }
+        let (name, attrs, end) = tag(doc, lt + 1);
+        if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with(b"on")) {
+            return Err(Refused::Handler(String::from_utf8_lossy(k).into_owned()));
+        }
+        let attr = |n: &[u8]| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| lower(v));
+        if name == b"meta" && attr(b"http-equiv").is_some_and(|v| v.trim_ascii() == b"refresh") {
+            return Err(Refused::Refresh);
+        }
+        i = end;
+        if name == b"script" || name == b"style" {
+            let close = [b"</".as_slice(), &name].concat();
+            i = find(&ldoc, &close, end).unwrap_or(doc.len());
+        }
+    }
+    Ok(())
 }
 
 /// `doc` with the import map `map` as its first script: just after the

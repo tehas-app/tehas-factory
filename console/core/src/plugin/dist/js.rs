@@ -18,6 +18,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{BTreeSet, HashSet};
 
@@ -59,10 +60,26 @@ const REFUSED: [(&str, &str); 3] = [
     ),
 ];
 
-/// Read `text` as a module. Err: it does not parse, with the line and why.
+/// Read `text`, the plugin's own code, as a module. Err: it does not
+/// parse, with the line and why.
 pub fn read(text: &str) -> Result<Facts, String> {
+    read_as(text, SourceType::mjs(), false)
+}
+
+/// Read `text`, a file of a library the manifest lists: its imports and
+/// its uses of `tehas` as the plugin's own code, an `import()` of a
+/// computed name refused, but the readable-code rules (no `eval`,
+/// `Function` or `constructor`, no HTML-like comment, no `with`, no source
+/// map) left to the library's upstream. Read as a module, or as a classic
+/// script where it is not one. Err: it parses as neither.
+pub fn read_library(text: &str) -> Result<Facts, String> {
+    read_as(text, SourceType::mjs(), true)
+        .or_else(|first| read_as(text, SourceType::script(), true).map_err(|_| first))
+}
+
+fn read_as(text: &str, kind: SourceType, library: bool) -> Result<Facts, String> {
     let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, text, SourceType::mjs()).parse();
+    let parsed = Parser::new(&alloc, text, kind).parse();
     if let Some(error) = parsed.diagnostics.first() {
         let at = error.labels.first().map_or(0, |l| l.offset());
         return Err(format!("line {}: {}", line_of(text, at), error.message));
@@ -71,15 +88,26 @@ pub fn read(text: &str) -> Result<Facts, String> {
         return Err("line 1: the parser stopped".to_string());
     }
     let program = &parsed.program;
+    // The early errors of strict code (a legacy octal, a parameter named
+    // twice, `delete` of a name), which the parser leaves to this pass and
+    // the engine raises before it runs the module.
+    let checked = SemanticBuilder::new()
+        .with_check_syntax_error(true)
+        .build(program);
+    if let Some(error) = checked.diagnostics.errors().next() {
+        let at = error.labels.first().map_or(0, |l| l.offset());
+        return Err(format!("line {}: {}", line_of(text, at), error.message));
+    }
     let mut walker = Walker {
         text,
+        library,
         facts: Facts::default(),
         bound: Vec::new(),
         passed: HashSet::new(),
         class_keys: HashSet::new(),
         inert: program.comments.iter().map(|c| c.span).collect(),
     };
-    for c in &program.comments {
+    for c in program.comments.iter().filter(|_| !library) {
         if is_map(c.span.source_text(text)) {
             let line = line_of(text, c.span.start);
             walker
@@ -100,12 +128,16 @@ pub fn read(text: &str) -> Result<Facts, String> {
         }
     }
     walker.visit_program(program);
-    walker.html_comments();
+    if !library {
+        walker.html_comments();
+    }
     Ok(walker.facts)
 }
 
 struct Walker<'s> {
     text: &'s str,
+    /// A listed library's file, held to the import and `tehas` rules only.
+    library: bool,
     facts: Facts,
     /// Each local name of the tehas API: an interface, or (None) the whole
     /// API, as a namespace or a default import binds it.
@@ -161,6 +193,9 @@ impl Walker<'_> {
 
     /// A name refused in any place it is written.
     fn name(&mut self, name: &str, at: u32) {
+        if self.library {
+            return;
+        }
         if let Some((_, why)) = REFUSED.iter().find(|(n, _)| *n == name) {
             self.refuse(at, why.to_string());
         }
@@ -213,10 +248,12 @@ fn chain<'a, 'b>(
 
 impl<'a> Visit<'a> for Walker<'_> {
     fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
-        self.refuse(
-            it.span.start,
-            "a with statement, which a module may not hold".to_string(),
-        );
+        if !self.library {
+            self.refuse(
+                it.span.start,
+                "a with statement, which a module may not hold".to_string(),
+            );
+        }
         walk::walk_with_statement(self, it);
     }
 
@@ -324,6 +361,9 @@ impl<'a> Visit<'a> for Walker<'_> {
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         self.inert.push(it.span);
+        if self.library {
+            return;
+        }
         if let Some(v) = it.value.as_str() {
             if REFUSED.iter().any(|(n, _)| *n == v) {
                 self.refuse(
@@ -335,7 +375,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
-        if let [only] = it.quasis.as_slice() {
+        if let (false, [only]) = (self.library, it.quasis.as_slice()) {
             if let Some(v) = only.value.cooked.and_then(|c| c.as_str()) {
                 if REFUSED.iter().any(|(n, _)| *n == v) {
                     self.refuse(
@@ -435,7 +475,8 @@ mod tests {
     /// next statement's module is not taken for its.
     #[test]
     fn an_export_list_of_own_names_imports_nothing() {
-        let f = read("export { a, b as c }\nimport \"./x.js\";\nexport { d };\n").unwrap();
+        let f = read("let a, b, d;\nexport { a, b as c }\nimport \"./x.js\";\nexport { d };\n")
+            .unwrap();
         assert_eq!(specs(&f), ["./x.js"]);
     }
 
@@ -559,13 +600,13 @@ mod tests {
         }
     }
 
-    /// A `with` statement, which no module may hold, is refused all the
-    /// same: it changes what a name refers to.
+    /// A `with` statement, which no module may hold, is an error of the
+    /// read: it changes what a name refers to.
     #[test]
     fn a_with_statement_is_refused() {
         assert_eq!(
-            read("with (a) { b(); }").unwrap().refusals,
-            ["line 1: a with statement, which a module may not hold"]
+            read("let a = 1;\nwith (a) { b(); }"),
+            Err("line 2: 'with' statements are not allowed".to_string())
         );
     }
 

@@ -24,8 +24,8 @@ serde_json = "1"
 # The hashes of a page's inline blocks, and of the hand-off's nonce.
 sha2 = "0.10"
 # The mask, for the description of a hook's status (src/status.rs), and
-# the page's tokenizer, which the gate's policy reads a page with
-# (src/gate/csp.rs).
+# the page's reader (html5ever's tokenizer and tree builder), which the
+# gate's policy reads a page with (src/gate/csp.rs).
 tehas-core = { path = "../core", features = ["mask"] }
 # The envelope of the event that asked for a hook (src/run.rs), and the code
 # host a hook's status is read and written through (src/status.rs).

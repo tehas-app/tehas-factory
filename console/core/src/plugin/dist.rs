@@ -113,6 +113,9 @@ pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
 enum Side {
     Driver,
     View,
+    /// A file of a library the manifest lists, which a driver and a view
+    /// may both import.
+    Library,
 }
 
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
@@ -159,6 +162,10 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
                 Some((lib, sha)) if *sha != sha256_hex(bytes) => out.push(format!(
                     "{path}: its sha256 is not the one vendor[{lib}] lists"
                 )),
+                Some(_) if path.ends_with(".js") || path.ends_with(".mjs") => {
+                    let said = code(m, path, bytes, Side::Library, &paths, &listed);
+                    out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                }
                 Some(_) => {}
             }
             continue;
@@ -287,15 +294,21 @@ fn code(
         return vec!["not UTF-8 text".to_string()];
     };
     let mut out: Vec<String> = Vec::new();
+    let library = side == Side::Library;
     if let Some((n, len)) = text
         .lines()
         .enumerate()
         .map(|(n, l)| (n + 1, l.chars().count()))
-        .find(|(_, len)| *len > LINE_MAX)
+        .find(|(_, len)| *len > LINE_MAX && !library)
     {
         out.push(format!("line {n} is {len} characters, over {LINE_MAX}"));
     }
-    let facts = match js::read(text) {
+    let read = if library {
+        js::read_library(text)
+    } else {
+        js::read(text)
+    };
+    let facts = match read {
         Ok(f) => f,
         Err(why) => {
             out.push(format!("could not be read as JavaScript: {why}"));
@@ -305,7 +318,11 @@ fn code(
     out.extend(facts.refusals);
     for i in &facts.imports {
         if let Some(why) = import(path, &i.spec, side, paths, listed) {
-            out.push(format!("line {}: imports {}, {why}", i.line, i.spec));
+            out.push(format!(
+                "line {}: imports {}, {why}",
+                i.line,
+                shown(&i.spec)
+            ));
         }
     }
     // A use of an interface the world lacks is said once, however many of
@@ -339,8 +356,11 @@ fn import(
     }
     match side {
         Side::Driver if spec == js::TEHAS => None,
-        Side::View if VIEW_PACKAGES.contains(&spec) => None,
+        Side::View | Side::Library if VIEW_PACKAGES.contains(&spec) => None,
         Side::View if spec == js::TEHAS => Some("which only a driver may".to_string()),
+        Side::Library if spec == js::TEHAS => {
+            Some("which only the plugin's own driver code may".to_string())
+        }
         _ => Some("a package".to_string()),
     }
 }
@@ -364,8 +384,9 @@ fn local(
     paths: &BTreeSet<&str>,
     listed: &BTreeMap<String, (&str, &str)>,
 ) -> Option<String> {
-    let Some(to) = resolve(from, spec) else {
-        return Some("outside dist/".to_string());
+    let to = match resolve(from, spec) {
+        Ok(to) => to,
+        Err(why) => return Some(why),
     };
     let kit = KIT_FILES.contains(&to.as_str());
     match side {
@@ -373,28 +394,45 @@ fn local(
             return Some("outside dist/view/ and dist/vendor/".to_string())
         }
         Side::View if kit => return None,
+        Side::Library if !listed.contains_key(&to) => {
+            return Some("not a file the manifest's vendor lists".to_string())
+        }
         _ => {}
     }
     (!paths.contains(to.as_str())).then(|| "which is not in dist/".to_string())
 }
 
-/// `spec`, with no query or fragment, resolved against the folder of
-/// `from`. None: it leaves `dist/`.
-fn resolve(from: &str, spec: &str) -> Option<String> {
-    let spec = spec.split(['?', '#']).next().unwrap_or("");
-    let mut parts: Vec<&str> = from.split('/').collect();
-    parts.pop();
-    for p in spec.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
+/// The origin every file of `dist/` is read under, at its path in the
+/// repository, so a resolved address shows which file it names.
+const ORIGIN: &str = "https://plugin.invalid/";
+
+/// The file of `dist/` that `spec` names from the file at `from`, as the
+/// URL parser of the WHATWG URL standard resolves it (a browser's own):
+/// its query and fragment dropped. Err: why it names none. A backslash or
+/// an ASCII control character is refused outright: a browser reads a `\`
+/// as a `/`, and drops a tab or a line feed anywhere and a control at
+/// either end, so the address it reads is not the one written.
+fn resolve(from: &str, spec: &str) -> Result<String, String> {
+    if spec.chars().any(|c| c == '\\' || c.is_ascii_control()) {
+        return Err(
+            "a backslash or a control character, which a browser reads as another address"
+                .to_string(),
+        );
     }
-    let to = parts.join("/");
-    (parts.first() == Some(&"dist") && parts.len() > 1).then_some(to)
+    let base = url::Url::parse(ORIGIN)
+        .and_then(|o| o.join(from))
+        .map_err(|_| "outside dist/".to_string())?;
+    let to = base
+        .join(spec)
+        .map_err(|e| format!("not an address a browser reads ({e})"))?;
+    if to.origin() != base.origin() {
+        return Err("an outside URL".to_string());
+    }
+    let path = to.path().strip_prefix('/').unwrap_or_default();
+    if !path.starts_with(DIST) || path.len() == DIST.len() {
+        return Err("outside dist/".to_string());
+    }
+    Ok(path.to_string())
 }
 
 /// The rules of a page or a style sheet: what it loads stays in the
@@ -423,23 +461,29 @@ fn page(
         }
         let why = if url.starts_with("data:") && !r.code {
             None
-        } else if let Some(why) = outside(url) {
-            Some(why)
-        } else if url.starts_with('/') {
+        } else if url.starts_with('/') && !url.starts_with("//") {
             Some("an absolute path".to_string())
         } else {
-            let rel = if url.starts_with("../") || url.starts_with("./") {
-                url.to_string()
-            } else {
-                format!("./{url}")
-            };
-            local(path, &rel, side, paths, listed)
+            local(path, url, side, paths, listed)
         };
         if let Some(why) = why {
-            out.push(format!("line {}: loads {url}, {why}", r.line));
+            out.push(format!("line {}: loads {}, {why}", r.line, shown(url)));
         }
     }
     out
+}
+
+/// `url` as a refusal shows it: a control character by its escape.
+fn shown(url: &str) -> String {
+    url.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// What a call needs of the asks.
@@ -851,6 +895,89 @@ mod tests {
         );
     }
 
+    /// A listed library keeps its exemption from the readable-code rules,
+    /// is read as a classic script where it is no module, and keeps the
+    /// rules of imports: its own listed files, Solid, nothing else.
+    #[test]
+    fn a_listed_library_is_read_for_its_imports() {
+        let script = "var self = this; with (self) { eval(\"1\"); }\nimport(\"./b.js\");\n";
+        let module = "import \"./a.js\";\nimport \"solid-js\";\nimport \"../../view/v.js\";\nnew Function(\"x\");\n";
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {
+                "a.js": crate::sum::sha256_hex(script.as_bytes()),
+                "m.js": crate::sum::sha256_hex(module.as_bytes())
+            }
+        }}}));
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/lib/a.js", script),
+            ("dist/vendor/lib/m.js", module),
+            ("dist/view/v.js", "export {};\n"),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/vendor/lib/a.js: line 2: imports ./b.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
+            ]
+        );
+    }
+
+    /// An address is resolved by the URL parser a browser uses, and one a
+    /// browser would read another way (a backslash, a control character
+    /// anywhere) is refused outright.
+    #[test]
+    fn an_address_is_resolved_as_a_browser_resolves_it() {
+        assert_eq!(
+            resolve("dist/view/a.html", "b/../c.js?x#y"),
+            Ok("dist/view/c.js".to_string())
+        );
+        assert_eq!(
+            resolve("dist/view/a.html", "./%2E%2e/x.js"),
+            Ok("dist/x.js".to_string())
+        );
+        assert_eq!(
+            resolve("dist/view/a.html", " ./c.js "),
+            Ok("dist/view/c.js".to_string())
+        );
+        // A browser reads the page's own scheme with no slashes as a path.
+        assert_eq!(
+            resolve("dist/view/a.html", "https:b.js"),
+            Ok("dist/view/b.js".to_string())
+        );
+        assert_eq!(
+            resolve("dist/view/a.html", "../../../x.js"),
+            Err("outside dist/".to_string())
+        );
+        for spec in [
+            "//evil.example/a.js",
+            "http:evil.example",
+            "javascript:go()",
+            "HTTP://x/",
+        ] {
+            assert_eq!(
+                resolve("dist/view/a.html", spec),
+                Err("an outside URL".to_string()),
+                "{spec}"
+            );
+        }
+        for spec in [
+            "\\/evil.example/../../a.js",
+            "a\\b.js",
+            "\u{1f}//evil.example/",
+            "a\tb.js",
+            "a\nb.js",
+            "\u{7f}a.js",
+        ] {
+            assert!(
+                resolve("dist/view/a.html", spec)
+                    .is_err_and(|w| w.starts_with("a backslash or a control character")),
+                "{spec:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_driver_imports_only_its_own_files_and_tehas() {
         let m = manifest(json!({}));
@@ -971,7 +1098,7 @@ mod tests {
     }
 
     /// A browser reads `%2e%2e` as `..`: a file named so is refused, and
-    /// an address through it names no file vetting knows.
+    /// an address through it is resolved as a browser resolves it.
     #[test]
     fn a_percent_escape_cannot_name_a_file_past_its_folder() {
         let m = manifest(json!({}));
@@ -988,7 +1115,7 @@ mod tests {
             refused(&m, &got),
             [
                 format!("dist/view/%2e%2e/%2e%2e/y.js: {name}"),
-                "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, which is not in dist/"
+                "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/"
                     .to_string(),
             ]
         );
