@@ -2557,8 +2557,10 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
 /// A page with an event handler and a meta refresh: of 1000 bytes more it
 /// is read and gets the error page; of 600 KiB more, past the 512 KiB a
 /// refresh reads, the gate answers 404, and past the 16 MiB of pages a
-/// refresh reads in all, the error page. No page the earlier reader
-/// refused is served, and none of the three bodies holds the page.
+/// refresh reads in all, the error page. No page tehas reads: a page
+/// written after the view went in, or a view put in place by an earlier
+/// tehas, is served under the strictest policy, sandboxed, until the next
+/// refresh, and none of the three bodies holds the page.
 #[test]
 fn a_page_past_the_caps_is_not_served() {
     let f = fixture_2(true);
