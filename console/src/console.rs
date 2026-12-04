@@ -4,7 +4,8 @@
 //! module only reads the arguments and prints.
 //!
 //!   console tehas console <issue> [--json]
-//!     The last lines of the issue's console file. Loads no settings.
+//!     The last lines of the issue's console file, masked as a log is.
+//!     Loads no settings.
 
 use tehas_core::home::Home;
 

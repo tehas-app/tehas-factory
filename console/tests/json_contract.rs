@@ -600,7 +600,13 @@ const SURFACES: &[Surface] = &[
             b(
                 "issue",
                 r#".issue = "1""#,
-                r#".issue = "x""#,
+                r#".issue = "0""#,
+                "does not match",
+            ),
+            b(
+                "issue",
+                r#".issue = "1""#,
+                r#".issue = "07""#,
                 "does not match",
             ),
             b(
