@@ -213,9 +213,9 @@ mod tests {
             " (core instance (instantiate $M))".repeat(instances),
         );
         let component = Component::new(operator.engine(), wat).expect("it compiles");
-        let linker = Linker::new(operator.engine());
+        let imports = Imports::new(&operator).expect("the imports");
         let limits = Limits::for_timeout(Duration::from_secs(30));
-        operator.run(&component, &linker, limits, (), |_, _| Ok(()))
+        operator.run(&component, &imports, limits, (), |_| Ok(()))
     }
 
     fn over(ended: Result<(), Ended>) -> bool {
@@ -254,6 +254,34 @@ mod tests {
         assert!(matches!(ended(own, false), Ended::Failed(_)));
         let any = wasmtime::Error::new(Trap::UnreachableCodeReached);
         assert!(matches!(ended(any, true), Ended::Trapped(Cause::Memory)));
+        let words = wasmtime::format_err!("resource limit exceeded: memory count too high at 1");
+        assert!(matches!(ended(words, false), Ended::Failed(_)));
+    }
+
+    #[test]
+    fn only_the_instantiation_names_a_count_past_its_limit() {
+        let count =
+            || wasmtime::format_err!("resource limit exceeded: memory count too high at 19");
+        assert!(matches!(
+            not_instantiated(count(), false),
+            Ended::Trapped(Cause::Memory)
+        ));
+        let own = wasmtime::format_err!("unknown import");
+        assert!(matches!(not_instantiated(own, false), Ended::Failed(_)));
+        let grown = wasmtime::format_err!("unknown import");
+        assert!(matches!(
+            not_instantiated(grown, true),
+            Ended::Trapped(Cause::Memory)
+        ));
+        assert!(matches!(ended(count(), false), Ended::Failed(_)));
+    }
+
+    #[test]
+    fn a_runs_time_is_at_most_max_time() {
+        assert_eq!(run_time(Duration::MAX), MAX_TIME);
+        assert_eq!(run_time(MAX_TIME + Duration::from_nanos(1)), MAX_TIME);
+        assert_eq!(run_time(Duration::from_secs(3)), Duration::from_secs(3));
+        assert_eq!(run_time(Duration::ZERO), Duration::ZERO);
     }
 
     #[test]

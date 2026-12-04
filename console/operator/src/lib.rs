@@ -11,6 +11,7 @@
 //! The laws are in `tests/limits.rs`, on WAT components.
 
 mod deadline;
+mod imports;
 mod limits;
 mod run;
 mod slots;
