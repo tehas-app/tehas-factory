@@ -142,7 +142,7 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
 /// the tokenizer browsers follow (`tehas_core::plugin::page`): comments,
 /// raw text, character references and every attribute's name are what a
 /// browser reads, and a block's text, its line ends as line feeds, is the
-/// text a browser hashes.
+/// text a browser takes the hash of.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
     let mut out = Blocks::default();
     for part in page::parts(&String::from_utf8_lossy(doc)) {
