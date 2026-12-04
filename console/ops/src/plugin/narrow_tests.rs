@@ -169,11 +169,31 @@ fn a_second_prepare_keeps_the_first_view() {
     let (clone, head) = fixture(&t);
     let root = t.join("views");
     let first = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    fs::write(first.join("README.md"), "kept as it was\n").unwrap();
     let before = listing(&root);
-    fs::remove_dir_all(&clone).unwrap();
     let second = prepare(&clone, &head, &no_rules(), &root).unwrap();
     assert_eq!(first, second);
     assert_eq!(listing(&root), before);
+    assert_eq!(
+        fs::read_to_string(second.join("README.md")).unwrap(),
+        "kept as it was\n"
+    );
+}
+
+#[test]
+fn a_kept_view_is_not_served_for_a_clone_without_its_commit() {
+    let t = TestDir::new("narrow-other-clone");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    prepare(&clone, &head, &no_rules(), &root).unwrap();
+    let before = listing(&root);
+    let other = t.join("other");
+    fs::create_dir_all(&other).unwrap();
+    git_in(&other, &["init", "--quiet", "-b", "main"]);
+    assert!(prepare(&other, &head, &no_rules(), &root).is_err());
+    fs::remove_dir_all(&clone).unwrap();
+    assert!(prepare(&clone, &head, &no_rules(), &root).is_err());
+    assert_eq!(listing(&root), before, "the kept view stays as it was");
 }
 
 #[test]

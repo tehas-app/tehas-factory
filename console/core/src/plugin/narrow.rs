@@ -27,6 +27,14 @@ pub const LEFT_OUT: [&str; 13] = [
 /// The most symlinks one path is resolved through, as the kernel's limit.
 pub const HOPS: usize = 40;
 
+/// The longest symlink target read: a longer one is left out.
+pub const LINK_MAX: u64 = 4096;
+
+/// The version of how a view is made beyond the lists above: how a link is
+/// read and resolved, how a name is matched, what a path must be. Raise it
+/// with any change to those, so a view made before is not served again.
+const VERSION: u32 = 1;
+
 /// The longest path an added rule may name.
 const RULE_MAX: usize = 256;
 
@@ -88,7 +96,9 @@ impl Rules {
     }
 
     /// The rules as one text, the same for the same rules in any order: what
-    /// names a prepared view beside its commit.
+    /// names a prepared view beside its commit. It holds the version of how
+    /// a view is made, the defaults, [`HOPS`] and [`LINK_MAX`] as well, so a
+    /// view made under other rules is never taken for this one.
     pub fn key(&self) -> String {
         let mut words: Vec<String> = self
             .added
@@ -100,7 +110,7 @@ impl Rules {
             .collect();
         words.sort();
         words.dedup();
-        words.join("\n")
+        key(VERSION, &LEFT_OUT, HOPS, LINK_MAX, &words)
     }
 
     /// Whether `path` stays out of the view: a part of it matches a default
@@ -119,6 +129,17 @@ impl Rules {
                 }
             })
     }
+}
+
+/// The key of a view made by `version` with `defaults`, `hops` and
+/// `link_max`, and the sorted `added` rules. No rule holds a newline, so
+/// the lines tell each part apart.
+fn key(version: u32, defaults: &[&str], hops: usize, link_max: u64, added: &[String]) -> String {
+    format!(
+        "version {version}\nhops {hops}\nlink {link_max}\ndefaults\n{}\nadded\n{}",
+        defaults.join("\n"),
+        added.join("\n")
+    )
 }
 
 /// The parts of a plain relative path: no empty part, no `.` or `..`, no
@@ -403,8 +424,24 @@ mod tests {
     fn the_key_is_the_same_for_the_same_rules_in_any_order() {
         assert_eq!(rules(&["b", "a/c"]).key(), rules(&["a/c", "b", "b"]).key());
         assert_ne!(rules(&["b"]).key(), rules(&["a"]).key());
-        assert_eq!(rules(&[]).key(), "");
         assert_eq!(rules(&["dir/"]).key(), rules(&["dir"]).key());
+        assert_ne!(rules(&[]).key(), rules(&["a"]).key());
+    }
+
+    #[test]
+    fn the_key_changes_with_the_version_the_defaults_and_the_limits() {
+        let none: [String; 0] = [];
+        let base = key(VERSION, &LEFT_OUT, HOPS, LINK_MAX, &none);
+        assert_eq!(rules(&[]).key(), base);
+        assert_ne!(key(VERSION + 1, &LEFT_OUT, HOPS, LINK_MAX, &none), base);
+        assert_ne!(key(VERSION, &LEFT_OUT[1..], HOPS, LINK_MAX, &none), base);
+        let more = [LEFT_OUT.as_slice(), &["*.pfx"]].concat();
+        assert_ne!(key(VERSION, &more, HOPS, LINK_MAX, &none), base);
+        assert_ne!(key(VERSION, &LEFT_OUT, HOPS + 1, LINK_MAX, &none), base);
+        assert_ne!(key(VERSION, &LEFT_OUT, HOPS, LINK_MAX + 1, &none), base);
+        for d in LEFT_OUT {
+            assert!(base.lines().any(|l| l == d), "{d} is in the key");
+        }
     }
 
     #[test]

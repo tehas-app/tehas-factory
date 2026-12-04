@@ -14,31 +14,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tehas_core::grammar::commit_id;
-use tehas_core::plugin::narrow::{self, Rules};
+use tehas_core::plugin::narrow::{self, Rules, LINK_MAX};
 use tehas_core::sum::sha256_hex;
-
-/// The longest symlink target read: a longer one is left out.
-const LINK_MAX: u64 = 4096;
 
 /// Tells apart the work directories of two prepares in one process.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// The directory of the view of `commit` under `rules`: one per commit and
-/// set of rules, so a view a run reads is never changed under it.
+/// key of the rules, so a view a run reads is never changed under it, and a
+/// view made under older rules is never served for newer ones.
 pub fn dir(root: &Path, commit: &str, rules: &Rules) -> PathBuf {
     let key = sha256_hex(rules.key().as_bytes());
     root.join(format!("{commit}-{}", &key[..12]))
 }
 
 /// The view of `commit` in `clone`, prepared under `root` unless it is
-/// there already. Ok: its directory. Err: why not, and nothing is left.
+/// there already. A commit not in `clone` is refused, even when its view
+/// is there. Ok: its directory. Err: why not, and nothing is left.
 pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result<PathBuf, String> {
     if !commit_id(commit) {
         return Err(format!("not a commit id: {commit:?}"));
-    }
-    let to = dir(root, commit, rules);
-    if to.is_dir() {
-        return Ok(to);
     }
     let at = format!("{commit}^{{commit}}");
     let listed = command(&git(clone, &["ls-tree", "-r", "-z", "--full-tree", &at]))
@@ -47,6 +42,11 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
         .map_err(|e| format!("cannot list the tree: {e}"))?;
     if !listed.status.success() {
         return Err(format!("no commit {commit} in {}", clone.display()));
+    }
+    // Only a commit this clone holds is answered, from a view kept or new.
+    let to = dir(root, commit, rules);
+    if to.is_dir() {
+        return Ok(to);
     }
     let tracked = narrow::tracked(&listed.stdout)?;
     let mut blobs = Blobs::open(clone)?;
