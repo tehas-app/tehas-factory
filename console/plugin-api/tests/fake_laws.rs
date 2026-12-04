@@ -694,7 +694,7 @@ fn a_test_fails_only_the_functions_of_the_world() {
     {
         assert_eq!(fake.fail(f, err), Ok(()), "{f}");
     }
-    for other in ["fs.open", "git", "", "markdown.pages"] {
+    for other in ["fs.open", "fs", "", "markdown.pages"] {
         let refused = fake.fail(other, Error::Missing("x".into()));
         assert!(
             matches!(refused, Err(Error::Refused(_))),
