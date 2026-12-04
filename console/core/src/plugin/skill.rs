@@ -716,6 +716,8 @@ mod tests {
             "   [a]: /u\n    ## B\n   ---\n",
             "- [a]: /u\n [a]: /u\n   ===\n",
             "[a]: /u\n===\n",
+            "[a]: /u\n===  \n",
+            "> [a]: /u\n> ---   \n",
         ] {
             assert_eq!(body(s.as_bytes()), Err(SETEXT_WHY.to_string()), "{s:?}");
         }
