@@ -226,6 +226,28 @@ test("an attribute set to the value it has, or set before the element is on a pa
   later.disconnect();
 });
 
+test("an element upgraded on a page with its attributes in place makes one frame and tells one state", () => {
+  // The order a browser follows when the module runs after the parser: one
+  // attribute change for each attribute present, with the element already on
+  // the page, and then connected.
+  const before = made.filter((n) => n.tag === "iframe").length;
+  const el = new View();
+  el.attrs.name = "hoststats";
+  el.attrs.src = SRC;
+  el.isConnected = true;
+  el.attributeChangedCallback("name", null, "hoststats");
+  el.attributeChangedCallback("src", null, SRC);
+  el.connectedCallback();
+  assert.equal(made.filter((n) => n.tag === "iframe").length, before + 1);
+  assert.equal(frames(el).length, 1);
+  assert.deepEqual(el.fired.map((e) => e.detail.state), ["loading"]);
+  el.setAttribute("src", "https://plugin-hoststats.example.org/other/");
+  assert.equal(made.filter((n) => n.tag === "iframe").length, before + 2);
+  el.disconnect();
+  el.setAttribute("src", SRC);
+  assert.equal(made.filter((n) => n.tag === "iframe").length, before + 2);
+});
+
 test("a view that does not say ready in time has failed, and its frame and port go", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {

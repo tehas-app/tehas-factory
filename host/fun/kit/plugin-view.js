@@ -53,12 +53,16 @@ class PluginView extends HTMLElement {
   #timer = undefined;
   /** @type {HTMLParagraphElement | null} */
   #note = null;
+  // An upgrade tells the attributes before the connect; only the connect loads.
+  #connected = false;
 
   connectedCallback() {
+    this.#connected = true;
     this.#show();
   }
 
   disconnectedCallback() {
+    this.#connected = false;
     this.#close();
   }
 
@@ -68,7 +72,7 @@ class PluginView extends HTMLElement {
    * @param {string | null} after
    */
   attributeChangedCallback(_attr, before, after) {
-    if (before !== after && this.isConnected) this.#show();
+    if (before !== after && this.#connected) this.#show();
   }
 
   #show() {
