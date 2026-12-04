@@ -23,6 +23,27 @@ fn with(line: &str, package: &str) -> String {
     format!("{}\n  {line}{}\n{package}\n", &BUILT[..at], &BUILT[at..])
 }
 
+/// The plugin world's package and version, as api/wit names them: from
+/// its one export, `<package>/driver@<version>`.
+fn world_package() -> (String, String) {
+    let driver = plugin().exports.into_iter().next().unwrap();
+    let (package, rest) = driver.split_once('/').unwrap();
+    let (_, version) = rest.split_once('@').unwrap();
+    (package.to_string(), version.to_string())
+}
+
+/// An interface of the plugin world's package, at its version or another.
+fn id(interface: &str) -> String {
+    let (package, version) = world_package();
+    format!("{package}/{interface}@{version}")
+}
+
+/// The line of the listing that opens the plugin world's package.
+fn package_line() -> String {
+    let (package, version) = world_package();
+    format!("package {package}@{version} {{\n")
+}
+
 fn refused(listing: &str) -> Vec<String> {
     refusals(listing, &plugin()).unwrap()
 }
@@ -30,9 +51,9 @@ fn refused(listing: &str) -> Vec<String> {
 #[test]
 fn the_world_of_api_wit_allows_its_own_interfaces_at_its_version() {
     let a = plugin();
-    let want: Vec<String> = ["types", "fs", "git", "model", "run", "wasm", "log"]
-        .iter()
-        .map(|i| format!("tehas:plugin/{i}@2.0.0"))
+    let want: Vec<String> = "types fs git model run wasm log"
+        .split(' ')
+        .map(id)
         .collect();
     let mut got: Vec<String> = a.imports.iter().cloned().collect();
     got.sort();
@@ -41,7 +62,7 @@ fn the_world_of_api_wit_allows_its_own_interfaces_at_its_version() {
     assert_eq!(got, want_sorted);
     assert_eq!(
         a.exports.iter().cloned().collect::<Vec<_>>(),
-        vec!["tehas:plugin/driver@2.0.0".to_string()]
+        vec![id("driver")]
     );
 }
 
@@ -76,37 +97,37 @@ fn an_engine_wasi_virt_did_not_run_on_is_refused_for_each_stream_import() {
 
 #[test]
 fn an_interface_of_the_test_world_is_refused() {
-    let listing = BUILT.replacen(
-        "  import tehas:plugin/log@2.0.0;\n",
-        "  import tehas:plugin/log@2.0.0;\n  import tehas:plugin/fake@2.0.0;\n",
-        1,
-    );
+    let listing = with(&format!("import {};", id("fake")), "");
     let listing = listing.replacen(
-        "package tehas:plugin@2.0.0 {\n",
-        "package tehas:plugin@2.0.0 {\n  interface fake {\n    reset: func();\n  }\n",
+        &package_line(),
+        &format!(
+            "{}  interface fake {{\n    reset: func();\n  }}\n",
+            package_line()
+        ),
         1,
     );
     let got = refused(&listing);
     assert_eq!(got.len(), 1, "{got:?}");
-    assert!(got[0].contains("tehas:plugin/fake@2.0.0"), "{got:?}");
+    assert!(got[0].contains(&id("fake")), "{got:?}");
 }
 
 #[test]
 fn the_plugin_world_at_another_version_is_refused() {
-    let listing = BUILT.replace("tehas:plugin/", "tehas:plugin-x/").replace(
-        "package tehas:plugin@2.0.0 {",
-        "package tehas:plugin-x@2.0.0 {",
-    );
+    let (package, version) = world_package();
+    let listing = BUILT
+        .replace(&format!("{package}/"), &format!("{package}-x/"))
+        .replace(
+            &format!("package {package}@"),
+            &format!("package {package}-x@"),
+        );
     let got = refused(&listing);
     // Seven imports, and the driver export is missing with an export of
     // its own in its place.
     assert_eq!(got.len(), 9, "{got:?}");
-    let listing = BUILT.replace("@2.0.0", "@2.1.0");
+    let listing = BUILT.replace(&format!("@{version}"), "@99.0.0");
     let got = refused(&listing);
-    assert!(
-        got.iter().any(|r| r.contains("tehas:plugin/fs@2.1.0")),
-        "{got:?}"
-    );
+    let other = format!("{package}/fs@99.0.0");
+    assert!(got.iter().any(|r| r.contains(&other)), "{got:?}");
 }
 
 #[test]
@@ -165,13 +186,14 @@ fn an_import_of_its_own_is_refused() {
 
 #[test]
 fn an_engine_without_the_driver_export_or_with_another_export_is_refused() {
-    let got = refused(&BUILT.replacen("  export tehas:plugin/driver@2.0.0;\n", "", 1));
+    let driver = format!("  export {};\n", id("driver"));
+    let got = refused(&BUILT.replacen(&driver, "", 1));
     assert_eq!(got.len(), 1, "{got:?}");
-    assert!(got[0].contains("tehas:plugin/driver@2.0.0"), "{got:?}");
+    assert!(got[0].contains(&id("driver")), "{got:?}");
 
-    let got = refused(&with("export tehas:plugin/log@2.0.0;", ""));
+    let got = refused(&with(&format!("export {};", id("log")), ""));
     assert_eq!(got.len(), 1, "{got:?}");
-    assert!(got[0].contains("export tehas:plugin/log@2.0.0"), "{got:?}");
+    assert!(got[0].contains(&format!("export {}", id("log"))), "{got:?}");
 
     let got = refused(&with("export poke: func();", ""));
     assert_eq!(got.len(), 1, "{got:?}");

@@ -45,13 +45,13 @@ const USAGE: &str = "xtask: usage: xtask engine-check --wit <dir> --listing <fil
 
 /// What the `plugin` world of api/wit lets the engine import and export:
 /// each as `<namespace>:<package>/<interface>@<version>`.
-pub struct Allowed {
-    pub imports: BTreeSet<String>,
-    pub exports: BTreeSet<String>,
+struct Allowed {
+    imports: BTreeSet<String>,
+    exports: BTreeSet<String>,
 }
 
 /// The interfaces the `plugin` world of the WIT in `wit` imports and exports.
-pub fn allowed(wit: &Path) -> Result<Allowed, String> {
+fn allowed(wit: &Path) -> Result<Allowed, String> {
     let at = |e: String| format!("{}: {e}", wit.display());
     let mut resolve = Resolve::default();
     let (package, _) = resolve.push_dir(wit).map_err(|e| at(format!("{e:#}")))?;
@@ -76,7 +76,7 @@ pub fn allowed(wit: &Path) -> Result<Allowed, String> {
 /// Each import and export of the listing's root world the engine may not
 /// have, and each export of the world it lacks, as a line. An error when the
 /// listing does not parse or names no root world.
-pub fn refusals(listing: &str, allowed: &Allowed) -> Result<Vec<String>, String> {
+fn refusals(listing: &str, allowed: &Allowed) -> Result<Vec<String>, String> {
     let mut resolve = Resolve::default();
     let package = resolve
         .push_source("listing", listing)
@@ -123,7 +123,7 @@ pub fn refusals(listing: &str, allowed: &Allowed) -> Result<Vec<String>, String>
 }
 
 /// The name the engine is published under: its sha256.
-pub fn name(engine: &[u8]) -> String {
+fn name(engine: &[u8]) -> String {
     let sum: String = Sha256::digest(engine)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -132,7 +132,7 @@ pub fn name(engine: &[u8]) -> String {
 }
 
 /// The command: the engine's name, or the exit code and what to say.
-pub fn check(args: &[String]) -> Result<String, (u8, String)> {
+pub(crate) fn check(args: &[String]) -> Result<String, (u8, String)> {
     let [f1, wit, f2, listing, f3, engine] = args else {
         return Err((64, USAGE.into()));
     };
