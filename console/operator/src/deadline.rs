@@ -64,6 +64,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_with_no_time_left_answers_timeout_and_never_starts() {
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set = ran.clone();
+        let answer: Result<(), Error> = call(Duration::ZERO, move || {
+            set.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        });
+        assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
+        thread::sleep(Duration::from_millis(50));
+        assert!(!ran.load(std::sync::atomic::Ordering::Acquire), "it ran");
+    }
+
+    #[test]
     fn a_call_that_panics_is_unavailable() {
         let answer: Result<(), Error> = call(FS_CALL, || panic!("a port's bug"));
         assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");

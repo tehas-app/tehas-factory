@@ -4,6 +4,7 @@
 //! deadline answers the world's `timeout` and the run goes on, each run has
 //! its own instance, and runs past the cap are refused.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -142,9 +143,14 @@ fn the_time_is_the_manifests_timeout_at_most_600_seconds() {
 
 /// What the stub host functions of `stub.wat` do.
 struct Stub {
-    /// How long `wait` blocks, and its own deadline.
+    /// How long `wait` blocks before its call, in the host function, which
+    /// no epoch reaches.
+    before: Duration,
+    /// How long `wait`'s call blocks, and its own deadline.
     sleep: Duration,
     deadline: Duration,
+    /// Set once `wait`'s call has run.
+    ran: Arc<AtomicBool>,
     /// `hold` waits on `entered`, then on `release`.
     gates: Option<(Arc<Barrier>, Arc<Barrier>)>,
 }
@@ -152,8 +158,10 @@ struct Stub {
 impl Stub {
     fn wait(sleep: Duration, deadline: Duration) -> Stub {
         Stub {
+            before: Duration::ZERO,
             sleep,
             deadline,
+            ran: Arc::new(AtomicBool::new(false)),
             gates: None,
         }
     }
@@ -166,9 +174,12 @@ fn stub_linker(operator: &Operator) -> Linker<Run<Stub>> {
         "wait",
         |store: StoreContextMut<'_, Run<Stub>>, (): ()| -> wasmtime::Result<(Result<(), Error>,)> {
             let run = store.data();
+            thread::sleep(run.data().before);
             let sleep = run.data().sleep;
+            let ran = run.data().ran.clone();
             Ok((run.call(run.data().deadline, move || {
                 thread::sleep(sleep);
+                ran.store(true, Ordering::Release);
                 Ok(())
             }),))
         },
@@ -249,6 +260,31 @@ fn a_host_calls_deadline_is_within_the_runs_time() {
 }
 
 #[test]
+fn a_host_call_made_after_the_runs_end_answers_timeout_and_never_runs() {
+    let stub = Stub {
+        before: Duration::from_millis(100),
+        ..Stub::wait(Duration::ZERO, Duration::from_secs(5))
+    };
+    let ran = stub.ran.clone();
+    let (ended, _) = wait(
+        stub,
+        Limits {
+            time: Duration::from_millis(20),
+            ..limits()
+        },
+    );
+    // The call is made 80 ms past the run's end: it answers `timeout`, and
+    // the run then traps on its time or ends first.
+    match ended {
+        Ok((answer, _)) => assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}"),
+        Err(Ended::Trapped(Cause::Time)) => {}
+        Err(other) => panic!("{other:?}"),
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(!ran.load(Ordering::Acquire), "the call ran after the run");
+}
+
+#[test]
 fn a_run_past_the_cap_is_refused_and_a_freed_slot_takes_the_next() {
     let operator = Operator::new(2).expect("an operator");
     let component = component(&operator, include_str!("limits/stub.wat"));
@@ -257,9 +293,8 @@ fn a_run_past_the_cap_is_refused_and_a_freed_slot_takes_the_next() {
     let release = Arc::new(Barrier::new(3));
     let held = |operator: &Operator| {
         let stub = Stub {
-            sleep: Duration::ZERO,
-            deadline: Duration::ZERO,
             gates: Some((entered.clone(), release.clone())),
+            ..Stub::wait(Duration::ZERO, Duration::ZERO)
         };
         operator.run(&component, &linker, limits(), stub, |store, instance| {
             let hold = instance.get_typed_func::<(), ()>(&mut *store, "hold")?;
