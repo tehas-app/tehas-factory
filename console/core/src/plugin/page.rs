@@ -25,12 +25,14 @@ use std::rc::{Rc, Weak};
 pub enum Part {
     /// An element: its name and its attributes, each name and value as a
     /// browser reads them (character references decoded, an SVG name in
-    /// its case, a foreign attribute as `prefix:name`), the line of its
-    /// tag, and, for a script, a style or an HTML element whose text is
-    /// raw text, the text it holds.
+    /// its case, a foreign attribute as `prefix:name`), whether it is an
+    /// SVG or MathML element rather than an HTML one, the line of its tag,
+    /// and, for a script, a style or an HTML element whose text is raw
+    /// text, the text it holds.
     Tag {
         name: String,
         attrs: Vec<(String, String)>,
+        foreign: bool,
         line: usize,
         body: Option<String>,
     },
@@ -39,7 +41,16 @@ pub enum Part {
     /// A parse error of the tokenizer, which a browser recovers from in a
     /// way a reader would have to know.
     Error { why: String, line: usize },
+    /// Elements nested deeper than 512, where a browser stops nesting: the
+    /// line of the first. The page past it is not read, so a
+    /// reader refuses the page.
+    Deep { line: usize },
 }
+
+/// How deep elements nest in a page that is read: a browser's own bound.
+/// Past it the reader stops building, so a page is read in time linear in
+/// its length and no walk of its tree goes deeper.
+const DEEPEST: usize = 512;
 
 /// The HTML elements whose text a browser reads as raw text to their end
 /// tag (`noscript` where scripting is on), and the script and the style of
@@ -82,15 +93,23 @@ pub fn parts(doc: &str, scripting: bool) -> Vec<Part> {
     // page's text is already decoded, so both are read on past.
     while !matches!(tok.feed(&input), TokenizerResult::Done) {}
     tok.end();
+    let sink = &tok.sink.inner.sink;
     let mut out = Vec::new();
-    walk(&tok.sink.inner.sink.doc, &mut out);
-    out.extend(tok.sink.said.into_inner());
+    let deep = walk(&sink.doc, &mut out);
+    if let Some(line) = sink.deep.get().or(deep) {
+        out.push(Part::Deep { line });
+    }
+    out.extend(tok.sink.said.take());
     out
 }
 
-/// The parts of `node`'s children, in order, into `out`.
-fn walk(node: &Handle, out: &mut Vec<Part>) {
-    for child in node.children.borrow().iter() {
+/// The parts of `doc`'s descendants, in the order of the tree, into `out`,
+/// with no recursion; the line of the first element deeper than
+/// [`DEEPEST`], if one is.
+fn walk(doc: &Handle, out: &mut Vec<Part>) -> Option<usize> {
+    let mut deep = None;
+    let mut todo: Vec<(Handle, usize)> = kids(doc).into_iter().rev().map(|c| (c, 1)).collect();
+    while let Some((child, depth)) = todo.pop() {
         match &child.kind {
             Kind::Element {
                 name,
@@ -99,13 +118,16 @@ fn walk(node: &Handle, out: &mut Vec<Part>) {
                 contents,
                 ..
             } => {
+                if depth > DEEPEST {
+                    deep = deep.or(Some(*line));
+                }
                 let local = name.local.to_string();
+                let html = &*name.ns == HTML;
                 let text = TEXT.contains(&local.as_str())
-                    && (&*name.ns == HTML || local == "script" || local == "style");
+                    && (html || local == "script" || local == "style");
+                let below = kids(&child);
                 let body = text.then(|| {
-                    child
-                        .children
-                        .borrow()
+                    below
                         .iter()
                         .filter_map(|c| match &c.kind {
                             Kind::Text(t) => Some(t.borrow().clone()),
@@ -126,23 +148,38 @@ fn walk(node: &Handle, out: &mut Vec<Part>) {
                             (n, a.value.to_string())
                         })
                         .collect(),
+                    foreign: !html,
                     line: *line,
                     body,
                 });
-                walk(child, out);
+                // The children first, then a template's contents.
                 if let Some(c) = contents {
-                    walk(c, out);
+                    todo.extend(kids(c).into_iter().rev().map(|k| (k, depth + 1)));
                 }
+                todo.extend(below.into_iter().rev().map(|k| (k, depth + 1)));
             }
             Kind::Comment { line } => out.push(Part::Comment { line: *line }),
             Kind::Document | Kind::Text(_) | Kind::Other => {}
         }
     }
+    deep
+}
+
+/// The children of `node`, in order.
+fn kids(node: &Handle) -> Vec<Handle> {
+    let mut out = Vec::new();
+    let mut at = node.first.borrow().clone();
+    while let Some(c) = at {
+        at = c.next.borrow().clone();
+        out.push(c);
+    }
+    out
 }
 
 /// The tokenizer's own errors, said apart from the tree builder's: the
 /// tree is what a browser builds, recovering, and a tokenizer's error is
-/// where the markup is not what it looks like.
+/// where the markup is not what it looks like. Once an element is nested
+/// past [`DEEPEST`], no more tokens reach the tree builder.
 struct Errors {
     inner: TreeBuilder<Handle, Sink>,
     said: RefCell<Vec<Part>>,
@@ -157,6 +194,9 @@ impl TokenSink for Errors {
                 why: why.into_owned(),
                 line: usize::try_from(line).unwrap_or(usize::MAX),
             });
+            return TokenSinkResult::Continue;
+        }
+        if self.inner.sink.deep.get().is_some() {
             return TokenSinkResult::Continue;
         }
         self.inner.process_token(token, line)
@@ -174,10 +214,38 @@ impl TokenSink for Errors {
 
 type Handle = Rc<Node>;
 
+/// A node of the tree, its children a list linked through `next` (held)
+/// and `prev` (weak), so a node goes in before its sibling, or out, in
+/// constant time. A node is freed with no recursion (its `Drop`).
 struct Node {
     kind: Kind,
     parent: RefCell<Weak<Node>>,
-    children: RefCell<Vec<Handle>>,
+    first: RefCell<Option<Handle>>,
+    last: RefCell<Weak<Node>>,
+    next: RefCell<Option<Handle>>,
+    prev: RefCell<Weak<Node>>,
+    /// How deep the node was put, from the document's 0: a template's
+    /// contents as deep as the template.
+    depth: Cell<usize>,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut todo: Vec<Handle> = Vec::new();
+        let take = |n: &mut Node, todo: &mut Vec<Handle>| {
+            todo.extend(n.first.get_mut().take());
+            todo.extend(n.next.get_mut().take());
+            if let Kind::Element { contents, .. } = &mut n.kind {
+                todo.extend(contents.take());
+            }
+        };
+        take(self, &mut todo);
+        while let Some(h) = todo.pop() {
+            if let Ok(mut n) = Rc::try_unwrap(h) {
+                take(&mut n, &mut todo);
+            }
+        }
+    }
 }
 
 enum Kind {
@@ -202,14 +270,24 @@ fn node(kind: Kind) -> Handle {
     Rc::new(Node {
         kind,
         parent: RefCell::new(Weak::new()),
-        children: RefCell::new(Vec::new()),
+        first: RefCell::new(None),
+        last: RefCell::new(Weak::new()),
+        next: RefCell::new(None),
+        prev: RefCell::new(Weak::new()),
+        depth: Cell::new(0),
     })
+}
+
+fn weak(n: Option<&Handle>) -> Weak<Node> {
+    n.map_or_else(Weak::new, Rc::downgrade)
 }
 
 /// The tree a browser builds, as html5ever's tree builder asks for it.
 struct Sink {
     doc: Handle,
     line: Cell<usize>,
+    /// The line of the first element put deeper than [`DEEPEST`].
+    deep: Cell<Option<usize>>,
     /// The name asked of a node that is no element, which the builder
     /// never asks.
     none: QualName,
@@ -220,29 +298,41 @@ impl Default for Sink {
         Sink {
             doc: node(Kind::Document),
             line: Cell::new(1),
+            deep: Cell::new(None),
             none: QualName::new(None, "".into(), "".into()),
         }
     }
 }
 
 impl Sink {
+    /// `target` out of its parent's children.
     fn detach(target: &Handle) {
-        let parent = target.parent.replace(Weak::new()).upgrade();
-        if let Some(parent) = parent {
-            parent
-                .children
-                .borrow_mut()
-                .retain(|c| !Rc::ptr_eq(c, target));
+        let Some(parent) = target.parent.replace(Weak::new()).upgrade() else {
+            return;
+        };
+        let prev = target.prev.replace(Weak::new()).upgrade();
+        let next = target.next.borrow_mut().take();
+        match &next {
+            Some(n) => *n.prev.borrow_mut() = weak(prev.as_ref()),
+            None => *parent.last.borrow_mut() = weak(prev.as_ref()),
+        }
+        match prev {
+            Some(p) => *p.next.borrow_mut() = next,
+            None => *parent.first.borrow_mut() = next,
         }
     }
 
-    /// `child` as a node: text joins a text node just before `at` in
-    /// `parent`'s children.
-    fn insert(parent: &Handle, at: usize, child: NodeOrText<Handle>) {
+    /// `child` as a child of `parent`, just before `before` or last: text
+    /// joins a text node just before it.
+    fn insert(&self, parent: &Handle, before: Option<&Handle>, child: NodeOrText<Handle>) {
+        let prev_of = || match before {
+            Some(b) => b.prev.borrow().upgrade(),
+            None => parent.last.borrow().upgrade(),
+        };
         let new = match child {
             NodeOrText::AppendText(t) => {
-                if let Some(prev) = at.checked_sub(1) {
-                    if let Kind::Text(s) = &parent.children.borrow()[prev].kind {
+                if let Some(p) = prev_of() {
+                    if let Kind::Text(s) = &p.kind {
                         s.borrow_mut().push_str(&t);
                         return;
                     }
@@ -254,10 +344,28 @@ impl Sink {
                 n
             }
         };
+        let prev = prev_of();
         *new.parent.borrow_mut() = Rc::downgrade(parent);
-        let mut children = parent.children.borrow_mut();
-        let at = at.min(children.len());
-        children.insert(at, new);
+        *new.prev.borrow_mut() = weak(prev.as_ref());
+        *new.next.borrow_mut() = before.cloned();
+        match before {
+            Some(b) => *b.prev.borrow_mut() = Rc::downgrade(&new),
+            None => *parent.last.borrow_mut() = Rc::downgrade(&new),
+        }
+        let depth = parent.depth.get() + 1;
+        new.depth.set(depth);
+        if let Kind::Element { line, contents, .. } = &new.kind {
+            if let Some(c) = contents {
+                c.depth.set(depth);
+            }
+            if depth > DEEPEST && self.deep.get().is_none() {
+                self.deep.set(Some(*line));
+            }
+        }
+        match prev {
+            Some(p) => *p.next.borrow_mut() = Some(new),
+            None => *parent.first.borrow_mut() = Some(new),
+        }
     }
 }
 
@@ -304,8 +412,7 @@ impl TreeSink for Sink {
     }
 
     fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
-        let at = parent.children.borrow().len();
-        Self::insert(parent, at, child);
+        self.insert(parent, None, child);
     }
 
     fn append_based_on_parent_node(
@@ -342,13 +449,7 @@ impl TreeSink for Sink {
         let Some(parent) = sibling.parent.borrow().upgrade() else {
             return;
         };
-        let at = parent
-            .children
-            .borrow()
-            .iter()
-            .position(|c| Rc::ptr_eq(c, sibling))
-            .unwrap_or(0);
-        Self::insert(&parent, at, new_node);
+        self.insert(&parent, Some(sibling), new_node);
     }
 
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
@@ -367,10 +468,10 @@ impl TreeSink for Sink {
     }
 
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
-        let moved: Vec<Handle> = node.children.borrow_mut().drain(..).collect();
-        for c in moved {
-            *c.parent.borrow_mut() = Rc::downgrade(new_parent);
-            new_parent.children.borrow_mut().push(c);
+        loop {
+            let first = node.first.borrow().clone();
+            let Some(c) = first else { break };
+            self.insert(new_parent, None, NodeOrText::AppendNode(c));
         }
     }
 
@@ -400,8 +501,29 @@ mod tests {
                 .iter()
                 .map(|(n, v)| (n.to_string(), v.to_string()))
                 .collect(),
+            foreign: false,
             line,
             body: body.map(String::from),
+        }
+    }
+
+    /// An SVG or MathML element's part.
+    fn fx(name: &str, attrs: &[(&str, &str)], line: usize, body: Option<&str>) -> Part {
+        match tag(name, attrs, line, body) {
+            Part::Tag {
+                name,
+                attrs,
+                line,
+                body,
+                ..
+            } => Part::Tag {
+                name,
+                attrs,
+                foreign: true,
+                line,
+                body,
+            },
+            other => other,
         }
     }
 
@@ -448,29 +570,29 @@ mod tests {
         assert_eq!(
             tags("<svg><title><meta http-equiv=refresh></title></svg>"),
             [
-                tag("svg", &[], 1, None),
-                tag("title", &[], 1, None),
+                fx("svg", &[], 1, None),
+                fx("title", &[], 1, None),
                 tag("meta", &[("http-equiv", "refresh")], 1, None),
             ]
         );
         assert_eq!(
             tags("<svg><style>a&amp;b</style></svg>"),
-            [tag("svg", &[], 1, None), tag("style", &[], 1, Some("a&b"))]
+            [fx("svg", &[], 1, None), fx("style", &[], 1, Some("a&b"))]
         );
         assert_eq!(
             tags("<svg><a xlink:href=x onclick=y /><foreignObject><p>x</p></foreignObject></svg>"),
             [
-                tag("svg", &[], 1, None),
-                tag("a", &[("xlink:href", "x"), ("onclick", "y")], 1, None),
-                tag("foreignObject", &[], 1, None),
+                fx("svg", &[], 1, None),
+                fx("a", &[("xlink:href", "x"), ("onclick", "y")], 1, None),
+                fx("foreignObject", &[], 1, None),
                 tag("p", &[], 1, None),
             ]
         );
         assert_eq!(
             tags("<math><title><img src=x></title></math>"),
             [
-                tag("math", &[], 1, None),
-                tag("title", &[], 1, None),
+                fx("math", &[], 1, None),
+                fx("title", &[], 1, None),
                 tag("img", &[("src", "x")], 1, None),
             ]
         );
@@ -525,5 +647,44 @@ mod tests {
             .filter(|p| matches!(p, Part::Error { .. }))
             .count();
         assert_eq!((comments, errors), (2, 2), "{got:?}");
+    }
+
+    /// A page nested past 512 levels is said to be, once, at its first
+    /// element that deep; the tree is built and freed with no recursion, on
+    /// a thread of the default 2 MiB stack, and no deeper than that.
+    #[test]
+    fn a_page_nested_past_512_levels_is_said() {
+        let at = |n: usize| {
+            let doc = format!("<p>\n{}", "<div>".repeat(n));
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let got = parts(&doc, true);
+                    let deep: Vec<&Part> = got
+                        .iter()
+                        .filter(|p| matches!(p, Part::Deep { .. }))
+                        .collect();
+                    let tags = got.iter().filter(|p| matches!(p, Part::Tag { .. })).count();
+                    (format!("{deep:?}"), tags)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        // html and body are two levels, so 510 divs are the deepest read.
+        assert_eq!(at(510), ("[]".to_string(), 514));
+        assert_eq!(at(511), ("[Deep { line: 2 }]".to_string(), 515));
+        let (deep, tags) = at(50_000);
+        assert_eq!(deep, "[Deep { line: 2 }]");
+        assert!(tags < 600, "{tags}");
+    }
+
+    /// A template's contents count as deep as the template.
+    #[test]
+    fn a_template_does_not_reset_the_depth() {
+        let doc = format!("{}<template>{}", "<div>".repeat(300), "<div>".repeat(300));
+        assert!(parts(&doc, true)
+            .iter()
+            .any(|p| matches!(p, Part::Deep { line: 1 })));
     }
 }

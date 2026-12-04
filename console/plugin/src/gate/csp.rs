@@ -21,6 +21,9 @@ pub enum Refused {
     /// An attribute such as `onclick`, by its name.
     Handler(String),
     Refresh,
+    /// Elements nested deeper than 512, where a browser stops nesting and
+    /// the reader stops reading.
+    Deep,
 }
 
 impl Refused {
@@ -28,6 +31,7 @@ impl Refused {
         match self {
             Refused::Handler(name) => format!("it has an inline event handler ({name})"),
             Refused::Refresh => "it has a meta refresh".to_string(),
+            Refused::Deep => "it nests elements deeper than 512".to_string(),
         }
     }
 }
@@ -144,7 +148,10 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
 /// and `<math>` and every attribute's name are what a browser reads, with
 /// scripting on and off, and a block's text, its line ends as line feeds
 /// and its references decoded where a browser decodes them, is the text a
-/// browser takes the hash of. What the reader before it refused stays
+/// browser takes the hash of. A page nested deeper than 512 elements, past
+/// what a browser builds, is refused, so the reader stops building there
+/// and a page is read in time linear in its length on any thread. What
+/// the reader before it refused stays
 /// refused ([`earlier`]): a handler or a refresh in what a browser reads as
 /// text or a comment serves an error page all the same.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
@@ -153,11 +160,12 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
     let mut out = Blocks::default();
     for scripting in [false, true] {
         for part in page::parts(&text, scripting) {
-            let Part::Tag {
-                name, attrs, body, ..
-            } = part
-            else {
-                continue;
+            let (name, attrs, body) = match part {
+                Part::Tag {
+                    name, attrs, body, ..
+                } => (name, attrs, body),
+                Part::Deep { .. } => return Err(Refused::Deep),
+                Part::Comment { .. } | Part::Error { .. } => continue,
             };
             if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
                 return Err(Refused::Handler(k.clone()));

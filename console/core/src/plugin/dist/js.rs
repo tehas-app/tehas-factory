@@ -66,12 +66,13 @@ pub fn read(text: &str) -> Result<Facts, String> {
     read_as(text, SourceType::mjs(), false)
 }
 
-/// Read `text`, a file of a library the manifest lists: its imports and
-/// its uses of `tehas` as the plugin's own code, an `import()` of a
-/// computed name refused, but the readable-code rules (no `eval`,
-/// `Function` or `constructor`, no HTML-like comment, no `with`, no source
-/// map) left to the library's upstream. Read as a module, or as a classic
-/// script where it is not one. Err: it parses as neither.
+/// Read `text`, a file of a library the manifest lists: its imports as
+/// written and its uses of `tehas` as the plugin's own code, an `import()`
+/// of a computed name refused, and `eval` refused as any name, property or
+/// string, for it can import what no import shows; the other readable-code
+/// rules (no `Function` or `constructor`, no HTML-like comment, no `with`,
+/// no source map) are left to the library's upstream. Read as a module, or
+/// as a classic script where it is not one. Err: it parses as neither.
 pub fn read_library(text: &str) -> Result<Facts, String> {
     read_as(text, SourceType::mjs(), true)
         .or_else(|first| read_as(text, SourceType::script(), true).map_err(|_| first))
@@ -136,7 +137,8 @@ fn read_as(text: &str, kind: SourceType, library: bool) -> Result<Facts, String>
 
 struct Walker<'s> {
     text: &'s str,
-    /// A listed library's file, held to the import and `tehas` rules only.
+    /// A listed library's file, held to the import and `tehas` rules and
+    /// no `eval` only.
     library: bool,
     facts: Facts,
     /// Each local name of the tehas API: an interface, or (None) the whole
@@ -191,9 +193,10 @@ impl Walker<'_> {
         });
     }
 
-    /// A name refused in any place it is written.
+    /// A name refused in any place it is written: in a listed library,
+    /// `eval` alone.
     fn name(&mut self, name: &str, at: u32) {
-        if self.library {
+        if self.library && name != "eval" {
             return;
         }
         if let Some((_, why)) = REFUSED.iter().find(|(n, _)| *n == name) {
@@ -361,11 +364,8 @@ impl<'a> Visit<'a> for Walker<'_> {
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         self.inert.push(it.span);
-        if self.library {
-            return;
-        }
         if let Some(v) = it.value.as_str() {
-            if REFUSED.iter().any(|(n, _)| *n == v) {
+            if REFUSED.iter().any(|(n, _)| *n == v) && (!self.library || v == "eval") {
                 self.refuse(
                     it.span.start,
                     format!("a string that spells {v}, which a computed property reaches"),
@@ -375,9 +375,9 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
-        if let (false, [only]) = (self.library, it.quasis.as_slice()) {
+        if let [only] = it.quasis.as_slice() {
             if let Some(v) = only.value.cooked.and_then(|c| c.as_str()) {
-                if REFUSED.iter().any(|(n, _)| *n == v) {
+                if REFUSED.iter().any(|(n, _)| *n == v) && (!self.library || v == "eval") {
                     self.refuse(
                         it.span.start,
                         format!("a string that spells {v}, which a computed property reaches"),

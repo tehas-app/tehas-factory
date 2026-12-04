@@ -136,6 +136,10 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
         .chain(m.adapter.as_ref().map(|a| a.component.as_str()))
         .collect();
     let mut sizes: BTreeMap<&str, u64> = BTreeMap::new();
+    // A listed library's JavaScript, kept to be read if the plugin's own
+    // code or pages reach it (`reached`), through its imports or a load.
+    let mut libraries: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut reached: BTreeSet<String> = BTreeSet::new();
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
@@ -163,8 +167,7 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
                     "{path}: its sha256 is not the one vendor[{lib}] lists"
                 )),
                 Some(_) if path.ends_with(".js") || path.ends_with(".mjs") => {
-                    let said = code(m, path, bytes, Side::Library, &paths, &listed);
-                    out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                    libraries.insert(path.as_str(), bytes.as_slice());
                 }
                 Some(_) => {}
             }
@@ -188,17 +191,34 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
                 "{path}: a .wasm the manifest's wasm and view_wasm do not list"
             )),
             "js" | "mjs" => {
-                let said = code(m, path, bytes, side, &paths, &listed);
+                let said = code(m, path, bytes, side, &paths, &listed, &mut reached);
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             "html" | "css" => {
-                let said = page(path, bytes, ext == "html", side, &paths, &listed);
+                let said = page(path, bytes, ext == "html", side, &paths, &listed, &mut reached);
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             _ => out.push(format!(
                 "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"
             )),
         }
+    }
+    // A listed file no import or load of the plugin's reaches (a library's
+    // own tools) runs in no driver and no view: its sha256 is held, not the
+    // library rule. A reached file's own imports reach on.
+    let mut said: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut todo: Vec<String> = reached.iter().cloned().collect();
+    while let Some(path) = todo.pop() {
+        let Some((path, bytes)) = libraries.remove_entry(path.as_str()) else {
+            continue;
+        };
+        let mut more = BTreeSet::new();
+        let got = code(m, path, bytes, Side::Library, &paths, &listed, &mut more);
+        said.insert(path, got);
+        todo.extend(more);
+    }
+    for (path, got) in said {
+        out.extend(got.into_iter().map(|w| format!("{path}: {w}")));
     }
     for (path, (lib, _)) in &listed {
         if !paths.contains(path.as_str()) {
@@ -289,6 +309,7 @@ fn code(
     side: Side,
     paths: &BTreeSet<&str>,
     listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
 ) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return vec!["not UTF-8 text".to_string()];
@@ -317,6 +338,7 @@ fn code(
     };
     out.extend(facts.refusals);
     for i in &facts.imports {
+        reach(path, &i.spec, listed, reached);
         if let Some(why) = import(path, &i.spec, side, paths, listed) {
             out.push(format!(
                 "line {}: imports {}, {why}",
@@ -334,6 +356,21 @@ fn code(
         }
     }
     out
+}
+
+/// The listed file `spec` names from `from`, if it names one, into
+/// `reached`.
+fn reach(
+    from: &str,
+    spec: &str,
+    listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
+) {
+    if let Ok(to) = resolve(from, spec) {
+        if listed.contains_key(&to) {
+            reached.insert(to);
+        }
+    }
 }
 
 /// Why a module `spec` imported from `from` breaks the rules of its side;
@@ -408,7 +445,10 @@ const ORIGIN: &str = "https://plugin.invalid/";
 
 /// The file of `dist/` that `spec` names from the file at `from`, as the
 /// URL parser of the WHATWG URL standard resolves it (a browser's own):
-/// its query and fragment dropped. Err: why it names none. A backslash or
+/// its query and fragment dropped. Err: why it names none. An address with
+/// a scheme is refused, whatever it names (`https:a.html` is a path on an
+/// https origin and a host on an http one), but `data:`, which is never a
+/// file of `dist/` and which the caller may keep for an image. A backslash or
 /// an ASCII control character is refused outright: a browser reads a `\`
 /// as a `/`, and drops a tab or a line feed anywhere and a control at
 /// either end, so the address it reads is not the one written.
@@ -418,6 +458,9 @@ fn resolve(from: &str, spec: &str) -> Result<String, String> {
             "a backslash or a control character, which a browser reads as another address"
                 .to_string(),
         );
+    }
+    if scheme(spec).is_some_and(|s| !s.eq_ignore_ascii_case("data")) {
+        return Err("an outside URL".to_string());
     }
     let base = url::Url::parse(ORIGIN)
         .and_then(|o| o.join(from))
@@ -435,6 +478,17 @@ fn resolve(from: &str, spec: &str) -> Result<String, String> {
     Ok(path.to_string())
 }
 
+/// The scheme `spec` starts with, as the URL parser reads one past
+/// leading spaces: a letter, then letters, digits, `+`, `-` and `.`, then
+/// a `:`.
+fn scheme(spec: &str) -> Option<&str> {
+    let (s, _) = spec.trim_ascii_start().split_once(':')?;
+    let mut b = s.bytes();
+    (b.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && b.all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c)))
+    .then_some(s)
+}
+
 /// The rules of a page or a style sheet: what it loads stays in the
 /// plugin, and a page holds no script of its own.
 fn page(
@@ -444,6 +498,7 @@ fn page(
     side: Side,
     paths: &BTreeSet<&str>,
     listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
 ) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return vec!["not UTF-8 text".to_string()];
@@ -456,6 +511,7 @@ fn page(
     let mut out = read.refusals;
     for r in &read.refs {
         let url = r.url.as_str();
+        reach(path, url, listed, reached);
         if url.is_empty() || url.starts_with('#') {
             continue;
         }

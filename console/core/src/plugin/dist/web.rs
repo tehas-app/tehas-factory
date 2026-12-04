@@ -57,7 +57,7 @@ const MEDIA: [&str; 8] = [
 pub fn html(text: &str) -> Read {
     let mut r = Read::default();
     for part in page::parts(text, true) {
-        let (tag, attrs, line, body) = match part {
+        let (tag, attrs, foreign, line, body) = match part {
             Part::Comment { line } => {
                 r.refusals.push(format!(
                     "line {line}: an HTML comment, which vetting does not read past"
@@ -70,12 +70,19 @@ pub fn html(text: &str) -> Read {
                 ));
                 continue;
             }
+            Part::Deep { line } => {
+                r.refusals.push(format!(
+                    "line {line}: elements nested deeper than 512, past what a browser builds"
+                ));
+                continue;
+            }
             Part::Tag {
                 name,
                 attrs,
+                foreign,
                 line,
                 body,
-            } => (name, attrs, line, body),
+            } => (name, attrs, foreign, line, body),
         };
         match tag.as_str() {
             "base" => r.refusals.push(format!(
@@ -87,7 +94,7 @@ pub fn html(text: &str) -> Read {
             "plaintext" => r.refusals.push(format!(
                 "line {line}: a <plaintext>, whose text runs to the end of the page"
             )),
-            _ => tag_attributes(&mut r, &tag, &attrs, line),
+            _ => tag_attributes(&mut r, &tag, &attrs, foreign, line),
         }
         let Some(body) = body else { continue };
         match tag.as_str() {
@@ -118,8 +125,11 @@ pub fn html(text: &str) -> Read {
     r
 }
 
-/// What the attributes of one tag load, and the script they hold.
-fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], line: usize) {
+/// What the attributes of one tag load, and the script they hold. An SVG
+/// or MathML element's other attributes are read as CSS where they hold a
+/// `(`: `fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and the
+/// markers take a `url()`.
+fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], foreign: bool, line: usize) {
     let media = MEDIA.contains(&tag);
     let refresh = tag == "meta"
         && attrs
@@ -143,6 +153,9 @@ fn tag_attributes(r: &mut Read, tag: &str, attrs: &[(String, String)], line: usi
             || ["ping", "style", "srcdoc"].contains(&name.as_str())
             || (refresh && name == "content");
         if !reads {
+            if foreign && value.contains('(') {
+                merge(r, css(value), line);
+            }
             continue;
         }
         let image =
