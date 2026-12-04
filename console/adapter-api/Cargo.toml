@@ -1,0 +1,29 @@
+# tehas-adapter-api, the host side of the adapter's world, `tehas:adapter`
+# in ../../api/adapter (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+# 10.2): the bindings, the crossing of each port type both ways, and a shim
+# that answers the ports' traits over an adapter component's instance. A
+# library member of the workspace in ../Cargo.toml.
+[package]
+name = "tehas-adapter-api"
+version = "0.1.0"
+edition = "2021"
+# wasmtime 51's own floor.
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+# The types and traits the world is written from, and the shim answers.
+tehas-ports = { path = "../ports" }
+# The component bindings of api/adapter (src/bindings.rs). Only what
+# bindgen! needs: no compiler, no cache, no WASI.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }
+
+[dev-dependencies]
+# Compiles the probe component the laws run through (tests/probe): the
+# same wasmtime, with a compiler, for the tests only.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
+# The probe is written from the WIT: its core module as WAT, wrapped into a
+# component with the world's types, as a component's own build does.
+wat = "1"
+wit-component = { version = "0.263", default-features = false }
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }

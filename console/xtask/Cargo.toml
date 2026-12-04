@@ -21,6 +21,14 @@ path = "src/main.rs"
 js-component-bindgen = { version = "=2.19.1", default-features = false }
 # The Resolve that js-component-bindgen takes: its wit-parser.
 wit-parser = { version = "0.259", default-features = false, features = ["std"] }
+# adapter-wit reads console/ports' traits and types to write the adapter's
+# world (src/adapter_wit.rs): the syn the workspace builds already, with its
+# parser of whole items.
+syn = { version = "2", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit-mut"] }
+# A type as the source wrote it, for an error that names it, and the rest of
+# an id's macro call.
+quote = { version = "1", default-features = false }
+proc-macro2 = { version = "1", default-features = false }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde_json = "1"
 sha2 = "0.10"
