@@ -8,7 +8,7 @@
 //! - `shim`: the ports' traits over one pass's instance of an adapter.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
-//! through a component, in `tests/identity_laws.rs`.
+//! through a component, in `tests/laws`, a module for each handle.
 
 pub mod bindings;
 pub mod cross;

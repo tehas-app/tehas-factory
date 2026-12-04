@@ -7,13 +7,16 @@
 //! that holds on the fake holds through the component only if nothing is
 //! lost on the way.
 
+mod code_host;
+mod tickets;
+
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::{cross, Adapter};
-use tehas_ports::{AccountId, Caller, Got, Identity, Login, Outcome, SignInState, Site};
+use tehas_ports::{AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{Config, Engine, Store, StoreContextMut};
 use wit_parser::abi::{AbiVariant, WasmType};
@@ -228,6 +231,17 @@ pub enum Lie {
     Trap,
     /// Making a handle traps.
     TrapOpen,
+    /// `count` answers this text.
+    Count(String),
+    /// `several` answers the fake's answers without the first key asked,
+    /// and with a key that was not asked.
+    Several,
+    /// `new-ticket-link` answers this text.
+    NewTicketLink(String),
+    /// `file` answers these bytes.
+    File(Vec<u8>),
+    /// `resolve-tag` answers this text.
+    ResolveTag(String),
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -242,26 +256,70 @@ pub struct Host {
 /// The host's identity handle, as the probe holds it.
 struct Held;
 
+/// The host's tickets handle, as the probe holds it.
+pub(crate) struct HeldTickets;
+
+/// The host's code host handle, as the probe holds it.
+pub(crate) struct HeldCodeHost;
+
 type Handles = Box<dyn Identity + Send>;
 
 impl Host {
-    /// The handle `h` names, unless the host lies by trapping.
-    fn handle(&mut self, h: &Resource<Held>) -> wasmtime::Result<&mut Handles> {
+    /// The handle `rep` names, of type `H`, unless the host lies by
+    /// trapping.
+    pub(crate) fn handle<H: 'static>(&mut self, rep: u32) -> wasmtime::Result<&mut H> {
         if matches!(self.lie, Lie::Trap) {
             return Err(wasmtime::format_err!("the probe's host traps"));
         }
-        Ok(self
-            .table
-            .get_mut(&Resource::<Handles>::new_borrow(h.rep()))?)
+        Ok(self.table.get_mut(&Resource::<H>::new_borrow(rep))?)
+    }
+
+    /// What the host answers in place of the fake.
+    pub(crate) fn lie(&self) -> &Lie {
+        &self.lie
+    }
+
+    /// Makes a handle of the site, as a resource of `R` holding an `H`.
+    pub(crate) fn open<R: 'static, H: Send + 'static>(
+        &mut self,
+        by: w::Actor,
+        caller: String,
+        make: impl FnOnce(&dyn Site, &Actor, Caller) -> Got<H>,
+    ) -> wasmtime::Result<Result<Resource<R>, w::Outcome>> {
+        let caller = Caller::new(Box::leak(caller.into_boxed_str()));
+        if matches!(self.lie, Lie::TrapOpen) {
+            return Err(wasmtime::format_err!("the probe's host traps"));
+        }
+        Ok(
+            match make(self.site.as_ref(), &cross::from::actor(by), caller) {
+                Ok(h) => {
+                    self.held.fetch_add(1, Ordering::SeqCst);
+                    Ok(Resource::<R>::new_own(self.table.push(h)?.rep()))
+                }
+                Err(o) => Err(cross::to::outcome(&o)),
+            },
+        )
+    }
+
+    /// Drops the handle `rep` names, of type `H`.
+    pub(crate) fn drop_handle<H: 'static>(&mut self, rep: u32) -> wasmtime::Result<()> {
+        self.table.delete(Resource::<H>::new_own(rep))?;
+        self.held.fetch_sub(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
 /// A port's answer as the world writes it.
-fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w::Outcome>,) {
+pub(crate) fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w::Outcome>,) {
     (answer.map(to).map_err(|o| cross::to::outcome(&o)),)
 }
 
-type Ctx<'a> = StoreContextMut<'a, Host>;
+/// A value the probe was given, read as the port's, or a trap.
+pub(crate) fn arg<T>(read: Got<T>) -> wasmtime::Result<T> {
+    read.map_err(|o| wasmtime::format_err!("the probe was given what does not read: {o:?}"))
+}
+
+pub(crate) type Ctx<'a> = StoreContextMut<'a, Host>;
 
 /// The world's imports, answered from the host's site: each function by the
 /// name the WIT gives it, its types the world's own, which wasmtime checks
@@ -271,12 +329,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.resource(
         "identity",
         ResourceType::host::<Held>(),
-        |mut s: Ctx<'_>, rep| {
-            let host = s.data_mut();
-            host.table.delete(Resource::<Handles>::new_own(rep))?;
-            host.held.fetch_sub(1, Ordering::SeqCst);
-            Ok(())
-        },
+        |mut s: Ctx<'_>, rep| s.data_mut().drop_handle::<Handles>(rep),
     )?;
     i.func_wrap("realms", |s: Ctx<'_>, (): ()| {
         let realms: Vec<w::Realm> = s
@@ -291,25 +344,16 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[static]identity.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
-            let caller = Caller::new(Box::leak(caller.into_boxed_str()));
-            let host = s.data_mut();
-            if matches!(host.lie, Lie::TrapOpen) {
-                return Err(wasmtime::format_err!("the probe's host traps"));
-            }
-            let opened = match host.site.identity(&cross::from::actor(by), caller) {
-                Ok(h) => {
-                    host.held.fetch_add(1, Ordering::SeqCst);
-                    Ok(Resource::<Held>::new_own(host.table.push(h)?.rep()))
-                }
-                Err(o) => Err(cross::to::outcome(&o)),
-            };
+            let opened = s
+                .data_mut()
+                .open::<Held, Handles>(by, caller, |site, by, caller| site.identity(by, caller))?;
             Ok((opened,))
         },
     )?;
     i.func_wrap(
         "[method]identity.take-reports",
         |mut s: Ctx<'_>, (h,): (Resource<Held>,)| {
-            let reports = s.data_mut().handle(&h)?.take_reports();
+            let reports = s.data_mut().handle::<Handles>(h.rep())?.take_reports();
             let reports: Vec<w::Report> = reports.iter().map(cross::to::report).collect();
             Ok((reports,))
         },
@@ -319,7 +363,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h,): (Resource<Held>,)| {
             let host = s.data_mut();
             let lie = host.lie.clone();
-            let handle = host.handle(&h)?;
+            let handle = host.handle::<Handles>(h.rep())?;
             if let Lie::Me(o) = lie {
                 return Ok(got::<w::Account, _>(Err(o), |a| a));
             }
@@ -329,14 +373,20 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]identity.standing",
         |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s.data_mut().handle(&h)?.standing(&AccountId::new(who));
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .standing(&AccountId::new(who));
             Ok(got(answer, cross::to::standing))
         },
     )?;
     i.func_wrap(
         "[method]identity.account",
         |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s.data_mut().handle(&h)?.account(&AccountId::new(who));
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .account(&AccountId::new(who));
             Ok(got(answer, |a| cross::to::account(&a)))
         },
     )?;
@@ -345,7 +395,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, login): (Resource<Held>, String)| {
             let answer = s
                 .data_mut()
-                .handle(&h)?
+                .handle::<Handles>(h.rep())?
                 .account_by_login(&Login::new(login));
             Ok(got(answer, |a| cross::to::account(&a)))
         },
@@ -353,14 +403,20 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]identity.is-organisation",
         |mut s: Ctx<'_>, (h, name): (Resource<Held>, String)| {
-            let answer = s.data_mut().handle(&h)?.is_organisation(&Login::new(name));
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .is_organisation(&Login::new(name));
             Ok(got(answer, |b| b))
         },
     )?;
     i.func_wrap(
         "[method]identity.assignable",
         |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s.data_mut().handle(&h)?.assignable(&AccountId::new(who));
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .assignable(&AccountId::new(who));
             Ok(got(answer, |b| b))
         },
     )?;
@@ -369,7 +425,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, state): (Resource<Held>, String)| {
             let host = s.data_mut();
             let lie = host.lie.clone();
-            let handle = host.handle(&h)?;
+            let handle = host.handle::<Handles>(h.rep())?;
             if let Lie::WebLink(text) = lie {
                 return Ok((Ok::<_, w::Outcome>(text),));
             }
@@ -377,6 +433,8 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             Ok(got(answer, |l| l.as_str().to_string()))
         },
     )?;
+    tickets::link(&mut i)?;
+    code_host::link(&mut i)?;
     Ok(())
 }
 

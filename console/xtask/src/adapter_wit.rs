@@ -10,7 +10,15 @@
 //! - an enum of names alone is an `enum`, any other a `variant`, and a case
 //!   of fields its own record, `<enum>-<case>`. An enum that may grow ends
 //!   in `Unknown`, so its WIT ends in `unknown`;
-//! - no `u64` crosses (part 5): a `u64` is its decimal text;
+//! - a generic type is written once for each use, named by its arguments:
+//!   `Took<Tag>` is `took-tag`;
+//! - a type that holds itself in a `Box` holds `<type>-inner` there, the
+//!   type written again without the cases that hold it: WIT has no
+//!   recursive type;
+//! - no `u64` crosses (part 5): a `u64`, and a `number!`, is its decimal
+//!   text;
+//! - the ports' types are the public ones of `lib.rs` and the modules it
+//!   re-exports whole;
 //! - every type is in the imported `outcome`, the world's one type owner.
 //!   `site` exports `Site`'s methods and one resource for each handle,
 //!   which `open` makes as the site's method does.
@@ -44,12 +52,19 @@ pub struct World {
     pub site: &'static [&'static str],
     /// Methods core answers itself, never asked of an adapter.
     pub cores: &'static [(&'static str, &'static str)],
+    /// Methods not in the world yet, which the shim refuses
+    /// `Refused(Unsupported)` until they join.
+    pub later: &'static [(&'static str, &'static str)],
 }
 
 /// The world as it stands. The handles join one at a time; each holds its
 /// trait's methods whole.
 pub const PORTS: World = World {
-    handles: &[("Identity", "identity")],
+    handles: &[
+        ("Identity", "identity"),
+        ("Tickets", "tickets"),
+        ("CodeHost", "code_host"),
+    ],
     site: &["realms"],
     // No secret crosses into the engine (10.2): core mints the tokens and
     // keeps a person's sign-in, and answers these itself.
@@ -57,6 +72,13 @@ pub const PORTS: World = World {
         ("Identity", "token"),
         ("Identity", "token_over"),
         ("Identity", "signed_in"),
+    ],
+    // A file's bytes into a writer cross as a stream, and a remote crosses
+    // as its URL with the host's credential (10.2): both to come.
+    later: &[
+        ("CodeHost", "download"),
+        ("CodeHost", "archive"),
+        ("CodeHost", "remote"),
     ],
 };
 
@@ -119,6 +141,8 @@ enum Def {
     Alias(syn::ItemType),
     /// An `opaque!` or `checked!` id: text.
     Id(Vec<Attribute>),
+    /// A `number!`: a `NonZeroU64`, so its decimal text.
+    Number(Vec<Attribute>),
     /// Two definitions of one name: an error if the world reaches it.
     Twice,
 }
@@ -137,6 +161,10 @@ fn cfg_test(attrs: &[Attribute]) -> bool {
     })
 }
 
+fn public(vis: &syn::Visibility) -> bool {
+    matches!(vis, syn::Visibility::Public(_))
+}
+
 impl Ports {
     fn read(sources: &[(String, String)]) -> Result<Ports, String> {
         let mut ports = Ports {
@@ -153,14 +181,23 @@ impl Ports {
     fn items(&mut self, items: &[Item]) {
         for item in items {
             match item {
-                Item::Struct(s) => self.def(s.ident.to_string(), Def::Struct(s.clone())),
-                Item::Enum(e) => self.def(e.ident.to_string(), Def::Enum(e.clone())),
-                Item::Type(t) => self.def(t.ident.to_string(), Def::Alias(t.clone())),
+                // A type the crate keeps to itself is no port type.
+                Item::Struct(s) if public(&s.vis) => {
+                    self.def(s.ident.to_string(), Def::Struct(s.clone()))
+                }
+                Item::Enum(e) if public(&e.vis) => {
+                    self.def(e.ident.to_string(), Def::Enum(e.clone()))
+                }
+                Item::Type(t) if public(&t.vis) => {
+                    self.def(t.ident.to_string(), Def::Alias(t.clone()))
+                }
                 Item::Trait(t) => {
                     self.traits.insert(t.ident.to_string(), t.clone());
                 }
                 Item::Macro(m)
-                    if m.mac.path.is_ident("opaque") || m.mac.path.is_ident("checked") =>
+                    if m.mac.path.is_ident("opaque")
+                        || m.mac.path.is_ident("checked")
+                        || m.mac.path.is_ident("number") =>
                 {
                     let parse = |input: syn::parse::ParseStream| {
                         let attrs = input.call(Attribute::parse_outer)?;
@@ -171,7 +208,12 @@ impl Ports {
                     if let Ok((attrs, ident)) =
                         syn::parse::Parser::parse2(parse, m.mac.tokens.clone())
                     {
-                        self.def(ident.to_string(), Def::Id(attrs));
+                        let def = if m.mac.path.is_ident("number") {
+                            Def::Number(attrs)
+                        } else {
+                            Def::Id(attrs)
+                        };
+                        self.def(ident.to_string(), def);
                     }
                 }
                 Item::Mod(m) if !cfg_test(&m.attrs) => {
@@ -261,6 +303,13 @@ struct Writer<'a> {
     world: &'a World,
     reached: RefCell<BTreeSet<String>>,
     used: RefCell<BTreeSet<String>>,
+    /// Each use of a generic port type, by the WIT name it is written
+    /// under: the type, and its arguments.
+    uses: RefCell<BTreeMap<String, (String, Vec<Type>)>>,
+    /// The type being written, and each type written again without the
+    /// cases that hold it: WIT has no recursive type.
+    writing: RefCell<String>,
+    inner: RefCell<BTreeMap<String, String>>,
 }
 
 fn last(path: &syn::Path) -> Option<&syn::PathSegment> {
@@ -279,6 +328,22 @@ fn args(seg: &syn::PathSegment) -> Vec<&Type> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Whether a case's fields hold a `Box` of `name`.
+fn holds(fields: &Fields, name: &str) -> bool {
+    use quote::ToTokens;
+    let text = fields.to_token_stream().to_string().replace(' ', "");
+    text.contains(&format!("Box<{name}>"))
+}
+
+/// A WIT type as the words of a name: `list<tuple<a, b>>` as
+/// `list-tuple-a-b`.
+fn words(wit: &str) -> String {
+    wit.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn show(ty: &Type) -> String {
@@ -358,6 +423,15 @@ impl Writer<'_> {
         match (name.as_str(), a.as_slice()) {
             ("Option", [t]) => return Ok(format!("option<{}>", self.ty(t)?)),
             ("Vec", [t]) => return Ok(format!("list<{}>", self.ty(t)?)),
+            ("Box", [Type::Path(t)])
+                if last(&t.path).is_some_and(|s| s.ident == self.writing.borrow().as_str()) =>
+            {
+                let rust = self.writing.borrow().clone();
+                let wit = format!("{}-inner", kebab(&rust));
+                self.inner.borrow_mut().insert(wit.clone(), rust);
+                self.reached.borrow_mut().insert(wit.clone());
+                return Ok(wit);
+            }
             ("Box", [t]) => return self.ty(t),
             ("Result", [ok, err]) => {
                 let err = self.ty(err)?;
@@ -385,11 +459,26 @@ impl Writer<'_> {
                 self.ty(&substitute(&alias.ty, &with))
             }
             Some(Def::Twice) => Err(format!("{name} is defined twice in the ports")),
-            Some(Def::Struct(s)) if !s.generics.params.is_empty() => {
-                Err(format!("no WIT for the generic {}", show(whole)))
-            }
-            Some(Def::Enum(e)) if !e.generics.params.is_empty() => {
-                Err(format!("no WIT for the generic {}", show(whole)))
+            Some(Def::Struct(syn::ItemStruct { generics, .. }))
+            | Some(Def::Enum(syn::ItemEnum { generics, .. }))
+                if !generics.params.is_empty() =>
+            {
+                if generics.type_params().count() != a.len() || a.is_empty() {
+                    return Err(format!("no WIT for the generic {}", show(whole)));
+                }
+                let mut wit = kebab(&name);
+                for t in &a {
+                    let arg = self.ty(t)?;
+                    wit.push('-');
+                    wit.push_str(&words(&arg));
+                }
+                self.uses.borrow_mut().insert(
+                    wit.clone(),
+                    (name.clone(), a.iter().map(|t| (*t).clone()).collect()),
+                );
+                self.reached.borrow_mut().insert(wit.clone());
+                self.used.borrow_mut().insert(wit.clone());
+                Ok(wit)
             }
             Some(_) if a.is_empty() => {
                 self.reached.borrow_mut().insert(name.clone());
@@ -473,7 +562,9 @@ impl Writer<'_> {
         for item in &t.items {
             let TraitItem::Fn(f) = item else { continue };
             let method = f.sig.ident.to_string();
-            if self.world.cores.contains(&(name, method.as_str())) {
+            if self.world.cores.contains(&(name, method.as_str()))
+                || self.world.later.contains(&(name, method.as_str()))
+            {
                 continue;
             }
             out.push_str(&docs(&f.attrs, indent));
@@ -539,16 +630,39 @@ impl Writer<'_> {
     }
 
     /// The WIT of one port type: itself, and any record a case of it holds.
+    /// A use of a generic type is the type with its arguments in place.
     fn def(&self, name: &str) -> Result<Vec<(String, String)>, String> {
-        let wit = kebab(name);
+        let used = self.uses.borrow().get(name).cloned();
+        let inner = self.inner.borrow().get(name).cloned();
+        let (wit, rust, with, again) = match (used, inner) {
+            (Some((rust, args)), _) => (name.to_string(), rust, Some(args), false),
+            (None, Some(rust)) => (name.to_string(), rust, None, true),
+            (None, None) => (kebab(name), name.to_string(), None, false),
+        };
+        *self.writing.borrow_mut() = rust.clone();
+        let name = rust.as_str();
         let def = self
             .ports
             .defs
             .get(name)
             .ok_or_else(|| format!("no type {name} in the ports"))?;
+        let generics = match def {
+            Def::Struct(s) => Some(&s.generics),
+            Def::Enum(e) => Some(&e.generics),
+            _ => None,
+        };
+        let with: BTreeMap<String, Type> = match (generics, with) {
+            (Some(g), Some(args)) => g
+                .type_params()
+                .map(|p| p.ident.to_string())
+                .zip(args)
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let of = |ty: &Type| self.ty(&substitute(ty, &with));
         let mut out = Vec::new();
         match def {
-            Def::Id(attrs) => out.push((
+            Def::Id(attrs) | Def::Number(attrs) => out.push((
                 wit.clone(),
                 format!("{}  type {wit} = string;\n", docs(attrs, "  ")),
             )),
@@ -561,9 +675,7 @@ impl Writer<'_> {
                             .as_ref()
                             .map(|i| i.to_string())
                             .unwrap_or_default();
-                        let ty = self
-                            .ty(&field.ty)
-                            .map_err(|e| format!("{name}.{id}: {e}"))?;
+                        let ty = of(&field.ty).map_err(|e| format!("{name}.{id}: {e}"))?;
                         text.push_str(&docs(&field.attrs, "    "));
                         text.push_str(&format!("    {}: {ty},\n", kebab(&id)));
                     }
@@ -571,9 +683,7 @@ impl Writer<'_> {
                     out.push((wit.clone(), text));
                 }
                 Fields::Unnamed(f) if f.unnamed.len() == 1 => {
-                    let ty = self
-                        .ty(&f.unnamed[0].ty)
-                        .map_err(|e| format!("{name}: {e}"))?;
+                    let ty = of(&f.unnamed[0].ty).map_err(|e| format!("{name}: {e}"))?;
                     out.push((
                         wit.clone(),
                         format!("{}  type {wit} = {ty};\n", docs(&s.attrs, "  ")),
@@ -586,13 +696,18 @@ impl Writer<'_> {
                 let kind = if unit { "enum" } else { "variant" };
                 let mut text = format!("{}  {kind} {wit} {{\n", docs(&e.attrs, "  "));
                 for v in &e.variants {
+                    // Written again, a type leaves out each case that
+                    // holds it.
+                    if again && holds(&v.fields, name) {
+                        continue;
+                    }
                     let case = kebab(&v.ident.to_string());
                     text.push_str(&docs(&v.attrs, "    "));
                     match &v.fields {
                         Fields::Unit => text.push_str(&format!("    {case},\n")),
                         Fields::Unnamed(f) => {
                             let parts: Result<Vec<String>, String> =
-                                f.unnamed.iter().map(|x| self.ty(&x.ty)).collect();
+                                f.unnamed.iter().map(|x| of(&x.ty)).collect();
                             let parts = parts.map_err(|e| format!("{name}::{}: {e}", v.ident))?;
                             let ty = if parts.len() == 1 {
                                 parts[0].clone()
@@ -602,7 +717,8 @@ impl Writer<'_> {
                             text.push_str(&format!("    {case}({ty}),\n"));
                         }
                         Fields::Named(f) => {
-                            let record = format!("{wit}-{}", case.trim_start_matches('%'));
+                            let owner = if again { kebab(name) } else { wit.clone() };
+                            let record = format!("{owner}-{}", case.trim_start_matches('%'));
                             text.push_str(&format!("    {case}({record}),\n"));
                             let mut r = format!("{}  record {record} {{\n", docs(&v.attrs, "  "));
                             for field in &f.named {
@@ -611,8 +727,7 @@ impl Writer<'_> {
                                     .as_ref()
                                     .map(|i| i.to_string())
                                     .unwrap_or_default();
-                                let ty = self
-                                    .ty(&field.ty)
+                                let ty = of(&field.ty)
                                     .map_err(|e| format!("{name}::{}.{id}: {e}", v.ident))?;
                                 r.push_str(&docs(&field.attrs, "    "));
                                 r.push_str(&format!("    {}: {ty},\n", kebab(&id)));
@@ -640,6 +755,9 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
         world,
         reached: RefCell::new(BTreeSet::new()),
         used: RefCell::new(BTreeSet::new()),
+        uses: RefCell::new(BTreeMap::new()),
+        writing: RefCell::new(String::new()),
+        inner: RefCell::new(BTreeMap::new()),
     };
     let site = w.site()?;
     let types = w.types()?;
@@ -682,9 +800,34 @@ fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The ports' own files: `lib.rs` and each module it re-exports whole
+/// (`pub use m::*`). `events`, `fake` and `laws` are named by their module
+/// and are no port types.
+fn exported(sources: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
+    let lib = sources
+        .iter()
+        .find(|(name, _)| name == "lib.rs")
+        .ok_or("no lib.rs in the ports")?;
+    let file = syn::parse_file(&lib.1).map_err(|e| format!("lib.rs: {e}"))?;
+    let mut keep = BTreeSet::from(["lib.rs".to_string()]);
+    for item in &file.items {
+        if let Item::Use(u) = item {
+            if let (syn::Visibility::Public(_), syn::UseTree::Path(p)) = (&u.vis, &u.tree) {
+                if matches!(&*p.tree, syn::UseTree::Glob(_)) {
+                    keep.insert(format!("{}.rs", p.ident));
+                }
+            }
+        }
+    }
+    Ok(sources
+        .into_iter()
+        .filter(|(name, _)| keep.contains(name))
+        .collect())
+}
+
 /// The WIT of the world from `console/ports/src` under `root`.
 pub fn generate(root: &Path) -> Result<String, String> {
-    render(&PORTS, &sources(&root.join(PORTS_SRC))?)
+    render(&PORTS, &exported(sources(&root.join(PORTS_SRC))?)?)
 }
 
 /// `cargo xtask adapter-wit --root <dir>`: writes `OUT` under `<dir>`.

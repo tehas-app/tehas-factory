@@ -8,9 +8,7 @@
 //! `Unread`, a trap is the port's failure, every outcome crosses as itself,
 //! and what core answers never crosses.
 
-mod probe;
-
-use probe::Lie;
+use crate::probe::{self, Lie};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::laws;
 use tehas_ports::*;

@@ -1,8 +1,8 @@
 //! The laws of the adapter's world, `api/adapter/adapter.wit`
 //! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2): its name and
-//! version, what it imports and exports, no 64-bit unsigned integer, the
-//! realms of revision 12, `unknown` last where an enum may grow, and no
-//! function that hands a secret across.
+//! version, what it imports and exports, its handles, no 64-bit unsigned
+//! integer, no recursive type, the realms of revision 12, `unknown` last
+//! where an enum may grow, and no function that hands a secret across.
 
 use std::path::PathBuf;
 
@@ -143,6 +143,21 @@ fn an_enum_that_may_grow_ends_in_unknown_and_an_outcome_is_closed() {
         "unread",
         "port-name",
         "account-kind",
+        "mark",
+        "act",
+        "state",
+        "choice",
+        "kind",
+        "marker",
+        "marker-inner",
+        "marker-kind",
+        "happened",
+        "happened-kind",
+        "change-happened",
+        "closer",
+        "verdict",
+        "conclusion",
+        "overall",
     ] {
         let cases: Vec<String> = match owner_type(&resolve, name) {
             TypeDefKind::Enum(e) => e.cases.iter().map(|c| c.name.clone()).collect(),
@@ -162,7 +177,7 @@ fn no_function_hands_a_secret_across() {
     let (resolve, _, _) = world();
     for (_, i) in resolve.interfaces.iter() {
         for (name, _) in i.functions.iter() {
-            for secret in ["token", "token-over", "signed-in", "secret"] {
+            for secret in ["token", "token-over", "signed-in", "secret", "remote"] {
                 assert!(
                     !name.ends_with(&format!(".{secret}")) && name != secret,
                     "{name} crosses"
@@ -171,9 +186,112 @@ fn no_function_hands_a_secret_across() {
         }
         for name in i.types.keys() {
             assert!(
-                !["token", "secret"].contains(&name.as_str()),
+                !["token", "secret", "remote", "git-credential"].contains(&name.as_str()),
                 "{name} crosses"
             );
         }
     }
+}
+
+fn site(resolve: &Resolve) -> &wit_parser::Interface {
+    resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("site"))
+        .map(|(_, i)| i)
+        .expect("the site")
+}
+
+#[test]
+fn the_site_holds_a_resource_for_each_handle_it_makes() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    let mut resources: Vec<&str> = site
+        .types
+        .iter()
+        .filter(|(_, id)| matches!(resolve.types[**id].kind, TypeDefKind::Resource))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    resources.sort();
+    assert_eq!(resources, ["code-host", "identity", "tickets"]);
+    for resource in resources {
+        for method in ["open", "take-reports"] {
+            let name = if method == "open" {
+                format!("[static]{resource}.open")
+            } else {
+                format!("[method]{resource}.{method}")
+            };
+            assert!(site.functions.contains_key(&name), "{name}");
+        }
+    }
+    for read in ["tickets", "code-host"] {
+        for cites in ["cite", "link"] {
+            let name = format!("[method]{read}.{cites}");
+            assert!(site.functions.contains_key(&name), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_stream_and_a_remote_are_not_in_the_world_yet() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    for method in ["download", "archive", "remote"] {
+        let name = format!("[method]code-host.{method}");
+        assert!(!site.functions.contains_key(&name), "{name} crosses");
+    }
+}
+
+/// The types a type holds, one level down.
+fn holds(kind: &TypeDefKind) -> Vec<wit_parser::TypeId> {
+    let mut out = Vec::new();
+    let mut ty = |t: &Type| {
+        if let Type::Id(id) = t {
+            out.push(*id);
+        }
+    };
+    match kind {
+        TypeDefKind::Record(r) => r.fields.iter().for_each(|f| ty(&f.ty)),
+        TypeDefKind::Variant(v) => v
+            .cases
+            .iter()
+            .filter_map(|c| c.ty.as_ref())
+            .for_each(&mut ty),
+        TypeDefKind::Tuple(t) => t.types.iter().for_each(&mut ty),
+        TypeDefKind::Option(t) | TypeDefKind::List(t) | TypeDefKind::Type(t) => ty(t),
+        TypeDefKind::Result(r) => {
+            r.ok.iter().for_each(&mut ty);
+            r.err.iter().for_each(&mut ty);
+        }
+        _ => {}
+    }
+    out
+}
+
+#[test]
+fn no_type_holds_itself_and_a_marker_read_again_is_never_bare() {
+    let (resolve, _, _) = world();
+    for (start, _) in resolve.types.iter() {
+        let mut seen = vec![start];
+        let mut next = holds(&resolve.types[start].kind);
+        while let Some(id) = next.pop() {
+            assert_ne!(id, start, "{:?} holds itself", resolve.types[start].name);
+            if !seen.contains(&id) {
+                seen.push(id);
+                next.extend(holds(&resolve.types[id].kind));
+            }
+        }
+    }
+    let TypeDefKind::Variant(inner) = owner_type(&resolve, "marker-inner") else {
+        panic!("marker-inner is not a variant");
+    };
+    let TypeDefKind::Variant(marker) = owner_type(&resolve, "marker") else {
+        panic!("marker is not a variant");
+    };
+    let names = |v: &wit_parser::Variant| -> Vec<String> {
+        v.cases.iter().map(|c| c.name.clone()).collect()
+    };
+    let mut want = names(marker);
+    want.retain(|c| c != "bare");
+    assert_eq!(names(inner), want);
 }
