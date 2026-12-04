@@ -1,0 +1,20 @@
+//! The operator: it runs every plugin on wasmtime, under limits
+//! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, parts 1 and 1.4).
+//!
+//! - `limits`: a run's memory, time and fuel, and the cause a run is
+//!   trapped for.
+//! - `deadline`: the deadline of a host call (H2), which epoch and fuel do
+//!   not reach.
+//! - `slots`: the cap on runs at once.
+//! - `run`: the operator itself, one store and one instance for each run.
+//!
+//! The laws are in `tests/limits.rs`, on WAT components.
+
+mod deadline;
+mod limits;
+mod run;
+mod slots;
+
+pub use deadline::{FS_CALL, GIT_CALL, MODEL_CALL};
+pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
+pub use run::{Ended, Operator, Run, RUNS};
