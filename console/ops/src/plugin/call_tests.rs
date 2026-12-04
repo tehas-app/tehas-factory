@@ -81,7 +81,13 @@ impl Exec for Peek {
 /// plugin has asks and grants and no tool list.
 fn world(name: &str, answer: Called) -> (TestDir, Peek) {
     let m = manifest();
-    let (home, mut x) = good(name, &[("tehas-plugin.json", &m)]);
+    let (home, mut x) = good(
+        name,
+        &[
+            ("tehas-plugin.json", &m),
+            ("dist/driver/main.js", "export function run(ctx) {}\n"),
+        ],
+    );
     let mut s = State::new(Word::Ready, C);
     s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
     s.image = Some(ID.into());

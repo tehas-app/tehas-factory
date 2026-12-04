@@ -14,7 +14,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::plugin::build::{self, DOCKERFILE_MAX, MANIFEST, PULL_LIMIT};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dockerfile, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, dockerfile, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -156,6 +156,9 @@ pub struct Reading {
     /// The manifest as JSON, for what changed since another commit.
     pub raw: Value,
     pub sha256: String,
+    /// The hash of `dist/` (plugin spec 2.0.0, part 3), with a manifest
+    /// that could be read.
+    pub dist_sha256: Option<String>,
     pub bases: Vec<String>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
@@ -168,30 +171,34 @@ impl Reading {
     }
 }
 
-/// The manifest, its skills and its Dockerfile, read from the fetched
-/// commit. Err: the manifest could not be read at all.
+/// The manifest, its skills, its Dockerfile and its `dist/`, read from the
+/// fetched commit. Err: the manifest could not be read at all.
 pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, String> {
     let repo = repo(home, name);
-    let mut r = {
-        let mut file = |path: &str, max: u64| blob(x, &repo, commit, path, max);
-        reading(
-            &mut file,
-            name,
-            &format!("the commit {commit}"),
-            "the commit",
-        )?
-    };
     let listed = x.run(&git_local(
         &repo,
         &["ls-tree", "-r", "-z", "--name-only", commit],
     ));
-    if listed.ok {
-        let paths: Vec<String> = listed
+    let paths: Vec<String> = if listed.ok {
+        listed
             .out
             .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
             .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut file = |path: &str, max: u64| blob(x, &repo, commit, path, max);
+    let mut r = reading(
+        &mut file,
+        name,
+        &format!("the commit {commit}"),
+        "the commit",
+    )?;
+    if listed.ok {
         r.refusals.extend(attributes_refusals(&paths));
+        vet_dist(&mut r, &mut file, &paths);
     } else {
         r.refusals.push(format!(
             "the commit's files could not be listed: {}",
@@ -199,6 +206,28 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
         ));
     }
     Ok(r)
+}
+
+/// Vet the files of `dist/` among `paths`, each read through `file` up to
+/// its area's cap, against the manifest `r` read (plugin spec 2.0.0,
+/// part 3): their refusals join `r`'s, and their hash is kept. A file that
+/// cannot be read, a link or one over its cap among them, is refused.
+pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
+    let Some(m) = &r.manifest else { return };
+    let mut got = Vec::new();
+    for p in paths.iter().map(AsRef::as_ref) {
+        if !p.starts_with(dist::DIST) {
+            continue;
+        }
+        match file(p, dist::read_max(p)) {
+            Ok(Some(bytes)) => got.push((p.to_string(), bytes)),
+            Ok(None) => {}
+            Err(why) => r.refusals.push(why),
+        }
+    }
+    let v = dist::vet(m, &got);
+    r.refusals.extend(v.refusals);
+    r.dist_sha256 = Some(v.sha256);
 }
 
 /// `git archive`, which makes the build's files, applies the commit's own

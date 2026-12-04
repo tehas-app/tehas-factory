@@ -630,6 +630,23 @@ fn keep_view(h: &mut dyn Host, s: &Setup, p: &Plugin, container: &str, id: u64) 
         let _ = fs::remove_dir_all(&new);
         return Came::Failed(format!("/out was refused, the last good view stays: {why}"));
     }
+    // `_tehas/` is tehas's: what the run left there goes, and the policy
+    // of each page is worked out here, once, and kept in it, so the gate
+    // reads no page on a request: pages of at most 512 KiB, to 16 MiB in
+    // all; a larger page gets none, and the pages past 16 MiB are marked
+    // in `_tehas/past/`.
+    let own = new.join("_tehas");
+    let kept = match fs::symlink_metadata(&own) {
+        Ok(_) => fs::remove_dir_all(&own),
+        Err(_) => Ok(()),
+    }
+    .and_then(|()| crate::gate::csp::keep(&new, crate::gate::KIT_MAP));
+    if let Err(e) = kept {
+        let _ = fs::remove_dir_all(&new);
+        return Came::Failed(format!(
+            "the view's pages could not be read for their policy: {e}"
+        ));
+    }
     // The commit goes in with the view's rename, so the gate serves a view
     // only at the pin it was made at.
     let stamp = runs::view_commit(&new);

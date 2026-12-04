@@ -5,9 +5,20 @@
 //! plugin's can add a source. A document with an inline event handler
 //! (`onclick=`) or `<meta http-equiv="refresh">` gets no policy: the gate
 //! serves an error page in its place.
+//!
+//! The policy is worked out once, when a refresh swaps its view in
+//! ([`keep`]), and kept in the view by the sha256 of the page's bytes; the
+//! gate takes the sha256 of the bytes it serves and looks the policy up
+//! ([`kept`]), and reads no page on a request. A page past the 16 MiB a
+//! refresh reads is marked by its place ([`past`]) and gets an error page;
+//! any other page with no kept policy gets the strictest ([`strictest`]).
 
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::path::Path;
 use tehas_core::file::base64;
+use tehas_core::plugin::page::{self, Part};
+use tehas_core::sum::sha256_hex;
 
 /// `Permissions-Policy` of every answer of the gate, a page or not.
 pub const PERMISSIONS: &str =
@@ -20,6 +31,13 @@ pub enum Refused {
     /// An attribute such as `onclick`, by its name.
     Handler(String),
     Refresh,
+    /// Elements nested deeper than 512, where a browser stops nesting and
+    /// the reader stops reading.
+    Deep,
+    /// More elements or attributes than a read builds.
+    Large,
+    /// An element with more attributes than a read gives one.
+    Wide,
 }
 
 impl Refused {
@@ -27,6 +45,17 @@ impl Refused {
         match self {
             Refused::Handler(name) => format!("it has an inline event handler ({name})"),
             Refused::Refresh => "it has a meta refresh".to_string(),
+            Refused::Deep => "it nests elements deeper than 512".to_string(),
+            Refused::Large => format!(
+                "it builds or compares more than {} elements, {} attributes or {} bytes of attributes",
+                page::MOST_ELEMENTS,
+                page::MOST_ATTRIBUTES,
+                page::MOST_ATTRIBUTE_BYTES
+            ),
+            Refused::Wide => format!(
+                "it has an element with more than {} attributes",
+                page::MOST_ON_ONE
+            ),
         }
     }
 }
@@ -137,12 +166,66 @@ fn comment_end(doc: &[u8], from: usize) -> usize {
     }
 }
 
-/// The document's inline blocks, or why it is refused. A tag is read as a
-/// browser's tokenizer reads it, near enough to find every attribute name:
-/// comments are skipped, and a `<script>` or `<style>` element's text runs to
-/// its end tag, whatever it holds.
+/// The document's inline blocks, or why it is refused. The page is read as
+/// a browser builds it (`tehas_core::plugin::page`, html5ever's tokenizer
+/// and tree builder): comments, raw text, character references, `<svg>`
+/// and `<math>` and every attribute's name are what a browser reads, with
+/// scripting on and off, and a block's text, its line ends as line feeds
+/// and its references decoded where a browser decodes them, is the text a
+/// browser takes the hash of. A page nested deeper than 512 elements, past
+/// what a browser builds, is refused, and so is a page past the work a
+/// read does (more than 65,536 elements, 262,144 attributes or 4 MiB of
+/// attributes built or compared, or an element of more than 256
+/// attributes), so the reader stops there and what it holds is bounded;
+/// it reads when a view is swapped in, never on a request. What the reader
+/// before it refused stays refused ([`earlier`]): a handler or a refresh in
+/// what a browser reads as text or a comment serves an error page all the
+/// same.
 pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
+    let text = String::from_utf8_lossy(doc);
+    earlier(doc)?;
     let mut out = Blocks::default();
+    for scripting in [false, true] {
+        for part in page::parts(&text, scripting) {
+            let (name, attrs, body) = match part {
+                Part::Tag {
+                    name, attrs, body, ..
+                } => (name, attrs, body),
+                Part::Deep { .. } => return Err(Refused::Deep),
+                Part::Large { .. } => return Err(Refused::Large),
+                Part::Wide { .. } => return Err(Refused::Wide),
+                Part::Comment { .. } | Part::Error { .. } | Part::More { .. } => continue,
+            };
+            if let Some((k, _)) = attrs.iter().find(|(k, _)| k.starts_with("on")) {
+                return Err(Refused::Handler(k.clone()));
+            }
+            let attr = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+            if name == "meta"
+                && attr("http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+            {
+                return Err(Refused::Refresh);
+            }
+            let list = match name.as_str() {
+                _ if !scripting => continue,
+                "script" if attr("src").is_none() => &mut out.scripts,
+                "style" => &mut out.styles,
+                _ => continue,
+            };
+            let h = hash(body.unwrap_or_default().as_bytes());
+            if !list.contains(&h) {
+                list.push(h);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The refusals of the reader `blocks` had before it read the tree, kept
+/// so that no page it refused is served: a tag is read near enough to find
+/// every attribute name, comments are skipped, and a `<script>` or
+/// `<style>` element's text runs to its end tag, whatever it holds.
+fn earlier(doc: &[u8]) -> Result<(), Refused> {
+    HAND.with(|h| h.set(h.get() + 1));
     let ldoc = lower(doc);
     let mut i = 0;
     while let Some(lt) = find(doc, b"<", i) {
@@ -166,23 +249,21 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
         i = end;
         if name == b"script" || name == b"style" {
             let close = [b"</".as_slice(), &name].concat();
-            let stop = find(&ldoc, &close, end).unwrap_or(doc.len());
-            let src = name == b"script" && attr(b"src").is_some();
-            if !src {
-                let h = hash(&doc[end..stop]);
-                let list = if name == b"script" {
-                    &mut out.scripts
-                } else {
-                    &mut out.styles
-                };
-                if !list.contains(&h) {
-                    list.push(h);
-                }
-            }
-            i = stop;
+            i = find(&ldoc, &close, end).unwrap_or(doc.len());
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+thread_local! {
+    static HAND: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many reads of a page this thread has begun, the tree builder's and
+/// the hand readers' here. The gate answers a request with none, which a
+/// test holds.
+pub fn reads() -> usize {
+    page::reads() + HAND.with(Cell::get)
 }
 
 /// `doc` with the import map `map` as its first script: just after the
@@ -190,6 +271,20 @@ pub fn blocks(doc: &[u8]) -> Result<Blocks, Refused> {
 /// tag, before any other tag. The browser's policy then names the map by
 /// its hash, as any inline script.
 pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
+    placed(doc, import_map_at(doc), map)
+}
+
+/// `doc` with the import map `map` at `at`, a place [`import_map_at`]
+/// found and [`keep`] kept.
+pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
+    let at = at.min(doc.len());
+    let block = format!("<script type=\"importmap\">{map}</script>");
+    [&doc[..at], block.as_bytes(), &doc[at..]].concat()
+}
+
+/// Where [`with_import_map`] puts the import map in `doc`.
+pub fn import_map_at(doc: &[u8]) -> usize {
+    HAND.with(|h| h.set(h.get() + 1));
     let mut at = 0;
     let mut i = 0;
     while let Some(lt) = find(doc, b"<", i) {
@@ -213,13 +308,18 @@ pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
         }
         break;
     }
-    let block = format!("<script type=\"importmap\">{map}</script>");
-    [&doc[..at], block.as_bytes(), &doc[at..]].concat()
+    at
 }
 
 /// The policy of a document whose blocks are `b`, framed by the view itself
 /// and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
 pub fn policy(b: &Blocks, dashboard: &str) -> String {
+    around(&sources(b), dashboard)
+}
+
+/// The script and style sources of a document whose blocks are `b`: the
+/// part of its policy that is its own, which [`keep`] keeps.
+pub fn sources(b: &Blocks) -> String {
     let with = |list: &[String]| {
         let mut s = "'self'".to_string();
         for h in list {
@@ -229,21 +329,200 @@ pub fn policy(b: &Blocks, dashboard: &str) -> String {
         s
     };
     format!(
-        "default-src 'none'; script-src {}; style-src {}; style-src-attr 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
-         frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
-         object-src 'none'; worker-src 'none'; manifest-src 'none'",
+        "script-src {}; style-src {}",
         with(&b.scripts),
         with(&b.styles)
     )
 }
 
+/// The policy of a document of the script and style sources `sources`.
+pub fn around(sources: &str, dashboard: &str) -> String {
+    format!(
+        "default-src 'none'; {sources}; style-src-attr 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+         frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
+         object-src 'none'; worker-src 'none'; manifest-src 'none'"
+    )
+}
+
+/// The policy of a page with no kept policy: no inline script or style,
+/// a style attribute among them, nothing from another origin, and
+/// `sandbox` with no token, under which a browser runs no script, the
+/// page's own files among them, and follows no meta refresh. The policy
+/// still names the view's own style sheets, images, fonts and frames,
+/// and `connect-src 'self'` and `form-action 'self'`, which the sandbox
+/// leaves no script and no form to use.
+pub fn strictest(dashboard: &str) -> String {
+    let p = policy(&Blocks::default(), dashboard)
+        .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'");
+    format!("{p}; sandbox")
+}
+
+/// Where a view keeps the policies of its pages, each in a file named by
+/// the sha256 of the page's bytes. The gate serves no path of `/_`.
+pub const KEPT: &str = "_tehas/policy";
+
+/// The largest kept policy the gate reads.
+pub const KEPT_MAX: u64 = 1 << 20;
+
+/// What a view kept of one page: where the import map goes, and the
+/// sources of the page as it is (`plain`) and with the map (`mapped`), or
+/// why that page is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub at: usize,
+    pub plain: Result<String, String>,
+    pub mapped: Result<String, String>,
+}
+
+/// The kept text of `doc`, read with the import map `map` and without:
+/// `at <place>`, then a `plain` and a `mapped` line, each the sources or
+/// `refused <why>`.
+pub fn record(doc: &[u8], map: &str) -> String {
+    let line = |name: &str, doc: &[u8]| match blocks(doc) {
+        Ok(b) => format!("{name} {}\n", sources(&b)),
+        Err(why) => format!("{name} refused {}\n", why.why()),
+    };
+    let at = import_map_at(doc);
+    format!(
+        "at {at}\n{}{}",
+        line("plain", doc),
+        line("mapped", &placed(doc, at, map))
+    )
+}
+
+/// What `view` kept of the page `doc`: its record, found by the sha256 of
+/// the bytes and split into its three lines, with no read of the page.
+/// None: no record, or one that is not of the shape [`record`] writes.
+pub fn kept(view: &Path, doc: &[u8]) -> Option<Kept> {
+    let file = view.join(KEPT).join(sha256_hex(doc));
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > KEPT_MAX {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = text.lines();
+    let at = lines.next()?.strip_prefix("at ")?.parse().ok()?;
+    let side = |line: Option<&str>, name: &str| -> Option<Result<String, String>> {
+        let rest = line?.strip_prefix(name)?.strip_prefix(' ')?;
+        Some(match rest.strip_prefix("refused ") {
+            Some(why) => Err(why.to_string()),
+            None => Ok(rest.to_string()),
+        })
+    };
+    let plain = side(lines.next(), "plain")?;
+    let mapped = side(lines.next(), "mapped")?;
+    Some(Kept { at, plain, mapped })
+}
+
+/// Where a view marks the pages past [`VIEW_KEPT`], unread, each by an
+/// empty file named by the sha256 of its place in the view. The gate serves
+/// no path of `/_`.
+pub const PAST: &str = "_tehas/past";
+
+/// The largest page of a view a refresh keeps the policy of, and the gate
+/// serves: a larger page is not read, and the gate answers 404 for it.
+pub const PAGE_KEPT: u64 = 512 << 10;
+
+/// The most bytes of pages a refresh reads to keep their policies: once
+/// the next page would pass it, that page and the rest are not read and
+/// are marked [`past`], and the gate serves an error page for each.
+pub const VIEW_KEPT: u64 = 16 << 20;
+
+/// The name of the mark of the page at `rel` in its view.
+fn past_name(rel: &Path) -> String {
+    sha256_hex(rel.as_os_str().as_encoded_bytes())
+}
+
+/// Whether the refresh of `view` marked the page at `rel`, its place in
+/// the view, as past [`VIEW_KEPT`]. Reads no page.
+pub fn past(view: &Path, rel: &Path) -> bool {
+    std::fs::symlink_metadata(view.join(PAST).join(past_name(rel))).is_ok_and(|m| m.is_file())
+}
+
+/// Works out the policy of the pages of the view at `view` and keeps
+/// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
+/// the import map `map` and without, to [`PAGE_KEPT`] a page and
+/// [`VIEW_KEPT`] in all. Returns how many pages it kept.
+pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
+    keep_within(view, map, PAGE_KEPT, VIEW_KEPT)
+}
+
+/// [`keep`], to `page_most` bytes a page and `view_most` in all. A page is
+/// a file the gate serves as HTML; `_tehas/` itself is not read. The
+/// directories are walked in the order of their names, each file is read
+/// once and counted against `view_most`, and a page of bytes already
+/// kept is not worked again. A page over `page_most` is passed over; once
+/// the next page would pass `view_most`, it and every page after it of at
+/// most `page_most` are marked [`past`] in `_tehas/past/`, unread.
+pub fn keep_within(
+    view: &Path,
+    map: &str,
+    page_most: u64,
+    view_most: u64,
+) -> std::io::Result<usize> {
+    use std::io::Read;
+    let to = view.join(KEPT);
+    std::fs::create_dir_all(&to)?;
+    let marks = view.join(PAST);
+    let mark = |path: &Path| -> std::io::Result<()> {
+        let rel = path.strip_prefix(view).unwrap_or(path);
+        std::fs::create_dir_all(&marks)?;
+        std::fs::write(marks.join(past_name(rel)), b"")
+    };
+    let mut n = 0;
+    let mut read = 0u64;
+    let mut over = false;
+    let mut todo = vec![view.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let mut entries = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        let mut dirs = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if path != view.join("_tehas") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !kind.is_file() || !super::kind(&name).starts_with("text/html") {
+                continue;
+            }
+            let len = entry.metadata()?.len();
+            if len > page_most {
+                continue;
+            }
+            over = over || read + len > view_most;
+            if over {
+                mark(&path)?;
+                continue;
+            }
+            let mut doc = Vec::new();
+            std::fs::File::open(&path)?
+                .take(page_most + 1)
+                .read_to_end(&mut doc)?;
+            read += doc.len() as u64;
+            if doc.len() as u64 > page_most || read > view_most {
+                over = true;
+                mark(&path)?;
+                continue;
+            }
+            let file = to.join(sha256_hex(&doc));
+            if std::fs::symlink_metadata(&file).is_ok() {
+                continue;
+            }
+            std::fs::write(&file, record(&doc, map))?;
+            n += 1;
+        }
+        todo.extend(dirs.into_iter().rev());
+    }
+    Ok(n)
+}
+
 /// The policy of what is not a page: nothing runs, nothing loads.
 pub fn file_policy(dashboard: &str) -> String {
     format!("default-src 'none'; frame-ancestors 'self' {dashboard}; sandbox")
-}
-
-/// The policy of `doc`, or why it has none.
-pub fn of(doc: &[u8], dashboard: &str) -> Result<String, Refused> {
-    blocks(doc).map(|b| policy(&b, dashboard))
 }

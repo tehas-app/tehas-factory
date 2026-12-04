@@ -1,0 +1,1369 @@
+//! Vetting a plugin's `dist/` before anything runs (plugin spec 2.0.0, part
+//! 3; the floating file's part 9, item 3): only known files, the size caps
+//! of part 1.4, readable code with no `eval`, imports that stay in the
+//! plugin, verified libraries as the manifest lists them, the grants its
+//! calls need, and the hash the approval is tied to. It reads bytes it is
+//! given and nothing else: the commands fetch them.
+
+mod js;
+mod web;
+
+#[cfg(test)]
+mod samples;
+
+use super::grant::is_model_budget;
+use super::manifest::Manifest;
+use super::page;
+use crate::sum::sha256_hex;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Where a plugin's deployable code is.
+pub const DIST: &str = "dist/";
+
+/// The caps of part 1.4, each a setting of the plugins lead with this value
+/// until it is changed.
+const VIEW_MAX: u64 = 512 << 10;
+const VIEW_WASM_MAX: u64 = 16 << 20;
+const VENDOR_MAX: u64 = 8 << 20;
+const WASM_MAX: u64 = 32 << 20;
+const MODULE_MAX: u64 = 8 << 20;
+/// What one file of any other area may be read up to. Part 1.4 gives a
+/// driver's code no cap; this is the read's bound, a module's size.
+const FILE_MAX: u64 = 8 << 20;
+
+/// What part 3 asks that this vetting does not do yet, said with every
+/// answer of `tehas plugin check` and `tehas plugin review`.
+pub const LEFT: [&str; 4] = [
+    "that the engine parses each JavaScript file, and the plugin's tests, which need the engine",
+    "each vendor library against its upstream, which needs a fetch",
+    "each WebAssembly module's audit of part 1.1: its imports, features and name section",
+    "each import of solid-js and @solidjs/web against the kit's exports",
+];
+
+/// The longest line of a plugin's own code, in characters.
+const LINE_MAX: usize = 1000;
+
+/// The functions of the plugin world, one per line, which a test holds
+/// the WIT to (`console/plugin-api/tests/wit_laws.rs`).
+const FUNCTIONS: &str = include_str!("../../../../api/wit/functions.txt");
+
+/// The WIT the functions are of, whose `package` line names the world and
+/// its version.
+const WIT: &str = include_str!("../../../../api/wit/plugin.wit");
+
+/// The world and its version, as the WIT's `package` line names them.
+fn world() -> &'static str {
+    WIT.lines()
+        .find_map(|l| l.trim().strip_prefix("package "))
+        .map_or("the plugin world", |p| p.trim_end_matches(';'))
+}
+
+/// The modules a view may import by name: the kit's Solid, through the
+/// import map the gate writes (floating 6).
+const VIEW_PACKAGES: [&str; 2] = ["solid-js", "@solidjs/web"];
+
+/// Where the gate serves the kit on a plugin's origin (floating 6.3).
+const KIT: &str = "dist/view/_kit/";
+const KIT_FILES: [&str; 2] = ["dist/view/_kit/island.js", "dist/view/_kit/kit.css"];
+
+const VIEW: &str = "dist/view/";
+const VIEW_WASM: &str = "dist/view/wasm/";
+const VENDOR: &str = "dist/vendor/";
+const WASM: &str = "dist/wasm/";
+
+/// What vetting found of a `dist/`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Vetted {
+    /// The hash an approval is tied to: [`sha256`].
+    pub sha256: String,
+    /// Each rule it breaks, `<path>: <why>`.
+    pub refusals: Vec<String>,
+}
+
+/// The most bytes one file at `path` may be read up to: its area's cap, or
+/// a module's for a `.wasm`.
+pub fn read_max(path: &str) -> u64 {
+    if path.ends_with(".wasm") {
+        MODULE_MAX
+    } else if path.starts_with(VIEW) && !path.starts_with(VIEW_WASM) {
+        VIEW_MAX
+    } else if path.starts_with(VENDOR) {
+        VENDOR_MAX
+    } else {
+        FILE_MAX
+    }
+}
+
+/// The hash of `dist/`: the sha256 of the listing `sha256sum` prints of its
+/// files, in the byte order of their names, so
+/// `find dist -type f | LC_ALL=C sort | xargs sha256sum | sha256sum` gives
+/// it too.
+pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
+    let mut sorted: Vec<_> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let listing: String = sorted
+        .iter()
+        .map(|(path, bytes)| format!("{}  {path}\n", sha256_hex(bytes)))
+        .collect();
+    sha256_hex(listing.as_bytes())
+}
+
+/// The libraries reviewed by hand and let through with `Function` and
+/// `constructor`, each by the sha256 of its file: generated output that
+/// builds no code from a string a person could not read. A view's policy
+/// still blocks both, and a driver runs under its grants. Each is still
+/// held to its imports, `eval` and its uses of `tehas`.
+const REVIEWED: [(&str, &str); 2] = [
+    (
+        "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
+        "elkjs 0.11.0, lib/elk.bundled.js as npm publishes it",
+    ),
+    (
+        "b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4",
+        "elkjs 0.9.3, lib/elk.bundled.js as npm publishes it",
+    ),
+];
+
+/// Which side of the plugin a file is on: the driver's, run in the
+/// operator, or the view's, run in the browser.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Driver,
+    View,
+    /// A file of a library the manifest lists, which a driver and a view
+    /// may both import.
+    Library,
+    /// A library's file that is one of [`REVIEWED`].
+    Reviewed,
+}
+
+/// Vet `files`, each a file of `dist/` by its path in the repository, for
+/// the plugin `m`.
+pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
+    let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
+    vet_with(m, files, &reviewed)
+}
+
+/// [`vet`], with the libraries of the sha256s `reviewed` let through with
+/// `Function` and `constructor`.
+fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vetted {
+    let mut out = Vec::new();
+    let paths: BTreeSet<&str> = files
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| plain_name(p))
+        .collect();
+    let listed = vendor_files(m);
+    let modules: BTreeSet<&str> = m
+        .wasm
+        .iter()
+        .chain(&m.view_wasm)
+        .map(|w| w.path.as_str())
+        .chain(m.adapter.as_ref().map(|a| a.component.as_str()))
+        .collect();
+    let mut sizes: BTreeMap<&str, u64> = BTreeMap::new();
+    // A listed library's JavaScript, kept to be read if the plugin's own
+    // code or pages reach it (`reached`), through its imports or a load.
+    let mut libraries: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut reached: BTreeSet<String> = BTreeSet::new();
+    // What every page of the plugin may still build, one bound for all.
+    let budget = page::Budget::default();
+    let mut sorted: Vec<_> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, bytes) in sorted {
+        let len = bytes.len() as u64;
+        if !plain_name(path) {
+            out.push(format!(
+                "{path}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"
+            ));
+            continue;
+        }
+        if let Some(area) = [VIEW_WASM, VIEW, VENDOR, WASM]
+            .into_iter()
+            .find(|a| path.starts_with(a))
+        {
+            *sizes.entry(area).or_default() += len;
+        }
+        if path.starts_with(KIT) {
+            out.push(format!("{path}: the kit's place, which the gate serves"));
+            continue;
+        }
+        if path.starts_with(VENDOR) {
+            match listed.get(path.as_str()) {
+                None => out.push(format!("{path}: not a file the manifest's vendor lists")),
+                Some((lib, sha)) if *sha != sha256_hex(bytes) => out.push(format!(
+                    "{path}: its sha256 is not the one vendor[{lib}] lists"
+                )),
+                Some(_) if path.ends_with(".js") || path.ends_with(".mjs") => {
+                    libraries.insert(path.as_str(), bytes.as_slice());
+                }
+                Some(_) => {}
+            }
+            continue;
+        }
+        let side = if path.starts_with(VIEW) {
+            Side::View
+        } else {
+            Side::Driver
+        };
+        let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
+        match ext {
+            "wasm" if modules.contains(path.as_str()) => {
+                if len > MODULE_MAX {
+                    out.push(format!(
+                        "{path}: {len} bytes, over a module's cap of {MODULE_MAX}"
+                    ));
+                }
+            }
+            "wasm" => out.push(format!(
+                "{path}: a .wasm the manifest's wasm and view_wasm do not list"
+            )),
+            "js" | "mjs" => {
+                let said = code(m, path, bytes, side, &paths, &listed, &mut reached);
+                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+            }
+            "html" | "css" => {
+                let html = (ext == "html").then_some(&budget);
+                let said = page(path, bytes, html, side, &paths, &listed, &mut reached);
+                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+            }
+            _ => out.push(format!(
+                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"
+            )),
+        }
+    }
+    // A listed file no import or load of the plugin's reaches (a library's
+    // own tools) runs in no driver and no view: its sha256 is held, not the
+    // library rule. A reached file's own imports reach on.
+    let mut said: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut todo: Vec<String> = reached.iter().cloned().collect();
+    while let Some(path) = todo.pop() {
+        let Some((path, bytes)) = libraries.remove_entry(path.as_str()) else {
+            continue;
+        };
+        let mut more = BTreeSet::new();
+        let side = if reviewed.contains(&sha256_hex(bytes).as_str()) {
+            Side::Reviewed
+        } else {
+            Side::Library
+        };
+        let got = code(m, path, bytes, side, &paths, &listed, &mut more);
+        said.insert(path, got);
+        todo.extend(more);
+    }
+    for (path, got) in said {
+        out.extend(got.into_iter().map(|w| format!("{path}: {w}")));
+    }
+    for (path, (lib, _)) in &listed {
+        if !paths.contains(path.as_str()) {
+            out.push(format!(
+                "{path}: the manifest's vendor[{lib}] lists it, not in dist/"
+            ));
+        }
+    }
+    for (path, field) in named(m) {
+        if !paths.contains(path) {
+            out.push(format!("{path}: the manifest's {field}, not in dist/"));
+        }
+    }
+    for (area, cap) in [
+        (VIEW, VIEW_MAX),
+        (VIEW_WASM, VIEW_WASM_MAX),
+        (VENDOR, VENDOR_MAX),
+        (WASM, WASM_MAX),
+    ] {
+        let n = sizes.get(area).copied().unwrap_or(0);
+        if n > cap {
+            out.push(format!("{area}: {n} bytes, over its cap of {cap}"));
+        }
+    }
+    Vetted {
+        sha256: sha256(files),
+        refusals: out,
+    }
+}
+
+/// Whether `path` is a name a browser, a shell's listing and vetting all
+/// read alike: ASCII letters, digits and `._-/`, with no empty, `.` or
+/// `..` part. A `%`, a `\\` or a space could each be read another way.
+fn plain_name(path: &str) -> bool {
+    path.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
+/// Each file the manifest's vendor lists, by its path in the repository,
+/// with its library and sha256.
+fn vendor_files(m: &Manifest) -> BTreeMap<String, (&str, &str)> {
+    m.vendor
+        .iter()
+        .flat_map(|v| {
+            v.files.iter().map(move |(f, sha)| {
+                (
+                    format!("{VENDOR}{}/{f}", v.name),
+                    (v.name.as_str(), sha.as_str()),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The files the manifest names in `dist/`, each with its field, sorted.
+fn named(m: &Manifest) -> Vec<(&str, String)> {
+    let mut out: Vec<(&str, String)> = Vec::new();
+    if let Some(d) = &m.driver {
+        out.push((d, "driver".to_string()));
+    }
+    for v in &m.views {
+        out.push((&v.entry, format!("views[{}].entry", v.id)));
+    }
+    for h in &m.hooks {
+        out.push((&h.entry, format!("hooks[{}].entry", h.at)));
+    }
+    for w in &m.wasm {
+        out.push((&w.path, format!("wasm[{}]", w.name)));
+    }
+    for w in &m.view_wasm {
+        out.push((&w.path, format!("view_wasm[{}]", w.name)));
+    }
+    if let Some(a) = &m.adapter {
+        out.push((&a.component, "adapter.component".to_string()));
+    }
+    out.retain(|(p, _)| p.starts_with(DIST));
+    out.sort();
+    out
+}
+
+/// The rules of a JavaScript file of the plugin's own: readable, no `eval`,
+/// imports that stay in the plugin, calls its asks cover.
+fn code(
+    m: &Manifest,
+    path: &str,
+    bytes: &[u8],
+    side: Side,
+    paths: &BTreeSet<&str>,
+    listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
+) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return vec!["not UTF-8 text".to_string()];
+    };
+    let mut out: Vec<String> = Vec::new();
+    let library = matches!(side, Side::Library | Side::Reviewed);
+    if let Some((n, len)) = text
+        .lines()
+        .enumerate()
+        .map(|(n, l)| (n + 1, l.chars().count()))
+        .find(|(_, len)| *len > LINE_MAX && !library)
+    {
+        out.push(format!("line {n} is {len} characters, over {LINE_MAX}"));
+    }
+    let read = match side {
+        Side::Reviewed => js::read_reviewed(text),
+        Side::Library => js::read_library(text),
+        Side::Driver | Side::View => js::read(text),
+    };
+    let facts = match read {
+        Ok(f) => f,
+        Err(why) => {
+            out.push(format!("could not be read as JavaScript: {why}"));
+            return out;
+        }
+    };
+    out.extend(facts.refusals);
+    for i in &facts.imports {
+        reach(path, &i.spec, listed, reached);
+        if let Some(why) = import(path, &i.spec, side, paths, listed) {
+            out.push(format!(
+                "line {}: imports {}, {why}",
+                i.line,
+                shown(&i.spec)
+            ));
+        }
+    }
+    // A use of an interface the world lacks is said once, however many of
+    // its functions the file calls.
+    let known = functions();
+    for misfit in facts.uses.iter().filter_map(|u| fit(m, &known, u)) {
+        if !out.contains(&misfit) {
+            out.push(misfit);
+        }
+    }
+    out
+}
+
+/// The listed file `spec` names from `from`, if it names one, into
+/// `reached`.
+fn reach(
+    from: &str,
+    spec: &str,
+    listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
+) {
+    if let Ok(to) = resolve(from, spec) {
+        if listed.contains_key(&to) {
+            reached.insert(to);
+        }
+    }
+}
+
+/// Why a module `spec` imported from `from` breaks the rules of its side;
+/// None when it keeps them.
+fn import(
+    from: &str,
+    spec: &str,
+    side: Side,
+    paths: &BTreeSet<&str>,
+    listed: &BTreeMap<String, (&str, &str)>,
+) -> Option<String> {
+    // A reviewed library keeps every rule of imports of a library.
+    let side = match side {
+        Side::Reviewed => Side::Library,
+        s => s,
+    };
+    if spec.starts_with("./") || spec.starts_with("../") {
+        return local(from, spec, side, paths, listed);
+    }
+    if let Some(why) = outside(spec) {
+        return Some(why);
+    }
+    if spec.starts_with('/') {
+        return Some("an absolute path".to_string());
+    }
+    match side {
+        Side::Driver if spec == js::TEHAS => None,
+        Side::View | Side::Library if VIEW_PACKAGES.contains(&spec) => None,
+        Side::View if spec == js::TEHAS => Some("which only a driver may".to_string()),
+        Side::Library if spec == js::TEHAS => {
+            Some("which only the plugin's own driver code may".to_string())
+        }
+        _ => Some("a package".to_string()),
+    }
+}
+
+/// Why an address is outside the plugin: a scheme or a host.
+fn outside(spec: &str) -> Option<String> {
+    if spec.starts_with("node:") {
+        return Some("a node: module".to_string());
+    }
+    let scheme = spec
+        .split_once(':')
+        .is_some_and(|(s, _)| !s.is_empty() && !s.contains('/'));
+    (scheme || spec.starts_with("//")).then(|| "an outside URL".to_string())
+}
+
+/// Why a relative address from `from` is not a file its side may load.
+fn local(
+    from: &str,
+    spec: &str,
+    side: Side,
+    paths: &BTreeSet<&str>,
+    listed: &BTreeMap<String, (&str, &str)>,
+) -> Option<String> {
+    let to = match resolve(from, spec) {
+        Ok(to) => to,
+        Err(why) => return Some(why),
+    };
+    let kit = KIT_FILES.contains(&to.as_str());
+    match side {
+        Side::View if !(to.starts_with(VIEW) || listed.contains_key(&to)) => {
+            return Some("outside dist/view/ and dist/vendor/".to_string())
+        }
+        Side::View if kit => return None,
+        Side::Library if !listed.contains_key(&to) => {
+            return Some("not a file the manifest's vendor lists".to_string())
+        }
+        _ => {}
+    }
+    (!paths.contains(to.as_str())).then(|| "which is not in dist/".to_string())
+}
+
+/// The origin every file of `dist/` is read under, at its path in the
+/// repository, so a resolved address shows which file it names.
+const ORIGIN: &str = "https://plugin.invalid/";
+
+/// The file of `dist/` that `spec` names from the file at `from`, as the
+/// URL parser of the WHATWG URL standard resolves it (a browser's own):
+/// its query and fragment dropped. Err: why it names none. An address with
+/// a scheme is refused, whatever it names (`https:a.html` is a path on an
+/// https origin and a host on an http one), but `data:`, which is never a
+/// file of `dist/` and which the caller may keep for an image. A backslash or
+/// an ASCII control character is refused outright: a browser reads a `\`
+/// as a `/`, and drops a tab or a line feed anywhere and a control at
+/// either end, so the address it reads is not the one written.
+fn resolve(from: &str, spec: &str) -> Result<String, String> {
+    if spec.chars().any(|c| c == '\\' || c.is_ascii_control()) {
+        return Err(
+            "a backslash or a control character, which a browser reads as another address"
+                .to_string(),
+        );
+    }
+    if scheme(spec).is_some_and(|s| !s.eq_ignore_ascii_case("data")) {
+        return Err("an outside URL".to_string());
+    }
+    let base = url::Url::parse(ORIGIN)
+        .and_then(|o| o.join(from))
+        .map_err(|_| "outside dist/".to_string())?;
+    let to = base
+        .join(spec)
+        .map_err(|e| format!("not an address a browser reads ({e})"))?;
+    if to.origin() != base.origin() {
+        return Err("an outside URL".to_string());
+    }
+    let path = to.path().strip_prefix('/').unwrap_or_default();
+    if !path.starts_with(DIST) || path.len() == DIST.len() {
+        return Err("outside dist/".to_string());
+    }
+    Ok(path.to_string())
+}
+
+/// The scheme `spec` starts with, as the URL parser reads one past
+/// leading spaces: a letter, then letters, digits, `+`, `-` and `.`, then
+/// a `:`.
+fn scheme(spec: &str) -> Option<&str> {
+    let (s, _) = spec.trim_ascii_start().split_once(':')?;
+    let mut b = s.bytes();
+    (b.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && b.all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c)))
+    .then_some(s)
+}
+
+/// The rules of a page (`html`: what all the pages may still build) or a
+/// style sheet: what it loads stays in the plugin, and a page holds no
+/// script of its own.
+fn page(
+    path: &str,
+    bytes: &[u8],
+    html: Option<&page::Budget>,
+    side: Side,
+    paths: &BTreeSet<&str>,
+    listed: &BTreeMap<String, (&str, &str)>,
+    reached: &mut BTreeSet<String>,
+) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return vec!["not UTF-8 text".to_string()];
+    };
+    let read = if let Some(budget) = html {
+        web::html_within(text, budget)
+    } else {
+        web::css(text)
+    };
+    let mut out = read.refusals;
+    for r in &read.refs {
+        let url = r.url.as_str();
+        reach(path, url, listed, reached);
+        if url.is_empty() || url.starts_with('#') {
+            continue;
+        }
+        let why = if url.starts_with("data:") && !r.code {
+            None
+        } else if url.starts_with('/') && !url.starts_with("//") {
+            Some("an absolute path".to_string())
+        } else {
+            local(path, url, side, paths, listed)
+        };
+        if let Some(why) = why {
+            out.push(format!("line {}: loads {}, {why}", r.line, shown(url)));
+        }
+    }
+    out
+}
+
+/// `url` as a refusal shows it: a control character by its escape.
+fn shown(url: &str) -> String {
+    url.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// What a call needs of the asks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    Git,
+    Model,
+    Module,
+}
+
+/// What each call needs, by the floating file's part 5 table: a function
+/// as `<interface>.<function>`, or a whole interface as `<interface>.*`.
+/// `fs` needs none: a run always reads and writes its own `/out`, and the
+/// path, which only the run knows, decides the rest.
+const NEEDS: [(&str, Need); 3] = [
+    ("git.*", Need::Git),
+    ("model.*", Need::Model),
+    ("wasm.load", Need::Module),
+];
+
+impl Need {
+    fn of(interface: &str, function: &str) -> Option<Need> {
+        let whole = format!("{interface}.*");
+        let one = format!("{interface}.{function}");
+        NEEDS
+            .iter()
+            .find(|(at, _)| *at == whole || *at == one)
+            .map(|(_, n)| *n)
+    }
+
+    fn met(self, m: &Manifest) -> bool {
+        let asks = || m.asks.iter().map(String::as_str);
+        match self {
+            Need::Git => asks().any(|a| a == "product" || a == "history"),
+            Need::Model => asks().any(is_model_budget),
+            Need::Module => !m.wasm.is_empty(),
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Need::Git => "product or history",
+            Need::Model => "model:<tokens>",
+            Need::Module => "a module the manifest's wasm lists",
+        }
+    }
+}
+
+/// The world's functions as JavaScript names them: each interface and its
+/// functions in lower camel case. A resource's methods are not the
+/// interface's.
+fn functions() -> BTreeMap<&'static str, Vec<String>> {
+    let mut out: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for l in FUNCTIONS
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let parts: Vec<&str> = l.split('.').collect();
+        let entry = out.entry(parts[0]).or_default();
+        if let [_, f] = parts[..] {
+            entry.push(camel(f));
+        }
+    }
+    out
+}
+
+fn camel(kebab: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for c in kebab.chars() {
+        if c == '-' {
+            up = true;
+        } else if up {
+            out.push(c.to_ascii_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether the asks of `m` cover a call of `interface.function`, by WIT's
+/// names: what vetting holds each use of the API to. A law of
+/// `tehas-plugin-api` (`tests/dist_fit.rs`) holds it to the grants a run
+/// is given.
+pub fn covers(m: &Manifest, interface: &str, function: &str) -> bool {
+    Need::of(interface, &camel(function)).is_none_or(|n| n.met(m))
+}
+
+/// Why a use of the API does not fit the asks: a function the world does
+/// not have, or a grant the asks do not hold.
+fn fit(m: &Manifest, known: &BTreeMap<&str, Vec<String>>, u: &js::Use) -> Option<String> {
+    let (named, needs): (String, BTreeSet<Need>) = match (&u.interface, &u.function) {
+        (None, _) => (
+            format!("the whole {} API", js::TEHAS),
+            known
+                .iter()
+                .flat_map(|(i, fs)| fs.iter().filter_map(|f| Need::of(i, f)))
+                .collect(),
+        ),
+        (Some(i), f) => {
+            let Some(fs) = known.get(i.as_str()) else {
+                return Some(format!("uses {i}, which {} does not have", world()));
+            };
+            match f {
+                Some(f) if !fs.contains(f) => {
+                    return Some(format!("uses {i}.{f}, which {} does not have", world()))
+                }
+                Some(f) => (format!("{i}.{f}"), Need::of(i, f).into_iter().collect()),
+                None => (
+                    i.clone(),
+                    fs.iter().filter_map(|f| Need::of(i, f)).collect(),
+                ),
+            }
+        }
+    };
+    needs
+        .into_iter()
+        .find(|n| !n.met(m))
+        .map(|n| format!("uses {named}, which needs {}", n.says()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::manifest;
+    use serde_json::{json, Value};
+
+    /// The manifest of a driver, with `extra`'s fields over it.
+    fn manifest(extra: impl serde::Serialize) -> Manifest {
+        let extra = serde_json::to_value(extra).unwrap();
+        let mut m = json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+            "asks": [], "timeout": 60, "driver": "dist/driver/main.js"
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        manifest::read(m.to_string().as_bytes(), "demo").unwrap()
+    }
+
+    fn files(list: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        list.iter()
+            .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+            .collect()
+    }
+
+    fn with(mut got: Vec<(String, Vec<u8>)>, path: &str, bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
+        got.push((path.to_string(), bytes));
+        got
+    }
+
+    const MAIN: &str =
+        "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
+
+    fn refused(m: &Manifest, got: &[(String, Vec<u8>)]) -> Vec<String> {
+        vet(m, got).refusals
+    }
+
+    /// A wasm module's bytes: a core module's header, padded.
+    fn module(len: usize) -> Vec<u8> {
+        let mut b = b"\0asm\x01\0\0\0".to_vec();
+        b.resize(len.max(8), 0);
+        b
+    }
+
+    #[test]
+    fn hoststats_dist_keeps_every_rule() {
+        let m = manifest(json!({
+            "asks": ["view:host", "feed:host", "action:refresh"],
+            "actions": {"refresh": {"label": "Refresh"}},
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}],
+            "solid": "2.0.3"
+        }));
+        let got = files(&[
+            (
+                "dist/driver/main.js",
+                "import { fs, log } from \"tehas\";\nimport { FEED, OUT } from \"./host.js\";\nexport function run(ctx) {\n  const b = fs.read(FEED);\n  fs.write(OUT, b);\n  log(`copied ${b.length}`);\n}\n",
+            ),
+            (
+                "dist/driver/host.js",
+                "export const FEED = \"/feed/host.json\";\nexport const OUT = \"/out/host.json\";\n",
+            ),
+            (
+                "dist/view/index.html",
+                "<!doctype html>\n<link rel=\"stylesheet\" href=\"theme.css\">\n<link rel=\"stylesheet\" href=\"_kit/kit.css\">\n<script type=\"module\" src=\"host.js\"></script>\n",
+            ),
+            ("dist/view/theme.css", ":root { --a: 1px; }\n"),
+            (
+                "dist/view/host.js",
+                "import { template as _$template } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nimport { island } from \"./_kit/island.js\";\nimport { render } from \"./lib/render.js\";\n",
+            ),
+            ("dist/view/lib/render.js", "export const render = (a) => a / 2;\n"),
+        ]);
+        let v = vet(&m, &got);
+        assert!(v.refusals.is_empty(), "{:?}", v.refusals);
+        assert_eq!(v.sha256, sha256(&got));
+    }
+
+    /// The hash of `dist/` is the sha256 of the listing `sha256sum` prints
+    /// for its files in byte order of their names, so a person or a
+    /// workflow gets it with
+    /// `find dist -type f | LC_ALL=C sort | xargs sha256sum | sha256sum`.
+    #[test]
+    fn the_hash_of_dist_is_the_hash_of_its_sorted_listing() {
+        let got = files(&[("dist/b/c.css", "y\n"), ("dist/a.js", "x\n")]);
+        // Taken with the pipeline above on these two files.
+        assert_eq!(
+            sha256(&got),
+            "ed3ce29734c3561d1e5b78231ce2bb4c41fbd2c98e11c55fee98bdc42ef2a4db"
+        );
+        let mut reordered = got.clone();
+        reordered.reverse();
+        assert_eq!(sha256(&reordered), sha256(&got));
+        let renamed = files(&[("dist/b/c.css", "y\n"), ("dist/b.js", "x\n")]);
+        assert_ne!(sha256(&renamed), sha256(&got));
+        let changed = files(&[("dist/b/c.css", "y\n"), ("dist/a.js", "z\n")]);
+        assert_ne!(sha256(&changed), sha256(&got));
+        assert_eq!(
+            sha256(&[]),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn only_known_files_are_kept() {
+        let m = manifest(json!({"wasm": {"score": {"path": "dist/wasm/score.wasm"}}}));
+        let base = files(&[("dist/driver/main.js", MAIN)]);
+        let ok = with(base.clone(), "dist/wasm/score.wasm", module(64));
+        assert!(refused(&m, &ok).is_empty(), "{:?}", refused(&m, &ok));
+        for (path, why) in [
+            ("dist/wasm/score.cwasm", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
+            ("dist/lib/native.so", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
+            ("dist/view/logo.png", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
+            ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
+            ("dist/wasm/other.wasm", "a .wasm the manifest's wasm and view_wasm do not list"),
+            ("dist/view/_kit/island.js", "the kit's place, which the gate serves"),
+            ("dist/a\nb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a\\b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a\"b.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/a%2eb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/x/../a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/./a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist//a.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+            ("dist/\u{e4}.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
+        ] {
+            let got = with(ok.clone(), path, b"x".to_vec());
+            assert_eq!(refused(&m, &got), [format!("{path}: {why}")], "{path}");
+        }
+    }
+
+    #[test]
+    fn the_manifest_s_paths_must_be_in_dist() {
+        let m = manifest(json!({
+            "asks": ["view:host"],
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}],
+            "wasm": {"score": {"path": "dist/wasm/score.wasm"}},
+            "view_wasm": {"draw": {"path": "dist/view/wasm/draw.wasm"}}
+        }));
+        let got = files(&[("dist/view/index.html", "<p>x</p>")]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/driver/main.js: the manifest's driver, not in dist/",
+                "dist/view/wasm/draw.wasm: the manifest's view_wasm[draw], not in dist/",
+                "dist/wasm/score.wasm: the manifest's wasm[score], not in dist/",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_area_keeps_its_size_cap() {
+        let m = manifest(json!({
+            "wasm": {
+                "a": {"path": "dist/wasm/a.wasm"}, "b": {"path": "dist/wasm/b.wasm"},
+                "c": {"path": "dist/wasm/c.wasm"}, "d": {"path": "dist/wasm/d.wasm"},
+                "e": {"path": "dist/wasm/e.wasm"}
+            },
+            "view_wasm": {
+                "f": {"path": "dist/view/wasm/f.wasm"}, "g": {"path": "dist/view/wasm/g.wasm"},
+                "h": {"path": "dist/view/wasm/h.wasm"}
+            }
+        }));
+        let seven = (7 << 20) as usize;
+        let mut got = files(&[("dist/driver/main.js", MAIN)]);
+        for n in ["a", "b", "c", "d"] {
+            got.push((format!("dist/wasm/{n}.wasm"), module(seven)));
+        }
+        got.push(("dist/wasm/e.wasm".into(), module(MODULE_MAX as usize)));
+        for n in ["f", "g"] {
+            got.push((format!("dist/view/wasm/{n}.wasm"), module(seven)));
+        }
+        got.push(("dist/view/wasm/h.wasm".into(), module((2 << 20) + 1)));
+        let css = format!(
+            ".a{{}}\n{}",
+            "/* pad */\n".repeat((VIEW_MAX as usize) / 10 + 1)
+        );
+        got.push(("dist/view/big.css".into(), css.into_bytes()));
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/: 524295 bytes, over its cap of 524288",
+                "dist/view/wasm/: 16777217 bytes, over its cap of 16777216",
+                "dist/wasm/: 37748736 bytes, over its cap of 33554432",
+            ]
+        );
+        // A part at its cap exactly is kept.
+        let at_cap = format!(".a{{}}\n{}", " ".repeat(VIEW_MAX as usize - 5));
+        let got = files(&[("dist/driver/main.js", MAIN), ("dist/view/a.css", &at_cap)]);
+        assert_eq!(at_cap.len() as u64, VIEW_MAX);
+        assert!(refused(&manifest(json!({})), &got).is_empty());
+        let over = with(got, "dist/view/b.css", b" ".to_vec());
+        assert_eq!(
+            refused(&manifest(json!({})), &over),
+            ["dist/view/: 524289 bytes, over its cap of 524288"]
+        );
+        // One module over its own cap is said by name.
+        let mut one = files(&[("dist/driver/main.js", MAIN)]);
+        one.push(("dist/wasm/a.wasm".into(), module(MODULE_MAX as usize + 1)));
+        let m = manifest(json!({"wasm": {"a": {"path": "dist/wasm/a.wasm"}}}));
+        assert_eq!(
+            refused(&m, &one),
+            ["dist/wasm/a.wasm: 8388609 bytes, over a module's cap of 8388608"]
+        );
+    }
+
+    #[test]
+    fn the_vendor_cap_and_its_files_are_held_to_the_manifest() {
+        let big = "x".repeat((8 << 20) + 1);
+        let small = "export const pad = 1;\n";
+        let m = manifest(json!({"vendor": {"pad": {
+            "version": "1.0.0", "upstream": "npm:pad@1.0.0",
+            "files": {
+                "pad.js": crate::sum::sha256_hex(small.as_bytes()),
+                "big.js": crate::sum::sha256_hex(big.as_bytes()),
+                "gone.js": crate::sum::sha256_hex(b"gone")
+            }
+        }}}));
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/pad/pad.js", small),
+            ("dist/vendor/pad/big.js", &big),
+            ("dist/vendor/pad/extra.js", small),
+            ("dist/vendor/other/x.js", small),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/vendor/other/x.js: not a file the manifest's vendor lists",
+                "dist/vendor/pad/extra.js: not a file the manifest's vendor lists",
+                "dist/vendor/pad/gone.js: the manifest's vendor[pad] lists it, not in dist/",
+                "dist/vendor/: 8388675 bytes, over its cap of 8388608",
+            ]
+        );
+        let changed = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/pad/pad.js", "export const pad = 2;\n"),
+        ]);
+        let m = manifest(json!({"vendor": {"pad": {
+            "version": "1.0.0", "upstream": "npm:pad@1.0.0",
+            "files": {"pad.js": crate::sum::sha256_hex(small.as_bytes())}
+        }}}));
+        assert_eq!(
+            refused(&m, &changed),
+            ["dist/vendor/pad/pad.js: its sha256 is not the one vendor[pad] lists"]
+        );
+    }
+
+    #[test]
+    fn own_code_is_readable_and_a_listed_library_is_exempt() {
+        let long = format!("export const a = \"{}\";\n", "x".repeat(990));
+        let ok = format!("export const a = \"{}\";\n", "x".repeat(980));
+        assert_eq!(ok.trim_end().chars().count(), 1000);
+        let m = manifest(json!({"vendor": {"min": {
+            "version": "1.0.0", "upstream": "npm:min@1.0.0",
+            "files": {"min.js": crate::sum::sha256_hex(long.as_bytes())}
+        }}}));
+        let base = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/min/min.js", &long),
+            ("dist/driver/ok.js", &ok),
+        ]);
+        assert!(refused(&m, &base).is_empty(), "{:?}", refused(&m, &base));
+        let got = with(
+            base.clone(),
+            "dist/driver/long.js",
+            long.clone().into_bytes(),
+        );
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/driver/long.js: line 1 is 1010 characters, over 1000"]
+        );
+        let just_over = format!("export const a = \"{}\";\n", "x".repeat(981));
+        let got = with(base.clone(), "dist/driver/over.js", just_over.into_bytes());
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/driver/over.js: line 1 is 1001 characters, over 1000"]
+        );
+        let got = with(base.clone(), "dist/view/a.js", b"eval(\"1\");\n".to_vec());
+        assert_eq!(refused(&m, &got), ["dist/view/a.js: line 1: eval"]);
+        let got = with(base.clone(), "dist/driver/bad.js", vec![0xff, 0xfe]);
+        assert_eq!(refused(&m, &got), ["dist/driver/bad.js: not UTF-8 text"]);
+        let got = with(base, "dist/driver/open.js", b"const s = \"open;\n".to_vec());
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/driver/open.js: could not be read as JavaScript: line 1: Unterminated string"]
+        );
+    }
+
+    /// A listed library the plugin imports keeps its exemption from the
+    /// readable-code rules but `eval`, `Function` and `constructor` (a
+    /// `with` here), is read as a classic script where it is no module, and
+    /// keeps the rules of imports: its own listed files, Solid, nothing
+    /// else.
+    #[test]
+    fn a_listed_library_is_read_for_its_imports() {
+        let script = "var self = this; with (self) { eval(\"1\"); }\nimport(\"./b.js\");\n";
+        let module = "import \"./a.js\";\nimport \"solid-js\";\nimport \"../../view/v.js\";\nnew Function(\"x\");\n";
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {
+                "a.js": crate::sum::sha256_hex(script.as_bytes()),
+                "m.js": crate::sum::sha256_hex(module.as_bytes())
+            }
+        }}}));
+        let main = "import \"../vendor/lib/m.js\";\nexport function run(ctx) { return ctx; }\n";
+        let got = files(&[
+            ("dist/driver/main.js", main),
+            ("dist/vendor/lib/a.js", script),
+            ("dist/vendor/lib/m.js", module),
+            ("dist/view/v.js", "export {};\n"),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/vendor/lib/a.js: line 1: eval",
+                "dist/vendor/lib/a.js: line 2: imports ./b.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/m.js: line 4: the Function constructor",
+                "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
+            ]
+        );
+    }
+
+    /// A reviewed library, by the sha256 of its file, is let through with
+    /// `Function` and `constructor`, and held to `eval` and its imports as
+    /// any library; a file of another sha256 is not. elkjs 0.11.0's and
+    /// 0.9.3's `lib/elk.bundled.js` are the ones reviewed.
+    #[test]
+    fn a_reviewed_library_is_let_through_with_function_and_constructor() {
+        let lib = "var F = $wnd.Function;\nvar c = a.constructor;\nnew F(\"x\");\nimport(\"./b.js\");\neval(\"1\");\n";
+        let other = format!("{lib}// another build\n");
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {
+                "a.js": crate::sum::sha256_hex(lib.as_bytes()),
+                "o.js": crate::sum::sha256_hex(other.as_bytes())
+            }
+        }}}));
+        let main = "import \"../vendor/lib/a.js\";\nimport \"../vendor/lib/o.js\";\nexport function run(ctx) { return ctx; }\n";
+        let got = files(&[
+            ("dist/driver/main.js", main),
+            ("dist/vendor/lib/a.js", lib),
+            ("dist/vendor/lib/o.js", &other),
+        ]);
+        let reviewed = crate::sum::sha256_hex(lib.as_bytes());
+        let v = vet_with(&m, &got, &[reviewed.as_str()]);
+        let of = |file: &str| -> Vec<&String> {
+            v.refusals
+                .iter()
+                .filter(|r| r.starts_with(&format!("dist/vendor/lib/{file}: ")))
+                .collect()
+        };
+        assert_eq!(
+            of("a.js"),
+            [
+                "dist/vendor/lib/a.js: line 5: eval",
+                "dist/vendor/lib/a.js: line 4: imports ./b.js, not a file the manifest's vendor lists",
+            ]
+        );
+        let o = of("o.js");
+        assert!(
+            o.iter().any(|r| r.ends_with("the Function constructor"))
+                && o.iter().any(|r| r.contains("constructor, which can reach")),
+            "{o:?}"
+        );
+        // The list holds elkjs 0.11.0's and 0.9.3's bundles, as npm
+        // publishes them.
+        assert_eq!(
+            REVIEWED.map(|(sha, _)| sha),
+            [
+                "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",
+                "b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4"
+            ]
+        );
+    }
+
+    /// A page of an error of the tokenizer on each byte is refused with
+    /// the first 16 errors and one line for the rest.
+    #[test]
+    fn a_page_of_many_tokenizer_errors_is_refused_in_17_lines() {
+        let m = manifest(json!({
+            "asks": ["view:host"],
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}]
+        }));
+        let page = format!("<!doctype html><title>x</title><p>{}", "\0".repeat(5000));
+        let got = files(&[("dist/view/index.html", &page)]);
+        let refused: Vec<String> = refused(&m, &got)
+            .into_iter()
+            .filter(|r| r.starts_with("dist/view/"))
+            .collect();
+        assert_eq!(refused.len(), 17, "{refused:?}");
+        assert_eq!(
+            refused[16],
+            "dist/view/index.html: and 4984 more errors of the tokenizer, counted and not listed"
+        );
+    }
+
+    /// An address is resolved by the URL parser a browser uses, and one a
+    /// browser would read another way (a backslash, a control character
+    /// anywhere) is refused outright.
+    #[test]
+    fn an_address_is_resolved_as_a_browser_resolves_it() {
+        assert_eq!(
+            resolve("dist/view/a.html", "b/../c.js?x#y"),
+            Ok("dist/view/c.js".to_string())
+        );
+        assert_eq!(
+            resolve("dist/view/a.html", "./%2E%2e/x.js"),
+            Ok("dist/x.js".to_string())
+        );
+        assert_eq!(
+            resolve("dist/view/a.html", " ./c.js "),
+            Ok("dist/view/c.js".to_string())
+        );
+        // A browser reads the page's own scheme with no slashes as a path,
+        // and another's as a host: any scheme is refused.
+        for spec in [
+            "https:b.js",
+            "https://plugin.invalid/dist/view/b.js",
+            "https:/dist/view/b.js",
+        ] {
+            assert_eq!(
+                resolve("dist/view/a.html", spec),
+                Err("an outside URL".to_string()),
+                "{spec}"
+            );
+        }
+        assert_eq!(
+            resolve("dist/view/a.html", "../../../x.js"),
+            Err("outside dist/".to_string())
+        );
+        for spec in [
+            "//evil.example/a.js",
+            "http:evil.example",
+            "javascript:go()",
+            "HTTP://x/",
+        ] {
+            assert_eq!(
+                resolve("dist/view/a.html", spec),
+                Err("an outside URL".to_string()),
+                "{spec}"
+            );
+        }
+        for spec in [
+            "\\/evil.example/../../a.js",
+            "a\\b.js",
+            "\u{1f}//evil.example/",
+            "a\tb.js",
+            "a\nb.js",
+            "\u{7f}a.js",
+        ] {
+            assert!(
+                resolve("dist/view/a.html", spec)
+                    .is_err_and(|w| w.starts_with("a backslash or a control character")),
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_driver_imports_only_its_own_files_and_tehas() {
+        let m = manifest(json!({}));
+        let main = "import { fs } from \"tehas\";\n\
+                    import \"./ok.js\";\n\
+                    import \"./missing.js\";\n\
+                    import \"node:fs\";\n\
+                    import \"lodash\";\n\
+                    import \"https://x.example/a.js\";\n\
+                    import \"//x.example/a.js\";\n\
+                    import \"/etc/a.js\";\n\
+                    import \"../../../a.js\";\n\
+                    import \"data:text/javascript,1\";\n\
+                    import \"solid-js\";\n\
+                    export function run(c) { fs.write(\"/out/a\", c); }\n";
+        let got = files(&[("dist/driver/main.js", main), ("dist/driver/ok.js", "1;\n")]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/driver/main.js: line 3: imports ./missing.js, which is not in dist/",
+                "dist/driver/main.js: line 4: imports node:fs, a node: module",
+                "dist/driver/main.js: line 5: imports lodash, a package",
+                "dist/driver/main.js: line 6: imports https://x.example/a.js, an outside URL",
+                "dist/driver/main.js: line 7: imports //x.example/a.js, an outside URL",
+                "dist/driver/main.js: line 8: imports /etc/a.js, an absolute path",
+                "dist/driver/main.js: line 9: imports ../../../a.js, outside dist/",
+                "dist/driver/main.js: line 10: imports data:text/javascript,1, an outside URL",
+                "dist/driver/main.js: line 11: imports solid-js, a package",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_view_imports_its_own_files_the_kit_and_listed_libraries() {
+        let lib = "export const x = 1;\n";
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {"x.js": crate::sum::sha256_hex(lib.as_bytes())}
+        }}}));
+        let view = "import \"solid-js\";\n\
+                    import \"@solidjs/web\";\n\
+                    import \"./_kit/island.js\";\n\
+                    import \"../vendor/lib/x.js\";\n\
+                    import \"./own.js\";\n\
+                    import \"tehas\";\n\
+                    import \"../driver/main.js\";\n\
+                    import \"@solidjs/other\";\n";
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/view/a.js", view),
+            ("dist/view/own.js", "1;\n"),
+            ("dist/vendor/lib/x.js", lib),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/a.js: line 6: imports tehas, which only a driver may",
+                "dist/view/a.js: line 7: imports ../driver/main.js, outside dist/view/ and dist/vendor/",
+                "dist/view/a.js: line 8: imports @solidjs/other, a package",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_and_a_sheet_load_nothing_from_outside() {
+        let m = manifest(json!({}));
+        let page = "<link rel=\"stylesheet\" href=\"https://cdn.example/a.css\">\n\
+                    <script type=module src=\"data:text/javascript,1\"></script>\n\
+                    <img src=\"data:image/png;base64,AAAA\">\n\
+                    <a href=\"#top\">top</a>\n\
+                    <script type=\"module\" src=\"gone.js?v=1\"></script>\n\
+                    <script type=module>alert(1)</script>\n\
+                    <img src=\"/etc/a.png\">\n\
+                    <img src=\"img/a:b.png\">\n";
+        let sheet = "@import url(//cdn.example/b.css);\n.a { background: url(\"a.css\") }\n";
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/view/index.html", page),
+            ("dist/view/a.css", sheet),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/a.css: line 1: loads //cdn.example/b.css, an outside URL",
+                "dist/view/index.html: line 6: a script written into the page",
+                "dist/view/index.html: line 1: loads https://cdn.example/a.css, an outside URL",
+                "dist/view/index.html: line 2: loads data:text/javascript,1, an outside URL",
+                "dist/view/index.html: line 5: loads gone.js?v=1, which is not in dist/",
+                "dist/view/index.html: line 7: loads /etc/a.png, an absolute path",
+                "dist/view/index.html: line 8: loads img/a:b.png, which is not in dist/",
+            ]
+        );
+    }
+
+    /// A `data:` address names no file of `dist/`: kept for an image, and
+    /// refused where it is a document, a sheet or code.
+    #[test]
+    fn a_data_address_is_kept_only_for_an_image() {
+        let m = manifest(json!({}));
+        let page = "<iframe src=\"data:text/html,x\"></iframe>\n\
+                    <link rel=\"stylesheet\" href=\"data:text/css,x\">\n\
+                    <img src=\"data:image/png;base64,AAAA\">\n";
+        let sheet =
+            "@import url(data:text/css,x);\n.a { background: url(data:image/png;base64,AAAA) }\n";
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/view/index.html", page),
+            ("dist/view/a.css", sheet),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/a.css: line 1: loads data:text/css,x, an outside URL",
+                "dist/view/index.html: line 1: loads data:text/html,x, an outside URL",
+                "dist/view/index.html: line 2: loads data:text/css,x, an outside URL",
+            ]
+        );
+    }
+
+    /// A browser reads `%2e%2e` as `..`: a file named so is refused, and
+    /// an address through it is resolved as a browser resolves it.
+    #[test]
+    fn a_percent_escape_cannot_name_a_file_past_its_folder() {
+        let m = manifest(json!({}));
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/index.html",
+                "<script type=module src=\"./%2e%2e/%2e%2e/y.js\"></script>\n",
+            ),
+            ("dist/view/%2e%2e/%2e%2e/y.js", "1;\n"),
+        ]);
+        let name = "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part";
+        assert_eq!(
+            refused(&m, &got),
+            [
+                format!("dist/view/%2e%2e/%2e%2e/y.js: {name}"),
+                "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/"
+                    .to_string(),
+            ]
+        );
+    }
+
+    /// Each use of an interface the world lacks is said once, however its
+    /// uses are ordered.
+    #[test]
+    fn an_unknown_interface_is_said_once() {
+        let m = manifest(json!({}));
+        let code = "import { http, fs } from \"tehas\";\nhttp.a();\nfs.write(\"/out/a\", 1);\nhttp.b();\nkeep(http);\n";
+        let got = files(&[("dist/driver/main.js", code)]);
+        assert_eq!(
+            refused(&m, &got),
+            [format!(
+                "dist/driver/main.js: uses http, which {} does not have",
+                world()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_calls_fit_the_asks() {
+        let main = |code: &str| files(&[("dist/driver/main.js", code)]);
+        let cases: [(&str, Value, Vec<&str>); 11] = [
+            ("import { fs } from \"tehas\";\nfs.stat(\"/out/a\");\n", json!([]), vec![]),
+            ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!([]),
+             vec!["dist/driver/main.js: uses git.diff, which needs product or history"]),
+            ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!(["history"]), vec![]),
+            ("import { fs } from \"tehas\";\nfs.read(\"/out/a\");\nfs.list(\"/out\");\n", json!(["cycles"]), vec![]),
+            ("import { fs } from \"tehas\";\nfs.read(\"/feed/host.json\");\n", json!(["feed:host"]), vec![]),
+            ("import { fs } from \"tehas\";\nfs.write(\"/out/a\", b);\nfs.remove(\"/out/a\");\n", json!([]), vec![]),
+            ("import { model } from \"tehas\";\nmodel.chat({});\n", json!(["model:images"]),
+             vec!["dist/driver/main.js: uses model.chat, which needs model:<tokens>"]),
+            ("import { wasm } from \"tehas\";\nwasm.load(\"score\");\n", json!([]),
+             vec!["dist/driver/main.js: uses wasm.load, which needs a module the manifest's wasm lists"]),
+            ("import { fs, http } from \"tehas\";\nfs.readAll(\"/out\");\nhttp.request({});\nhttp.fetch(1);\nkeep(http);\n", json!([]),
+             vec![
+                 "dist/driver/main.js: uses fs.readAll, which WORLD does not have",
+                 "dist/driver/main.js: uses http, which WORLD does not have",
+             ]),
+            ("import * as t from \"tehas\";\nhelp(t);\n", json!(["product", "model:100"]),
+             vec!["dist/driver/main.js: uses the whole tehas API, which needs a module the manifest's wasm lists"]),
+            ("import { run, log, git } from \"tehas\";\nrun.module(\"dist/a.js\", [], []);\nlog.log(\"x\");\ngit.isAncestor(\"a\", \"b\");\n", json!(["product"]), vec![]),
+        ];
+        for (code, asks, want) in cases {
+            let m = manifest(json!({"asks": asks}));
+            let want: Vec<String> = want.iter().map(|w| w.replace("WORLD", world())).collect();
+            assert_eq!(refused(&m, &main(code)), want, "{code} with {asks}");
+        }
+    }
+
+    /// The world is the WIT's package, the one the functions are of.
+    #[test]
+    fn the_world_is_the_wit_s_package() {
+        assert!(world().ends_with("plugin@2.0.0"), "{}", world());
+        assert!(functions().contains_key("fs"));
+    }
+
+    #[test]
+    fn each_file_is_read_up_to_its_area_s_cap() {
+        assert_eq!(read_max("dist/view/index.html"), VIEW_MAX);
+        assert_eq!(read_max("dist/view/wasm/a.wasm"), MODULE_MAX);
+        assert_eq!(read_max("dist/wasm/a.wasm"), MODULE_MAX);
+        assert_eq!(read_max("dist/vendor/x/a.js"), 8 << 20);
+        assert_eq!(read_max("dist/driver/main.js"), 8 << 20);
+    }
+}

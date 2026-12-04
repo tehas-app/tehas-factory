@@ -25,7 +25,9 @@ What this means for you now:
 - There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
   `instance.env`.
 - A plugin's author can check a folder on any machine with
-  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)).
+  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
+  its manifest, and its `dist/` by the rules that vet the code before it
+  runs.
 - You can try the reference plugin's driver by hand, outside tehas:
   [The reference plugin](#the-reference-plugin-floorplan).
 - The GitHub App and edge changes in [Before you turn it
@@ -59,8 +61,8 @@ each setting.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), the Dockerfile's base images, whether
-   the model runs on this host or another, what changed since the pin and the
-   grants line to write. It writes nothing but the fetched objects and the
+   the model runs on this host or another, the hash of `dist/` with what its
+   rules refuse, what changed since the pin and the grants line to write. It writes nothing but the fetched objects and the
    base images it pulls.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
@@ -77,8 +79,8 @@ each setting.
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
    plugins spend in a day, by default 5000000.
 6. **Build it.** `tehas update` fetches the pin, checks the manifest, the
-   skills and the Dockerfile, pulls the base images by digest and builds the
-   image. A plugin that breaks a rule is refused and left off; the rest of the
+   skills, the Dockerfile and `dist/` ([the rules](/tools-control#tehas-plugin)),
+   pulls the base images by digest and builds the image. A plugin that breaks a rule is refused and left off; the rest of the
    update goes on, and it exits 1 at the end. `tehas plugin` shows each
    plugin's state: `unbuilt`, `building`, `ready`, or `refused` with why.
 
@@ -258,9 +260,49 @@ changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page of a 2.x view
-(`view:<id>`) gets the kit's import map as its first script, and the policy
-names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
+inline blocks tehas saw when the view was swapped in. A refresh works the
+policy of each page out once, when it swaps its view in, and keeps it in
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
+the run left in `_tehas/` is removed first. It reads a page of at most
+512 KiB, and a larger page is not read and the gate answers 404 for it;
+it reads at most 16 MiB of pages in all, in the order of their names,
+each file once, and once the next page would pass that, it and the rest
+are not read and are marked in `_tehas/past/` by their place in the view,
+and the gate serves an error page in place of each, unless its bytes are
+those of a page kept, which keeps that page's policy. On a request the gate takes the
+sha256 of the bytes it serves and looks the policy up, and reads no page: a test
+counts the reads on the thread that answers and holds them at none. A page
+with no kept policy and no such mark, one written into the view after its
+swap or a view swapped in by an earlier tehas, gets the strictest
+policy, with no inline script or style, nothing from another site and
+`sandbox` with no token, under which a browser runs no script, the page's
+own files among them, and follows no meta refresh, and no import map, and
+the gate logs a line for it. That policy still names the view's own style
+sheets, images, fonts and frames, `data:` images and fonts, and
+`connect-src 'self'` and `form-action 'self'`, which the sandbox leaves
+nothing to use: no script to connect and no form to send. The next
+refresh keeps the policy of a page within the caps. tehas reads a page as
+a browser builds it (html5ever's tokenizer and tree builder), so a comment
+inside a `textarea`, a character reference in an attribute or a `title`
+inside an `<svg>` hides no event handler and no refresh from it, every page
+tehas reads that the earlier reader refused stays refused, a test holds
+that a page with an event handler and a meta refresh gets the error page
+at 1 KiB, 404 at 600 KiB and the error page past the 16 MiB, and a block's hash is of its text
+with each line end as a line feed and, inside an `<svg>`, its references
+decoded, the text a browser takes the hash of. A page whose elements nest
+deeper than 512, past what a browser builds, gets an error page in its
+place, and so does a page that builds more than 65,536 elements, gives
+them more than 262,144 attributes or more than 4 MiB of attribute names
+and values (the formatting elements a browser opens again for each
+paragraph, each with a copy of its attributes, and the attributes the tree
+builder compares, counted) and a page with an element of more than 256
+attributes. A read keeps the first 16 errors of the tokenizer and counts
+the rest. In the tests, in a release build, the policies of a view of
+one page of 512 KiB, of each shape found so far, are kept in under 1 s,
+a page of 8 MiB is not read, and a view of 16 MiB of the slowest of those
+pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
+(`view:<id>`) gets the kit's import map as its first script, at the place
+kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
 with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the

@@ -15,7 +15,19 @@ name = "tehas_core"
 path = "src/lib.rs"
 
 [features]
-mask = ["dep:regex", "dep:sha2"]
+mask = [
+    "dep:regex",
+    "dep:sha2",
+    "dep:html5ever",
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_parser",
+    "dep:oxc_semantic",
+    "dep:oxc_span",
+    "dep:url",
+    "dep:cssparser",
+]
 # The test helpers of src/testing.rs, for the workspace's test targets: a
 # crate reaches them by enabling this in its dev-dependencies. A build for
 # shipping leaves them out (#4018).
@@ -23,6 +35,25 @@ testing = []
 
 [dependencies]
 regex = { version = "1", optional = true }
+# The tokenizer and the tree builder of the WHATWG HTML standard, which a
+# plugin's pages are read with (src/plugin/page.rs), by vetting and by the
+# gate's policy.
+html5ever = { version = "0.40", optional = true }
+# The URL parser of the WHATWG URL standard, which vetting resolves each
+# address a plugin's code, pages and sheets name with (src/plugin/dist.rs).
+url = { version = "2", optional = true }
+# The tokenizer of CSS Syntax Level 3, which vetting reads a plugin's
+# sheets with (src/plugin/dist/web.rs).
+cssparser = { version = "0.38", optional = true }
+# A parser of JavaScript, which vetting reads a plugin's code with
+# (src/plugin/dist/js.rs): the tree, its arena and its walk.
+oxc_allocator = { version = "0.161", optional = true }
+oxc_ast = { version = "0.161", optional = true }
+oxc_ast_visit = { version = "0.161", optional = true }
+oxc_parser = { version = "0.161", default-features = false, optional = true }
+# The early errors of strict code, which the parser leaves to a later pass.
+oxc_semantic = { version = "0.161", default-features = false, optional = true }
+oxc_span = { version = "0.161", optional = true }
 # O_NOFOLLOW, for the reader of a plugin's /out.
 libc = "0.2"
 # The store's answers the events are built from, read as typed rows

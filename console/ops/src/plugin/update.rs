@@ -402,7 +402,16 @@ mod tests {
               {"id": "map", "entry": "dist/view/map.js", "open": "dock"},
               {"id": "health", "entry": "dist/view/health.js", "open": "page"},
               {"id": "debts", "entry": "dist/view/debts.js", "open": "page"}]}"#;
-        let (home, mut x) = good("plugin-update-menu", &[("tehas-plugin.json", m)]);
+        let view = "export const v = 1;\n";
+        let (home, mut x) = good(
+            "plugin-update-menu",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", view),
+                ("dist/view/health.js", view),
+                ("dist/view/debts.js", view),
+            ],
+        );
         x.on("systemctl", ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
         x.on("gc --prune=now", ok(""));
@@ -450,7 +459,13 @@ mod tests {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
-        let (home, mut x) = good("plugin-update-view", &[("tehas-plugin.json", m)]);
+        let (home, mut x) = good(
+            "plugin-update-view",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", "export const v = 1;\n"),
+            ],
+        );
         x.on("systemctl", ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
         x.on("gc --prune=now", ok(""));
@@ -483,7 +498,13 @@ mod tests {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
-        let (home, mut x) = good("plugin-update-moved", &[("tehas-plugin.json", m)]);
+        let (home, mut x) = good(
+            "plugin-update-moved",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", "export const v = 1;\n"),
+            ],
+        );
         x.on("systemctl", ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
         x.on("gc --prune=now", ok(""));
