@@ -93,8 +93,8 @@ do_root() {
   [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
   [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
   supported
-  # The plugin part is checked whole before the first package is installed;
-  # it is made after the slice.
+  # The plugin part is checked whole before the first package is installed,
+  # and again just before it is made, after the slice.
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
   if ! id "$user" >/dev/null 2>&1; then
@@ -116,6 +116,7 @@ do_root() {
     3) echo "bootstrap: run sudo ./bootstrap.sh slice once Docker uses the systemd driver" ;;
     *) exit 1 ;;
   esac
+  plugin_plan "$user"
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
@@ -483,6 +484,8 @@ plugin_unit_names=(ad.service af.service af.timer op.service)
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
 plugin_roles=(ad op)
 plug_id=""
+# The move --move asks for, made only once the whole plan holds.
+plug_move_id="" plug_move_path=""
 
 # A path that goes into a unit, a record and a sudo rule as it is: absolute,
 # and made of letters, digits, dot, dash, underscore and slash alone, with no
@@ -527,14 +530,24 @@ plugin_read_records() {
   done
 }
 
-# The instance directory of <user>, as its own settings name it: the pointer
-# ~/.config/tehas/instance-dir, read as that user, or ~/.config/tehas.
+# The instance directory of <user>, as its own settings name it: the first
+# line of the pointer ~/.config/tehas/instance-dir, spaces and tabs around it
+# trimmed as the settings trim them, or ~/.config/tehas. The pointer is read as
+# that user, only when it is a regular file, at most 4097 bytes of it and
+# within 10 seconds, so a link, a FIFO or a huge file cannot stall root.
 plugin_instance_of() { # <user> <home>
-  local pointer=$2/.config/tehas/instance-dir dir=""
-  if [ -e "$pointer" ] || [ -L "$pointer" ]; then
-    dir=$(runuser -u "$1" -- head -n 1 -- "$pointer") ||
-      die "could not read $pointer as $1; nothing was changed"
-  fi
+  local pointer=$2/.config/tehas/instance-dir dir="" rc=0
+  # shellcheck disable=SC2016  # expanded by the shell the user runs
+  dir=$(runuser -u "$1" -- timeout 10 sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then [ -f "$1" ] || exit 3; head -c 4097 -- "$1"; fi' sh "$pointer") || rc=$?
+  case $rc in
+    0) ;;
+    3) die "$pointer is not a regular file; nothing was changed" ;;
+    *) die "could not read $pointer as $1; nothing was changed" ;;
+  esac
+  dir=${dir%%$'\n'*}
+  [ "${#dir}" -le 4096 ] || die "the first line of $pointer is longer than 4096 bytes; nothing was changed"
+  dir=${dir#"${dir%%[![:blank:]]*}"}
+  dir=${dir%"${dir##*[![:blank:]]}"}
   # One slash at the end names the same directory, and its record has none.
   dir=${dir%/}
   printf '%s\n' "${dir:-$2/.config/tehas}"
@@ -619,21 +632,28 @@ plugin_record() { # <id> <path>
   mv -f "$new" "$plugin_records/$1" || die "could not write $plugin_records/$1"
 }
 
-# Re-registers a moved instance directory under the id it had (--move).
+# Takes the move of an instance directory to keep the id it had (--move).
+# Nothing is written here: plugin_plan checks the move with the rest, and
+# plugin_apply writes the record once all of it holds.
 plugin_move() { # <id> <path>
-  local id=$1 path=$2 i
-  [[ $id =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $id"
-  plain_path "$path" || die "not a plain path: $path"
+  [[ $1 =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $1"
+  plain_path "$2" || die "not a plain path: $2"
+  plug_move_id=$1 plug_move_path=$2
+}
+
+# Checks the move asked for against the records read, and puts it in them.
+plugin_plan_move() {
+  local id=$plug_move_id path=$plug_move_path i at=""
+  [ -n "$id" ] || return 0
   [ -d "$path" ] || die "no directory at $path"
-  plugin_read_records
   for i in "${!rec_ids[@]}"; do
     [ "${rec_paths[$i]}" != "$path" ] || die "$path is the instance ${rec_ids[$i]} already; nothing was changed"
+    [ "${rec_ids[$i]}" != "$id" ] || at=$i
   done
-  [ -f "$plugin_records/$id" ] || die "no instance $id is recorded in $plugin_records"
-  [ ! -e "$(cat -- "$plugin_records/$id")" ] ||
-    die "the directory of the instance $id is still there: $(cat -- "$plugin_records/$id"); nothing was changed"
-  plugin_record "$id" "$path"
-  echo "bootstrap: the instance $id is at $path now"
+  [ -n "$at" ] || die "no instance $id is recorded in $plugin_records"
+  [ ! -e "${rec_paths[$at]}" ] ||
+    die "the directory of the instance $id is still there: ${rec_paths[$at]}; nothing was changed"
+  rec_paths[at]=$path
 }
 
 # Works out the instance of <user> and checks the whole set. Sets plug_id,
@@ -650,12 +670,15 @@ plugin_plan() { # <user>
   path=$(plugin_instance_of "$user" "$plug_home")
   plain_path "$path" || die "the instance directory of $user is not a plain path; nothing was changed"
   plugin_read_records
+  plugin_plan_move
   for i in "${!rec_ids[@]}"; do
     [ "${rec_paths[$i]}" = "$path" ] && plug_id=${rec_ids[$i]}
   done
+  [ -z "$plug_move_id" ] || [ "$plug_id" = "$plug_move_id" ] ||
+    die "--move names $plug_move_path, but the instance directory of $user is $path; nothing was changed"
   if [ -z "$plug_id" ]; then
     if [ ! -d "$path" ]; then
-      echo "bootstrap: $user has no instance at $path yet; run this again after install.sh for its plugin users"
+      plug_path=$path
       return 0
     fi
     for i in "${!rec_ids[@]}"; do
@@ -669,6 +692,11 @@ plugin_plan() { # <user>
     rec_ids+=("$plug_id")
   fi
   plug_path=$path
+  # The directory is the login user's, asked as that user, so no user can take
+  # another's instance, or a directory of root's, for its own.
+  if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
+    die "$path is not $user's, so it is not the instance of $user; nothing was changed"
+  fi
 
   # No two entries of the whole set share a name, the login user's included.
   names=("$user")
@@ -721,13 +749,28 @@ plugin_plan() { # <user>
       login_only "$f" $plug_login_ids || die "$f must be root's or $user's and written by no one else (the plugin users run the programs in $d); nothing was changed"
     done < <(up_to_root "$d")
   fi
+  # The unit text comes from root's copy: no other account can change it.
+  while read -r f; do
+    root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
+  done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
 }
+
+# Runs the system manager on units of the instance: is-enabled, enable --now
+# or try-restart.
+plugin_units_do() { systemctl "$@" >/dev/null 2>&1; }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
 # in place, so a second run changes nothing.
 plugin_apply() { # <user>
-  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0
-  [ -n "$id" ] || return 0
+  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units
+  if [ -z "$id" ]; then
+    [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
+    return 0
+  fi
+  if [ -n "$plug_move_id" ]; then
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: the instance $id is at $plug_path now"
+  fi
   if [ "$plug_new" = 1 ]; then
     install -d -m 755 "$plugin_records" || die "could not make $plugin_records"
     plugin_record "$id" "$plug_path"
@@ -761,6 +804,9 @@ plugin_apply() { # <user>
     plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
+    # A unit that was there with other text is restarted, if it runs, once
+    # the new text is loaded.
+    [ ! -e "$want" ] || restart+=("${want##*/}")
     install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
     changed=1
   done
@@ -771,11 +817,19 @@ plugin_apply() { # <user>
     install -D -m 440 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
   fi
   rm -f "$tmp"
+  # Loaded and enabled when a text changed or a unit is not enabled, so a run
+  # after a failed enable, or after a unit was disabled by hand, mends it.
+  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  for unit in "${units[@]}"; do
+    [ "$changed" = 0 ] || break
+    plugin_units_do is-enabled --quiet "$unit" || changed=1
+  done
   if [ "$changed" = 1 ]; then
     systemctl daemon-reload || die "the system manager's daemon-reload failed"
-    systemctl enable --now "tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer" >/dev/null 2>&1 ||
-      die "could not enable the units of the instance $id"
+    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
   fi
+  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
+    die "could not restart the changed units ${restart[*]} of the instance $id"
   echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
 }
 

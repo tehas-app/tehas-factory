@@ -108,8 +108,9 @@ umask, is. `--root-only` stops before step 2, for running it by hand later.
 
 Before step 2 it runs the `plugins` part below for the user's instance, and
 it checks that part whole before it installs the first package, so a part
-that would stop stops the run before anything is changed. `--move <id>
-<path>` is the `plugins` part's.
+that would stop stops the run before anything is changed. It checks it again
+just before it makes it, after the slice. `--move <id> <path>` is the
+`plugins` part's.
 
 ### `plugins <user> [--move <id> <path>]`
 
@@ -146,18 +147,30 @@ From then on the record counts, not the hash. For each instance it makes:
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
   them through it.
 
+Root reads the instance path as `<user>`: the first line of
+`~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
+trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
+
 It stops, before any change and naming what failed, when: the instance path
 is not a plain absolute path (letters, digits, `.`, `-`, `_` and `/` only);
+the instance directory is not owned by `<user>`, asked as `<user>`;
 a name it would make belongs to something else (an account, a group, a unit
 or a directory it did not make for this instance); a record is malformed or
 two records name one path; another account than root can write
 `/var/lib/tehas/<id>` or a directory above it; or a plugin user could write
-`~/tehas/libexec` or a directory above it. Run again, it changes nothing.
+`~/tehas/libexec` or a directory above it; or another account than root can
+change the unit templates in `host/plugins` or a directory above them. Run
+again, it changes nothing, but for what it mends: a unit that is not enabled
+is enabled again, and a unit whose text changed is restarted if it runs.
+The units run the programs in `~/tehas/libexec` only; `install.sh` with
+`TEHAS_HOME` elsewhere says so and restarts nothing.
 
 A moved instance directory is refused: a path with no record, while a
 record names a path that is gone, stops the run. Record the move with
 `sudo ./bootstrap.sh plugins <user> --move <id> <path>`, which keeps the id,
-or remove the record when that instance is gone for good.
+or remove the record when that instance is gone for good. The move is the
+instance of `<user>`'s, and its record is written only once every other check
+holds.
 
 ### `slice`
 
