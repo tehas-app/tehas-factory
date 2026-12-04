@@ -12,6 +12,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# What a gate makes of a run that ended with no answer (part 1.2).
+tehas-core = { path = "../core" }
 # The world's named errors (a host call past its deadline is `timeout`).
 tehas-plugin-api = { path = "../plugin-api" }
 # The runtime and its compiler: the operator compiles every module itself
