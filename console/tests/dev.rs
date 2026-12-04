@@ -2083,3 +2083,119 @@ fn a_kept_session_starts_from_what_the_checkout_last_fetched_and_fetches_nothing
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), before);
 }
+
+#[test]
+fn a_kept_clone_made_while_a_disposable_start_waits_on_the_lock_is_not_taken() {
+    let d = Dev::new("disposable-race");
+    let lock = d.w.at().dev_lock("p-lee");
+    // A kept session of the name holds the lock and makes its clone while the
+    // disposable start waits: the start saw no clone before the wait, and
+    // there is one when the lock comes free.
+    let h = Arc::new(hold(&lock));
+    let target = d.devs.join("p-lee.state/target");
+    let tree = d.devs.join("p-lee");
+    let held = Arc::clone(&h);
+    let kept = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if target.is_dir() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        fs::create_dir_all(tree.join(".git")).unwrap();
+        write(tree.join("mine.txt"), "mine\n");
+        held.release();
+    });
+    let r = d.dev(&["p-lee", "--disposable"]);
+    kept.join().unwrap();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is a kept clone");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(read(d.devs.join("p-lee/mine.txt")), "mine\n");
+    assert!(d.devs.join("p-lee/.git").is_dir());
+    assert!(!d.devs.join("p-lee.disposable").exists());
+    h.release();
+}
+
+#[test]
+fn a_disposable_session_refused_after_its_clone_is_made_leaves_nothing() {
+    let d = Dev::new("disposable-late-refusal");
+    let out = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    // The sandbox cannot be prepared: where its cache directory goes, a file.
+    let state = d.devs.join("p-max.state");
+    d.w.stub(
+        GIT_BIN,
+        &format!(
+            "{real} \"$@\"\nrc=$?\n[ ! -d '{s}' ] || [ -e '{s}/cache' ] || : >'{s}/cache'\nexit $rc",
+            s = state.display()
+        ),
+    );
+    let r = d.dev(&["p-max", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "could not prepare the sandbox");
+    has(&r.out, "made ");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-max"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    // The network cannot be given: the host aliases are not valid.
+    d.again();
+    d.w.stub(GIT_BIN, &format!("exec {real} \"$@\""));
+    d.w.minimal(&["PI_ENSEMBLE_HOST_ALIASES=not an alias"]);
+    let r = d.dev(&["p-ned", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "PI_ENSEMBLE_HOST_ALIASES is not valid");
+    has(&r.out, "made ");
+    assert_eq!(d.containers(), 0);
+    assert_eq!(d.devs_with("p-ned"), Vec::<String>::new());
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_session_whose_command_is_hung_up_on_or_terminated_is_still_removed() {
+    for (name, sig) in [("p-oz", "HUP"), ("p-pat", "TERM")] {
+        let d = Dev::new(&format!("disposable-{sig}"));
+        // The terminal closes, or the command is told to stop: the command is
+        // sent the signal while its container runs, and the container ends.
+        d.w.stub(
+            DOCKER_BIN,
+            &format!(
+                "{}\nif [ \"$1\" = run ]; then kill -{sig} \"$PPID\"; sleep 1; fi\nexit 0",
+                docker()
+            ),
+        );
+        let r = d.dev(&[name, "--disposable"]);
+        assert_eq!(r.rc, 0, "{sig}: {}", r.out);
+        assert_eq!(d.containers(), 1);
+        has(&r.out, "removed");
+        assert_eq!(d.devs_with(name), Vec::<String>::new(), "{sig}");
+    }
+}
+
+#[test]
+fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
+    let d = Dev::new("disposable-planted");
+    // A link at the marker's name, to a file of someone's.
+    let theirs = d.t().join("theirs.txt");
+    write(&theirs, "theirs\n");
+    fs::create_dir_all(&d.devs).unwrap();
+    symlink(&theirs, d.devs.join("p-quin.disposable")).unwrap();
+    let r = d.dev(&["p-quin", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "p-quin.disposable");
+    assert_eq!(read(&theirs), "theirs\n");
+    assert_eq!(d.containers(), 0);
+    assert!(!d.devs.join("p-quin").exists());
+    // A directory at its name, with a clone beside it.
+    fs::create_dir_all(d.devs.join("p-rex.disposable")).unwrap();
+    write(d.devs.join("p-rex/mine.txt"), "mine\n");
+    fs::create_dir_all(d.devs.join("p-rex/.git")).unwrap();
+    let r = d.dev(&["p-rex", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert_eq!(read(d.devs.join("p-rex/mine.txt")), "mine\n");
+    assert!(d.devs.join("p-rex.disposable").is_dir());
+    assert_eq!(d.containers(), 0);
+}
