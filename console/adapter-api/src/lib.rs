@@ -1,0 +1,17 @@
+//! The host side of the adapter's world, `tehas:adapter@2.0.0`, written
+//! from `console/ports` into `api/adapter/adapter.wit` by `cargo xtask
+//! adapter-wit` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
+//!
+//! - `bindings`: what wasmtime generates from the WIT.
+//! - `cross`: each port type to the world's and back, every answer held to
+//!   the ports' rules on the way in.
+//! - `shim`: the ports' traits over one pass's instance of an adapter.
+//!
+//! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
+//! through a component, in `tests/identity_laws.rs`.
+
+pub mod bindings;
+pub mod cross;
+pub mod shim;
+
+pub use shim::Adapter;

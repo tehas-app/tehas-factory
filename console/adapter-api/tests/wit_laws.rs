@@ -1,0 +1,155 @@
+//! The laws of the adapter's world, `api/adapter/adapter.wit`
+//! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2): its name and
+//! version, what it imports and exports, no 64-bit unsigned integer, the
+//! realms of revision 12, `unknown` last where an enum may grow, and no
+//! function that hands a secret across.
+
+use std::path::PathBuf;
+
+use wit_parser::{PackageId, Resolve, Type, TypeDefKind, WorldId, WorldItem};
+
+fn world() -> (Resolve, PackageId, WorldId) {
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve
+        .push_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/adapter"))
+        .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
+    let world = resolve
+        .select_world(&[package], Some("adapter"))
+        .expect("the world adapter");
+    (resolve, package, world)
+}
+
+fn names(resolve: &Resolve, items: impl Iterator<Item = wit_parser::WorldKey>) -> Vec<String> {
+    let mut out: Vec<String> = items.map(|k| resolve.name_world_key(&k)).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_world_is_tehas_adapter_2_0_0() {
+    let (resolve, package, _) = world();
+    assert_eq!(
+        resolve.packages[package].name.to_string(),
+        "tehas:adapter@2.0.0"
+    );
+}
+
+#[test]
+fn the_world_imports_its_type_owner_and_exports_the_site() {
+    let (resolve, _, world) = world();
+    let w = &resolve.worlds[world];
+    assert_eq!(
+        names(&resolve, w.imports.keys().cloned()),
+        ["tehas:adapter/outcome@2.0.0"]
+    );
+    assert_eq!(
+        names(&resolve, w.exports.keys().cloned()),
+        ["tehas:adapter/site@2.0.0"]
+    );
+    for item in w.imports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            panic!("the world imports a function or a type of its own");
+        };
+        assert!(
+            resolve.interfaces[*id].functions.is_empty(),
+            "the type owner holds a function"
+        );
+    }
+}
+
+#[test]
+fn no_u64_crosses() {
+    let (resolve, _, _) = world();
+    for (_, t) in resolve.types.iter() {
+        let found = match &t.kind {
+            TypeDefKind::Type(Type::U64) | TypeDefKind::List(Type::U64) => true,
+            TypeDefKind::Option(Type::U64) => true,
+            TypeDefKind::Record(r) => r.fields.iter().any(|f| f.ty == Type::U64),
+            TypeDefKind::Variant(v) => v.cases.iter().any(|c| c.ty == Some(Type::U64)),
+            TypeDefKind::Tuple(t) => t.types.contains(&Type::U64),
+            TypeDefKind::Result(r) => r.ok == Some(Type::U64) || r.err == Some(Type::U64),
+            _ => false,
+        };
+        assert!(!found, "{:?} holds a u64", t.name);
+    }
+    for (_, f) in resolve
+        .interfaces
+        .iter()
+        .flat_map(|(_, i)| i.functions.iter())
+    {
+        assert!(
+            f.params.iter().all(|p| p.ty != Type::U64) && f.result != Some(Type::U64),
+            "{} takes or answers a u64",
+            f.name
+        );
+    }
+}
+
+fn owner_type<'a>(resolve: &'a Resolve, name: &str) -> &'a TypeDefKind {
+    let owner = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("outcome"))
+        .map(|(_, i)| i)
+        .expect("the type owner");
+    let id = owner
+        .types
+        .get(name)
+        .unwrap_or_else(|| panic!("no type {name}"));
+    &resolve.types[*id].kind
+}
+
+#[test]
+fn the_realms_are_the_three_roles() {
+    let (resolve, _, _) = world();
+    let TypeDefKind::Enum(e) = owner_type(&resolve, "realm") else {
+        panic!("realm is not an enum");
+    };
+    let cases: Vec<&str> = e.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(cases, ["code-host", "issues", "tickets"]);
+}
+
+#[test]
+fn an_enum_that_may_grow_ends_in_unknown_and_an_outcome_is_closed() {
+    let (resolve, _, _) = world();
+    for name in [
+        "scope",
+        "refusal",
+        "pool",
+        "unread",
+        "port-name",
+        "account-kind",
+    ] {
+        let cases: Vec<String> = match owner_type(&resolve, name) {
+            TypeDefKind::Enum(e) => e.cases.iter().map(|c| c.name.clone()).collect(),
+            TypeDefKind::Variant(v) => v.cases.iter().map(|c| c.name.clone()).collect(),
+            other => panic!("{name} is {other:?}"),
+        };
+        assert_eq!(cases.last().map(String::as_str), Some("unknown"), "{name}");
+    }
+    let TypeDefKind::Variant(v) = owner_type(&resolve, "outcome") else {
+        panic!("outcome is not a variant");
+    };
+    assert!(v.cases.iter().all(|c| c.name != "unknown"));
+}
+
+#[test]
+fn no_function_hands_a_secret_across() {
+    let (resolve, _, _) = world();
+    for (_, i) in resolve.interfaces.iter() {
+        for (name, _) in i.functions.iter() {
+            for secret in ["token", "token-over", "signed-in", "secret"] {
+                assert!(
+                    !name.ends_with(&format!(".{secret}")) && name != secret,
+                    "{name} crosses"
+                );
+            }
+        }
+        for name in i.types.keys() {
+            assert!(
+                !["token", "secret"].contains(&name.as_str()),
+                "{name} crosses"
+            );
+        }
+    }
+}
