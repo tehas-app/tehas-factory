@@ -137,12 +137,7 @@ t_contains "$(cat "$th/state/update-pending")" "units"
 t_case "a tree with no commit to give the store installs nothing"
 fresh
 instance
-nocommit=$T/nocommit
-rm -rf "$nocommit"
-mkdir -p "$nocommit"
-cp -R "$fixture/install.sh" "$fixture/lib" "$fixture/host" "$fixture/bin" \
-  "$fixture/libexec" "$nocommit/"
-t_console_source "$nocommit" "$fixture"
+nocommit=$T/nocommit; checkout "$nocommit"
 rm -f "$nocommit/COMMIT"
 t_run "$nocommit/install.sh"
 t_eq "$t_rc" 1

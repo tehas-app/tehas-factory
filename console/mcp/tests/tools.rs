@@ -244,6 +244,21 @@ fn status_is_stale_when_the_queue_snapshot_is_old_and_the_health_file_is_not() {
     assert_eq!(stale(), true);
 }
 
+// A live file an older console left behind still has `label` and `lifted`
+// in its `pause` object: the server reads the flag and the stage lists and
+// must not fail on the fields a 1.4.x console wrote.
+#[test]
+fn status_tolerates_a_pause_object_left_by_an_old_console() {
+    let dir = copy("pause-old-shape");
+    let path = dir.join("status.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["paused"] = json!(true);
+    v["pause"] = json!({"flag": null, "label": false, "lifted": null});
+    std::fs::write(&path, v.to_string()).unwrap();
+    let out = call(&dir, "factory_status", &json!({})).unwrap();
+    assert_eq!(out["status"], "pass");
+}
+
 // "why is nothing starting" is the most useful thing to say to someone
 // waiting, and dispatch.json is published already: the hold of the poll is
 // copied from it, in its two keys.
@@ -599,6 +614,77 @@ fn the_console_tail_is_masked() {
     assert!(text.len() <= tail.len(), "{text}");
     assert!(!text.contains("0123"), "{text}");
     assert!(text.ends_with("***\nlast line\n"), "{text}");
+}
+
+// A key that crosses lines is masked across them: the reader masks its
+// window with the core's one owner, which knows the block. The rule is the
+// core's (src/mask.rs); this pins the MCP's path. #4019.
+#[test]
+fn the_console_tail_masks_a_key_across_lines() {
+    let c = copy("console-pem");
+    std::fs::write(
+        c.join("console-7.txt"),
+        "before\n-----BEGIN EC PRIVATE KEY-----\n\
+         MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\n\
+         dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=\n\
+         -----END EC PRIVATE KEY-----\nafter\n",
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(text.starts_with("before\n"), "{text}");
+    assert!(text.ends_with("after\n"), "{text}");
+    assert!(
+        !text.contains("MHcCAQEE") && !text.contains("dGVzdGluZ2xpbmVz"),
+        "{text}"
+    );
+}
+
+// The lead of 4096 bytes cannot reach the header of a key that ends near
+// the tail: the window the mask sees holds body lines and a footer with no
+// header above them, and the body mutes from the window's first line. #4019.
+#[test]
+fn a_console_tail_starting_inside_a_key_mutes_its_body() {
+    let c = copy("console-pem-orphan");
+    let filler = "x".repeat(5000);
+    std::fs::write(
+        c.join("console-7.txt"),
+        format!(
+            "-----BEGIN EC PRIVATE KEY-----\n{filler}\n\
+             MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\n\
+             -----END EC PRIVATE KEY-----\nafter\n"
+        ),
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7, "bytes": 40})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(
+        !text.contains("MHcCAQEE") && !text.contains("dGVzdGluZ2xpbmVz"),
+        "{text}"
+    );
+    assert!(text.ends_with("***\nafter\n"), "{text}");
+}
+
+// A key longer than the lead, or a file that ends mid-key: the window the
+// mask sees holds body lines alone, with neither marker in it. The core's
+// leading-run rule mutes them. #4030 review round.
+#[test]
+fn a_console_tail_of_only_body_lines_mutes_them() {
+    let c = copy("console-pem-body");
+    let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+    let filler = body.repeat(100);
+    std::fs::write(
+        c.join("console-7.txt"),
+        format!(
+            "-----BEGIN EC PRIVATE KEY-----\n{filler}\n{}\n{}\n{}\n",
+            body, body, body
+        ),
+    )
+    .unwrap();
+    let out = call(&c, "factory_console", &json!({"issue": 7, "bytes": 40})).unwrap();
+    let text = out["console"].as_str().unwrap();
+    assert!(!text.contains("MHcCAQEE"), "{text}");
+    assert!(text.ends_with("***\n"), "{text}");
 }
 
 #[test]

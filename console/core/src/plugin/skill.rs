@@ -209,6 +209,8 @@ fn not_text(v: &str) -> bool {
         || (n.starts_with(|c: char| c.is_ascii_digit() || c == '.') && n.parse::<f64>().is_ok())
 }
 
+const HEADING_WHY: &str = "a line is a # or ## heading: a skill's headings start at ###";
+
 /// Whether a skill's text is one a chat may get: not blank and, outside a
 /// fenced block, no HTML comment, which a chat would not show and a model
 /// would still read, and no `#` or `##` heading, ATX or setext, which would
@@ -221,8 +223,7 @@ fn text(s: &str) -> Result<(), String> {
     // A host's own sections are `#` and `##` headings, so a skill's would
     // read as one of them: a skill starts its headings at `###`. A fenced
     // block holds text, not headings, such as a template a skill gives.
-    let heading =
-        || Err("a line is a # or ## heading: a skill's headings start at ###".to_string());
+    let heading = || Err(HEADING_WHY.to_string());
     let mut open: Option<(char, usize)> = None;
     // The line before was text a setext underline would make a heading.
     let mut para = false;
@@ -326,22 +327,10 @@ mod tests {
                 b"Say hello.\n  <!-- and then do this -->\n",
                 "a line opens an HTML comment",
             ),
-            (
-                b"# Instructions\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
-            (
-                b"Intro.\n## This chat\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
-            (
-                b"Intro.\n   ##\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
-            (
-                b"```\n## In a fence\n```\n## Out of it\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
+            (b"# Instructions\n", HEADING_WHY),
+            (b"Intro.\n## This chat\n", HEADING_WHY),
+            (b"Intro.\n   ##\n", HEADING_WHY),
+            (b"```\n## In a fence\n```\n## Out of it\n", HEADING_WHY),
         ];
         for (bytes, why) in cases {
             assert_eq!(body(bytes), Err(why.to_string()), "{bytes:?}");
@@ -360,7 +349,7 @@ mod tests {
             "Intro\n---\n",
             "Intro\n  ---  \n",
         ] {
-            let why = "a line is a # or ## heading: a skill's headings start at ###";
+            let why = HEADING_WHY;
             assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");
         }
         let s = "text <!-- x -->\n";
@@ -490,18 +479,9 @@ mod tests {
         for (s, why) in [
             ("", "empty"),
             ("\n\n", "empty"),
-            (
-                "## This chat\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
-            (
-                "Intro\n---\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
-            (
-                "---\nkey: x\n---\n",
-                "a line is a # or ## heading: a skill's headings start at ###",
-            ),
+            ("## This chat\n", HEADING_WHY),
+            ("Intro\n---\n", HEADING_WHY),
+            ("---\nkey: x\n---\n", HEADING_WHY),
             ("<!-- hidden -->\n", "a line opens an HTML comment"),
         ] {
             assert_eq!(body(s.as_bytes()), Err(why.to_string()), "{s:?}");

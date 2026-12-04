@@ -28,18 +28,15 @@
 mod open;
 
 use super::named::Named;
-use super::{label_of, unsent, unsupported};
-use crate::{markers, ForgeError, GitHub};
+use super::{label_of, project, unsent, unsupported};
+use crate::{markers, GitHub};
 use serde_json::Value;
 use tehas_ports::{
     Applied, Blobs, ChangeNo, CodeHostWrites, CommentId, CommitId, Did, FileName, Got, Mark,
-    Marker, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Pool, Posted, Proposal,
-    ProposalPart, Proposed, Refusal, ReleaseId, Sent, Status, StatusState, Sum, TagName, Unread,
-    WebLink,
+    Marker, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Posted, Proposal, ProposalPart,
+    Proposed, Refusal, ReleaseId, Sent, Status, StatusState, Sum, TagName, Unread, WebLink,
 };
 
-/// What `GhRunner::run_input`'s default answers: the runner sends nothing.
-const NO_INPUT: &str = "this runner takes no input";
 /// The most characters of a status's description GitHub keeps.
 const STATUS_ABOUT_MAX: usize = 140;
 
@@ -201,25 +198,6 @@ impl GitHub {
         self.as_here(|repo| read_pull(&out, repo, no))
     }
 
-    /// The named outcome of a write that failed. A 422 is GitHub refusing
-    /// the input, a spent budget is the writes' pool, and a runner that
-    /// takes no input sent nothing.
-    fn written(&self, e: &ForgeError) -> Outcome {
-        if e.why == NO_INPUT {
-            return Outcome::Refused(Refusal::Unsupported);
-        }
-        if e.why.contains("HTTP 422") {
-            return Outcome::Refused(Refusal::Invalid);
-        }
-        match self.outcome(e) {
-            Outcome::Spent { until, .. } => Outcome::Spent {
-                pool: Pool::Writes,
-                until,
-            },
-            other => other,
-        }
-    }
-
     /// A mark's write that may have landed, settled by one read of the
     /// change: done when `landed` holds, else the write's own failure.
     /// Never sent again.
@@ -237,26 +215,6 @@ impl GitHub {
             Ok(p) if landed(&p) => Ok(()),
             _ => Err(failed),
         }
-    }
-}
-
-/// The REST path of this adapter's repository, the one place its writes
-/// go. A name that is no `owner/name` of GitHub's characters is
-/// `Refused(Invalid)`: it would aim the request somewhere else.
-fn project(repo: &str) -> Got<String> {
-    let (owner, name) = repo
-        .split_once('/')
-        .ok_or(Outcome::Refused(Refusal::Invalid))?;
-    let ok = |s: &str, max: usize, extra: &[u8]| {
-        !s.is_empty()
-            && s.len() <= max
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
-    };
-    if ok(owner, 39, b"") && ok(name, 100, b"._") && name != "." && name != ".." {
-        Ok(format!("repos/{owner}/{name}"))
-    } else {
-        Err(Outcome::Refused(Refusal::Invalid))
     }
 }
 

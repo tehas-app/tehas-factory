@@ -3,12 +3,17 @@
 //! says. The poll's calls and a cycle's go through here, so the two read one
 //! failure the same way.
 
+use crate::exit;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// The refused status, in the i32 shape a call's exit status comes in. The
+/// number has its owner in `crate::exit`.
+const SETTINGS_RC: i32 = exit::SETTINGS as i32;
 
 /// Between the TERM and the KILL of a bounded call: a program that reads a
 /// signal gets this long.
@@ -423,7 +428,7 @@ pub fn store_failure(
             format!("store: timeout: {what} did not answer in {secs} s"),
         ),
         Some(126 | 127) => named(
-            78,
+            SETTINGS_RC,
             "absent",
             format!("store: absent: {store} could not be run"),
         ),
@@ -435,7 +440,7 @@ pub fn store_failure(
             format!("store: timeout: {what}'s answer could not be read"),
         ),
         Some(0) => None,
-        Some(rc @ (1 | 64 | 78)) => {
+        Some(rc @ (1 | 64 | SETTINGS_RC)) => {
             // The bash merges the error stream into the answer, so either of
             // them carries the store's own line.
             let text = if r.err.is_empty() { &r.out } else { &r.err };
@@ -444,11 +449,15 @@ pub fn store_failure(
                 // A refusal always names its word; the caller's branch hangs on
                 // it, so one that does not is no answer to read.
                 None if rc == 1 => named(
-                    78,
+                    SETTINGS_RC,
                     "garbled",
                     format!("store: garbled: {what} refused without a word: {first}"),
                 ),
-                None => named(78, "garbled", format!("store: garbled: {what} exited {rc}")),
+                None => named(
+                    SETTINGS_RC,
+                    "garbled",
+                    format!("store: garbled: {what} exited {rc}"),
+                ),
                 Some(word) => {
                     let word = word.to_string();
                     named(rc, &word, first)
@@ -460,7 +469,11 @@ pub fn store_failure(
             "timeout",
             format!("store: timeout: {what} did not answer in {secs} s"),
         ),
-        Some(rc) => named(78, "garbled", format!("store: garbled: {what} exited {rc}")),
+        Some(rc) => named(
+            SETTINGS_RC,
+            "garbled",
+            format!("store: garbled: {what} exited {rc}"),
+        ),
     }
 }
 
@@ -516,7 +529,7 @@ pub fn store_answering(
         Ok(v)
     } else {
         Err(store_failed(
-            78,
+            SETTINGS_RC,
             "garbled",
             &format!("store: garbled: {verb} answered 0 without its answer"),
         ))

@@ -52,18 +52,7 @@ fn record_ok(r: &Value) -> bool {
         && r.get("links").is_some_and(Value::is_array)
         && text("at").is_some_and(|s| all_of(s, |b| b.is_ascii_digit() || b"T:.Z-".contains(&b)))
         && text("by").is_some_and(|s| all_of(s, |b| b.is_ascii_alphanumeric() || b == b'-'))
-        && matches!(
-            text("how"),
-            Some(
-                "approved"
-                    | "outage-retry"
-                    | "millwright"
-                    | "refresh"
-                    | "host"
-                    | "answer"
-                    | "reply"
-            )
-        )
+        && text("how").is_some_and(|w| crate::grammar::APPROVAL_HOWS.contains(&w))
         && hex64(r.get("body_sha256"))
         && (matches!(r.get("title_sha256"), None | Some(Value::Null))
             || hex64(r.get("title_sha256")))
@@ -349,6 +338,26 @@ mod tests {
         let mut r = approved("Words.", None);
         r["how"] = json!("fixer");
         assert_eq!(hold(Some(&r), Some("Words."), None), Err(Refusal::Record));
+    }
+
+    /// The shape of a how is the set `grammar` owns: every word of it reads,
+    /// and a word near it does not.
+    #[test]
+    fn a_record_how_is_a_word_of_the_one_owner() {
+        for how in crate::grammar::APPROVAL_HOWS {
+            let mut r = approved("Words.", None);
+            r["how"] = json!(how);
+            assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()), "{how}");
+        }
+        for how in ["bogus", "hand", "refine", "Approved", ""] {
+            let mut r = approved("Words.", None);
+            r["how"] = json!(how);
+            assert_eq!(
+                hold(Some(&r), Some("Words."), None),
+                Err(Refusal::Record),
+                "{how:?}"
+            );
+        }
     }
 
     /// The comment word is proven, and the set has one owner here.
