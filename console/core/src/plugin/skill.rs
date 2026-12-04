@@ -230,6 +230,8 @@ const HTML_WHY: &str = "a < before a letter, /, ! or ? may read as HTML: write i
 
 const EMPTY_ITEM_WHY: &str = "a list item is empty";
 
+const DEFINITION_WHY: &str = "a link reference definition renders as nothing: its label, address and title are hidden text: write the link out as [text](address)";
+
 /// The deepest heading Markdown has.
 const DEEPEST: usize = 6;
 
@@ -240,7 +242,9 @@ const DEEPEST: usize = 6;
 /// until the shallowest is `###`, each by as many levels and at most to
 /// `######`, at any depth of list items and blockquotes; a skill already at
 /// `###` or deeper is kept as written. A setext heading is refused, since a
-/// reader cannot tell its `---` from a rule.
+/// reader cannot tell its `---` from a rule. A link reference definition is
+/// refused too, as it renders as nothing and hides its label, its address
+/// and its title (see [`definition_line`]).
 fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
@@ -292,6 +296,19 @@ fn text(s: &str) -> Result<String, String> {
         }
         at += line.len();
     }
+    // A link reference definition renders as nothing: its label, its
+    // address and its title are text a model reads and a person never
+    // sees, so a skill holds none (#4216). The parser leaves a
+    // definition's bytes to no event and holds the bytes of a line a
+    // reader shows, so a line no event holds that opens as a definition
+    // is one.
+    let mut at = 0;
+    for line in s.split_inclusive('\n') {
+        if !shown[at..at + line.len()].iter().any(|&b| b) && definition_line(line) {
+            return Err(DEFINITION_WHY.to_string());
+        }
+        at += line.len();
+    }
     let top = headings.iter().map(|&(_, n)| n).min().unwrap_or(3);
     let by = 3usize.saturating_sub(top);
     let mut out = String::with_capacity(s.len() + 2 * headings.len());
@@ -337,6 +354,34 @@ fn defined(s: &str, shown: &[bool], at: usize) -> bool {
         end = start;
     }
     false
+}
+
+/// Whether `line` opens a link reference definition: with the markers of
+/// blockquotes and list items and the spaces between them removed, it
+/// starts with a `[`, a label and a `]`, and then a `:`. The caller holds
+/// the rule to lines no parser event holds: the parser leaves a definition
+/// to no event and holds the bytes of a line a reader shows, so visible
+/// text that only looks like a definition is kept.
+fn definition_line(line: &str) -> bool {
+    let mut t = line.trim_start_matches([' ', '>']);
+    loop {
+        let next = t
+            .strip_prefix(['-', '*', '+'])
+            .or_else(|| {
+                t.trim_start_matches(|c: char| c.is_ascii_digit())
+                    .strip_prefix(['.', ')'])
+            })
+            .map(|rest| rest.trim_start_matches([' ', '>']));
+        match next {
+            Some(next) if next != t => t = next,
+            _ => break,
+        }
+    }
+    let Some(rest) = t.strip_prefix('[') else {
+        return false;
+    };
+    rest.find(']')
+        .is_some_and(|end| end > 0 && rest[end + 1..].starts_with(':'))
 }
 
 /// Whether the first line of a list item's source is its marker alone.
@@ -805,9 +850,8 @@ mod tests {
         ] {
             assert_eq!(body(s.as_bytes()), Err(HTML.to_string()), "{s:?}");
         }
-        for s in ["日本 Ä\n\n`&lt;!-- x --&gt;` 日本\n"] {
-            assert_eq!(body(s.as_bytes()), Ok(s.to_string()), "{s:?}");
-        }
+        let kept = "日本 Ä\n\n`&lt;!-- x --&gt;` 日本\n";
+        assert_eq!(body(kept.as_bytes()), Ok(kept.to_string()));
     }
 
     /// A link reference definition renders as nothing: its label, its
@@ -1016,7 +1060,7 @@ mod tests {
     /// markers removed, a `[`, a label with no `[` and a `]`, and a `:`.
     fn has_definition(s: &str) -> bool {
         static DEF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[[^[\]]*\]:").unwrap()
+            regex::Regex::new(r"^(?:[ >]|(?:[-*+]|[0-9]{1,9}[.)]) )*\[[^\[\]]*\]:").unwrap()
         });
         s.lines().any(|l| DEF.is_match(l))
     }
