@@ -10,29 +10,31 @@
 //! from ~/.config/tehas/github-app.client-id and github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
-//! GitHub is asked through the adapter: the access questions through
-//! `tehas_github::Access` with the installation token `tehasbot
-//! github-token` prints, and the sign-in through the adapter's `Identity`
+//! GitHub is asked through the ports' `Site`, the adapter's site of
+//! TEHAS_REPO, which this wiring alone makes (tehas_plugin::gate::ports):
+//! the access questions through its identity and code host read handles,
+//! each call run by the instance's gh shim, which takes the factory's
+//! token from `tehasbot github-token`; and the sign-in through its identity
 //! handle of the factory's own account at read scope, which trades the
-//! code, names the person and runs no gh. The plain HTTP to GitHub has
-//! that one owner; the gate keeps no token.
+//! code, names the person and runs no gh. The gate keeps no token.
 //!
 //! A press is not asked of a runner yet: it answers 503 until the runner
 //! implements [`Refresh`].
 //!
-//! Exit: 0 the feature is off; 78 a setting or the App's client is missing or
-//! malformed; 1 it cannot listen.
+//! Exit: 0 the feature is off; 78 a setting, the App's client or the
+//! instance's gh shim is missing or malformed; 1 it cannot listen.
 
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::settings::rules;
 use tehas_plugin::gate::catalog::Installed;
-use tehas_plugin::gate::github::{installation_token, Level};
+use tehas_plugin::gate::github::Level;
+use tehas_plugin::gate::ports::Ports;
 use tehas_plugin::gate::{self, Gate, Press, Refresh, Settings, Signins};
-use tehas_ports::Site as _;
 
 /// Connections served at once; one more is 503.
 const MOST: usize = 64;
@@ -45,20 +47,6 @@ struct Unwired;
 impl Refresh for Unwired {
     fn ask(&self, _: &str, _: &str, _: &str) -> Press {
         Press::Failed("the runner is not built yet".to_string())
-    }
-}
-
-/// The production sign-in factory: the adapter's site makes a fresh
-/// `Identity` of the factory's read-scoped account for every request, so
-/// the adapter's calls run with no lock held between sign-ins.
-struct SiteSignins(tehas_github::GitHubSite);
-
-impl Signins for SiteSignins {
-    fn handle(&self) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
-        self.0.identity(
-            &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
-            tehas_ports::Caller::new("plugin-gate"),
-        )
     }
 }
 
@@ -161,43 +149,49 @@ fn main() {
         access,
         home: home.clone(),
     };
-    let console = home.join("libexec/console");
-    // The access questions through the adapter's authorised curl, with the
-    // installation token `tehasbot github-token` prints.
-    let Some(github) = tehas_github::Access::new(tehas_github::AuthorisedCurl::default(), &repo)
-    else {
-        stop("TEHAS_REPO is not owner/name");
+    // The adapter's site of the repository: its gh runs as the instance's
+    // shim, each call in the forge's bound, and the site knows the
+    // factory's account by what the home records of its bot. The sign-in
+    // is the adapter's own, through the same site: its identity handle of
+    // the factory's account at read scope answers the link and the person,
+    // and runs no gh. The client's secret goes only to curl's standard
+    // input.
+    let shim = tehas_ops::forge::gh_program(
+        Some(&home.display().to_string()),
+        &env("PATH"),
+        tehas_github::host_gh(),
+    )
+    .unwrap_or_else(|missing| stop(&missing.to_string()));
+    let Some(shim) = shim else {
+        stop("the instance's gh shim is not there");
     };
-    let github = github.with_installation(move || installation_token(&console));
-    // The sign-in is the adapter's own: its identity handle of the
-    // factory's account at read scope answers the link and the person, and
-    // runs no gh. The client's secret goes only to curl's standard input.
+    let make: tehas_github::MakeRunner = Arc::new(move |_| {
+        Ok(Box::new(Bounded::new(&shim, tehas_ops::forge::CALL_BOUND)) as Box<dyn GhRunner>)
+    });
     let callback = match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
         Ok(link) => link,
         Err(_) => stop("the sign-in's callback address is not a web link"),
     };
-    let Some(site) = tehas_github::GitHubSite::sign_in(
-        &repo,
+    let (bot, bot_id) = tehas_core::accounts::bot(&home);
+    let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make).with_people_client(
         tehas_github::PeopleClient {
             id: client_id,
             secret: tehas_ports::Secret::new(client_secret),
             callback,
         },
-    ) else {
-        stop("TEHAS_REPO is not owner/name");
-    };
+    );
     // Each request makes its own sign-in handle, so one slow or hostile
     // flow cannot stall the other sign-ins. The first handle is tried
     // here, so a broken wiring stops the gate before it listens.
-    let signins = SiteSignins(site);
-    if let Err(why) = signins.handle() {
+    let ports = Ports::new(Arc::new(site));
+    if let Err(why) = ports.handle() {
         stop(&format!("the sign-in is not available: {}", why.line()));
     }
     let catalog = Installed::new(home, pins, grants);
     let gate = Arc::new(Gate::new(
         settings,
-        Box::new(github),
-        Box::new(signins),
+        Box::new(ports.clone()),
+        Box::new(ports),
         Box::new(catalog),
         Box::new(Unwired),
     ));

@@ -53,16 +53,19 @@ pub struct Dirs {
     /// The sessions snapshot and the outcomes counts, never published.
     pub sessions: PathBuf,
     pub logs: PathBuf,
-    /// The code host's links of a repository, as the wiring makes them.
+    /// The code host of a repository, as the wiring makes it, whose links
+    /// an answer gives.
     pub links: Links,
 }
 
-/// What links the items of the repository `owner/name` for a person to open:
-/// the code host's `Cites`, made by the program's wiring. None links nothing.
-pub type Links = fn(&str) -> Option<Box<dyn tehas_ports::Cites + Send>>;
+/// The site of the repository `owner/name`, made by the program's wiring:
+/// the ports' `Site`, which the server asks only for the code host's read
+/// handle (`sessions::Linker`), whose links a person opens. None links
+/// nothing.
+pub type Links = fn(&str) -> Option<std::sync::Arc<dyn tehas_ports::Site>>;
 
 /// Links nothing: a server, or a test, with no code host.
-pub fn no_links(_: &str) -> Option<Box<dyn tehas_ports::Cites + Send>> {
+pub fn no_links(_: &str) -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
     None
 }
 

@@ -12,5 +12,8 @@ publish = false
 [dependencies]
 tehas-core = { path = "../core" }
 tehas-github = { path = "../github" }
+# The instance's gh shim and the forge's bound of a call, for the site the
+# wiring makes (src/main.rs).
+tehas-ops = { path = "../ops" }
 tehas-plugin = { path = "../plugin" }
 tehas-ports = { path = "../ports" }
