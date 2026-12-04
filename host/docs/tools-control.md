@@ -379,7 +379,7 @@ is granted at the pin, its state: `unbuilt`, `building`, `ready` or
 model tokens its runs used today, from the state store, and why its hook's
 last commit status could not be written, when it could not. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
-checks its manifest, skills and Dockerfile, pulls its base images by digest
+checks its manifest, skills, Dockerfile and `dist/`, pulls its base images by digest
 and builds its image with no network, then prunes the repository to the pin's
 commit. A plugin that breaks a rule is refused and left off, and the update
 exits 1 at the end. A plugin taken out of `TEHAS_PLUGINS` loses its images
@@ -522,7 +522,7 @@ that runs, before anything runs it:
 
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
   `view_wasm` lists, and the files its `vendor` lists with their sha256.
-  The paths the manifest names (`driver`, each view's and hook's entry,
+  The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
   the gate serves the kit.
 - The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for

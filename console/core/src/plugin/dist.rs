@@ -83,7 +83,7 @@ pub fn read_max(path: &str) -> u64 {
 }
 
 /// The hash of `dist/`: the sha256 of the listing `sha256sum` prints of its
-/// files, in the byte order of their paths, so
+/// files, in the byte order of their names, so
 /// `find dist -type f | LC_ALL=C sort | xargs sha256sum | sha256sum` gives
 /// it too.
 pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
@@ -223,7 +223,7 @@ fn vendor_files(m: &Manifest) -> BTreeMap<String, (&str, &str)> {
         .collect()
 }
 
-/// The paths the manifest names in `dist/`, each with its field, sorted.
+/// The files the manifest names in `dist/`, each with its field, sorted.
 fn named(m: &Manifest) -> Vec<(&str, String)> {
     let mut out: Vec<(&str, String)> = Vec::new();
     if let Some(d) = &m.driver {
@@ -607,7 +607,7 @@ mod tests {
     }
 
     /// The hash of `dist/` is the sha256 of the listing `sha256sum` prints
-    /// for its files in byte order of their paths, so a person or a
+    /// for its files in byte order of their names, so a person or a
     /// workflow gets it with
     /// `find dist -type f | LC_ALL=C sort | xargs sha256sum | sha256sum`.
     #[test]
@@ -707,6 +707,16 @@ mod tests {
                 "dist/wasm/: 37748736 bytes, over its cap of 33554432",
             ]
         );
+        // A part at its cap exactly is kept.
+        let at_cap = format!(".a{{}}\n{}", " ".repeat(VIEW_MAX as usize - 5));
+        let got = files(&[("dist/driver/main.js", MAIN), ("dist/view/a.css", &at_cap)]);
+        assert_eq!(at_cap.len() as u64, VIEW_MAX);
+        assert!(refused(&manifest(json!({})), &got).is_empty());
+        let over = with(got, "dist/view/b.css", b" ".to_vec());
+        assert_eq!(
+            refused(&manifest(json!({})), &over),
+            ["dist/view/: 524289 bytes, over its cap of 524288"]
+        );
         // One module over its own cap is said by name.
         let mut one = files(&[("dist/driver/main.js", MAIN)]);
         one.push(("dist/wasm/a.wasm".into(), module(MODULE_MAX as usize + 1)));
@@ -782,6 +792,12 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             ["dist/driver/long.js: line 1 is 1010 characters, over 1000"]
+        );
+        let just_over = format!("export const a = \"{}\";\n", "x".repeat(981));
+        let got = with(base.clone(), "dist/driver/over.js", just_over.into_bytes());
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/driver/over.js: line 1 is 1001 characters, over 1000"]
         );
         let got = with(base.clone(), "dist/view/a.js", b"eval(\"1\");\n".to_vec());
         assert_eq!(refused(&m, &got), ["dist/view/a.js: line 1: eval"]);
@@ -865,7 +881,9 @@ mod tests {
                     <img src=\"data:image/png;base64,AAAA\">\n\
                     <a href=\"#top\">top</a>\n\
                     <script type=\"module\" src=\"gone.js?v=1\"></script>\n\
-                    <script>alert(1)</script>\n";
+                    <script>alert(1)</script>\n\
+                    <img src=\"/etc/a.png\">\n\
+                    <img src=\"img/a:b.png\">\n";
         let sheet = "@import url(//cdn.example/b.css);\n.a { background: url(\"a.css\") }\n";
         let got = files(&[
             ("dist/driver/main.js", MAIN),
@@ -880,6 +898,8 @@ mod tests {
                 "dist/view/index.html: line 1: loads https://cdn.example/a.css, an outside URL",
                 "dist/view/index.html: line 2: loads data:text/javascript,1, an outside URL",
                 "dist/view/index.html: line 5: loads gone.js?v=1, which is not in dist/",
+                "dist/view/index.html: line 7: loads /etc/a.png, an absolute path",
+                "dist/view/index.html: line 8: loads img/a:b.png, which is not in dist/",
             ]
         );
     }
@@ -887,7 +907,9 @@ mod tests {
     #[test]
     fn the_calls_fit_the_asks() {
         let main = |code: &str| files(&[("dist/driver/main.js", code)]);
-        let cases: [(&str, Value, Vec<&str>); 10] = [
+        let cases: [(&str, Value, Vec<&str>); 11] = [
+            ("import { fs } from \"tehas\";\nfs.stat(\"/product/a\");\n", json!([]),
+             vec!["dist/driver/main.js: uses fs.stat, which needs a grant that gives an input: product, history, files, cycles, issues, pages, keep, feed:, live: or industry:"]),
             ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!([]),
              vec!["dist/driver/main.js: uses git.diff, which needs product or history"]),
             ("import { git } from \"tehas\";\ngit.diff(\"a\", \"b\");\n", json!(["history"]), vec![]),

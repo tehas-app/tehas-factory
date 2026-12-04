@@ -541,6 +541,10 @@ mod tests {
                 "Function(\"return 1\")();",
                 "line 1: the Function constructor",
             ),
+            (
+                "const F = new Function;",
+                "line 1: the Function constructor",
+            ),
         ] {
             assert_eq!(read(code).unwrap().refusals, [why], "{code}");
         }
@@ -652,6 +656,24 @@ mod tests {
         .unwrap();
         assert_eq!(uses(&f), [(Some("fs"), Some("list"))]);
         assert!(f.refusals.is_empty(), "{:?}", f.refusals);
+    }
+
+    /// A `/` after a closing bracket divides, and after `return` starts a
+    /// regular expression: read the other way, the quote in each would open
+    /// a string that never closes.
+    #[test]
+    fn a_slash_is_read_by_what_comes_before_it() {
+        for code in [
+            "const r = f(a) / 2 + g('/');\n",
+            "const r = x[0] / 2 + g('/');\n",
+            "function f() { return /a'b/.test(\"a'b\"); }\n",
+        ] {
+            let f = read(code);
+            assert!(
+                f.as_ref().is_ok_and(|f| f.refusals.is_empty()),
+                "{code}: {f:?}"
+            );
+        }
     }
 
     #[test]

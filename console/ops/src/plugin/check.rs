@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(
             j["dist_sha256"],
             tehas_core::plugin::dist::sha256(&[]),
-            "a folder with no dist/ hashes as an empty one"
+            "a folder with no dist/ has the hash of an empty one"
         );
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");

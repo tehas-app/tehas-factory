@@ -61,8 +61,8 @@ each setting.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), the Dockerfile's base images, whether
-   the model runs on this host or another, what changed since the pin and the
-   grants line to write. It writes nothing but the fetched objects and the
+   the model runs on this host or another, the hash of `dist/` with what its
+   rules refuse, what changed since the pin and the grants line to write. It writes nothing but the fetched objects and the
    base images it pulls.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
@@ -79,8 +79,8 @@ each setting.
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
    plugins spend in a day, by default 5000000.
 6. **Build it.** `tehas update` fetches the pin, checks the manifest, the
-   skills and the Dockerfile, pulls the base images by digest and builds the
-   image. A plugin that breaks a rule is refused and left off; the rest of the
+   skills, the Dockerfile and `dist/` ([the rules](/tools-control#tehas-plugin)),
+   pulls the base images by digest and builds the image. A plugin that breaks a rule is refused and left off; the rest of the
    update goes on, and it exits 1 at the end. `tehas plugin` shows each
    plugin's state: `unbuilt`, `building`, `ready`, or `refused` with why.
 
