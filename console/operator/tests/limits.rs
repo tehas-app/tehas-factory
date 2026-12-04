@@ -347,3 +347,46 @@ fn memory64_and_shared_memory_are_refused() {
     let plain = "(component (core module $M (memory 1)) (core instance $m (instantiate $M)))";
     Component::new(operator.engine(), plain).expect("a plain memory compiles");
 }
+
+/// A component of `instances` core instances of a module that declares
+/// `memories` memories and `tables` tables, each of size 0: none of them
+/// counts a byte against the memory cap.
+fn empty_parts(instances: usize, memories: usize, tables: usize) -> String {
+    let mut wat = String::from("(component (core module $M");
+    wat.push_str(&" (memory 0)".repeat(memories));
+    wat.push_str(&" (table 0 funcref)".repeat(tables));
+    wat.push(')');
+    wat.push_str(&" (core instance (instantiate $M))".repeat(instances));
+    wat.push(')');
+    wat
+}
+
+fn instantiate(wat: &str) -> Result<(), Ended> {
+    let operator = Operator::new(1).expect("an operator");
+    let component = component(&operator, wat);
+    let linker = Linker::new(operator.engine());
+    operator.run(&component, &linker, limits(), (), |_, _| Ok(()))
+}
+
+// Each memory reserves gigabytes of address space however small it is, so
+// a run of thousands of empty memories took the address space the other
+// runs need (the reviewers' probe: 1,000 instances of ten 0-page memories).
+#[test]
+fn thousands_of_empty_memories_trap_naming_memory() {
+    assert_eq!(cause(instantiate(&empty_parts(1000, 10, 0))), Cause::Memory);
+}
+
+#[test]
+fn thousands_of_empty_tables_trap_naming_memory() {
+    assert_eq!(cause(instantiate(&empty_parts(1000, 0, 10))), Cause::Memory);
+}
+
+#[test]
+fn thousands_of_instances_trap_naming_memory() {
+    assert_eq!(cause(instantiate(&empty_parts(4000, 0, 0))), Cause::Memory);
+}
+
+#[test]
+fn a_few_memories_tables_and_instances_run() {
+    instantiate(&empty_parts(4, 1, 1)).expect("an engine's worth runs");
+}
