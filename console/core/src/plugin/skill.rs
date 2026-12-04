@@ -4,12 +4,15 @@
 //! the pinned commit, never from what a run wrote, so the text a person read
 //! is the text a chat gets. The file opens with a frontmatter that says the
 //! line a chat shows for the skill and the chats it shows in (#3371); the
-//! text a chat gets is what follows it. Here is only the check of the bytes.
+//! text a chat gets is what follows it, with its headings moved down to
+//! start at `###` (#3544). Here is only the check of the bytes.
 
 use super::manifest::{ABOUT_MAX, CHATS};
 
-/// The most bytes of one skill's file, its frontmatter included.
-pub const BYTES_MAX: usize = 2048;
+/// The most bytes of one skill's file, its frontmatter included, and of
+/// the text a chat gets of it. The same as the chats' total, so a skill a
+/// chat could hold is not refused for its size alone.
+pub const BYTES_MAX: usize = 8192;
 
 /// A skill's file as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,13 +22,14 @@ pub struct File {
     /// The frontmatter's `chats`: one or more, or none when it has no
     /// `chats`, and then the skill shows in no chat.
     pub chats: Vec<String>,
-    /// What a chat gets: the file after its frontmatter.
+    /// What a chat gets: the file after its frontmatter, its headings
+    /// moved down to start at `###`.
     pub text: String,
 }
 
 /// A skill's file, or why it is refused. The whole file is UTF-8, at most
 /// [`BYTES_MAX`] bytes, with no control character but a newline. It opens
-/// with a frontmatter (see [`front`]), and the text after it is held to
+/// with a frontmatter (see [`fields`]), and the text after it is held to
 /// [`text`]'s rules, the same rules a whole file was held to before a
 /// frontmatter was read: a frontmatter loosens nothing a chat gets.
 pub fn read(bytes: &[u8]) -> Result<File, String> {
@@ -41,12 +45,13 @@ pub fn read(bytes: &[u8]) -> Result<File, String> {
     }
     let (front, body) = split(s)?;
     let (about, chats) = fields(front)?;
-    text(body)?;
-    Ok(File {
-        about,
-        chats,
-        text: body.to_string(),
-    })
+    let text = text(body)?;
+    if text.len() > BYTES_MAX {
+        return Err(format!(
+            "over {BYTES_MAX} bytes once its headings start at ###"
+        ));
+    }
+    Ok(File { about, chats, text })
 }
 
 /// The frontmatter and the text after it. The first line is `---`, and the
@@ -209,25 +214,29 @@ fn not_text(v: &str) -> bool {
         || (n.starts_with(|c: char| c.is_ascii_digit() || c == '.') && n.parse::<f64>().is_ok())
 }
 
-const HEADING_WHY: &str = "a line is a # or ## heading: a skill's headings start at ###";
+const SETEXT_WHY: &str =
+    "a line is underlined as a heading with === or ---: write it as ### with #";
 
-/// Whether a skill's text is one a chat may get: not blank and, outside a
-/// fenced block, no HTML comment, which a chat would not show and a model
-/// would still read, and no `#` or `##` heading, ATX or setext, which would
-/// read as one of the host's own sections. Fences are found as CommonMark
-/// finds them.
-fn text(s: &str) -> Result<(), String> {
+/// The deepest heading Markdown has.
+const DEEPEST: usize = 6;
+
+/// The text a chat gets: not blank, with no HTML comment outside a fenced
+/// block, which a chat would not show and a model would still read. A
+/// host's own sections are `#` and `##` headings, so a skill's ATX headings
+/// outside a fence move down until the shallowest is `###`, each by as many
+/// levels and at most to `######`; a skill already at `###` or deeper is
+/// kept as written. A setext heading is refused, since a reader cannot tell
+/// its `---` from a rule. Fences are found as CommonMark finds them.
+fn text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         return Err("empty".to_string());
     }
-    // A host's own sections are `#` and `##` headings, so a skill's would
-    // read as one of them: a skill starts its headings at `###`. A fenced
-    // block holds text, not headings, such as a template a skill gives.
-    let heading = || Err(HEADING_WHY.to_string());
+    // Each ATX heading outside a fence: its line and its level.
+    let mut headings: Vec<(usize, usize)> = Vec::new();
     let mut open: Option<(char, usize)> = None;
     // The line before was text a setext underline would make a heading.
     let mut para = false;
-    for l in s.lines() {
+    for (i, l) in s.lines().enumerate() {
         let f = fence(l);
         if let Some((c, n)) = open {
             if f.is_some_and(|(d, m, rest)| {
@@ -251,16 +260,44 @@ fn text(s: &str) -> Result<(), String> {
             para = !l.trim().is_empty();
             continue;
         };
-        if t.starts_with("# ") || t.starts_with("## ") || t == "#" || t == "##" {
-            return heading();
+        if let Some(level) = atx(t) {
+            headings.push((i, level));
+            para = false;
+            continue;
         }
         let u = t.trim_end_matches(' ');
         if para && !u.is_empty() && (u.bytes().all(|b| b == b'=') || u.bytes().all(|b| b == b'-')) {
-            return heading();
+            return Err(SETEXT_WHY.to_string());
         }
         para = !t.trim().is_empty();
     }
-    Ok(())
+    let top = headings.iter().map(|&(_, n)| n).min().unwrap_or(3);
+    let by = 3usize.saturating_sub(top);
+    if by == 0 {
+        return Ok(s.to_string());
+    }
+    let mut at = headings.iter().peekable();
+    let mut out = String::with_capacity(s.len() + 2 * headings.len());
+    for (i, l) in s.split_inclusive('\n').enumerate() {
+        match at.next_if(|&&(h, _)| h == i) {
+            Some(&(_, n)) => {
+                let t = l.trim_start_matches(' ');
+                out.push_str(&l[..l.len() - t.len()]);
+                out.push_str(&"#".repeat((n + by).min(DEEPEST)));
+                out.push_str(&t[n..]);
+            }
+            None => out.push_str(l),
+        }
+    }
+    Ok(out)
+}
+
+/// The level of an ATX heading, a line already past its indent: 1 to 6
+/// `#` and then a space or the end of the line.
+fn atx(t: &str) -> Option<usize> {
+    let n = t.len() - t.trim_start_matches('#').len();
+    let rest = &t[n..];
+    ((1..=DEEPEST).contains(&n) && (rest.is_empty() || rest.starts_with(' '))).then_some(n)
 }
 
 /// The line after 0 to 3 leading spaces, or None if it has more.

@@ -170,7 +170,7 @@ What to weigh:
 
 ### A skill's file
 
-A skill is a Markdown file under `skills/`, at most 2048 bytes. It opens
+A skill is a Markdown file under `skills/`, at most 8192 bytes. It opens
 with a frontmatter that says the line a chat shows for it and the chats it
 shows in:
 
@@ -195,9 +195,15 @@ chats: [obeya, wizard]
 - Any other key, a missing `description`, or an unknown chat refuses the
   plugin at `tehas update`, and the reason names the field.
 
-A chat gets only the text after the frontmatter. That text keeps the
-rules a skill always had: no `#` or `##` heading and no HTML comment
-outside a fenced block.
+A chat gets only the text after the frontmatter, and the chats hold at
+most 8192 bytes of skills in all. That text has no HTML comment outside
+a fenced block. A chat's own sections are `#` and `##` headings, so a
+skill's headings move down when the chat gets it: the shallowest heading
+outside a fenced block becomes `###`, and each other one moves down as
+many levels, at most to `######`. A skill whose headings start at `###`
+or deeper is kept as written. After the move the text is still at most
+8192 bytes. A heading underlined with `===` or `---` is refused: write
+it with `#`.
 
 ### The build
 
