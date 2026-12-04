@@ -353,13 +353,20 @@ a `vX.Y` branch, pushed by an admin of the repository. It builds the engine
 with the npm tree `tools/engine/`, removes standard input and output with
 WASI-Virt, and refuses an engine that imports anything but the plugin world,
 `wasi:random`, `wasi:clocks` and `wasi:io/poll`
-(`cargo xtask engine-check`). A job of its own makes the engine's build
-provenance through GitHub's artifact attestations, and the last job verifies
-it and publishes `tehas-engine-<sha256>.wasm`, its `.sha256` and what it
-imports (`.wit`) as the tag's GitHub prerelease. It is never the latest
-release, and `tehas update` never lists it. A pull request that changes what
-the engine is built from builds and checks it, and publishes nothing. No
-secret is used.
+(`cargo xtask engine-check`). A job of its own makes the build provenance of
+`tehas-engine-<sha256>.wasm`, its `.sha256` and what it imports (`.wit`)
+through GitHub's artifact attestations. The last job runs in the `release`
+environment, so it waits until a person approves the run, as a release of
+tehas does; it then verifies the provenance and publishes the three files as
+the tag's GitHub prerelease. It is never the latest release, and
+`tehas update` never lists it. A pull request that changes what the engine is
+built from builds and checks it, and publishes nothing. No secret is used.
+
+The workflow runs as the tagged commit has it, so its checks of the tag hold
+only because the tags are restricted: a tag ruleset limits the creation,
+update and deletion of `refs/tags/engine-componentize-js-*`, and the
+`release` environment admits those tags by a tag policy.
+`scripts/check-repo-settings.py` fails when either is missing.
 
 ### Prereleases
 

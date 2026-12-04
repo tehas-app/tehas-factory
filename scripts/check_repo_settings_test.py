@@ -61,6 +61,43 @@ def main_ruleset(**over):
     return r
 
 
+TAG_ENTRY = {"id": 7, "name": "release tags", "target": "tag"}
+
+
+def tag_ruleset(**over):
+    r = {
+        "name": "release tags",
+        "target": "tag",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["refs/tags/v*", "refs/tags/engine-componentize-js-*"],
+                                    "exclude": []}},
+        "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}],
+    }
+    r.update(over)
+    return r
+
+
+def environment(**over):
+    e = {
+        "name": "release",
+        "protection_rules": [
+            {"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"login": "octo"}}]},
+            {"type": "branch_policy"},
+        ],
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    }
+    e.update(over)
+    return e
+
+
+def policies(*names, kind="tag"):
+    return {"total_count": len(names), "branch_policies": [{"name": n, "type": kind} for n in names]}
+
+
+ENV = "repos_octo_widgets_environments_release.json"
+POLICIES = "repos_octo_widgets_environments_release_deployment-branch-policies.json"
+
+
 class World:
     """A fixture directory and a CODEOWNERS root, built once per case."""
 
@@ -72,8 +109,11 @@ class World:
         os.makedirs(os.path.join(self.root, ".github"))
         os.makedirs(os.path.join(self.root, "api"))
         self.write("repos_octo_widgets.json", {"default_branch": "main"})
-        self.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"}])
+        self.list_rulesets({"id": 1, "name": "main", "target": "branch"})
         self.write("repos_octo_widgets_rulesets_1.json", main or main_ruleset())
+        self.write("repos_octo_widgets_rulesets_7.json", tag_ruleset())
+        self.write(ENV, environment())
+        self.write(POLICIES, policies("v*", "engine-componentize-js-*"))
         with open(os.path.join(self.root, ".github", "CODEOWNERS"), "w", encoding="utf-8") as f:
             f.write("\n".join(gate_lines() if codeowners is None else codeowners) + "\n")
         if account:
@@ -84,6 +124,10 @@ class World:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write("x\n")
+
+    def list_rulesets(self, *entries):
+        """The ruleset list: `entries`, then the tag ruleset of the engine tags."""
+        self.write("repos_octo_widgets_rulesets.json", list(entries) + [TAG_ENTRY])
 
     def write(self, name, obj):
         with open(os.path.join(self.fixtures, name), "w", encoding="utf-8") as f:
@@ -207,7 +251,7 @@ class CheckRepoSettings(unittest.TestCase):
         listed = [{"id": 1, "name": "main", "target": "branch"},
                   {"id": 2, "name": "code owner", "target": "branch"}]
         w = self.world()
-        w.write("repos_octo_widgets_rulesets.json", listed)
+        w.list_rulesets(*listed)
         w.write("repos_octo_widgets_rulesets_2.json", second)
         self.assertEqual(w.fails(), [])
 
@@ -355,8 +399,8 @@ class CheckRepoSettings(unittest.TestCase):
         second = main_ruleset(name="checks", rules=[{"type": "required_status_checks",
                                                      "parameters": {"required_status_checks": [{"context": "verify"}]}}])
         w = self.world(main=r)
-        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
-                                                     {"id": 2, "name": "checks", "target": "branch"}])
+        w.list_rulesets({"id": 1, "name": "main", "target": "branch"},
+                        {"id": 2, "name": "checks", "target": "branch"})
         w.write("repos_octo_widgets_rulesets_2.json", second)
         self.assertEqual(w.fails(), [])
 
@@ -385,9 +429,10 @@ class CheckRepoSettings(unittest.TestCase):
             self.assertTrue(any("cannot be read" in f for f in w.fails(bypass=True)), (entry, w.fails(bypass=True)))
             self.assertTrue(any("cannot be read" in f for f in w.fails()), (entry, w.fails()))
         w = self.world()
-        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
-                                                     {"id": 3, "name": "pushes", "target": "push"}])
+        w.list_rulesets({"id": 1, "name": "main", "target": "branch"},
+                        {"id": 3, "name": "pushes", "target": "push"})
         self.assertEqual(w.fails(bypass=True), [])
+        self.assertEqual(w.fails(), [])
 
     def test_a_dir_star_slash_line_reaches_only_under_subdirectories(self):
         fails = self.world(codeowners=gate_lines(".github/*/ @x")).fails()
@@ -523,13 +568,120 @@ class CheckRepoSettings(unittest.TestCase):
         w.write("repos_octo_widgets_rulesets.json", {"message": "Not Found"})
         self.assertTrue(any("cannot be read" in f for f in w.fails()), w.fails())
 
-    def test_a_tag_ruleset_is_not_read(self):
-        # Its detail is never asked for: no fixture exists for it.
+    def test_a_tag_ruleset_is_read_for_the_engine_tags_only(self):
+        # --bypass never asks for a tag ruleset's detail: no fixture exists
+        # for 9. The default run reads it, and one it cannot read fails.
         w = self.world()
-        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
-                                                     {"id": 9, "name": "tags", "target": "tag"}])
-        self.assertEqual(w.fails(), [])
+        w.list_rulesets({"id": 1, "name": "main", "target": "branch"}, {"id": 9, "name": "tags", "target": "tag"})
         self.assertEqual(w.fails(bypass=True), [])
+        self.assertTrue(any("tag rules cannot be read" in f for f in w.fails()), w.fails())
+        # A tag ruleset that names the default branch is no protection of it.
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", [TAG_ENTRY])
+        w.write("repos_octo_widgets_rulesets_7.json",
+                tag_ruleset(conditions={"ref_name": {"include": ["~DEFAULT_BRANCH", "~ALL"], "exclude": []}},
+                            rules=main_ruleset()["rules"] + [{"type": "creation"}, {"type": "update"}]))
+        self.assertEqual(w.fails(), ["no branch ruleset covers the default branch 'main'"])
+
+    def test_the_engine_tags_need_a_tag_ruleset(self):
+        for include in (["refs/tags/v*"], ["refs/tags/engine-componentize-js-0*"], ["refs/heads/*"], []):
+            w = self.world()
+            w.write("repos_octo_widgets_rulesets_7.json",
+                    tag_ruleset(conditions={"ref_name": {"include": include, "exclude": []}}))
+            self.assertEqual(w.fails(), [f"no active tag ruleset covers {settings_mod.ENGINE_TAGS}: "
+                                         "any account that can push could cut an engine tag"], include)
+        for include in (["refs/tags/*"], ["~ALL"], ["refs/tags/engine-*"], ["refs/tags/engine-componentize-js-*"]):
+            w = self.world()
+            w.write("repos_octo_widgets_rulesets_7.json",
+                    tag_ruleset(conditions={"ref_name": {"include": include, "exclude": []}}))
+            self.assertEqual(w.fails(), [], include)
+
+    def test_a_disabled_or_excluding_tag_ruleset_does_not_cover_the_engine_tags(self):
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets_7.json", tag_ruleset(enforcement="evaluate"))
+        self.assertTrue(any("no active tag ruleset" in f for f in w.fails()), w.fails())
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets_7.json",
+                tag_ruleset(conditions={"ref_name": {"include": ["refs/tags/*"],
+                                                     "exclude": ["refs/tags/engine-componentize-js-9*"]}}))
+        self.assertTrue(any("no active tag ruleset" in f for f in w.fails()), w.fails())
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"}])
+        self.assertTrue(any("no active tag ruleset" in f for f in w.fails()), w.fails())
+
+    def test_the_engine_tags_restrict_creation_update_and_deletion(self):
+        for kind in ("creation", "update", "deletion"):
+            w = self.world()
+            rules = [{"type": k} for k in ("creation", "update", "deletion") if k != kind]
+            w.write("repos_octo_widgets_rulesets_7.json", tag_ruleset(rules=rules))
+            self.assertEqual(w.fails(), [f"the engine tags {settings_mod.ENGINE_TAGS}: their {kind} is not restricted"])
+        # Two rulesets that cover the tags restrict them together.
+        w = self.world()
+        w.write("repos_octo_widgets_rulesets_7.json", tag_ruleset(rules=[{"type": "creation"}]))
+        w.list_rulesets({"id": 1, "name": "main", "target": "branch"}, {"id": 8, "name": "engine", "target": "tag"})
+        w.write("repos_octo_widgets_rulesets_8.json",
+                tag_ruleset(name="engine", rules=[{"type": "update"}, {"type": "deletion"}],
+                            conditions={"ref_name": {"include": ["refs/tags/engine-*"], "exclude": []}}))
+        self.assertEqual(w.fails(), [])
+
+    def test_the_release_environment_admits_the_engine_tags(self):
+        for listed in (policies("v*"), policies("engine-componentize-js-*", kind="branch"),
+                       policies("engine-componentize-js-0.23.0"), policies("engine-componentize-js-*.*.*-*"),
+                       {"total_count": 1, "branch_policies": [{"name": "engine-componentize-js-*"}]}):
+            w = self.world()
+            w.write(POLICIES, listed)
+            fails = w.fails()
+            self.assertEqual(len(fails), 1, (listed, fails))
+            self.assertIn("admits no engine tag", fails[0])
+        for names in (("engine-componentize-js-*",), ("*",), ("v*", "engine-*")):
+            w = self.world()
+            w.write(POLICIES, policies(*names))
+            self.assertEqual(w.fails(), [], names)
+
+    def test_the_release_environment_waits_for_a_reviewer(self):
+        w = self.world()
+        w.write(ENV, environment(protection_rules=[{"type": "branch_policy"}]))
+        self.assertEqual(w.fails(), ["the environment 'release' does not wait for a reviewer"])
+        w = self.world()
+        w.write(ENV, environment(protection_rules=[{"type": "required_reviewers", "reviewers": []}]))
+        self.assertEqual(w.fails(), ["the environment 'release' does not wait for a reviewer"])
+
+    def test_the_release_environment_needs_its_own_tag_policy(self):
+        for policy in (None, {"protected_branches": True, "custom_branch_policies": False}):
+            w = self.world()
+            w.write(ENV, environment(deployment_branch_policy=policy))
+            os.remove(os.path.join(w.fixtures, POLICIES))
+            fails = w.fails()
+            self.assertEqual(len(fails), 1, (policy, fails))
+            self.assertIn("has no tag policy of its own", fails[0])
+
+    def test_an_unreadable_environment_fails_closed(self):
+        w = self.world()
+        os.remove(os.path.join(w.fixtures, ENV))
+        self.assertTrue(any("environment cannot be read" in f for f in w.fails()), w.fails())
+        w = self.world()
+        os.remove(os.path.join(w.fixtures, POLICIES))
+        self.assertTrue(any("environment cannot be read" in f for f in w.fails()), w.fails())
+        for listed in ({"total_count": 101, "branch_policies": [{"name": "*", "type": "tag"}]},
+                       {"message": "Not Found"}, ["*"], {"branch_policies": ["*"]}):
+            w = self.world()
+            w.write(POLICIES, listed)
+            self.assertTrue(any("environment cannot be read" in f for f in w.fails()), (listed, w.fails()))
+        w = self.world()
+        w.write(ENV, environment(protection_rules="none"))
+        self.assertTrue(any("environment cannot be read" in f for f in w.fails()), w.fails())
+
+    def test_the_engine_publishes_in_the_release_environment(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, ".github", "workflows", "engine.yml"), encoding="utf-8") as f:
+            lines = [l.rstrip("\n") for l in f]
+        at = lines.index("  publish:")
+        end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("  ") and not lines[i].startswith("   ")),
+                   len(lines))
+        job = lines[at:end]
+        self.assertIn("    environment: release", job)
+        with open(os.path.join(here, ".github", "workflows", "repo-settings.yml"), encoding="utf-8") as f:
+            self.assertIn("  actions: read", [l.rstrip("\n") for l in f])
 
     def test_malformed_answers_say_they_cannot_be_read(self):
         w = self.world()
@@ -552,8 +704,8 @@ class CheckRepoSettings(unittest.TestCase):
         w = self.world()
         other = main_ruleset(name="all", conditions={"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/gh-pages"]}},
                              bypass_actors=[{"actor_id": 1, "actor_type": "Team"}])
-        w.write("repos_octo_widgets_rulesets.json", [{"id": 1, "name": "main", "target": "branch"},
-                                                     {"id": 2, "name": "all", "target": "branch"}])
+        w.list_rulesets({"id": 1, "name": "main", "target": "branch"},
+                        {"id": 2, "name": "all", "target": "branch"})
         w.write("repos_octo_widgets_rulesets_2.json", other)
         fails = w.fails(bypass=True)
         self.assertTrue(any("'all'" in f and "bypass actors" in f for f in fails), fails)

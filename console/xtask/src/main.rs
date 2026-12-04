@@ -154,7 +154,6 @@ fn config_check(args: &[String]) -> ExitCode {
     ExitCode::from(if pass { 0 } else { 78 })
 }
 
-/// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
 /// `engine-check`: src/engine.rs. Prints the name the engine is published
 /// under; 1 with each refusal on stderr; 64 usage.
 fn engine_check(args: &[String]) -> ExitCode {
@@ -170,6 +169,7 @@ fn engine_check(args: &[String]) -> ExitCode {
     }
 }
 
+/// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
 fn plugin_types(args: &[String]) -> ExitCode {
     let [flag, root] = args else {
         eprintln!("xtask: usage: xtask plugin-types --root <dir>");

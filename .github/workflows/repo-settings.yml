@@ -1,5 +1,5 @@
-# Reads the repository's branch rules and CODEOWNERS back and fails when one
-# is off (scripts/check-repo-settings.py). Daily too, to catch a rule turned
+# Reads the repository's branch and tag rules, the environment `release` and
+# CODEOWNERS back and fails when one is off (scripts/check-repo-settings.py). Daily too, to catch a rule turned
 # off between pull requests. Its token cannot read the bypass lists: the owner
 # checks those with --bypass before a release (README).
 # Written by a person, not a work cycle: CI files are protected.
@@ -13,6 +13,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  # To read the environment `release` and its tag policies, read only.
+  actions: read
 concurrency:
   group: repo-settings-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
