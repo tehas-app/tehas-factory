@@ -16,6 +16,7 @@ use super::grant::{self, Schedule};
 use super::needs::Need;
 use super::{is_action_id, is_name, params};
 use serde_json::{Map, Value};
+use tehas_ports::Realm;
 
 /// The largest manifest read.
 pub const BYTES_MAX: usize = 65536;
@@ -34,8 +35,15 @@ pub const ACTIONS_MAX: usize = 2;
 pub const SKILLS_MAX: usize = 8;
 /// The most views. The table is silent, so 1.x's bound stands.
 pub const VIEWS_MAX: usize = 4;
-/// The most realms or ports of an adapter.
-pub const REALMS_MAX: usize = 16;
+/// The most ports of an adapter.
+pub const PORTS_MAX: usize = 16;
+/// The roles an adapter may serve, as `adapter.realms` names them: the
+/// closed list of the ports' `Realm` (plugin spec 2.0.0, 10.1).
+const REALMS: [(&str, Realm); 3] = [
+    ("code-host", Realm::CodeHost),
+    ("issues", Realm::Issues),
+    ("tickets", Realm::Tickets),
+];
 /// One run's seconds. The table gives 600 as the most and names no least,
 /// so a run of no seconds is refused as surely as one over the most.
 pub const TIMEOUT: (u64, u64) = (1, 600);
@@ -190,7 +198,8 @@ pub struct Adapter {
     pub world: String,
     /// The one component, in `dist/wasm/`, in place of a driver.
     pub component: String,
-    pub realms: Vec<String>,
+    /// The roles it serves, each once.
+    pub realms: Vec<Realm>,
     pub ports: Vec<String>,
     /// The kind of credential the adapter needs. Never a credential.
     pub credential: String,
@@ -1276,7 +1285,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     });
     let component = need(o, "component", at, out)
         .and_then(|v| file_path(v, "adapter.component", "dist/wasm/", out));
-    let realms = words(o.get("realms"), "adapter.realms", out);
+    let realms = words(o.get("realms"), "adapter.realms", out).and_then(|w| realms(&w, out));
     let ports = words(o.get("ports"), "adapter.ports", out);
     if o.get("realms").is_none() {
         out.say("adapter.realms is missing");
@@ -1305,6 +1314,32 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     })
 }
 
+/// The realms of `adapter.realms`, each a word of [`REALMS`] named once.
+fn realms(words: &[String], out: &mut Refusals) -> Option<Vec<Realm>> {
+    let mut got: Vec<Realm> = Vec::new();
+    let mut whole = true;
+    for w in words {
+        match REALMS.iter().find(|(word, _)| word == w) {
+            Some((_, r)) if got.contains(r) => {
+                out.say(format!("adapter.realms: {w} is named twice"));
+                whole = false;
+            }
+            Some((_, r)) => got.push(*r),
+            None => {
+                let (last, rest) = REALMS.split_last().expect("a realm");
+                let rest: Vec<&str> = rest.iter().map(|(word, _)| *word).collect();
+                out.say(format!(
+                    "adapter.realms: {w} is no realm: expected {} or {}",
+                    rest.join(", "),
+                    last.0
+                ));
+                whole = false;
+            }
+        }
+    }
+    whole.then_some(got)
+}
+
 /// A list of [`is_word`] names, of which there is at least one.
 fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<String>> {
     let v = v?;
@@ -1317,8 +1352,8 @@ fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<Strin
         out.say(format!("{field}: expected at least one name"));
         return None;
     }
-    if list.len() > REALMS_MAX {
-        out.say(format!("{field}: at most {REALMS_MAX}"));
+    if list.len() > PORTS_MAX {
+        out.say(format!("{field}: at most {PORTS_MAX}"));
         return None;
     }
     let mut got: Vec<String> = Vec::new();
@@ -1344,6 +1379,7 @@ mod tests {
     use crate::plugin::schema::{api, fits};
     use serde_json::{json, Map, Value};
     use std::fmt::Display;
+    use tehas_ports::Realm;
 
     fn value(m: &impl Display) -> Result<Manifest, Vec<String>> {
         read(m.to_string().as_bytes(), "demo")
@@ -1589,9 +1625,73 @@ mod tests {
             s["properties"]["solid"]["maxLength"],
             json!(super::SOLID_MAX)
         );
+        let realms = &s["properties"]["adapter"]["properties"]["realms"];
         assert_eq!(
-            s["properties"]["adapter"]["properties"]["realms"]["maxItems"],
-            json!(super::REALMS_MAX)
+            realms["items"]["enum"],
+            json!(super::REALMS.map(|(w, _)| w))
+        );
+        assert_eq!(realms["uniqueItems"], json!(true));
+        assert_eq!(realms["maxItems"], json!(super::REALMS.len()));
+        assert_eq!(
+            s["properties"]["adapter"]["properties"]["ports"]["maxItems"],
+            json!(super::PORTS_MAX)
+        );
+    }
+
+    /// The manifest's word of each role. A match with no wildcard, so a
+    /// realm added to the ports fails to build here until it has a word.
+    fn word(r: Realm) -> &'static str {
+        match r {
+            Realm::CodeHost => "code-host",
+            Realm::Issues => "issues",
+            Realm::Tickets => "tickets",
+        }
+    }
+
+    /// `adapter.realms` names roles from the closed list of the ports'
+    /// `Realm` (plugin spec 2.0.0, 10.1, revision 12): each word reads as
+    /// its realm, and a word outside the list or a realm named twice is
+    /// refused by name.
+    #[test]
+    fn an_adapters_realms_are_the_closed_list_of_the_ports() {
+        let every = [Realm::CodeHost, Realm::Issues, Realm::Tickets];
+        assert_eq!(super::REALMS, every.map(|r| (word(r), r)));
+        let a = reads(&set(
+            &adapter(),
+            "adapter",
+            json!({
+            "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+            "realms": ["tickets", "code-host", "issues"], "ports": ["p"], "credential": "github"}),
+        ));
+        assert_eq!(
+            a.adapter.unwrap().realms,
+            [Realm::Tickets, Realm::CodeHost, Realm::Issues]
+        );
+        // A word of the grammar that is no role, and the ports' own
+        // spelling of one, are refused as no realm.
+        for bad in ["forge", "blueprints", "codehost", "issue"] {
+            refuses(
+                &set(
+                    &adapter(),
+                    "adapter",
+                    json!({
+                    "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                    "realms": ["code-host", bad], "ports": ["p"], "credential": "github"}),
+                ),
+                &format!(
+                    "adapter.realms: {bad} is no realm: expected code-host, issues or tickets"
+                ),
+            );
+        }
+        refuses(
+            &set(
+                &adapter(),
+                "adapter",
+                json!({
+                "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                "realms": ["tickets", "issues", "tickets"], "ports": ["p"], "credential": "github"}),
+            ),
+            "adapter.realms: tickets is named twice",
         );
     }
 
@@ -1893,26 +1993,57 @@ mod tests {
                 false,
             ),
             (
-                "seventeen realms",
+                "an unknown realm",
                 set(
                     &adapter(),
                     "adapter",
                     json!({
                 "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
-                "realms": (1..=17).map(|i| format!("r{i}")).collect::<Vec<_>>(),
-                "ports": ["status"], "credential": "github"}),
+                "realms": ["code-host", "forge"], "ports": ["status"], "credential": "github"}),
                 ),
                 false,
             ),
             (
-                "sixteen realms",
+                "a realm twice",
                 set(
                     &adapter(),
                     "adapter",
                     json!({
                 "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
-                "realms": (1..=16).map(|i| format!("r{i}")).collect::<Vec<_>>(),
-                "ports": ["status"], "credential": "github"}),
+                "realms": ["tickets", "tickets"], "ports": ["status"], "credential": "github"}),
+                ),
+                false,
+            ),
+            (
+                "the three realms",
+                set(
+                    &adapter(),
+                    "adapter",
+                    json!({
+                "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                "realms": ["code-host", "issues", "tickets"], "ports": ["status"], "credential": "github"}),
+                ),
+                true,
+            ),
+            (
+                "seventeen ports",
+                set(
+                    &adapter(),
+                    "adapter",
+                    json!({
+                "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                "realms": ["issues"], "ports": (1..=17).map(|i| format!("p{i}")).collect::<Vec<_>>(), "credential": "github"}),
+                ),
+                false,
+            ),
+            (
+                "sixteen ports",
+                set(
+                    &adapter(),
+                    "adapter",
+                    json!({
+                "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                "realms": ["issues"], "ports": (1..=16).map(|i| format!("p{i}")).collect::<Vec<_>>(), "credential": "github"}),
                 ),
                 true,
             ),
@@ -2412,7 +2543,7 @@ mod tests {
                 "adapter",
                 json!({
                 "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm/",
-                "realms": ["r"], "ports": ["p"], "credential": "github"}),
+                "realms": ["issues"], "ports": ["p"], "credential": "github"}),
             ),
             "no trailing /",
         );
@@ -2423,14 +2554,14 @@ mod tests {
             "adapter",
             json!({
             "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
-            "realms": ["r"], "ports": ["p"], "credential": "github"}),
+            "realms": ["issues"], "ports": ["p"], "credential": "github"}),
         ));
         assert_eq!(
             a.adapter,
             Some(Adapter {
                 world: world("2.0.0"),
                 component: "dist/wasm/adapter.wasm".into(),
-                realms: ["r".into()].to_vec(),
+                realms: [Realm::Issues].to_vec(),
                 ports: ["p".into()].to_vec(),
                 credential: "github".into(),
             })

@@ -465,3 +465,100 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
     has(&r.out, "tehas: ids record: no GitHub token for the app");
     assert_eq!(w.gh(), "");
 }
+
+/// The body of each mint curl was asked for, in order: the word after
+/// `--data` on its line, or the empty word for a mint that sent none.
+fn mint_bodies(w: &World) -> Vec<String> {
+    w.calls("curl")
+        .lines()
+        .filter(|l| l.contains("access_tokens"))
+        .map(|l| {
+            l.split_once("--data ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect()
+}
+
+// #3338: every token is narrowed. The host's own token, the one the gh
+// shim, the dispatcher, the cycle supervisor and the console ask for with
+// no flag, names TEHAS_REPO alone with the manifest's permissions.
+#[test]
+fn the_hosts_own_token_is_narrowed_to_the_product_and_the_manifests_permissions() {
+    let w = host("narrowed");
+    let r = token(&w, "");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        mint_bodies(&w),
+        [
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
+        ]
+    );
+}
+
+#[test]
+fn each_flag_mints_its_callers_body_and_none_mints_without_one() {
+    let w = host("each-flag");
+    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
+    for words in ["", "--cycle", "--session", "--access", "--release"] {
+        let r = token(&w, words);
+        assert_eq!(r.rc, 0, "{words}: {}", r.out);
+    }
+    assert_eq!(
+        mint_bodies(&w),
+        [
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"metadata":"read"}}"#,
+            r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#,
+        ]
+    );
+}
+
+#[test]
+fn the_gates_token_is_kept_apart_from_the_hosts() {
+    let w = host("access");
+    let r = token(&w, "--access");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let kept = w.at().token_dir(TokenDir::Access).join("token");
+    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    assert!(!kept_file(&w).exists());
+}
+
+#[test]
+fn the_release_reads_token_looks_up_its_own_owner_and_leaves_the_apps_lookup() {
+    let w = host("release");
+    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&w.calls("curl"), "/repos/tehas-co/releases/installation");
+    let dir = w.at().token_dir(TokenDir::Release);
+    assert_eq!(
+        fs::read_to_string(dir.join("token")).unwrap().trim_end(),
+        r.out
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("installation")).unwrap(),
+        "tehas-co 174742089\n"
+    );
+    assert_eq!(
+        fs::read_to_string(app_dir(&w).join("installation")).unwrap(),
+        "acme 174742089\n"
+    );
+    assert!(!kept_file(&w).exists());
+}
+
+#[test]
+fn the_access_and_release_flags_name_one_token_at_a_time() {
+    let w = host("two-flags");
+    for words in [
+        "--access --release",
+        "--release --cycle",
+        "--session --access",
+    ] {
+        assert_eq!(token(&w, words).rc, 64, "{words}");
+    }
+    assert_eq!(mints(&w), 0);
+}

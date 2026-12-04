@@ -78,9 +78,19 @@ impl<P: Fs> Host<P> {
         Ok(path)
     }
 
-    /// Only the granted names of `/feed` and `/live`.
+    /// Only the granted names of `/feed` and `/live`, and of `/given` only
+    /// the issues: a file's name is read under its issue, which counts
+    /// against `files:<n>`, so a listing of `/given` gets no further.
     fn granted_entries(&self, path: &RunPath, entries: Vec<fs::Entry>) -> Vec<fs::Entry> {
         match path.root() {
+            Root::Given(None) => entries
+                .into_iter()
+                .filter(|e| {
+                    RunPath::parse(&e.path).is_ok_and(|p| {
+                        matches!(p.root(), Root::Given(Some((_, rel))) if rel.parts().is_empty())
+                    })
+                })
+                .collect(),
             Root::Feed(None) | Root::Live(None) => entries
                 .into_iter()
                 .filter(

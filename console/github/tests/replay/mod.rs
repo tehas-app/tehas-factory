@@ -12,10 +12,15 @@
 //! in full in the synthetic answers README. It counts the calls it was
 //! asked.
 //!
-//! The parents' question is answered alias by alias from each asked
+//! The parents' question is answered slot by slot from each asked
 //! issue's `parent.json`, the answer of the one question that asked them
-//! all. An alias no recording holds panics: an answer is never made from
-//! another question's.
+//! all, each number under an alias of its own, renamed to the slots
+//! (`slots`). A number no recording holds panics: an answer is never made
+//! from another question's. The closers' question is a slot question too,
+//! answered from the recording of its first number, renamed the same way.
+//! A question's states, labels, milestone and item types are its
+//! variables, read from its fields; the recordings are named by them as
+//! they were when the question's text held them.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,6 +30,8 @@ use tehas_github::GitHub;
 
 #[path = "../answers/mod.rs"]
 mod answers;
+#[path = "../slots/mod.rs"]
+mod slots;
 
 /// The fixture project the recordings were made against.
 pub const PROJECT: &str = "acme/widget";
@@ -44,32 +51,23 @@ impl Count {
     }
 }
 
-/// The words of `text` between `open` and the next `close`.
-fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let rest = &text[text.find(open)? + open.len()..];
-    Some(&rest[..rest.find(close)?])
-}
-
-/// The parents' question, which asks each number under an alias `n<n>`.
+/// The parents' question, which asks each number in a slot.
 fn is_parents(query: &str) -> bool {
-    query.contains(") { number parent {")
+    query.starts_with("query IssueParents(")
 }
 
-/// The numbers the parents' question asked, in the order of its aliases.
-fn aliases(query: &str) -> Vec<u64> {
-    let open = ": issue(number: ";
-    let mut rest = query;
-    let mut out = Vec::new();
-    while let Some(i) = rest.find(open) {
-        let token = rest[..i].rsplit([' ', '{']).next().unwrap_or_default();
-        if let Some(no) = token.strip_prefix('n') {
-            if let Ok(no) = no.parse::<u64>() {
-                out.push(no);
-            }
-        }
-        rest = &rest[i + open.len()..];
-    }
-    out
+/// The closers' question, which asks each number in a slot.
+fn is_closers(query: &str) -> bool {
+    query.starts_with("query IssuesWithClosers(")
+}
+
+/// The items of the list `key` of the fields gh is given, in order.
+fn list<'a>(args: &[&'a str], key: &str) -> Vec<&'a str> {
+    let key = format!("{key}[]=");
+    args.windows(2)
+        .filter(|w| w[0] == "-f")
+        .filter_map(|w| w[1].strip_prefix(key.as_str()))
+        .collect()
 }
 
 /// The recording a question is answered from: its directory and its name.
@@ -99,7 +97,8 @@ fn question(repo: &str, args: &[&str]) -> (String, String) {
                 words.trim_matches('-')
             ),
         )
-    } else if let Some(first) = between(query, ": issue(number: ", ")") {
+    } else if is_closers(query) {
+        let first = slots::asked(args)[0];
         ("closers".to_string(), format!("several-{first}"))
     } else if query.contains("since: $since") {
         let day = field("since=")
@@ -109,21 +108,18 @@ fn question(repo: &str, args: &[&str]) -> (String, String) {
         ("closed".to_string(), format!("since-{day}"))
     } else if query.contains("issues(first:") {
         let mut name = "list".to_string();
-        if query.contains("states: [OPEN]") {
+        let states = list(args, "states");
+        if states == ["OPEN"] {
             name.push_str("-open");
         }
-        if query.contains("states: [CLOSED]") {
+        if states == ["CLOSED"] {
             name.push_str("-closed");
         }
-        for label in between(query, "labels: [", "]")
-            .unwrap_or_default()
-            .split(", ")
-            .filter(|l| !l.is_empty())
-        {
+        for label in list(args, "labels") {
             name.push('-');
-            name.push_str(&label.trim_matches('"').replace(':', "_"));
+            name.push_str(&label.replace(':', "_"));
         }
-        if let Some(no) = between(query, "milestoneNumber: \"", "\"") {
+        if let Some(no) = field("milestone=") {
             name.push_str(&format!("-m{no}"));
         }
         let dir = match repo {
@@ -140,11 +136,11 @@ fn question(repo: &str, args: &[&str]) -> (String, String) {
                 (true, true) => "ticket-back".to_string(),
             }
         } else if query.contains("events:") {
-            let types = between(query, "itemTypes: [", "]").unwrap_or_default();
+            let types = list(args, "types");
             let mut name = "history".to_string();
-            if types.split(", ").count() != 14 {
+            if types.len() != 14 {
                 name.push('-');
-                name.push_str(&types.to_ascii_lowercase().replace(", ", "+"));
+                name.push_str(&types.join("+").to_ascii_lowercase());
             }
             if back {
                 name.push_str("-back");
@@ -172,13 +168,10 @@ fn question(repo: &str, args: &[&str]) -> (String, String) {
 
 impl Replay {
     /// The parents' question: the answer recorded for each asked number,
-    /// alias by alias. An alias whose recording holds no node for it
+    /// slot by slot. A number whose recording holds no node for it
     /// panics: an answer is never made from another question's.
-    fn parents(&self, query: &str) -> Result<String, String> {
-        let asked = aliases(query);
-        if asked.is_empty() {
-            panic!("the parents' question asks no number: {query}");
-        }
+    fn parents(&self, args: &[&str]) -> Result<String, String> {
+        let asked = slots::asked(args);
         let mut whole = None;
         let mut held: Vec<u64> = Vec::new();
         for no in &asked {
@@ -199,7 +192,9 @@ impl Replay {
         if let Some(no) = asked.iter().find(|n| !held.contains(n)) {
             panic!("no recording of the parents' question of {no}");
         }
-        Ok(whole.unwrap_or_default())
+        Ok(slots::reslot(&whole.unwrap_or_default(), &asked, |n| {
+            format!("n{n}")
+        }))
     }
 }
 
@@ -215,7 +210,9 @@ impl GhRunner for Replay {
                         .join("tests/recorded")
                         .join(dir)
                         .join(format!("{name}.answer.json"));
-                    std::fs::read_to_string(at).ok()
+                    std::fs::read_to_string(at)
+                        .ok()
+                        .map(|out| reslotted(args, out))
                 }
                 _ => None,
             };
@@ -239,7 +236,7 @@ impl GhRunner for Replay {
             .find_map(|a| a.strip_prefix("query="))
             .unwrap_or_default();
         if is_parents(query) {
-            return self.parents(query);
+            return self.parents(args);
         }
         let (dir, name) = match args {
             ["api", "graphql", ..] => question(&self.repo, args),
@@ -272,7 +269,7 @@ impl GhRunner for Replay {
         if let Some(at) = answers::find(&dir, &format!("{name}.json")) {
             let out =
                 std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-            return Ok(out);
+            return Ok(reslotted(args, out));
         }
         match answers::find(&dir, &format!("{name}.fail")) {
             Some(at) => {
@@ -282,6 +279,20 @@ impl GhRunner for Replay {
             }
             None => panic!("no recording {name} of {args:?}"),
         }
+    }
+}
+
+/// A recorded answer of a question by number aliases, as its slot
+/// question is answered: the closers' aliases are `i<n>`. Any other
+/// answer as recorded.
+fn reslotted(args: &[&str], out: String) -> String {
+    let query = args
+        .iter()
+        .find_map(|a| a.strip_prefix("query="))
+        .unwrap_or_default();
+    match is_closers(query) {
+        true => slots::reslot(&out, &slots::asked(args), |n| format!("i{n}")),
+        false => out,
     }
 }
 

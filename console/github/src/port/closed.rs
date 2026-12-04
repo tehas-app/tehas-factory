@@ -3,8 +3,8 @@
 //! closed it (`several_with_closers`). The closer is the one
 //! `Ticket.closer` gives, read by the same rule from the newest close.
 //!
-//! `several_with_closers` asks a GraphQL question of up to fifty tickets,
-//! an alias a number, read alias by alias as `items.rs` reads
+//! `several_with_closers` asks a GraphQL question of up to ten tickets,
+//! a slot a number, read slot by slot as `items.rs` reads
 //! every aliased question: a number that is no issue is `NotFound`. Its
 //! merged changes are the merged pull requests of this project among those
 //! GitHub lists as closing the ticket, as `closed_since` counts them.
@@ -29,13 +29,10 @@ const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
 /// The tickets one question of `several_with_closers` asks: more go in
-/// another question. The whole question travels to gh as one argument of
-/// the call, and Linux starts no call whose single argument reaches 128
-/// KiB: a hundred tickets is a question of about 158 KB, which gh is never
-/// told (the tidy's poll of a page of issues then reads as an unreachable
-/// site); fifty of even nine-digit numbers is about 80 KB. A test below
-/// pins it.
-const PER_QUESTION: usize = 50;
+/// another question. The question is one fixed document of that many
+/// slots, and travels to gh as one argument of the call: Linux starts no
+/// call whose single argument reaches 128 KiB. A test below pins it.
+const PER_QUESTION: usize = crate::corpus::SLOTS;
 
 /// The closed issues one page of `closed_since` reads. Each carries the
 /// digests of the pull requests that close it, so a page is kept smaller
@@ -45,11 +42,6 @@ const SINCE_PAGE: usize = 50;
 /// The pull requests one read names of each closed issue, as ops reads
 /// them today (`shipped.rs`): past that the read is `Unread(Cut)`.
 const REFERENCES: usize = 20;
-
-/// The alias a ticket is asked under.
-fn alias(n: u64) -> String {
-    format!("i{n}")
-}
 
 /// The pull requests GitHub lists as closing an issue, which both reads
 /// ask for and read the same way.
@@ -61,20 +53,14 @@ fn closing_references() -> String {
 }
 
 /// The question of several issues, each with its digest, its newest close
-/// and the changes listed as closing it, one alias a number.
-fn several_question(numbers: &[u64]) -> String {
+/// and the changes listed as closing it, a slot a number.
+fn several_question() -> String {
     let fields = format!("{} {} {}", digest_fields(), closes(), closing_references());
-    let mut q = String::from(
-        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId",
-    );
-    for n in numbers {
-        q.push_str(&format!(
-            " {}: issue(number: {n}) {{ {fields} }}",
-            alias(*n)
-        ));
-    }
-    q.push_str(" } }");
-    q
+    format!(
+        "query IssuesWithClosers($owner: String!, $name: String!{}) {{ repository(owner: $owner, name: $name) {{ databaseId{} }} }}",
+        crate::corpus::slot_vars(),
+        crate::corpus::slotted("issue", &fields)
+    )
 }
 
 /// The question of the closed issues GitHub last saw change since
@@ -84,7 +70,7 @@ fn several_question(numbers: &[u64]) -> String {
 /// them.
 fn since_question() -> String {
     format!(
-        "query($owner: String!, $name: String!, $cursor: String, $since: DateTime!) {{ repository(owner: $owner, name: $name) {{ databaseId issues(first: {SINCE_PAGE}, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}, filterBy: {{states: [CLOSED], since: $since}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
+        "query ClosedSince($owner: String!, $name: String!, $cursor: String, $since: DateTime!) {{ repository(owner: $owner, name: $name) {{ databaseId issues(first: {SINCE_PAGE}, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}, filterBy: {{states: [CLOSED], since: $since}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
         digest_fields(),
         closes(),
         closing_references()
@@ -100,11 +86,16 @@ fn since_question() -> String {
 /// says no next page. The cursor asks the page after the one held.
 fn marked_question() -> String {
     format!(
-        "query($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ issueCount pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
+        "query ClosedMarked($q: String!, $cursor: String) {{ search(type: ISSUE, query: $q, first: {SEARCH_PAGE}, after: $cursor) {{ issueCount pageInfo {{ hasNextPage endCursor }} nodes {{ ... on Issue {{ {} closedAt {} subIssues {{ totalCount }} {} }} }} }} }}",
         digest_fields(),
         closes(),
         closing_references()
     )
+}
+
+/// The documents this module sends.
+pub(crate) fn corpus() -> Vec<String> {
+    vec![several_question(), since_question(), marked_question()]
 }
 
 /// An issue of the several question.
@@ -203,9 +194,8 @@ impl GitHub {
 
     /// One question of distinct numbers: an answer for each, in order.
     fn ask_closers(&mut self, numbers: &[u64]) -> Vec<Got<WithCloser>> {
-        let aliases: Vec<String> = numbers.iter().map(|n| alias(*n)).collect();
         let nodes: Vec<Got<WithClose>> =
-            self.ask_aliased("the tickets' closers", &several_question(numbers), &aliases);
+            self.ask_slots("the tickets' closers", &several_question(), numbers);
         numbers
             .iter()
             .zip(nodes)
@@ -459,21 +449,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_ticket_is_asked_under_its_own_alias() {
-        let q = several_question(&[12, 34]);
-        assert!(q.contains(" i12: issue(number: 12) { number title "));
-        assert!(q.contains(" i34: issue(number: 34) { number title "));
+    fn each_ticket_is_asked_in_its_own_slot() {
+        let q = several_question();
+        assert!(q.contains(" s0: issue(number: $n0) @include(if: $use0) { number title "));
+        assert!(q.contains(" s9: issue(number: $n9) @include(if: $use9) { number title "));
         assert!(q.contains("closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1)"));
         assert!(q.ends_with(" } }"));
     }
 
-    /// The read asks no question gh cannot be told: the biggest question
-    /// it asks, fifty tickets with the widest numbers it asks for, stays
-    /// under the ceiling of one argument of one call.
+    /// The read asks no question gh cannot be told: its document, every
+    /// slot in it, stays under the ceiling of one argument of one call.
     #[test]
-    fn the_largest_closers_question_is_an_argument_gh_can_be_told() {
-        let widest: Vec<u64> = (100_000_000..100_000_000 + PER_QUESTION as u64).collect();
-        let q = several_question(&widest);
+    fn the_closers_question_is_an_argument_gh_can_be_told() {
+        let q = several_question();
         assert!(
             q.len() < 128 * 1024,
             "one argument of {} bytes is no call",
@@ -485,7 +473,7 @@ mod tests {
     /// the question must carry the same list `closed_since` reads.
     #[test]
     fn the_several_question_asks_the_changes_listed_as_closing() {
-        let q = several_question(&[12]);
+        let q = several_question();
         assert!(q.contains(&format!(
             "closedByPullRequestsReferences(first: {REFERENCES}) {{ totalCount nodes {{ baseRepository {{ databaseId nameWithOwner }} number title "
         )));
@@ -494,7 +482,7 @@ mod tests {
     /// GitHub refuses a question that declares a variable it does not use.
     #[test]
     fn every_question_uses_each_variable_it_declares() {
-        for q in [several_question(&[7]), since_question(), marked_question()] {
+        for q in [several_question(), since_question(), marked_question()] {
             let (head, body) = q.split_once(')').unwrap();
             for var in head.split('$').skip(1) {
                 let name = &var[..var.find(':').unwrap()];
@@ -507,7 +495,7 @@ mod tests {
     /// login without it would let a renamed account pass for a listed one.
     #[test]
     fn every_account_a_question_reads_comes_with_its_user_id() {
-        for q in [several_question(&[7]), since_question(), marked_question()] {
+        for q in [several_question(), since_question(), marked_question()] {
             for (at, _) in q.match_indices("login") {
                 let rest = &q[at..];
                 let close = rest.find('}').unwrap();

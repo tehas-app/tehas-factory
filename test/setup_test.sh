@@ -152,7 +152,7 @@ t_contains "$t_out" "the app tehas-app is installed on acme/widget and may write
 t_contains "$t_out" "bin/tehas is not installed, so the product's gates were not run"
 t_contains "$t_out" "http://127.0.0.1:8080/"
 t_contains "$(t_calls curl)" "https://api.github.com/repos/acme/widget/installation"
-t_contains "$(t_calls curl)" "https://api.github.com/app/installations/88/access_tokens"
+t_contains "$(t_calls curl)" '--data {"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
 t_contains "$(t_calls shim)" "repo clone acme/widget"
 t_eq "$(cat "$T/gh-token")" "ghs_shim"
 t_eq "$(t_calls app-auth | grep -c 'Authorization: Bearer ')" "$(t_calls app-auth | grep -c .)"
@@ -468,8 +468,8 @@ chmod +x "$plat/install.sh"
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
 printf 'another key\n' >"$T/app2.pem"
 stub_all
-mkdir -p "$T/home/tehas/state/github"
-echo ghs_old >"$T/home/tehas/state/github/token"
+mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/github-access" "$T/home/tehas/state/github-release"
+echo ghs_old | tee "$T/home/tehas/state/github-access/token" "$T/home/tehas/state/github-release/token" >"$T/home/tehas/state/github/token"
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
 t_contains "$t_out" "github-app.pem"
@@ -479,11 +479,11 @@ run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build --force
 t_eq "$t_rc" 0
 t_eq "$(cat "$cfg/github-app.pem")" "another key"
 t_eq "$(stat -c %a "$cfg/github-app.pem")" 600
-t_eq "$([ -e "$T/home/tehas/state/github/token" ] && echo kept)" ""
+t_eq "$(ls "$T"/home/tehas/state/github{,-access,-release}/token 2>/dev/null)" ""
 
 t_case "another app ID is refused with 78 until --force, which forgets what was kept for the old app"
 stub_all
-printf 'acme 11\n' >"$T/home/tehas/state/github/installation"
+printf 'acme 11\n' | tee "$T/home/tehas/state/github-release/installation" >"$T/home/tehas/state/github/installation"
 printf 'old-app[bot]\n' >"$T/home/tehas/state/github/login"
 run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
@@ -492,7 +492,7 @@ run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build -
 t_eq "$t_rc" 0
 t_eq "$(grep '^TEHAS_GITHUB_APP_ID=' "$cfg/instance.env")" "TEHAS_GITHUB_APP_ID=78"
 t_eq "$(cat "$T/home/tehas/state/github/login")" "tehas-app[bot]"
-t_eq "$([ -e "$T/home/tehas/state/github/installation" ] && echo kept)" ""
+t_eq "$(ls "$T"/home/tehas/state/github{,-release}/installation 2>/dev/null)" ""
 
 t_case "an app not installed on the repository stops with 1, names it and the link, and writes nothing"
 fresh

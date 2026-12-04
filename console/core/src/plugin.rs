@@ -17,6 +17,7 @@ pub(crate) mod fixtures;
 pub mod grant;
 pub mod hook;
 pub mod manifest;
+pub mod narrow;
 pub mod needs;
 pub mod out;
 pub mod params;

@@ -16,16 +16,23 @@ const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
 /// Every label of the repository with its node id, the id `state/labels`
 /// pins, a page of them in name order.
-const LABELS: &str = "query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { id name } } } }";
+const LABELS: &str = "query LabelsWithIds($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { id name } } } }";
 
 /// One label of the repository by its name, with its colour and text.
-const LABEL: &str = "query($owner: String!, $name: String!, $label: String!) { repository(owner: $owner, name: $name) { label(name: $label) { name color description } } }";
+const LABEL: &str = "query Label($owner: String!, $name: String!, $label: String!) { repository(owner: $owner, name: $name) { label(name: $label) { name color description } } }";
 
 /// Every label of the repository with its colour and text, a page of them.
-const LABELS_HELD: &str = "query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { name color description } } } }";
+const LABELS_HELD: &str = "query LabelsHeld($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { name color description } } } }";
 
 /// The issue types of the repository's owner, a page of them.
-const ISSUE_TYPES: &str = "query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { issueTypes(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { name } } } }";
+const ISSUE_TYPES: &str = "query IssueTypes($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { issueTypes(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { name } } } }";
+
+/// The documents this module sends.
+pub(crate) fn corpus() -> Vec<String> {
+    [LABELS, LABEL, LABELS_HELD, ISSUE_TYPES]
+        .map(str::to_string)
+        .to_vec()
+}
 
 #[derive(Deserialize)]
 struct Label {
@@ -111,7 +118,13 @@ impl GitHub {
         let mut cursor: Option<String> = None;
         loop {
             let out = self
-                .ask("the labels", LABELS, None, cursor.as_deref())
+                .ask(
+                    "the labels",
+                    LABELS,
+                    &Default::default(),
+                    None,
+                    cursor.as_deref(),
+                )
                 .map_err(|e| self.outcome_queue_read(&e))?;
             let page: Page<Label> =
                 crate::graphql::part(&out, "/data/repository/labels", (self.now)())?;
@@ -235,7 +248,13 @@ impl GitHub {
         let mut cursor: Option<String> = None;
         loop {
             let out = self
-                .ask("the issue types", ISSUE_TYPES, None, cursor.as_deref())
+                .ask(
+                    "the issue types",
+                    ISSUE_TYPES,
+                    &Default::default(),
+                    None,
+                    cursor.as_deref(),
+                )
                 .map_err(|e| self.outcome_queue_read(&e))?;
             let types: Types = crate::graphql::part(&out, "/data/repository", (self.now)())?;
             let Some(page) = types.issue_types else {

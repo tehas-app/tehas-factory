@@ -36,6 +36,16 @@ use tehas_ports::{
     Cite, Cites, Got, Mark, Outcome, Pool, Ref, Refusal, Report, Reports, TicketKey,
 };
 
+/// The documents the ports' modules send.
+pub(crate) fn corpus() -> Vec<String> {
+    let mut all = closed::corpus();
+    all.extend(identity::corpus());
+    all.extend(blueprints::corpus());
+    all.extend(board::corpus());
+    all.extend(code_host::corpus());
+    all
+}
+
 /// The answer of a method no caller asks of this adapter yet.
 pub(super) fn unsupported<T>() -> Got<T> {
     Err(Outcome::Refused(Refusal::Unsupported))

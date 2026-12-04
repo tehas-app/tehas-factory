@@ -17,6 +17,10 @@ publish = false
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }
 
 [dev-dependencies]
+# Compiles the WAT components the fakes are tested through
+# (tests/fake_laws.rs): the same wasmtime, with a compiler and the text
+# format, for the tests only.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
 # Reads api/plugin-manifest.schema.json's major (tests/wit_laws.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
