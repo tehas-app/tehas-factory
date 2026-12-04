@@ -47,7 +47,7 @@ pub(crate) fn call<R: Send + 'static>(
         ));
     }
     // The run holds one; only its own thread adds more, so the count can
-    // only fall while it is read.
+    // only go down while it is read.
     if Arc::strong_count(slot) > CALLS {
         return Err(Error::Unavailable(format!(
             "the run has {CALLS} host calls still running past their deadline"
