@@ -2,9 +2,11 @@
 //! pass is one instance). Every answer crosses through `cross::from`, so a
 //! caller sees the ports' types and outcomes alone. A call that traps is
 //! the port's failure: `Unavailable { why: Server, sent: Maybe }`, never a
-//! value, and the handle reports it. What core answers itself (a token, a
-//! person's sign-in) is answered here and never asked of the adapter, and
-//! so is what is not in the world yet (a stream, a git remote).
+//! value, and the handle reports it. A list answer of more items than its
+//! bound, `first` or window asked is `Unread(Cut)`. What core answers
+//! itself (a token, a person's sign-in) is answered here and never asked
+//! of the adapter, and so is what is not in the world yet (a stream, a git
+//! remote).
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,8 +19,8 @@ use tehas_ports::{
     Login, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part, Passing, PortName, ProjectName,
     Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret,
     Sent, SignInCode, SignInState, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, WebLink, Whole, Window, WithCloser,
-    Within,
+    TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, Unread, WebLink, Whole, Window,
+    WithCloser, Within,
 };
 use wasmtime::component::{Instance, ResourceAny};
 use wasmtime::Store;
@@ -42,6 +44,24 @@ pub const NO_LINK: &str = "https://adapter.invalid/";
 
 /// What a method not in the world yet answers.
 const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
+
+/// The most items an answer read with `window` holds.
+fn most(window: Window) -> u32 {
+    match window {
+        Window::Whole(bound) => bound.get(),
+        Window::Last(n) => n.get(),
+    }
+}
+
+/// A list answer of `len` items holds at most `most`, else it is
+/// `Unread(Cut)`, as a list past its bound is (`Bound`). Checked before
+/// any item is read.
+fn at_most(len: usize, most: u32) -> Got<()> {
+    if u32::try_from(len).map_or(true, |n| n > most) {
+        return Err(Outcome::Unread(Unread::Cut));
+    }
+    Ok(())
+}
 
 /// One pass's instance: its store and the world's exports.
 struct Pass<T: 'static> {
@@ -379,11 +399,16 @@ impl<T: Send + 'static> Cites for TicketsHandle<T> {
 impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
         let key = to::ticket_key(key);
+        // Without a window, `Depth::Cut`, the history holds none.
+        let asked = history.or(depth.history()).map_or(0, most);
         let depth = to::depth(&depth);
         let history = history.as_ref().map(to::window);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_ticket(s, h, &key, depth, history)),
-            from::ticket,
+            |t| {
+                at_most(t.history.items.len(), asked)?;
+                from::ticket(t)
+            },
         )
     }
 
@@ -413,7 +438,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         let filter = to::filter(filter);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_list(s, h, &filter, bound.get())),
-            |l| from::whole(l, from::ticket_digest),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::ticket_digest)
+            },
         )
     }
 
@@ -421,14 +449,20 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         let filter = to::filter(filter);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_recent(s, h, &filter, first.get())),
-            from::took_ticket_digest,
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_ticket_digest(t)
+            },
         )
     }
 
     fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_recently_closed(s, h, first.get())),
-            from::took_closed_ticket,
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_closed_ticket(t)
+            },
         )
     }
 
@@ -475,6 +509,7 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
         let key = to::ticket_key(key);
+        let asked = most(window);
         let window = to::window(&window);
         let only: Option<Vec<w::HappenedKind>> =
             only.map(|k| k.iter().map(to::happened_kind).collect());
@@ -483,16 +518,23 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
                 g.tickets()
                     .call_history(s, h, &key, window, only.as_deref())
             }),
-            from::took_ticket_event,
+            |t| {
+                at_most(t.items.len(), asked)?;
+                from::took_ticket_event(t)
+            },
         )
     }
 
     fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
         let key = to::ticket_key(key);
+        let asked = most(window);
         let window = to::window(&window);
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_notes(s, h, &key, window)),
-            from::took_comment,
+            |t| {
+                at_most(t.items.len(), asked)?;
+                from::took_comment(t)
+            },
         )
     }
 
@@ -500,7 +542,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         let id = id.as_str().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_note_edits(s, h, &id, bound.get())),
-            |l| from::whole(l, from::edit),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::edit)
+            },
         )
     }
 
@@ -532,7 +577,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
                 g.tickets()
                     .call_closed_since(s, h, &filter, since.secs(), bound.get())
             }),
-            |l| from::whole(l, from::closed_ticket),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::closed_ticket)
+            },
         )
     }
 
@@ -550,7 +598,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
                 g.tickets()
                     .call_search(s, h, &words, within, open, first.get())
             }),
-            from::took_ticket_digest,
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_ticket_digest(t)
+            },
         )
     }
 
@@ -561,7 +612,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
                 g.tickets()
                     .call_filed_by(s, h, &by, since.secs(), bound.get())
             }),
-            |l| from::whole(l, from::filed),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::filed)
+            },
         )
     }
 
@@ -591,14 +645,20 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_marks(s, h, bound.get())),
-            |l| from::whole(l, from::mark_held),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::mark_held)
+            },
         )
     }
 
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_targets(s, h, bound.get())),
-            |l| from::whole(l, from::target),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::target)
+            },
         )
     }
 
@@ -606,7 +666,10 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         let target = target.as_str().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.tickets().call_members(s, h, &target, bound.get())),
-            |l| from::whole(l, from::ticket_digest),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::ticket_digest)
+            },
         )
     }
 
@@ -697,7 +760,10 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     /// An answer past `limit` is `Unread(TooLarge)`: the adapter was asked
-    /// for at most `limit` bytes.
+    /// for at most `limit` bytes. The bytes are in the host before the
+    /// check: wasmtime 51 copies a `list<u8>` whole as it lifts it, and its
+    /// lazy `WasmList` is read only after the export's post-return, which
+    /// may free it. The instance's memory limit caps the copy.
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
         let path = path.as_str().to_string();
         let at = to::rev(at);
@@ -718,7 +784,10 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let filter = to::change_filter(filter);
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_changes(s, h, &filter, bound.get())),
-            |l| from::whole(l, from::change_digest),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::change_digest)
+            },
         )
     }
 
@@ -734,16 +803,23 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let no = no.get().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_changed_files(s, h, &no, bound.get())),
-            |l| from::whole(l, from::changed_file),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::changed_file)
+            },
         )
     }
 
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
         let no = no.get().to_string();
+        let asked = most(window);
         let window = to::window(&window);
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_activity(s, h, &no, window)),
-            from::took_change_event,
+            |t| {
+                at_most(t.items.len(), asked)?;
+                from::took_change_event(t)
+            },
         )
     }
 
@@ -751,7 +827,10 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let no = no.get().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_reviews(s, h, &no, bound.get())),
-            |l| from::whole(l, from::change_review),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::change_review)
+            },
         )
     }
 
@@ -759,7 +838,10 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let no = no.get().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_review_comments(s, h, &no, bound.get())),
-            |l| from::whole(l, from::review_comment),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::review_comment)
+            },
         )
     }
 
@@ -767,7 +849,10 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         let no = no.get().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_conversation(s, h, &no, bound.get())),
-            |l| from::whole(l, from::comment),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::comment)
+            },
         )
     }
 
@@ -811,14 +896,20 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_tags(s, h, bound.get())),
-            |l| from::whole(l, from::tag),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::tag)
+            },
         )
     }
 
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_recent_tags(s, h, first.get())),
-            from::took_tag,
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_tag(t)
+            },
         )
     }
 
@@ -833,14 +924,20 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
     fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_releases(s, h, bound.get())),
-            |l| from::whole(l, from::release),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::release)
+            },
         )
     }
 
     fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
         self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_recent_releases(s, h, first.get())),
-            from::took_release,
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_release(t)
+            },
         )
     }
 
