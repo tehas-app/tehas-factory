@@ -245,7 +245,9 @@ inside a `textarea`, a character reference in an attribute or a `title`
 inside an `<svg>` hides no event handler and no refresh from it, every page
 the earlier reader refused stays refused, and a block's hash is of its text
 with each line end as a line feed and, inside an `<svg>`, its references
-decoded, the text a browser takes the hash of. A page of a 2.x view
+decoded, the text a browser takes the hash of. A page whose elements nest
+deeper than 512, past what a browser builds, gets an error page in its
+place, so the policy is worked out in time linear in the page's length. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, and the policy
 names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and

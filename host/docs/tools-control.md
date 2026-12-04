@@ -550,23 +550,32 @@ certain:
 - A driver imports only files of `dist/` and `tehas`. A view imports only
   files of `dist/view/`, the files `vendor` lists, the kit at
   `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
-  listed library's JavaScript is read too, as a module or else as a
-  classic script, and imports only the files `vendor` lists, `solid-js`
-  and `@solidjs/web`, never `tehas`, a `node:` module or a URL, and no
-  `import()` of a computed name; it keeps no other rule of the plugin's
-  own code. Each address is resolved by the URL parser of the URL
-  standard, as a browser resolves it, and one holding a backslash or an
-  ASCII control character is refused outright, as a browser reads it as
-  another address.
-- A page or a sheet loads nothing from outside: no address that resolves to
-  another origin, nor to a file out of `dist/view/` but a listed library's. A page is read by html5ever, the
+  listed library's JavaScript that the plugin's code or pages reach, by
+  an import or a load, is read too, as a module or else as a classic
+  script: its imports as written are only the files `vendor` lists,
+  `solid-js` and `@solidjs/web`, never `tehas`, a `node:` module or a URL,
+  with no `import()` of a computed name, and it holds no `eval` as a name,
+  a property or a string; it keeps no other rule of the plugin's own code.
+  A listed file nothing of the plugin's reaches, such as a library's own
+  tools, runs in no driver and no view and is held to its sha256 alone.
+  Each address is resolved by the URL parser of the URL standard, as a
+  browser resolves it. One with a scheme (`https:`, `x:` and the rest; a
+  `data:` address is below) is refused whatever it names, and one holding
+  a backslash or an ASCII control character is refused outright, as a
+  browser reads it as another address.
+- A page or a sheet loads nothing from outside through the attributes and
+  rules listed here: no address that resolves to another origin, nor to a
+  file out of `dist/view/` but a listed library's. A page is read by html5ever, the
   tokenizer and the tree builder of the HTML standard, so its tags,
   comments, character references, the text of its raw text elements and
   what `<svg>` and `<math>` hold are what a browser builds; a sheet is read
   by cssparser, the tokenizer of the CSS standard. A page's addresses are read from
   `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
   `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
-  `content`, its `style` attributes and tags, and the page in a `srcdoc`;
+  `content`, its `style` attributes and tags, the page in a `srcdoc`, and
+  each other attribute of an SVG or MathML element that holds a `(`, read
+  as CSS (`fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and
+  the markers take a `url()`);
   a sheet's from `@import`, `url()`, `image-set()` and `src()`, read
   through its escapes and comments as a browser reads them, and a string a
   line's end cuts is refused. A `data:` address is kept only for an image or a
@@ -580,7 +589,8 @@ certain:
   (`<?`, `<!x`, `</ `), a `<` in the text of a `textarea`, `title`,
   `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup in a style
   tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
-  `<set>`, and `attributionsrc`.
+  `<set>`, `attributionsrc`, and elements nested deeper than 512, past
+  what a browser builds.
 - Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
   (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
   `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
