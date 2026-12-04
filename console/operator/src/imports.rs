@@ -85,14 +85,10 @@ pub struct Imports<T: 'static> {
 }
 
 impl<T: 'static> Imports<T> {
-    pub fn new(operator: &Operator) -> wasmtime::Result<Imports<T>> {
-        let Some((package, version)) = package() else {
-            wasmtime::bail!("the world names no package");
-        };
-        let mut linker = Linker::new(operator.engine());
-        // The world's types, which every interface uses; it has no functions.
-        linker.instance(&format!("{package}/types@{version}"))?;
-        Ok(Imports { linker })
+    pub fn new(operator: &Operator) -> Imports<T> {
+        Imports {
+            linker: Linker::new(operator.engine()),
+        }
     }
 
     /// Links the function `name` of the world, which answers `result<R,

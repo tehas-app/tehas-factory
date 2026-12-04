@@ -286,7 +286,7 @@ mod tests {
             " (core instance (instantiate $M))".repeat(instances),
         );
         let component = Component::new(operator.engine(), wat).expect("it compiles");
-        let imports = Imports::new(&operator).expect("the imports");
+        let imports = Imports::new(&operator);
         let limits = Limits::for_timeout(Duration::from_secs(30));
         operator.run(&component, &imports, limits, (), |_| Ok(()))
     }
