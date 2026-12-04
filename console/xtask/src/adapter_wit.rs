@@ -3,11 +3,29 @@
 //! `console/ports` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
 //! No type is written twice by hand: the ports own each one, and the gate
 //! fails when the committed WIT is not what this writes.
+//!
+//! The shapes, as the ports write them:
+//! - a struct of fields is a `record`; a struct of one field, an `opaque!`
+//!   or a `checked!` id is a `type` of what it holds;
+//! - an enum of names alone is an `enum`, any other a `variant`, and a case
+//!   of fields its own record, `<enum>-<case>`. An enum that may grow ends
+//!   in `Unknown`, so its WIT ends in `unknown`;
+//! - no `u64` crosses (part 5): a `u64` is its decimal text;
+//! - every type is in the imported `outcome`, the world's one type owner.
+//!   `site` exports `Site`'s methods and one resource for each handle,
+//!   which `open` makes as the site's method does.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+use syn::{Attribute, Fields, FnArg, Item, ReturnType, TraitItem, Type, TypeParamBound};
 
 /// The file written, relative to the repository.
 pub const OUT: &str = "api/adapter/adapter.wit";
+
+/// The ports' sources, relative to the repository.
+const PORTS_SRC: &str = "console/ports/src";
 
 /// What of the ports the world holds.
 pub struct World {
@@ -20,27 +38,652 @@ pub struct World {
     pub cores: &'static [(&'static str, &'static str)],
 }
 
-/// The world as it stands.
+/// The world as it stands. The handles join one at a time; each holds its
+/// trait's methods whole.
 pub const PORTS: World = World {
-    handles: &[],
-    site: &[],
-    cores: &[],
+    handles: &[("Identity", "identity")],
+    site: &["realms"],
+    // No secret crosses into the engine (10.2): core mints the tokens and
+    // keeps a person's sign-in, and answers these itself.
+    cores: &[
+        ("Identity", "token"),
+        ("Identity", "token_over"),
+        ("Identity", "signed_in"),
+    ],
 };
 
+const HEADER: &str = "\
+// The adapter's world, tehas:adapter: what an adapter plugin implements and
+// what the host gives it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+// 10.2). Written by `cargo xtask adapter-wit --root .` from console/ports.
+// Do not edit: change the ports and run it again.
+";
+
+/// WIT's own words, which a name escapes with `%`.
+const KEYWORDS: &[&str] = &[
+    "as",
+    "async",
+    "bool",
+    "borrow",
+    "char",
+    "constructor",
+    "enum",
+    "export",
+    "f32",
+    "f64",
+    "flags",
+    "from",
+    "func",
+    "future",
+    "import",
+    "include",
+    "interface",
+    "list",
+    "option",
+    "own",
+    "package",
+    "record",
+    "resource",
+    "result",
+    "s16",
+    "s32",
+    "s64",
+    "s8",
+    "static",
+    "stream",
+    "string",
+    "tuple",
+    "type",
+    "u16",
+    "u32",
+    "u64",
+    "u8",
+    "use",
+    "variant",
+    "with",
+    "world",
+];
+
+/// A type the ports define, as the source writes it.
+enum Def {
+    Struct(syn::ItemStruct),
+    Enum(syn::ItemEnum),
+    Alias(syn::ItemType),
+    /// An `opaque!` or `checked!` id: text.
+    Id(Vec<Attribute>),
+    /// Two definitions of one name: an error if the world reaches it.
+    Twice,
+}
+
+/// The ports' sources, read.
+struct Ports {
+    defs: BTreeMap<String, Def>,
+    traits: BTreeMap<String, syn::ItemTrait>,
+}
+
+fn cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("cfg")
+            && a.parse_args::<syn::Meta>()
+                .is_ok_and(|m| m.path().is_ident("test"))
+    })
+}
+
+impl Ports {
+    fn read(sources: &[(String, String)]) -> Result<Ports, String> {
+        let mut ports = Ports {
+            defs: BTreeMap::new(),
+            traits: BTreeMap::new(),
+        };
+        for (name, text) in sources {
+            let file = syn::parse_file(text).map_err(|e| format!("{name}: {e}"))?;
+            ports.items(&file.items);
+        }
+        Ok(ports)
+    }
+
+    fn items(&mut self, items: &[Item]) {
+        for item in items {
+            match item {
+                Item::Struct(s) => self.def(s.ident.to_string(), Def::Struct(s.clone())),
+                Item::Enum(e) => self.def(e.ident.to_string(), Def::Enum(e.clone())),
+                Item::Type(t) => self.def(t.ident.to_string(), Def::Alias(t.clone())),
+                Item::Trait(t) => {
+                    self.traits.insert(t.ident.to_string(), t.clone());
+                }
+                Item::Macro(m)
+                    if m.mac.path.is_ident("opaque") || m.mac.path.is_ident("checked") =>
+                {
+                    let parse = |input: syn::parse::ParseStream| {
+                        let attrs = input.call(Attribute::parse_outer)?;
+                        let ident: syn::Ident = input.parse()?;
+                        let _rest: proc_macro2::TokenStream = input.parse()?;
+                        Ok((attrs, ident))
+                    };
+                    if let Ok((attrs, ident)) =
+                        syn::parse::Parser::parse2(parse, m.mac.tokens.clone())
+                    {
+                        self.def(ident.to_string(), Def::Id(attrs));
+                    }
+                }
+                Item::Mod(m) if !cfg_test(&m.attrs) => {
+                    if let Some((_, inner)) = &m.content {
+                        self.items(inner);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn def(&mut self, name: String, def: Def) {
+        self.defs
+            .entry(name)
+            .and_modify(|d| *d = Def::Twice)
+            .or_insert(def);
+    }
+}
+
+/// `CodeHost` and `code_host` both as `code-host`, escaped where WIT
+/// would read it as its own word.
+fn kebab(name: &str) -> String {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c == '_' {
+            out.push('-');
+            prev_lower = false;
+        } else if c.is_ascii_uppercase() {
+            if prev_lower {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+            prev_lower = false;
+        } else {
+            out.push(c);
+            prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        }
+    }
+    if KEYWORDS.contains(&out.as_str()) {
+        format!("%{out}")
+    } else {
+        out
+    }
+}
+
+/// The doc lines of `attrs`, as `///` lines at `indent`.
+fn docs(attrs: &[Attribute], indent: &str) -> String {
+    let mut out = String::new();
+    for a in attrs {
+        if !a.path().is_ident("doc") {
+            continue;
+        }
+        if let syn::Meta::NameValue(nv) = &a.meta {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) = &nv.value
+            {
+                for line in s.value().lines() {
+                    let line = line.strip_prefix(' ').unwrap_or(line).trim_end();
+                    if line.is_empty() {
+                        out.push_str(&format!("{indent}///\n"));
+                    } else {
+                        out.push_str(&format!("{indent}/// {line}\n"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The writer of one world: what it has reached, and the names a function
+/// of `site` uses.
+struct Writer<'a> {
+    ports: &'a Ports,
+    world: &'a World,
+    reached: RefCell<BTreeSet<String>>,
+    used: RefCell<BTreeSet<String>>,
+}
+
+fn last(path: &syn::Path) -> Option<&syn::PathSegment> {
+    path.segments.last()
+}
+
+fn args(seg: &syn::PathSegment) -> Vec<&Type> {
+    match &seg.arguments {
+        syn::PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|g| match g {
+                syn::GenericArgument::Type(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn show(ty: &Type) -> String {
+    quote_type(ty).replace(' ', "")
+}
+
+fn quote_type(ty: &Type) -> String {
+    use quote::ToTokens;
+    ty.to_token_stream().to_string()
+}
+
+/// `ty` with each named parameter of an alias put in its place.
+fn substitute(ty: &Type, with: &BTreeMap<String, Type>) -> Type {
+    let mut ty = ty.clone();
+    struct Sub<'a>(&'a BTreeMap<String, Type>);
+    impl syn::visit_mut::VisitMut for Sub<'_> {
+        fn visit_type_mut(&mut self, t: &mut Type) {
+            if let Type::Path(p) = t {
+                if p.qself.is_none() && p.path.segments.len() == 1 {
+                    if let Some(to) = self.0.get(&p.path.segments[0].ident.to_string()) {
+                        *t = to.clone();
+                        return;
+                    }
+                }
+            }
+            syn::visit_mut::visit_type_mut(self, t);
+        }
+    }
+    syn::visit_mut::VisitMut::visit_type_mut(&mut Sub(with), &mut ty);
+    ty
+}
+
+impl Writer<'_> {
+    /// The WIT of a Rust type, marking each port type it names as reached.
+    fn ty(&self, ty: &Type) -> Result<String, String> {
+        match ty {
+            Type::Reference(r) => self.ty(&r.elem),
+            Type::Paren(p) => self.ty(&p.elem),
+            Type::Group(g) => self.ty(&g.elem),
+            Type::Slice(s) => Ok(format!("list<{}>", self.ty(&s.elem)?)),
+            Type::Tuple(t) if t.elems.is_empty() => Err("a bare ()".into()),
+            Type::Tuple(t) => {
+                let parts: Result<Vec<String>, String> =
+                    t.elems.iter().map(|e| self.ty(e)).collect();
+                Ok(format!("tuple<{}>", parts?.join(", ")))
+            }
+            Type::Path(p) if p.qself.is_none() => self.path(ty, &p.path),
+            Type::TraitObject(_) | Type::ImplTrait(_) => self.handle(ty),
+            _ => Err(format!("no WIT for {}", show(ty))),
+        }
+    }
+
+    fn path(&self, whole: &Type, path: &syn::Path) -> Result<String, String> {
+        let Some(seg) = last(path) else {
+            return Err(format!("no WIT for {}", show(whole)));
+        };
+        let name = seg.ident.to_string();
+        let a = args(seg);
+        let simple = match name.as_str() {
+            "String" | "str" => Some("string"),
+            "bool" => Some("bool"),
+            "u8" => Some("u8"),
+            "u16" => Some("u16"),
+            "u32" | "NonZeroU32" => Some("u32"),
+            "i8" => Some("s8"),
+            "i16" => Some("s16"),
+            "i32" => Some("s32"),
+            "i64" => Some("s64"),
+            "f64" => Some("f64"),
+            // Part 5: no u64. A number that may pass 2^32 is its text.
+            "u64" | "NonZeroU64" => Some("string"),
+            _ => None,
+        };
+        if let Some(s) = simple {
+            return Ok(s.to_string());
+        }
+        match (name.as_str(), a.as_slice()) {
+            ("Option", [t]) => return Ok(format!("option<{}>", self.ty(t)?)),
+            ("Vec", [t]) => return Ok(format!("list<{}>", self.ty(t)?)),
+            ("Box", [t]) => return self.ty(t),
+            ("Result", [ok, err]) => {
+                let err = self.ty(err)?;
+                return match ok {
+                    Type::Tuple(t) if t.elems.is_empty() => Ok(format!("result<_, {err}>")),
+                    ok => Ok(format!("result<{}, {err}>", self.ty(ok)?)),
+                };
+            }
+            _ => {}
+        }
+        match self.ports.defs.get(&name) {
+            Some(Def::Alias(alias)) => {
+                let params: Vec<String> = alias
+                    .generics
+                    .type_params()
+                    .map(|p| p.ident.to_string())
+                    .collect();
+                if params.len() != a.len() {
+                    return Err(format!("no WIT for {}", show(whole)));
+                }
+                let with = params
+                    .into_iter()
+                    .zip(a.iter().map(|t| (*t).clone()))
+                    .collect();
+                self.ty(&substitute(&alias.ty, &with))
+            }
+            Some(Def::Twice) => Err(format!("{name} is defined twice in the ports")),
+            Some(Def::Struct(s)) if !s.generics.params.is_empty() => {
+                Err(format!("no WIT for the generic {}", show(whole)))
+            }
+            Some(Def::Enum(e)) if !e.generics.params.is_empty() => {
+                Err(format!("no WIT for the generic {}", show(whole)))
+            }
+            Some(_) if a.is_empty() => {
+                self.reached.borrow_mut().insert(name.clone());
+                self.used.borrow_mut().insert(kebab(&name));
+                Ok(kebab(&name))
+            }
+            _ => Err(format!("no WIT for {}", show(whole))),
+        }
+    }
+
+    /// A `dyn` handle the world holds: its resource.
+    fn handle(&self, ty: &Type) -> Result<String, String> {
+        let bounds = match ty {
+            Type::TraitObject(t) => &t.bounds,
+            Type::ImplTrait(t) => &t.bounds,
+            _ => return Err(format!("no WIT for {}", show(ty))),
+        };
+        for b in bounds {
+            if let TypeParamBound::Trait(t) = b {
+                let name = last(&t.path)
+                    .map(|s| s.ident.to_string())
+                    .unwrap_or_default();
+                if let Some((_, _)) = self.world.handles.iter().find(|(h, _)| *h == name) {
+                    return Ok(kebab(&name));
+                }
+            }
+        }
+        Err(format!("no WIT for {}", show(ty)))
+    }
+
+    /// `name: func(...) -> ...;`, from a trait method, at `indent`.
+    fn func(&self, name: &str, sig: &syn::Signature, kind: &str) -> Result<String, String> {
+        if !sig.generics.params.is_empty() {
+            return Err(format!("{name}: a generic method has no WIT"));
+        }
+        let mut params = Vec::new();
+        for input in &sig.inputs {
+            if let FnArg::Typed(t) = input {
+                let syn::Pat::Ident(id) = &*t.pat else {
+                    return Err(format!("{name}: an argument without a name"));
+                };
+                let ty = self
+                    .ty(&t.ty)
+                    .map_err(|e| format!("{name}({}): {e}", id.ident))?;
+                params.push(format!("{}: {ty}", kebab(&id.ident.to_string())));
+            }
+        }
+        let ret = match &sig.output {
+            ReturnType::Default => String::new(),
+            ReturnType::Type(_, t) => {
+                format!(" -> {}", self.ty(t).map_err(|e| format!("{name}: {e}"))?)
+            }
+        };
+        Ok(format!(
+            "{}: {kind}func({}){ret};",
+            kebab(name),
+            params.join(", ")
+        ))
+    }
+
+    fn trait_of(&self, name: &str) -> Result<&syn::ItemTrait, String> {
+        self.ports
+            .traits
+            .get(name)
+            .ok_or_else(|| format!("no trait {name} in the ports"))
+    }
+
+    /// A trait's methods, its supertraits' first, as WIT lines at `indent`.
+    fn methods(&self, name: &str, indent: &str, out: &mut String) -> Result<(), String> {
+        let t = self.trait_of(name)?;
+        for sup in &t.supertraits {
+            if let TypeParamBound::Trait(b) = sup {
+                let sup = last(&b.path)
+                    .map(|s| s.ident.to_string())
+                    .unwrap_or_default();
+                if self.ports.traits.contains_key(&sup) {
+                    self.methods(&sup, indent, out)?;
+                }
+            }
+        }
+        for item in &t.items {
+            let TraitItem::Fn(f) = item else { continue };
+            let method = f.sig.ident.to_string();
+            if self.world.cores.contains(&(name, method.as_str())) {
+                continue;
+            }
+            out.push_str(&docs(&f.attrs, indent));
+            out.push_str(&format!("{indent}{}\n", self.func(&method, &f.sig, "")?));
+        }
+        Ok(())
+    }
+
+    fn site(&self) -> Result<String, String> {
+        let site = self.trait_of("Site")?;
+        let method = |name: &str| {
+            site.items
+                .iter()
+                .find_map(|i| match i {
+                    TraitItem::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("no method {name} of Site"))
+        };
+        let mut body = String::new();
+        for name in self.world.site {
+            let f = method(name)?;
+            body.push('\n');
+            body.push_str(&docs(&f.attrs, "  "));
+            body.push_str(&format!("  {}\n", self.func(name, &f.sig, "")?));
+        }
+        for (handle, maker) in self.world.handles {
+            let t = self.trait_of(handle)?;
+            let f = method(maker)?;
+            body.push('\n');
+            body.push_str(&docs(&t.attrs, "  "));
+            body.push_str(&format!("  resource {} {{\n", kebab(handle)));
+            body.push_str(&docs(&f.attrs, "    "));
+            body.push_str(&format!("    {}\n", self.func("open", &f.sig, "static ")?));
+            self.methods(handle, "    ", &mut body)?;
+            body.push_str("  }\n");
+        }
+        let used: Vec<String> = self
+            .used
+            .borrow()
+            .iter()
+            .filter(|u| !self.world.handles.iter().any(|(h, _)| kebab(h) == **u))
+            .cloned()
+            .collect();
+        Ok(format!(
+            "/// What an adapter implements: the site's own answers, and one\n\
+             /// resource for each handle it makes.\n\
+             interface site {{\n  use outcome.{{{}}};\n{body}}}\n",
+            used.join(", ")
+        ))
+    }
+
+    /// Every type reached, and each one it reaches, as WIT at two spaces.
+    fn types(&self) -> Result<String, String> {
+        let mut written: BTreeMap<String, String> = BTreeMap::new();
+        loop {
+            let next = self
+                .reached
+                .borrow()
+                .iter()
+                .find(|n| !written.contains_key(&kebab(n)))
+                .cloned();
+            let Some(name) = next else { break };
+            for (key, text) in self.def(&name)? {
+                written.insert(key, text);
+            }
+        }
+        Ok(written.into_values().collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The WIT of one port type: itself, and any record a case of it holds.
+    fn def(&self, name: &str) -> Result<Vec<(String, String)>, String> {
+        let wit = kebab(name);
+        let def = self
+            .ports
+            .defs
+            .get(name)
+            .ok_or_else(|| format!("no type {name} in the ports"))?;
+        let mut out = Vec::new();
+        match def {
+            Def::Id(attrs) => out.push((
+                wit.clone(),
+                format!("{}  type {wit} = string;\n", docs(attrs, "  ")),
+            )),
+            Def::Struct(s) => match &s.fields {
+                Fields::Named(f) => {
+                    let mut text = format!("{}  record {wit} {{\n", docs(&s.attrs, "  "));
+                    for field in &f.named {
+                        let id = field
+                            .ident
+                            .as_ref()
+                            .map(|i| i.to_string())
+                            .unwrap_or_default();
+                        let ty = self
+                            .ty(&field.ty)
+                            .map_err(|e| format!("{name}.{id}: {e}"))?;
+                        text.push_str(&docs(&field.attrs, "    "));
+                        text.push_str(&format!("    {}: {ty},\n", kebab(&id)));
+                    }
+                    text.push_str("  }\n");
+                    out.push((wit.clone(), text));
+                }
+                Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                    let ty = self
+                        .ty(&f.unnamed[0].ty)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                    out.push((
+                        wit.clone(),
+                        format!("{}  type {wit} = {ty};\n", docs(&s.attrs, "  ")),
+                    ));
+                }
+                _ => return Err(format!("no WIT for the struct {name}")),
+            },
+            Def::Enum(e) => {
+                let unit = e.variants.iter().all(|v| matches!(v.fields, Fields::Unit));
+                let kind = if unit { "enum" } else { "variant" };
+                let mut text = format!("{}  {kind} {wit} {{\n", docs(&e.attrs, "  "));
+                for v in &e.variants {
+                    let case = kebab(&v.ident.to_string());
+                    text.push_str(&docs(&v.attrs, "    "));
+                    match &v.fields {
+                        Fields::Unit => text.push_str(&format!("    {case},\n")),
+                        Fields::Unnamed(f) => {
+                            let parts: Result<Vec<String>, String> =
+                                f.unnamed.iter().map(|x| self.ty(&x.ty)).collect();
+                            let parts = parts.map_err(|e| format!("{name}::{}: {e}", v.ident))?;
+                            let ty = if parts.len() == 1 {
+                                parts[0].clone()
+                            } else {
+                                format!("tuple<{}>", parts.join(", "))
+                            };
+                            text.push_str(&format!("    {case}({ty}),\n"));
+                        }
+                        Fields::Named(f) => {
+                            let record = format!("{wit}-{}", case.trim_start_matches('%'));
+                            text.push_str(&format!("    {case}({record}),\n"));
+                            let mut r = format!("{}  record {record} {{\n", docs(&v.attrs, "  "));
+                            for field in &f.named {
+                                let id = field
+                                    .ident
+                                    .as_ref()
+                                    .map(|i| i.to_string())
+                                    .unwrap_or_default();
+                                let ty = self
+                                    .ty(&field.ty)
+                                    .map_err(|e| format!("{name}::{}.{id}: {e}", v.ident))?;
+                                r.push_str(&docs(&field.attrs, "    "));
+                                r.push_str(&format!("    {}: {ty},\n", kebab(&id)));
+                            }
+                            r.push_str("  }\n");
+                            out.push((record, r));
+                        }
+                    }
+                }
+                text.push_str("  }\n");
+                out.push((wit.clone(), text));
+            }
+            Def::Alias(_) => return Err(format!("no WIT for the alias {name} alone")),
+            Def::Twice => return Err(format!("{name} is defined twice in the ports")),
+        }
+        Ok(out)
+    }
+}
+
 /// The WIT of `world` from the ports' sources, each a file's name and text.
-pub fn render(_world: &World, _sources: &[(String, String)]) -> Result<String, String> {
-    Err("not written yet".into())
+pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, String> {
+    let ports = Ports::read(sources)?;
+    let w = Writer {
+        ports: &ports,
+        world,
+        reached: RefCell::new(BTreeSet::new()),
+        used: RefCell::new(BTreeSet::new()),
+    };
+    let site = w.site()?;
+    let types = w.types()?;
+    Ok(format!(
+        "{HEADER}\npackage tehas:adapter@2.0.0;\n\n\
+         /// The ports' types, each written once, for both ways across. The\n\
+         /// world's one type owner: it holds no function.\n\
+         interface outcome {{\n{types}}}\n\n\
+         {site}\n\
+         /// An adapter plugin's world: it exports the site and imports only\n\
+         /// what the host gives it.\n\
+         world adapter {{\n  import outcome;\n  export site;\n}}\n"
+    ))
+}
+
+/// Every `.rs` file under `dir`, by its path from `dir`, sorted.
+fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", d.display()))?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let name = path
+                    .strip_prefix(dir)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                out.push((name, text));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The WIT of the world from `console/ports/src` under `root`.
-pub fn generate(_root: &Path) -> Result<String, String> {
-    Err("not written yet".into())
+pub fn generate(root: &Path) -> Result<String, String> {
+    render(&PORTS, &sources(&root.join(PORTS_SRC))?)
 }
 
 /// `cargo xtask adapter-wit --root <dir>`: writes `OUT` under `<dir>`.
 pub fn write(root: &Path) -> Result<(), String> {
     let text = generate(root)?;
     let out = root.join(OUT);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))
 }
 

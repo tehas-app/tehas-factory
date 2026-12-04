@@ -1,0 +1,366 @@
+// The adapter's world, tehas:adapter: what an adapter plugin implements and
+// what the host gives it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+// 10.2). Written by `cargo xtask adapter-wit --root .` from console/ports.
+// Do not edit: change the ports and run it again.
+
+package tehas:adapter@2.0.0;
+
+/// The ports' types, each written once, for both ways across. The
+/// world's one type owner: it holds no function.
+interface outcome {
+  /// An account, with its realm and the supplier's stable id.
+  record account {
+    /// The supplier it belongs to.
+    realm: realm,
+    /// Its name, folded.
+    login: login,
+    /// None only where the site gives none, as for a deleted account.
+    /// Left out when None, never null.
+    id: option<account-id>,
+    /// What kind of account it is.
+    kind: account-kind,
+  }
+
+  /// The supplier's stable id of an account, which a rename does not
+  /// change.
+  type account-id = string;
+
+  /// What kind of account it is.
+  enum account-kind {
+    /// The factory's own account.
+    ours,
+    /// Another program's account.
+    bot,
+    /// A person.
+    person,
+    /// The site does not say.
+    unknown,
+  }
+
+  /// Who a handle acts as. Minting, keeping and renewing tokens is the
+  /// adapter's; a caller names the kind of actor, never a token.
+  variant actor {
+    /// The factory's own account, narrowed.
+    ours(scope),
+    /// A signed-in person, by a key the caller holds; the adapter asks the
+    /// caller's keyring for the credential when it makes the handle.
+    person(person-key),
+    /// The operator's own credential on this machine, as their command-line
+    /// tool for the site is signed in. For an operator's tools alone, never
+    /// a service; a handle made from it names that account in history.
+    operator,
+    /// A credential bound to one project, not to an account: a deploy key or
+    /// deploy token, by a key the caller holds in its keyring. Reads files
+    /// and git; no ticket, blueprint or change write. A key gives an `ssh`
+    /// remote, a token an `https` one.
+    deploy(person-key),
+    /// A short-lived token the caller hands in, by a key into its keyring:
+    /// the factory's account, narrowed and minted elsewhere. Used as given
+    /// and never minted, renewed or widened. Once past its `until`, or
+    /// refused by the site, every call answers `SignedOut`, past `until`
+    /// with no request.
+    given(person-key),
+    /// No credential: public reads alone, on the site's anonymous budget.
+    /// Its `Remote.with` is None; a write handle asked as `Anonymous` is
+    /// `Forbidden`, with no request. Every adapter answers it for the
+    /// public release reads: `CodeHost::releases`, `latest_release`,
+    /// `tags`, `resolve_tag`, `download` and `archive`. A private project
+    /// refuses them. An adapter may answer more reads; one that does not
+    /// answers any other call `Refused(Unsupported)`.
+    anonymous,
+  }
+
+  /// Seconds since the epoch, UTC.
+  type at = s64;
+
+  /// A caller's name for the meter: `"dispatch.poll"`, `"cycle.report"`. A
+  /// `&'static str`, so it is written out but never read back.
+  type caller = string;
+
+  /// An account name, folded by the adapter: every spelling a site has for
+  /// one account becomes one `Login`, so no caller compares strings to find
+  /// its own bot.
+  type login = string;
+
+  /// How a conditional write lost. `Gone` only for the thing a conditional
+  /// write named (the comment, the branch), deleted between the read and the
+  /// write. A write to a thing that was never there, or is not visible, is
+  /// `NotFound`.
+  enum lost {
+    /// It changed since it was read.
+    changed,
+    /// It was deleted since it was read.
+    gone,
+    /// The branch's head moved since it was read.
+    head-moved,
+    /// It moved to another project.
+    elsewhere,
+  }
+
+  /// What stopped a call. Exhaustive on purpose: a new outcome is a major
+  /// change of the ports.
+  variant outcome {
+    /// Not there, or not visible to this actor.
+    not-found,
+    /// A conditional write lost: read again, then decide.
+    conflict(lost),
+    /// The site will not take this write until an input changes. Remember
+    /// it; do not retry.
+    refused(refusal),
+    /// This actor may not do this. Never widen the actor in reply.
+    forbidden,
+    /// The credential is no longer good.
+    signed-out,
+    /// The budget of this holder and pool is out until then. Calls of the
+    /// same holder in the pool fail at once, with no request, until `until`.
+    spent(outcome-spent),
+    /// A passing failure. For a write, whether it may have reached the site.
+    unavailable(outcome-unavailable),
+    /// The answer could not be read whole. Fail closed: read as changed,
+    /// held or unknown, never as empty.
+    unread(unread),
+  }
+
+  /// The budget of this holder and pool is out until then. Calls of the
+  /// same holder in the pool fail at once, with no request, until `until`.
+  record outcome-spent {
+    /// The pool that is out.
+    pool: pool,
+    /// When it has budget again.
+    until: at,
+  }
+
+  /// A passing failure. For a write, whether it may have reached the site.
+  record outcome-unavailable {
+    /// What passed.
+    why: passing,
+    /// Whether the request went out.
+    sent: sent,
+  }
+
+  /// A failure that passes.
+  enum passing {
+    /// No answer in time.
+    timeout,
+    /// The site could not be reached.
+    unreachable,
+    /// The site failed on its side.
+    server,
+    /// The site answered, readably, that the work the call asked about
+    /// ended in error by the site's own word: a check run or a job that
+    /// errored on the site's side. Not a fault of the answer, which reads
+    /// whole: an answer that does not parse is `Unread(Malformed)`.
+    broken,
+  }
+
+  /// A key into the caller's keyring. Names a person's session or a deploy
+  /// credential; never the credential itself.
+  type person-key = string;
+
+  /// Which budget a call draws on. Which pool a call draws on is the
+  /// adapter's.
+  enum pool {
+    /// Reads counted one per call.
+    calls,
+    /// Reads priced by how much they ask.
+    priced,
+    /// Searches.
+    search,
+    /// Writes.
+    writes,
+    /// A pool this copy does not know.
+    unknown,
+  }
+
+  /// Which port a report or a meter row is about.
+  enum port-name {
+    /// The tickets port.
+    tickets,
+    /// The blueprints port.
+    blueprints,
+    /// The code host port.
+    code-host,
+    /// Identity, of any realm.
+    identity,
+    /// The joined reads.
+    board,
+    /// A port this copy does not know.
+    unknown,
+  }
+
+  /// Which role's supplier an account belongs to. Three at most in an
+  /// allowed setup. Where a role's supplier is the code host, its accounts
+  /// are `CodeHost`: where issues and tickets come from the code host, every
+  /// account is `CodeHost`.
+  enum realm {
+    /// The code host's accounts.
+    code-host,
+    /// The accounts of an issues supplier that is not the code host.
+    issues,
+    /// The tickets supplier's accounts.
+    tickets,
+  }
+
+  /// Why the site will not take a write.
+  enum refusal {
+    /// An input does not keep its rule.
+    invalid,
+    /// It would make a cycle of links.
+    cycle,
+    /// The change cannot be merged as it stands.
+    not-mergeable,
+    /// It is there already, in another form.
+    exists,
+    /// The site or this adapter does not do it.
+    unsupported,
+    /// A read-only host's handle made no request.
+    read-only,
+    /// A refusal this copy does not know.
+    unknown,
+  }
+
+  /// One kind of outcome a handle met, and how many calls met it.
+  record report {
+    /// The port of the calls.
+    port: port-name,
+    /// What stopped them.
+    outcome: outcome,
+    /// How many calls met it.
+    calls: u32,
+  }
+
+  /// What the factory's account is narrowed to.
+  enum scope {
+    /// Everything the factory writes.
+    full,
+    /// A cycle: what the agents in a cycle's container make, with its own
+    /// token or through its relay. Read the project; push branches;
+    /// propose, open, edit and comment on changes; file, note and edit
+    /// tickets and open, comment on and edit blueprints, with text alone.
+    /// No mark, close, merge, tag or release: those are the factory's.
+    /// Without the product's merge grant, a cycle's token is this one.
+    cycle,
+    /// A cycle's token with the product's merge grant: what `Cycle` may,
+    /// and merge its own change. Still no tag or release. tehas mints it in
+    /// place of `Cycle` only when the product opts in to a cycle merging
+    /// its own change; the grant is off by default.
+    cycle-merge,
+    /// A planning turn or a dev session: a cycle's reads and change writes,
+    /// and the ticket and blueprint reads planning asks for. No ticket or
+    /// blueprint write.
+    session,
+    /// Read tickets, blueprints and files.
+    read,
+    /// Read files only (release reads, a settings pull).
+    files,
+    /// An agent's token: write tickets, blueprints and changes, read
+    /// contents. No file write and no push, so an agent never gets `Full`.
+    agent,
+    /// A scope this copy does not know.
+    unknown,
+  }
+
+  /// Whether a request went out.
+  enum sent {
+    /// It did not go out.
+    no,
+    /// The request went out and no answer came. Never sent again on this
+    /// answer; a read settles it.
+    maybe,
+  }
+
+  /// What a sign-in link carries, for the caller to match when the person
+  /// comes back.
+  type sign-in-state = string;
+
+  /// What an account may do on a project, least first, so a caller compares
+  /// levels: `None < Read < Triage < Write < Maintain < Admin`. A site
+  /// without the triage or the maintain level folds triage into `Read` and
+  /// maintain into `Write`, so a level never reads higher than the site
+  /// grants. On the wire each is its name.
+  enum standing {
+    /// Nothing.
+    none,
+    /// Read only.
+    read,
+    /// Read, and sort tickets and changes: marks, assignees, closing. No
+    /// write to the code.
+    triage,
+    /// Write.
+    write,
+    /// Write, and manage the project short of its settings that matter
+    /// most.
+    maintain,
+    /// Everything, settings included.
+    admin,
+  }
+
+  /// Why an answer could not be read whole.
+  enum unread {
+    /// More than the bound.
+    cut,
+    /// Parts of the answer disagree, or the site cannot say if there is
+    /// more.
+    inconsistent,
+    /// An item too large to give whole.
+    too-large,
+    /// An answer that does not parse, or was cut off in transit. Never
+    /// `Unavailable`: it fails closed.
+    malformed,
+    /// A reason this copy does not know. Handled as any `Unread`.
+    unknown,
+  }
+
+  /// A link a person opens. Returned for display, and taken in one place
+  /// only: a commit status's link, which the site shows and never
+  /// follows. Checked when made: `https`, no user or password part, no
+  /// space or control character, at most `WEB_LINK_MAX` (8,192) characters,
+  /// room for a new-ticket link with its text filled in. The adapter
+  /// passes it through as text and never calls it.
+  type web-link = string;
+}
+
+/// What an adapter implements: the site's own answers, and one
+/// resource for each handle it makes.
+interface site {
+  use outcome.{account, account-id, actor, caller, login, outcome, realm, report, sign-in-state, standing, web-link};
+
+  /// The realms this site serves: a code host serves all three where
+  /// issues and tickets come from its own tracker.
+  realms: func() -> list<realm>;
+
+  /// Identity, for the realm of the site that made the handle.
+  resource identity {
+    /// The identity of this site's realm.
+    open: static func(by: actor, caller: caller) -> result<identity, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// Who this handle acts as.
+    me: func() -> result<account, outcome>;
+    /// What an account of this realm may do on this project. The rule that
+    /// reads it is the caller's; the port never says whether an act counts.
+    standing: func(who: account-id) -> result<standing, outcome>;
+    /// The account behind an id, as the site names it now.
+    account: func(who: account-id) -> result<account, outcome>;
+    /// The account a login names now, with its stable id: how a setting
+    /// that gives logins becomes the ids authorisation reads. `NotFound`
+    /// when no account has that login.
+    account-by-login: func(login: login) -> result<account, outcome>;
+    /// Whether a name is an organisation (a group, on another site), not a
+    /// person: setup and an anonymous gate ask it.
+    is-organisation: func(name: login) -> result<bool, outcome>;
+    /// Whether an account can be assigned tickets on this project.
+    assignable: func(who: account-id) -> result<bool, outcome>;
+    /// The link a person opens to sign in, carrying `state`. No request.
+    /// `Refused(Unsupported)` from a site set up with no way for a person
+    /// to sign in, such as an adapter without its client for people.
+    sign-in-link: func(state: sign-in-state) -> result<web-link, outcome>;
+  }
+}
+
+/// An adapter plugin's world: it exports the site and imports only
+/// what the host gives it.
+world adapter {
+  import outcome;
+  export site;
+}

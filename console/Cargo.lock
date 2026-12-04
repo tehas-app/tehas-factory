@@ -2725,6 +2725,8 @@ name = "tehas-xtask"
 version = "0.1.0"
 dependencies = [
  "js-component-bindgen",
+ "proc-macro2",
+ "quote",
  "rustix",
  "serde_json",
  "sha2 0.10.9",

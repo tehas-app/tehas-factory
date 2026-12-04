@@ -305,7 +305,7 @@ fn the_site_uses_the_types_it_names_from_the_type_owner() {
     let text = small();
     assert!(
         text.contains(
-            "  use outcome.{account-id, actor, at, caller, kind, login, outcome, person, realm, report};\n"
+            "  use outcome.{actor, at, caller, login, outcome, person, realm, report};\n"
         ),
         "{text}"
     );
@@ -332,7 +332,10 @@ fn a_type_it_cannot_write_is_an_error_naming_it() {
             handles: &[("Nobody", "nobody")],
             ..SMALL
         },
-        &[("site.rs".to_string(), SITE.to_string())],
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
     )
     .unwrap_err();
     assert!(err.contains("Nobody"), "{err}");
