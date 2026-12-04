@@ -422,6 +422,52 @@ mod tests {
         }
     }
 
+    /// A heading in a list item or a blockquote is a heading too, so it
+    /// moves down with the rest, its markers kept as written. A line that
+    /// is not a heading there, or that is code in a fence there, is kept.
+    #[test]
+    fn a_heading_in_a_list_item_or_a_quote_moves_down_too() {
+        for (s, want) in [
+            ("- # x\n", "- ### x\n"),
+            ("> ## x\n", "> ### x\n"),
+            (">## x\n", ">### x\n"),
+            ("> > # x\n", "> > ### x\n"),
+            (">> # x\n", ">> ### x\n"),
+            ("> - # x\n", "> - ### x\n"),
+            ("- > # x\n", "- > ### x\n"),
+            ("- - # x\n", "- - ### x\n"),
+            ("  * # x\n", "  * ### x\n"),
+            ("+ # x\n", "+ ### x\n"),
+            ("1. # x\n", "1. ### x\n"),
+            ("12) ## x\n", "12) ### x\n"),
+            ("-   # x\n", "-   ### x\n"),
+            ("* # A\n  ## B\n", "* ### A\n  #### B\n"),
+            ("## A\n- # B\n", "#### A\n- ### B\n"),
+            ("# A\n> ### B\n", "### A\n> ##### B\n"),
+            ("> ### x\n", "> ### x\n"),
+            ("> # A\n---\n", "> ### A\n---\n"),
+            ("-# x\n# A\n", "-# x\n### A\n"),
+            ("- #x\n# A\n", "- #x\n### A\n"),
+            (">#x\n# A\n", ">#x\n### A\n"),
+            ("-      # code\n# A\n", "-      # code\n### A\n"),
+            (">     # code\n# A\n", ">     # code\n### A\n"),
+            ("1234567890. # x\n# A\n", "1234567890. # x\n### A\n"),
+            ("* * *\n# A\n", "* * *\n### A\n"),
+            (
+                "> ```\n> # x\n> ```\n# A\n",
+                "> ```\n> # x\n> ```\n### A\n",
+            ),
+            (
+                "- ```\n  # x\n\n  ```\n# A\n",
+                "- ```\n  # x\n\n  ```\n### A\n",
+            ),
+            ("> ```\n# A\n", "> ```\n### A\n"),
+            ("- ~~~\n## A\n", "- ~~~\n### A\n"),
+        ] {
+            assert_eq!(body(s.as_bytes()), Ok(want.to_string()), "{s:?}");
+        }
+    }
+
     /// The text a chat gets is held to the cap too, after its headings
     /// move down: a file at the cap may not grow past it.
     #[test]
