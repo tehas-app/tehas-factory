@@ -738,6 +738,7 @@ mod tests {
         assert_eq!(required(&words(&["tehas", "labels"])), ["TEHAS_REPO"]);
         assert_eq!(required(&words(&["tehas", "history"])), ["TEHAS_REPO"]);
         assert_eq!(required(&words(&["tehas", "export"])), ["TEHAS_REPO"]);
+        assert_eq!(required(&words(&["tehas", "epics"])), ["TEHAS_REPO"]);
         assert_eq!(
             required(&words(&["tehas", "resume"])),
             ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"]

@@ -447,6 +447,10 @@ pub fn command(given: &[String]) -> u8 {
         Err(rc) => return rc,
     };
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
+    if repo.is_empty() {
+        eprintln!("tehas epics: TEHAS_REPO is not set");
+        return 78;
+    }
     let Some((owner, name)) = repo.split_once('/') else {
         eprintln!("tehas epics: {repo} is not owner/name");
         return 64;
@@ -801,18 +805,28 @@ mod tests {
     }
 
     // The object tehas epics --json prints is the sample beside the schema.
+    // The page is the one the glue test stubs (tests/epics.rs): the sample is
+    // written from it, its own urls, so the committed sample names no host.
     #[test]
     fn the_command_document_is_the_sample() {
-        let other = r#"{"number":3,"title":"Sub 3","url":"https://github.com/acme/widget/issues/3","state":"CLOSED","repository":{"nameWithOwner":"acme/secret"}}"#;
+        let u_sub = |n: u64, state: &str| {
+            format!(
+                r#"{{"number":{n},"title":"Sub {n}","url":"u{n}","state":"{state}","repository":{{"nameWithOwner":"{REPO}"}}}}"#
+            )
+        };
+        let u_issue = |n: u64, total: u64, completed: u64, subs: Vec<String>| {
+            format!(
+                r#"{{"number":{n},"title":"Issue {n}","url":"u{n}","subIssuesSummary":{{"total":{total},"completed":{completed}}},"subIssues":{{"nodes":[{}]}}}}"#,
+                subs.join(",")
+            )
+        };
+        let unlinked = format!(
+            r#"{{"number":13,"title":"Issue 13","url":"u13","labels":{{"nodes":[{{"name":"{EPIC_LABEL}"}}]}},"subIssuesSummary":{{"total":0,"completed":0}},"subIssues":{{"nodes":[]}}}}"#
+        );
         let raws = vec![
-            issue_raw(
-                20,
-                3,
-                2,
-                vec![sub(21, "CLOSED"), sub(22, "OPEN"), other.to_string()],
-            ),
-            labelled_raw(13),
-            issue_raw(9, 1, 1, vec![sub(10, "OPEN")]),
+            u_issue(20, 3, 2, vec![u_sub(21, "CLOSED"), u_sub(22, "OPEN")]),
+            unlinked,
+            u_issue(9, 1, 0, vec![u_sub(10, "OPEN")]),
         ];
         let ask = |_c: Option<&str>| Ok::<String, String>(page(raws.clone(), None));
         let doc = document(REPO, ask, "2026-11-05T09:00:00Z").unwrap();

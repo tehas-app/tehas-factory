@@ -932,57 +932,61 @@ tehas epics [--json]
 
 ```json
 {
-  "generatedAt": "2026-11-05T09:00:00Z",
-  "repo": "acme/widget",
   "epics": [
     {
-      "number": 20,
-      "title": "Issue 20",
-      "url": "https://github.com/acme/widget/issues/20",
-      "total": 3,
       "completed": 2,
       "more": 1,
+      "number": 20,
       "subIssues": [
         {
           "number": 21,
+          "state": "closed",
           "title": "Sub 21",
-          "url": "https://github.com/acme/widget/issues/21",
-          "state": "closed"
+          "url": "u21"
         },
         {
           "number": 22,
+          "state": "open",
           "title": "Sub 22",
-          "url": "https://github.com/acme/widget/issues/22",
-          "state": "open"
+          "url": "u22"
         }
-      ]
+      ],
+      "title": "Issue 20",
+      "total": 3,
+      "url": "u20"
     },
     {
-      "number": 9,
-      "title": "Issue 9",
-      "url": "https://github.com/acme/widget/issues/9",
-      "total": 1,
-      "completed": 1,
+      "completed": 0,
       "more": 0,
+      "number": 9,
       "subIssues": [
         {
           "number": 10,
+          "state": "open",
           "title": "Sub 10",
-          "url": "https://github.com/acme/widget/issues/10",
-          "state": "open"
+          "url": "u10"
         }
-      ]
+      ],
+      "title": "Issue 9",
+      "total": 1,
+      "url": "u9"
     }
   ],
-  "unlinked": [13]
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "unlinked": [
+    13
+  ]
 }
 ```
 
 Prints the repository's open epics: the open issues that hold sub-issues,
 GitHub's own links, the same ones the dispatcher reads. Text mode gives one
 line per epic, newest first, and one line for the unlinked issues when there
-are any; `--json` prints the document above instead. The same read and the
-same builder also write `live/epics.json` for the dashboard's epics panel
+are any; with no epics and no unlinked issues it prints nothing. `--json`
+prints the document above instead. The sample is what the command prints for
+the page its test stubs, its own urls. The same read and the same builder
+also write `live/epics.json` for the dashboard's epics panel
 ([Files under live/](#files-under-live)), so the terminal and the panel say
 the same thing. The command makes no write to GitHub.
 
@@ -1015,7 +1019,8 @@ the same thing. The command makes no write to GitHub.
 | `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
 
 Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
-other than `--json`, which prints nothing; 78 without an instance.
+other than `--json`, which prints nothing, or a repository setting that is
+not `owner/name`; 78 without a repository setting.
 
 ## tehas drain
 
