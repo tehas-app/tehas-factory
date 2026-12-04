@@ -19,8 +19,27 @@ fn world() -> (Resolve, PackageId, WorldId) {
     (resolve, package, world)
 }
 
-fn names(resolve: &Resolve, items: impl Iterator<Item = wit_parser::WorldKey>) -> Vec<String> {
-    let mut out: Vec<String> = items.map(|k| resolve.name_world_key(&k)).collect();
+/// The interfaces of the world's own package that `items` names.
+fn names(
+    resolve: &Resolve,
+    package: PackageId,
+    items: impl Iterator<Item = wit_parser::WorldKey>,
+) -> Vec<String> {
+    let mut out: Vec<String> = items
+        .map(|k| match k {
+            wit_parser::WorldKey::Interface(id) => {
+                let i = &resolve.interfaces[id];
+                assert_eq!(
+                    i.package,
+                    Some(package),
+                    "{:?} is another package's",
+                    i.name
+                );
+                i.name.clone().unwrap_or_default()
+            }
+            wit_parser::WorldKey::Name(name) => format!("{name} of its own"),
+        })
+        .collect();
     out.sort();
     out
 }
@@ -28,23 +47,28 @@ fn names(resolve: &Resolve, items: impl Iterator<Item = wit_parser::WorldKey>) -
 #[test]
 fn the_world_is_tehas_adapter_2_0_0() {
     let (resolve, package, _) = world();
+    let name = &resolve.packages[package].name;
     assert_eq!(
-        resolve.packages[package].name.to_string(),
-        "tehas:adapter@2.0.0"
+        (
+            name.namespace.as_str(),
+            name.name.as_str(),
+            name.version.as_ref().map(|v| v.to_string())
+        ),
+        ("tehas", "adapter", Some("2.0.0".to_string()))
     );
 }
 
 #[test]
 fn the_world_imports_its_type_owner_and_exports_the_site() {
-    let (resolve, _, world) = world();
+    let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
-        names(&resolve, w.imports.keys().cloned()),
-        ["tehas:adapter/outcome@2.0.0"]
+        names(&resolve, package, w.imports.keys().cloned()),
+        ["outcome"]
     );
     assert_eq!(
-        names(&resolve, w.exports.keys().cloned()),
-        ["tehas:adapter/site@2.0.0"]
+        names(&resolve, package, w.exports.keys().cloned()),
+        ["site"]
     );
     for item in w.imports.values() {
         let WorldItem::Interface { id, .. } = item else {

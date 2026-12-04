@@ -180,7 +180,11 @@ fn the_committed_adapter_wit_is_what_adapter_wit_writes() {
 #[test]
 fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
     let text = small();
-    assert!(text.contains("\npackage tehas:adapter@2.0.0;\n"), "{text}");
+    assert!(
+        text.contains(&format!("\npackage {};\n", package())),
+        "{text}"
+    );
+    assert!(package().ends_with(":adapter@2.0.0"), "{}", package());
     assert_eq!(
         block(&text, "world adapter {"),
         "world adapter {\n  import outcome;\n  export site;\n}"
@@ -343,16 +347,12 @@ fn a_type_it_cannot_write_is_an_error_naming_it() {
 
 #[test]
 fn the_ports_world_parses_as_wit() {
-    let mut resolve = wit_parser::Resolve::new();
     let text = generate(&root()).unwrap();
-    resolve
+    wit_parser::Resolve::new()
         .push_str(OUT, &text)
         .unwrap_or_else(|e| panic!("{OUT} does not parse: {e:?}\n{text}"));
     let small = small();
-    resolve
-        .push_str(
-            "small.wit",
-            &small.replace("tehas:adapter@", "tehas:small@"),
-        )
+    wit_parser::Resolve::new()
+        .push_str("small.wit", &small)
         .unwrap_or_else(|e| panic!("the small world does not parse: {e:?}\n{small}"));
 }

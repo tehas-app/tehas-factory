@@ -24,6 +24,14 @@ use syn::{Attribute, Fields, FnArg, Item, ReturnType, TraitItem, Type, TypeParam
 /// The file written, relative to the repository.
 pub const OUT: &str = "api/adapter/adapter.wit";
 
+/// The world's version: a minor adds, a major breaks an adapter (10.2).
+pub const VERSION: &str = "2.0.0";
+
+/// The package the WIT declares, named as the manifest reader names it.
+pub fn package() -> String {
+    tehas_core::plugin::manifest::adapter_world(VERSION)
+}
+
 /// The ports' sources, relative to the repository.
 const PORTS_SRC: &str = "console/ports/src";
 
@@ -635,14 +643,15 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
     let site = w.site()?;
     let types = w.types()?;
     Ok(format!(
-        "{HEADER}\npackage tehas:adapter@2.0.0;\n\n\
+        "{HEADER}\npackage {};\n\n\
          /// The ports' types, each written once, for both ways across. The\n\
          /// world's one type owner: it holds no function.\n\
          interface outcome {{\n{types}}}\n\n\
          {site}\n\
          /// An adapter plugin's world: it exports the site and imports only\n\
          /// what the host gives it.\n\
-         world adapter {{\n  import outcome;\n  export site;\n}}\n"
+         world adapter {{\n  import outcome;\n  export site;\n}}\n",
+        package()
     ))
 }
 
