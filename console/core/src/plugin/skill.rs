@@ -367,7 +367,7 @@ mod tests {
     const FRONT: &str = "---\ndescription: Interview the person\nchats: [obeya]\n---\n";
 
     /// Why a skill with a `<` that may open HTML is refused.
-    const HTML: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;";
+    const HTML: &str = "a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}";
 
     /// The text a chat gets of a file of `bytes` after a good frontmatter.
     fn body(bytes: &[u8]) -> Result<String, String> {
@@ -1247,6 +1247,31 @@ mod tests {
         ];
         for (s, why) in cases {
             assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{s:?}");
+        }
+    }
+
+    /// A chat shows the description too, so it is held to the same rule on
+    /// `<` as the text, a letter of any script included; quoted or not.
+    /// Any other `<` and `&lt;` are kept.
+    #[test]
+    fn a_description_with_a_less_than_sign_that_may_open_html_is_refused() {
+        let why = format!("frontmatter.description: {HTML}");
+        for v in [
+            "Ask <name>",
+            "\"Ask <name>\"",
+            "'Ask </b>'",
+            "Ask <!-- x -->",
+            "Ask <?x",
+            "x <A HREF=y>",
+            "日本 <日本>",
+            "a <é b",
+        ] {
+            let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(read(s.as_bytes()), Err(why.clone()), "{v:?}");
+        }
+        for v in ["a < b", "x<1 and y <= 2", "<3 hearts", "Ask {name}", "Ask &lt;name&gt;"] {
+            let s = format!("---\ndescription: \"{v}\"\nchats: [obeya]\n---\nAsk.\n");
+            assert_eq!(read(s.as_bytes()).map(|f| f.about), Ok(v.to_string()), "{v:?}");
         }
     }
 
