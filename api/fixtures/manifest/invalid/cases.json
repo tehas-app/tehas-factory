@@ -50,6 +50,12 @@
   "frame-url.json": [
     "asks: frame:support=https://chat.example/tehas: frame: a manifest asks frame bare; the pages are the admin's grant, frame:<id>=<url>"
   ],
+  "group-deep.json": [
+    "groups[2].group floors: a group in a group holds no group, two levels at most"
+  ],
+  "group-unknown.json": [
+    "views[0].group plans: no group of this plugin's groups"
+  ],
   "hook-shape.json": [
     "hooks[0].at: expected hook:<when>:<event>"
   ],
@@ -80,6 +86,12 @@
   "plugin-1.json": [
     "plugin is 1: this tehas reads manifest version 2"
   ],
+  "requires-range.json": [
+    "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
+  ],
+  "requires-unknown.json": [
+    "requires.yokoten: not a part tehas knows: tehas, industry or obeya"
+  ],
   "schedule-both.json": [
     "asks: every: and clock: together, and a plugin holds one schedule kind"
   ],
@@ -103,6 +115,9 @@
   ],
   "timeout-over.json": [
     "timeout 601: out of the table's bounds, 1 to 600 whole seconds"
+  ],
+  "version-tag.json": [
+    "version \"v0.3.1\": not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero"
   ],
   "view-twice.json": [
     "views[1]: the view map is there twice"

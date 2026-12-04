@@ -280,6 +280,43 @@ mod tests {
         );
     }
 
+    /// #4145: `tehas plugin check` refuses a `requires` it cannot parse or
+    /// that names a part tehas does not know, and takes one it can.
+    #[test]
+    fn check_reads_what_a_plugin_requires() {
+        let with = |requires: &str| {
+            manifest(r#""product""#).replace(
+                "\"asks\"",
+                &format!("\"version\": \"0.1.0\", \"requires\": {requires}, \"asks\""),
+            )
+        };
+        let d = folder(
+            "requires-ok",
+            &[(
+                "tehas-plugin.json",
+                &with(r#"{"tehas": "2.1", "industry": "2.1"}"#),
+            )],
+        );
+        let r = check(&d).unwrap();
+        assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        let d = folder(
+            "requires-unknown",
+            &[("tehas-plugin.json", &with(r#"{"yokoten": "1.0"}"#))],
+        );
+        assert_eq!(
+            check(&d).unwrap().refusals(),
+            ["tehas-plugin.json: requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
+        );
+        let d = folder(
+            "requires-range",
+            &[("tehas-plugin.json", &with(r#"{"tehas": ">=2.1"}"#))],
+        );
+        assert_eq!(
+            check(&d).unwrap().refusals(),
+            ["tehas-plugin.json: requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"]
+        );
+    }
+
     #[test]
     fn a_folder_without_a_manifest_or_with_a_linked_file_is_refused() {
         let d = folder("empty", &[("README.md", "x")]);
