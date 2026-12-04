@@ -2542,7 +2542,9 @@ name = "tehas-core"
 version = "0.1.0"
 dependencies = [
  "attach",
+ "comrak",
  "libc",
+ "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",
