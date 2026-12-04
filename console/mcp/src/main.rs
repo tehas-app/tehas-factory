@@ -262,3 +262,44 @@ impl tehas_core::forge::GhRunner for NoCalls {
         Err("the MCP server asks GitHub nothing".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::github_site;
+    use mcp::sessions::Linker;
+    use tehas_ports::{Actor, Caller, Outcome, Scope, Site};
+
+    #[test]
+    fn the_links_are_githubs_made_with_no_request() {
+        let links = Linker::of(github_site, Some("acme/widget"));
+        assert_eq!(
+            (links.issue(7), links.pr(8)),
+            (
+                Some("https://github.com/acme/widget/issues/7".into()),
+                Some("https://github.com/acme/widget/pull/8".into())
+            )
+        );
+        // A repository that is not owner/name links nothing.
+        let none = Linker::of(github_site, Some("acme"));
+        assert_eq!((none.issue(7), none.pr(8)), (None, None));
+    }
+
+    #[test]
+    fn the_servers_site_asks_github_nothing_and_writes_nothing() {
+        let site = github_site("acme/widget").unwrap();
+        let by = Actor::Ours(Scope::Read);
+        let caller = Caller::new("test.mcp");
+        // A read handle runs no gh: its question fails with no answer.
+        let mut code_host = site.code_host(&by, caller).unwrap();
+        assert!(code_host.facts().is_err());
+        // No write handle is made at read scope.
+        assert_eq!(
+            site.code_host_writes(&by, caller).err(),
+            Some(Outcome::Forbidden)
+        );
+        assert_eq!(
+            site.ticket_writes(&by, caller).err(),
+            Some(Outcome::Forbidden)
+        );
+    }
+}
