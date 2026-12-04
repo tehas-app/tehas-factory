@@ -791,7 +791,6 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// The label's pin, when the pins and both reads of the marks agree on it.
 /// The label's pin, when the pins, both reads of the marks and the board's
 /// own ids agree on it. `board` names the marks the board read saw with the
 /// ids the board named, None where the board read gave no ids.
