@@ -204,8 +204,10 @@ One session acts as a login at a time: it holds
 `~/tehas/state/github-logins/<login>.lock` for its life, and a second stops
 with 78. When the session ends, the login's token is removed with the clone,
 under the lock every write of the login's token takes, `<login>.write.lock`;
-a write asks under it whether the session still runs, so no write puts the
-token back after the end. A session killed before its end leaves the
+a write asks only under it whether the session still runs, before it reads
+the token and again before it keeps it, so no write puts the token back
+after the end and no writer takes another's question for a session. A link
+at the name of the session's lock is refused (78). A session killed before its end leaves the
 directory until the next session's start or `tehasbot clean` removes it.
 `tehas state pack` never packs `~/tehas/state/github-logins`.
 

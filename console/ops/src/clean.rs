@@ -503,6 +503,38 @@ pub fn login_session_lock(home: &Home, login: &str) -> PathBuf {
         .join(format!("{login}.lock"))
 }
 
+/// The lock a session that acts as `login` holds, taken now or not at all:
+/// None when another holds it. Opened with O_NOFOLLOW, so a link at its name
+/// is refused and nothing it names is made or taken, as is anything that is
+/// not a plain file. Err is the line for standard error.
+pub fn take_login_session_lock(home: &Home, login: &str) -> Result<Option<Held>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = login_session_lock(home, login);
+    let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut f = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|e| said(&e))?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(said(&"not a plain file"));
+    }
+    // A lock just given back can still be held a moment by a child its
+    // holder forked, until that child's exec closes it (tehas_core::lock).
+    for _ in 0..10 {
+        match Held::try_take(f) {
+            Ok(held) => return Ok(Some(held)),
+            Err((TryLockError::WouldBlock, back)) => {
+                f = back;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err((TryLockError::Error(e), _)) => return Err(said(&e)),
+        }
+    }
+    Ok(None)
+}
+
 /// The lock of the writes of `login`'s token and of its removal, waited for:
 /// `state/github-logins/<login>.write.lock`. A write asks under it whether a
 /// session of the login runs, and the removal holds it, so no write puts a
@@ -569,7 +601,7 @@ pub fn sweep_login_tokens(home: &Home, dry: bool) -> Vec<(String, bool)> {
             swept.push((shown, false));
             continue;
         }
-        let Ok(Some(_session)) = tehas_core::lock::try_lock(&session) else {
+        let Ok(Some(_session)) = take_login_session_lock(home, &login) else {
             continue;
         };
         swept.push((shown, remove_login_token(home, &login)));

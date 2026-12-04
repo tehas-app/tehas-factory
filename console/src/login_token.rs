@@ -11,13 +11,16 @@
 //! makes the login's directory under its lock and waits for the first
 //! token, and its end removes the directory under the lock of the login's
 //! writes (console/ops/src/clean.rs), which every write takes, so no write
-//! puts a token back after the end. `tehasbot clean` and the start of a
+//! puts a token back after the end. A write asks whether the session runs
+//! only under that lock, first before it reads the token and again before
+//! it keeps it, so one writer's question is never taken by another for a
+//! session. `tehasbot clean` and the start of a
 //! session remove what a session killed before its end left.
 //!
 //!   console dev token <login> < token    check whose it is, then keep it
 //!
-//! Exit: 0 kept; 1 GitHub could not be asked, or the file could not be
-//! written; 3 no session of the login runs, nothing kept; 64 not a login,
+//! Exit: 0 kept; 1 GitHub could not be asked, the lock of the login's
+//! writes could not be taken, or the file could not be written; 3 no session of the login runs, nothing kept; 64 not a login,
 //! no token, not a GitHub App user access token, or a token GitHub does
 //! not take as the login's; 78 the settings.
 
@@ -155,12 +158,12 @@ pub fn kept(home: &Home, login: &str) -> Option<String> {
 }
 
 /// The lock of the one session that acts with `login`'s token, taken now
-/// or not at all: `state/github-logins/<login>.lock`. None when another
-/// holds it. Err is the line for standard error.
+/// or not at all: `state/github-logins/<login>.lock`, never through a link.
+/// None when another holds it. Err is the line for standard error.
 pub fn lock(home: &Home, login: &str) -> Result<Option<Held>, String> {
     fs::create_dir_all(home.state_dir()).map_err(|e| e.to_string())?;
     private_dir(&home.token_dir(TokenDir::Logins), true).map_err(|e| e.to_string())?;
-    lock::try_lock(&clean::login_session_lock(home, login))
+    clean::take_login_session_lock(home, login)
 }
 
 /// Whether a session of `login` runs: it holds the login's session lock.
@@ -276,8 +279,18 @@ pub fn command(given: &str, whose: impl FnOnce(&str) -> Option<Box<Whose>>) -> u
         ));
         3
     };
-    if !running(&home, &login) {
-        return none();
+    // Asked under the lock of the login's writes, as the write asks again,
+    // so no writer's question is ever taken for a session; given back
+    // before the token is read or GitHub asked.
+    match session_runs(&home, &login) {
+        Ok(Some(_writes)) => {}
+        Ok(None) => return none(),
+        Err(e) => {
+            say(&format!(
+                "could not ask whether a session acts as {login}: {e}"
+            ));
+            return 1;
+        }
     }
     let token = match read(io::stdin().lock()) {
         Ok(token) => token,
@@ -310,19 +323,27 @@ pub fn command(given: &str, whose: impl FnOnce(&str) -> Option<Box<Whose>>) -> u
     }
 }
 
+/// Whether a session of `login` runs, asked under the lock of the login's
+/// writes: that lock, held, when one does. Every writer asks only under it,
+/// so a probe of the session lock by one writer is never taken by another
+/// for a session that holds it.
+fn session_runs(home: &Home, login: &str) -> io::Result<Option<Held>> {
+    let writes = match clean::login_write_lock(home, login) {
+        Ok(held) => held,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(running(home, login).then_some(writes))
+}
+
 /// [`keep`] under the lock of the login's writes, which the session's end
 /// holds while it removes the directory, and only while a session of the
 /// login runs, asked under that lock: a session that ended since gets
 /// nothing back. None when no session runs.
 fn keep_for_session(home: &Home, login: &str, token: &str) -> io::Result<Option<PathBuf>> {
-    let _writes = match clean::login_write_lock(home, login) {
-        Ok(held) => held,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if !running(home, login) {
+    let Some(_writes) = session_runs(home, login)? else {
         return Ok(None);
-    }
+    };
     match keep(home, login, token) {
         Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
