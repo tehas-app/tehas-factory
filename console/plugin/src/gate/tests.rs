@@ -2114,6 +2114,9 @@ fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
             "<header>h</header><head>",
             format!("{m}<header>h</header><head>"),
         ),
+        ("<!-- x --><p>", format!("{m}<!-- x --><p>")),
+        ("<head><html>", format!("<head>{m}<html>")),
+        ("<!doctype html", format!("<!doctype html{m}")),
         (
             "<script type=importmap>{\"imports\":{}}</script>",
             format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),
@@ -2161,6 +2164,15 @@ fn a_page_of_a_2_x_view_gets_the_kit_s_import_map_named_in_its_policy() {
     let mut kit = f.gate.answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0);
     assert_eq!(kit.status, 200);
     assert_eq!(kit.bytes(), b"s()".to_vec());
+    // A page of the kit is the kit's, and gets no map.
+    std::fs::write(f.dir.join("fun/kit/x.html"), "<p>kit</p>").unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let mut page = f.gate.answer(&fetch(P, "/_kit/x.html", &c), T0);
+    assert_eq!(page.bytes(), b"<p>kit</p>".to_vec());
     // A file that is not a page is served as it is.
     std::fs::write(f.dir.join("plugins/floorplan/view/sub/a.js"), "go()").unwrap();
     let mut js = f.gate.answer(&fetch(P, "/sub/a.js", &c), T0);

@@ -38,7 +38,7 @@ export function address(raw, origin) {
  * @returns {boolean}
  */
 export function isReady(data) {
-  if (data === null || typeof data !== "object" || Array.isArray(data)) return false;
+  if (data === null || typeof data !== "object") return false;
   const m = /** @type {Record<string, unknown>} */ (data);
   return Object.keys(m).length === 2 && m.type === "ready" && m.v === 1;
 }
@@ -100,6 +100,8 @@ class PluginView extends HTMLElement {
     this.#port?.close();
     const { port1, port2 } = new MessageChannel();
     this.#port = port1;
+    // A closed port hears nothing more; the check also drops a message a
+    // browser queued before the close.
     port1.onmessage = (e) => {
       if (this.#port === port1 && isReady(e.data)) {
         clearTimeout(this.#timer);

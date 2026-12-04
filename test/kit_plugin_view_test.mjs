@@ -172,7 +172,58 @@ test("a new load revokes the old port: a ready on it is dropped, and the view wa
   fresh.postMessage({ type: "ready", v: 1 });
   await tick();
   assert.equal(state(el), "ready");
+  // A ready sent on the old port just before the next load is dropped too.
+  fresh.postMessage({ type: "ready", v: 1 });
+  load(frame);
+  await tick();
+  assert.equal(state(el), "loading");
   el.disconnect();
+});
+
+test("a load while loading tells nothing new: one event for each change of state", async () => {
+  const el = view();
+  const [frame] = frames(el);
+  const posted = windowOf(frame);
+  load(frame);
+  load(frame);
+  posted[1].transfer[0].postMessage({ type: "ready", v: 1 });
+  await tick();
+  assert.deepEqual(el.fired.map((e) => e.detail.state), ["loading", "ready"]);
+  el.disconnect();
+});
+
+test("a ready view stays ready past the wait", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const el = view();
+    const [frame] = frames(el);
+    const posted = windowOf(frame);
+    load(frame);
+    posted[0].transfer[0].postMessage({ type: "ready", v: 1 });
+    await tick();
+    mock.timers.tick(READY_MS);
+    assert.equal(state(el), "ready");
+    assert.equal(frames(el).length, 1);
+    el.disconnect();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("an attribute set to the value it has, or set before the element is on a page, loads nothing", () => {
+  const el = view();
+  const [frame] = frames(el);
+  el.setAttribute("src", SRC);
+  assert.deepEqual(frames(el), [frame]);
+  el.disconnect();
+  const before = made.filter((n) => n.tag === "iframe").length;
+  const later = new View();
+  later.setAttribute("name", "hoststats");
+  later.setAttribute("src", SRC);
+  assert.equal(made.filter((n) => n.tag === "iframe").length, before);
+  later.connect();
+  assert.equal(frames(later).length, 1);
+  later.disconnect();
 });
 
 test("a view that does not say ready in time has failed, and its frame and port go", async () => {
