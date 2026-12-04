@@ -216,21 +216,6 @@ fn table() -> String {
     format!("dev\t{image}\t{entry}")
 }
 
-fn git_global(key: &str) -> String {
-    Command::new("git")
-        .args(["config", "--global", key])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim_end_matches('\n')
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
 fn split_author(author: &str) -> (String, String) {
     let name = author.rsplit_once(" <").map_or(author, |(n, _)| n);
     let mail = author.rsplit_once('<').map_or(author, |(_, m)| m);
@@ -366,7 +351,10 @@ fn committer(given: &Words, stored: &str) -> Result<Committer, u8> {
             said,
         });
     }
-    let (name, email) = (git_global("user.name"), git_global("user.email"));
+    let (name, email) = (
+        crate::review::git_global("user.name"),
+        crate::review::git_global("user.email"),
+    );
     if name.is_empty() || email.is_empty() {
         eprintln!(
             "tehas dev: git user.name and user.email are not set for {}, and {} has no --author",

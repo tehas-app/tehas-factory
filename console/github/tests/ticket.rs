@@ -609,8 +609,13 @@ fn the_newest_n_are_read_back_until_no_event_of_their_second_can_be_older() {
 #[test]
 fn a_question_gh_gives_no_reason_for_is_settled_by_the_issues_read() {
     let whole = Window::Whole(ALL_MAX);
-    // Not there.
-    let (mut gh, asked) = stub(vec![Err(": gh exited 1"), Err(": HTTP 404")]);
+    // Not there: the repository's own read answers beside the settling
+    // 404, so a visible repository makes it the issue's own (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
     assert_eq!(gh.history(&key(7), whole, None), Err(Outcome::NotFound));
     assert_eq!(asked.lock().unwrap()[1], "api repos/acme/widget/issues/7");
     // A change's number.
@@ -744,7 +749,6 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
     // Not there, a change's number, a failure, an answer that is no issue.
     let pull = r#"{"number":7,"pull_request":{"url":"x"}}"#.to_string();
     for (answer, want) in [
-        (Err(": HTTP 404"), Outcome::NotFound),
         (Ok(pull), Outcome::NotFound),
         (Err(": HTTP 403"), Outcome::Forbidden),
         (Err("HTTP 502"), SERVER),
@@ -755,6 +759,21 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
         assert_eq!(gh.history(&key(7), whole, priority), Err(want), "{shown}");
         assert_eq!(asked.lock().unwrap().len(), 1, "{shown}");
     }
+    // A 404 is a refused read until the repository itself is read: with
+    // a visible repository it stays the issue's own; a token that cannot
+    // see the repository is refused, not absent (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
+    assert_eq!(gh.history(&key(7), whole, priority), Err(Outcome::NotFound));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.history(&key(7), whole, priority),
+        Err(Outcome::Forbidden)
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 fn sub(n: u64) -> String {
@@ -1307,4 +1326,125 @@ fn the_count_is_the_searchs_own_figure() {
         );
         assert!(asked.lock().unwrap().is_empty());
     }
+}
+
+// A 404 from a token that cannot see the repository is a refused read,
+// not an answer: it must not read as absent until a read of the
+// repository itself says the token can see it (#4083).
+
+/// The one call that asks whether the token sees the repository.
+const REPO: &str = "api repos/acme/widget";
+
+#[test]
+fn a_blind_token_cannot_make_a_ticket_absent_to_several() {
+    // The issue read says 404 and the repository read says 404 too:
+    // the token cannot see the repository, so no answer was had.
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(Outcome::Forbidden))]);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn a_blind_token_cannot_make_a_history_absent_when_it_settles() {
+    let whole = Window::Whole(ALL_MAX);
+    let (mut gh, asked) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+    ]);
+    assert_eq!(gh.history(&key(7), whole, None), Err(Outcome::Forbidden));
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[2], REPO);
+}
+
+#[test]
+fn a_blind_token_cannot_make_mark_events_absent() {
+    let kinds = [HappenedKind::Marked, HappenedKind::Unmarked];
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.history(&key(7), Window::Whole(ALL_MAX), Some(&kinds)),
+        Err(Outcome::Forbidden)
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn an_absent_ticket_in_a_visible_repository_is_still_absent() {
+    // The repository read answers: the token sees it, so the 404 of
+    // the issue is its own.
+    let visible = Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string());
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), visible]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(Outcome::NotFound))]);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, _) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
+    assert_eq!(
+        gh.history(&key(7), Window::Whole(ALL_MAX), None),
+        Err(Outcome::NotFound)
+    );
+}
+
+#[test]
+fn a_repository_read_that_fails_passes_its_own_failure_through() {
+    let (mut gh, _) = stub(vec![Err(": HTTP 404"), Err(": HTTP 502")]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(SERVER))]);
+}
+
+#[test]
+fn a_blind_token_cannot_make_a_ticket_absent_to_the_ticket_read() {
+    // The depth read's first call is the issue's own REST read: its 404
+    // asks the repository before it may answer an absence. The token
+    // cannot see the repository, so the read is refused, not an answer
+    // that the issue is gone (#4083).
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.ticket(&key(7), Depth::Cut { notes: 0 }, None),
+        Err(Outcome::Forbidden)
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn two_absent_tickets_ask_the_repository_once() {
+    let (mut gh, asked) = stub(vec![
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+    ]);
+    assert_eq!(
+        gh.several(&[key(7), key(8)]),
+        [
+            (key(7), Err(Outcome::Forbidden)),
+            (key(8), Err(Outcome::Forbidden))
+        ]
+    );
+    let asked = asked.lock().unwrap();
+    // The probe sits beside the first settling 404, and the kept verdict
+    // answers the second ticket: no second repository call.
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+    assert_eq!(asked[2], "api repos/acme/widget/issues/8");
+}
+
+#[test]
+fn a_pull_request_number_is_no_ticket_without_a_repository_read() {
+    // digest_of answers a pull request NotFound itself: the question
+    // had an answer, so no repository probe is asked.
+    let pull = r#"{"number":7,"pull_request":{"url":"x"}}"#.to_string();
+    let (mut gh, asked) = stub(vec![Err(": gh exited 1"), Ok(pull)]);
+    assert_eq!(gh.parts(&key(7)), Err(Outcome::NotFound));
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }

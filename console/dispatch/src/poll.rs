@@ -975,7 +975,7 @@ fn body(
     // not run holds nothing, so the start's own check decides, as before. A
     // poll that could start nothing asks nothing: the record holds no start.
     if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-        && may_start(&snap, settings)
+        && may_start(&snap)
     {
         let slice = crate::snapshot::reading(snap.get("slice").unwrap_or(&Value::Null));
         w.host.container_mb = slice
@@ -1134,6 +1134,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
+        &inputs.answers,
         &inputs.marks_before,
         pins,
         &approvers,
@@ -1305,7 +1306,7 @@ fn finish_step(
 ) {
     use crate::finish::{counted, step, Ask, PER_POLL};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(credits, snap, settings.control);
+    let (numbers, ignored) = counted(credits, snap);
     for line in ignored {
         say(&line);
     }
@@ -1400,7 +1401,7 @@ fn auto_finish_step(
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(credits, snap, settings.control);
+    let (asked, _) = crate::finish::counted(credits, snap);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
