@@ -1,12 +1,15 @@
 //! `Board::as_blockers` as the adapter answers it: what each number names,
-//! a ticket or a change, with its state, in one GraphQL question an alias a
+//! a ticket or a change, with its state, in one GraphQL question a slot a
 //! number (Decided 122). Replayed from `tests/recorded/blockers/live/`, the
 //! live answers of `tehas-app/tehas-rec-blockers` (kit run #1, 2026-11-26):
 //! issue 1 open, issue 2 closed, pull request 3 open, 4 merged and 5
-//! closed, and the same question with 1005, a number that never was.
+//! closed, and the same question with 1005, a number that never was. The
+//! run asked each number under an alias of its own; the slot question is
+//! answered from it with its aliases renamed (`slots`).
 //! `tests/synthetic/blockers/` holds the faults GitHub cannot give.
 
 mod answers;
+mod slots;
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -17,39 +20,36 @@ use tehas_ports::{
     TicketKey, Unread, ALL_MAX,
 };
 
+use slots::field;
+
 const PROJECT: &str = "tehas-app/tehas-rec-blockers";
 const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
 
-type Asked = Arc<Mutex<Vec<String>>>;
+/// The numbers each question asked, in the order asked.
+type Asked = Arc<Mutex<Vec<Vec<u64>>>>;
 
-/// The question kit run #1 asked of 1 to 5, as its `calls.log` line 21
-/// gives it: answered by `as-blockers-found`.
-const FOUND_QUERY: &str = r#"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { n1: issueOrPullRequest(number: 1) { __typename ... on Issue { number state } ... on PullRequest { number state } } n2: issueOrPullRequest(number: 2) { __typename ... on Issue { number state } ... on PullRequest { number state } } n3: issueOrPullRequest(number: 3) { __typename ... on Issue { number state } ... on PullRequest { number state } } n4: issueOrPullRequest(number: 4) { __typename ... on Issue { number state } ... on PullRequest { number state } } n5: issueOrPullRequest(number: 5) { __typename ... on Issue { number state } ... on PullRequest { number state } } } }"#;
+/// The numbers kit run #1 asked of in its `calls.log` line 21, answered by
+/// `as-blockers-found`.
+const FOUND: [u64; 5] = [1, 2, 3, 4, 5];
 
-/// The question kit run #1 asked of 1 to 5 and 1005, as its `calls.log`
-/// line 22 gives it: answered by `as-blockers`.
-const MISSING_QUERY: &str = r#"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { n1: issueOrPullRequest(number: 1) { __typename ... on Issue { number state } ... on PullRequest { number state } } n2: issueOrPullRequest(number: 2) { __typename ... on Issue { number state } ... on PullRequest { number state } } n3: issueOrPullRequest(number: 3) { __typename ... on Issue { number state } ... on PullRequest { number state } } n4: issueOrPullRequest(number: 4) { __typename ... on Issue { number state } ... on PullRequest { number state } } n5: issueOrPullRequest(number: 5) { __typename ... on Issue { number state } ... on PullRequest { number state } } n1005: issueOrPullRequest(number: 1005) { __typename ... on Issue { number state } ... on PullRequest { number state } } } }"#;
+/// The numbers kit run #1 asked of in its `calls.log` line 22, answered by
+/// `as-blockers`.
+const MISSING: [u64; 6] = [1, 2, 3, 4, 5, 1005];
 
-fn field<'a>(args: &'a [&str], name: &str) -> Option<&'a str> {
-    args.windows(2)
-        .filter(|w| w[0] == "-f" || w[0] == "-F")
-        .find_map(|w| w[1].strip_prefix(&format!("{name}=")))
-}
-
-/// The numbers a question asks, read from its aliases.
-fn numbers_of(query: &str) -> Vec<u64> {
-    query
-        .split(": issueOrPullRequest(number: ")
-        .skip(1)
-        .filter_map(|r| r.split(')').next()?.parse().ok())
-        .collect()
+/// The numbers a question asks, after the check that it is the blockers'
+/// document of the corpus.
+fn numbers_of(args: &[&str]) -> Vec<u64> {
+    let query = field(args, "query").expect("a query");
+    assert_eq!(query, slots::document("ItemsWithState"));
+    slots::asked(args)
 }
 
 /// A runner that answers the blockers' question from the answers of one
-/// state, when the whole question is one the run recorded:
-/// `as-blockers-found` for `FOUND_QUERY`, `as-blockers` for
-/// `MISSING_QUERY`. `.json` is gh's answer, `.fail` the reason it
-/// failed and `.answer.json` beside it what gh printed as it failed.
+/// state, when it asks the numbers the run asked:
+/// `as-blockers-found` for `FOUND`, `as-blockers` for `MISSING`. `.json`
+/// is gh's answer, `.fail` the reason it failed and `.answer.json` beside
+/// it what gh printed as it failed, each with its aliases renamed to the
+/// slots.
 struct Replay {
     state: &'static str,
     asked: Asked,
@@ -64,12 +64,12 @@ impl GhRunner for Replay {
         assert_eq!(&args[..2], ["api", "graphql"]);
         assert_eq!(field(args, "owner"), Some("tehas-app"));
         assert_eq!(field(args, "name"), Some("tehas-rec-blockers"));
-        let query = field(args, "query").expect("a query");
-        self.asked.lock().unwrap().push(query.to_string());
-        let name = match query {
-            FOUND_QUERY => "as-blockers-found",
-            MISSING_QUERY => "as-blockers",
-            other => panic!("no recording of the question {other}"),
+        let numbers = numbers_of(args);
+        self.asked.lock().unwrap().push(numbers.clone());
+        let name = match numbers.as_slice() {
+            n if n == FOUND => "as-blockers-found",
+            n if n == MISSING => "as-blockers",
+            other => panic!("no recording of the question of {other:?}"),
         };
         let read = |ext: &str| {
             std::fs::read_to_string(answers::at(
@@ -78,16 +78,18 @@ impl GhRunner for Replay {
                 &format!("{name}.{ext}"),
             ))
             .ok()
+            .map(|out| slots::reslot(&out, &numbers, |n| format!("n{n}")))
         };
         if let Some(out) = read("json") {
             return Ok(out);
         }
-        match read("fail") {
-            Some(why) => Err(Failed {
+        match std::fs::read_to_string(answers::at("blockers", self.state, &format!("{name}.fail")))
+        {
+            Ok(why) => Err(Failed {
                 why: why.trim_end().to_string(),
                 answer: read("answer.json"),
             }),
-            None => panic!("no recording of {name} in {}", self.state),
+            Err(_) => panic!("no recording of {name} in {}", self.state),
         }
     }
 }
@@ -113,8 +115,7 @@ impl GhRunner for Failing {
     }
 
     fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
-        let query = field(args, "query").expect("a query");
-        self.asked.lock().unwrap().push(query.to_string());
+        self.asked.lock().unwrap().push(numbers_of(args));
         Err((self.failed)())
     }
 }
@@ -194,7 +195,7 @@ fn the_adapter_asks_the_question_the_run_recorded() {
     let (mut gh, asked) = adapter("live");
     gh.as_blockers(&[no(1), no(2), no(3), no(4), no(5)]);
     gh.as_blockers(&[no(1005), no(5), no(4), no(3), no(2), no(1)]);
-    assert_eq!(*asked.lock().unwrap(), [FOUND_QUERY, MISSING_QUERY]);
+    assert_eq!(*asked.lock().unwrap(), [FOUND.to_vec(), MISSING.to_vec()]);
 }
 
 #[test]
@@ -205,16 +206,24 @@ fn no_number_asks_nothing() {
 }
 
 #[test]
-fn a_hundred_numbers_go_in_a_question_and_past_the_most_none_is_asked() {
+fn ten_numbers_go_in_a_question_and_past_the_most_none_is_asked() {
     let (mut gh, asked) = failing(timed_out);
-    let numbers: Vec<NonZeroU64> = (1..=150).map(no).collect();
-    assert_eq!(gh.as_blockers(&numbers).len(), 150);
-    let asked = asked.lock().unwrap();
-    let chunks: Vec<Vec<u64>> = asked.iter().map(|q| numbers_of(q)).collect();
+    let numbers: Vec<NonZeroU64> = (1..=25).rev().map(no).collect();
+    assert_eq!(gh.as_blockers(&numbers).len(), 25);
+    let chunks = asked.lock().unwrap().clone();
     assert_eq!(
         chunks,
-        [(1..=100).collect::<Vec<u64>>(), (101..=150).collect()]
+        [
+            (1..=10).collect::<Vec<u64>>(),
+            (11..=20).collect(),
+            (21..=25).collect()
+        ]
     );
+    // Eleven numbers are two questions.
+    let (mut gh, asked) = failing(timed_out);
+    let numbers: Vec<NonZeroU64> = (1..=11).map(no).collect();
+    gh.as_blockers(&numbers);
+    assert_eq!(asked.lock().unwrap().len(), 2);
 
     let (mut gh, asked) = failing(timed_out);
     let numbers: Vec<NonZeroU64> = (1..=u64::from(ALL_MAX.get()) + 1).map(no).collect();

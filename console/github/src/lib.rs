@@ -19,6 +19,7 @@
 
 mod access;
 mod attachments;
+pub mod corpus;
 mod curl;
 mod forge;
 pub mod gh;

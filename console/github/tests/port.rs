@@ -4,6 +4,7 @@
 //! a runner that answers from fixtures and writes down every call.
 
 mod killed;
+mod slots;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -21,6 +22,11 @@ type Asked = Arc<Mutex<Vec<String>>>;
 /// GitHub's answer to the question of the name for the fixture project:
 /// its database id and the name it has.
 const HERE: &str = r#"{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}"#;
+
+/// The numbers a call's slots ask, a call's words as gh is given them.
+fn numbers_of(call: &str) -> Vec<u64> {
+    slots::asked(&call.split(' ').collect::<Vec<_>>())
+}
 
 /// Whether a call is the question of the repository's name.
 fn is_name_question(call: &str) -> bool {
@@ -124,12 +130,13 @@ const ISSUE: &str = r#"{"number":7,"title":"Make it so","state":"open","state_re
 "created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-03T00:00:00Z",
 "html_url":"https://github.com/acme/widget/issues/7"}"#;
 
-/// The answer of the question of the ticket #7 is a part of: #3.
-const PARENT: &str = r#"{"data":{"repository":{"databaseId":7001,"n7":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}}}}"#;
+/// The answer of the question of the ticket #7 is a part of, asked in its
+/// first slot: #3.
+const PARENT: &str = r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}}}}"#;
 
 /// The same, of a ticket that is a part of none.
 const NO_PARENT: &str =
-    r#"{"data":{"repository":{"databaseId":7001,"n7":{"number":7,"parent":null}}}}"#;
+    r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":7,"parent":null}}}}"#;
 
 #[test]
 fn a_tickets_digest_is_the_issues_rest_read_and_its_parent() {
@@ -138,10 +145,11 @@ fn a_tickets_digest_is_the_issues_rest_read_and_its_parent() {
     let asked = asked.lock().unwrap();
     assert_eq!(asked[0], "api repos/acme/widget/issues/7");
     assert!(
-        asked[1].contains(" n7: issue(number: 7) { number parent "),
+        asked[1].contains(" s0: issue(number: $n0) @include(if: $use0) { number parent "),
         "{}",
         asked[1]
     );
+    assert_eq!(numbers_of(&asked[1]), [7]);
     assert!(
         asked[1].contains("parent { number repository { databaseId nameWithOwner } }"),
         "{}",
@@ -193,7 +201,7 @@ fn a_parent_is_named_where_it_is_and_one_that_cannot_be_read_fails_the_digest() 
         })
     );
     // An answer that leaves the parent out does not say there is none.
-    let left_out = r#"{"data":{"repository":{"databaseId":7001,"n7":{"number":7}}}}"#;
+    let left_out = r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":7}}}}"#;
     let (mut gh, _) = adapter(vec![Ok(ISSUE), Ok(left_out)]);
     assert_eq!(
         gh.several(&[key(7)]).remove(0).1,
@@ -216,17 +224,17 @@ fn rest(n: u64) -> String {
         .replace("issues/7", &format!("issues/{n}"))
 }
 
-/// The parents of more than a hundred tickets: a question a hundred
-/// distinct numbers, none for a ticket whose read failed, a repeated one
-/// asked once.
+/// The parents of more than ten tickets: a question ten distinct numbers,
+/// none for a ticket whose read failed, a repeated one asked once.
 #[test]
-fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
+fn the_parents_of_many_tickets_are_asked_ten_at_a_time() {
     let mut keys: Vec<TicketKey> = (1..=150).map(key).collect();
     keys.push(key(5));
     let parents = |numbers: &[u64]| {
         let nodes: Vec<String> = numbers
             .iter()
-            .map(|n| {
+            .enumerate()
+            .map(|(k, n)| {
                 let parent = match n {
                     150 => "null".to_string(),
                     _ => format!(
@@ -234,7 +242,7 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
                         n + 1000
                     ),
                 };
-                format!(r#""n{n}":{{"number":{n},"parent":{parent}}}"#)
+                format!(r#""s{k}":{{"number":{n},"parent":{parent}}}"#)
             })
             .collect();
         format!(
@@ -257,8 +265,9 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
         9,
         Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
     );
-    answers.push(Ok(parents(&asked_numbers[..100])));
-    answers.push(Ok(parents(&asked_numbers[100..])));
+    for chunk in asked_numbers.chunks(10) {
+        answers.push(Ok(parents(chunk)));
+    }
     let (mut gh, asked) = adapter(
         answers
             .iter()
@@ -267,12 +276,16 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
     );
     let got = gh.several(&keys);
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), keys.len() + 3);
-    let questions = &asked[keys.len() + 1..];
-    assert_eq!(questions[0].matches(": issue(number: ").count(), 100);
-    assert_eq!(questions[1].matches(": issue(number: ").count(), 49);
-    assert!(questions[1].contains(" n150: issue(number: 150) "));
-    assert!(!questions.iter().any(|q| q.contains(" n9: ")));
+    assert_eq!(asked.len(), keys.len() + 1 + 15);
+    let questions: Vec<Vec<u64>> = asked[keys.len() + 1..]
+        .iter()
+        .map(|q| numbers_of(q))
+        .collect();
+    let chunks: Vec<Vec<u64>> = asked_numbers.chunks(10).map(<[u64]>::to_vec).collect();
+    assert_eq!(questions, chunks);
+    assert_eq!(questions[14].len(), 9);
+    assert_eq!(questions[14].last(), Some(&150));
+    assert!(!questions.iter().flatten().any(|n| *n == 9));
     assert_eq!(got.len(), keys.len());
     for ((k, d), want) in got.iter().zip(&keys) {
         assert_eq!(k, want);
@@ -296,9 +309,9 @@ fn the_parents_of_many_tickets_are_asked_a_hundred_at_a_time() {
 #[test]
 fn a_partial_parents_answer_fails_only_the_tickets_it_leaves_unanswered() {
     let partial = r#"{"data":{"repository":{"databaseId":7001,
-"n7":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}},
-"n8":null}},
-"errors":[{"type":"NOT_FOUND","path":["repository","n8"],"message":"Could not resolve to an Issue with the number of 8."}]}"#;
+"s0":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}},
+"s1":null}},
+"errors":[{"type":"NOT_FOUND","path":["repository","s1"],"message":"Could not resolve to an Issue with the number of 8."}]}"#;
     // gh exits 1 on an answer with errors, and prints the answer.
     let (mut gh, asked) = exits(vec![
         Ok(rest(7)),
@@ -318,9 +331,9 @@ fn a_partial_parents_answer_fails_only_the_tickets_it_leaves_unanswered() {
 #[test]
 fn a_partial_parents_answer_of_a_killed_call_answers_no_ticket() {
     let partial = r#"{"data":{"repository":{"databaseId":7001,
-"n7":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}},
-"n8":null}},
-"errors":[{"type":"NOT_FOUND","path":["repository","n8"],"message":"Could not resolve to an Issue with the number of 8."}]}"#;
+"s0":{"number":7,"parent":{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}},
+"s1":null}},
+"errors":[{"type":"NOT_FOUND","path":["repository","s1"],"message":"Could not resolve to an Issue with the number of 8."}]}"#;
     let asked = Asked::default();
     let runner = Exits {
         answers: vec![
@@ -367,23 +380,40 @@ fn a_killed_call_teaches_the_handle_no_repository_id() {
     assert!(is_name_question(&asked[2]));
 }
 
-/// The parents of exactly a hundred tickets are one question.
-#[test]
-fn a_hundred_tickets_are_one_parents_question() {
-    let nodes: Vec<String> = (1..=100)
-        .map(|n| format!(r#""n{n}":{{"number":{n},"parent":null}}"#))
+/// The parents of no parent of each of `numbers`, a slot each.
+fn no_parents(numbers: std::ops::RangeInclusive<u64>) -> String {
+    let nodes: Vec<String> = numbers
+        .enumerate()
+        .map(|(k, n)| format!(r#""s{k}":{{"number":{n},"parent":null}}"#))
         .collect();
-    let answer = format!(
+    format!(
         r#"{{"data":{{"repository":{{"databaseId":7001,{}}}}}}}"#,
         nodes.join(",")
-    );
-    let mut answers: Vec<String> = (1..=100).map(rest).collect();
-    answers.push(answer);
+    )
+}
+
+/// The parents of exactly ten tickets are one question; of eleven, two.
+#[test]
+fn ten_tickets_are_one_parents_question() {
+    let mut answers: Vec<String> = (1..=10).map(rest).collect();
+    answers.push(no_parents(1..=10));
     let (mut gh, asked) = adapter(answers.iter().map(|a| Ok(a.as_str())).collect());
-    let got = gh.several(&(1..=100).map(key).collect::<Vec<_>>());
+    let got = gh.several(&(1..=10).map(key).collect::<Vec<_>>());
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 101, "one question");
-    assert_eq!(asked[100].matches(": issue(number: ").count(), 100);
+    assert_eq!(asked.len(), 11, "one question");
+    assert_eq!(numbers_of(&asked[10]), (1..=10).collect::<Vec<_>>());
+    assert!(got
+        .iter()
+        .all(|(_, d)| d.as_ref().unwrap().parent.is_none()));
+
+    let mut answers: Vec<String> = (1..=11).map(rest).collect();
+    answers.push(no_parents(1..=10));
+    answers.push(no_parents(11..=11));
+    let (mut gh, asked) = adapter(answers.iter().map(|a| Ok(a.as_str())).collect());
+    let got = gh.several(&(1..=11).map(key).collect::<Vec<_>>());
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 13, "two questions");
+    assert_eq!(numbers_of(&asked[12]), [11]);
     assert!(got
         .iter()
         .all(|(_, d)| d.as_ref().unwrap().parent.is_none()));
@@ -393,7 +423,7 @@ fn a_hundred_tickets_are_one_parents_question() {
 /// is no answer for the number asked.
 #[test]
 fn a_parents_answer_of_another_number_is_inconsistent() {
-    let wrong = r#"{"data":{"repository":{"databaseId":7001,"n7":{"number":8,"parent":null}}}}"#;
+    let wrong = r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":8,"parent":null}}}}"#;
     let (mut gh, asked) = adapter(vec![Ok(ISSUE), Ok(wrong)]);
     let got = gh.several(&[key(7)]);
     assert_eq!(asked.lock().unwrap().len(), 2);
@@ -423,29 +453,22 @@ fn a_rate_limit_on_the_first_parents_question_asks_no_second() {
 /// asks as `Spent`; those of the first keep their parents.
 #[test]
 fn a_rate_limit_on_the_second_parents_question_spends_only_its_tickets() {
-    let keys: Vec<TicketKey> = (1..=101).map(key).collect();
-    let nodes: Vec<String> = (1..=100)
-        .map(|n| format!(r#""n{n}":{{"number":{n},"parent":null}}"#))
-        .collect();
-    let first = format!(
-        r#"{{"data":{{"repository":{{"databaseId":7001,{}}}}}}}"#,
-        nodes.join(",")
-    );
-    let mut answers: Vec<String> = (1..=101).map(rest).collect();
-    answers.push(first);
+    let keys: Vec<TicketKey> = (1..=11).map(key).collect();
+    let mut answers: Vec<String> = (1..=11).map(rest).collect();
+    answers.push(no_parents(1..=10));
     let mut answers: Vec<Result<&str, &str>> = answers.iter().map(|a| Ok(a.as_str())).collect();
     answers.push(Err(": rate limit"));
     let (gh, asked) = adapter(answers);
     let mut gh = gh.on_clock(|| 1_767_225_600);
     let got = gh.several(&keys);
-    assert_eq!(asked.lock().unwrap().len(), 103, "no question asked again");
-    assert!(got[..100]
+    assert_eq!(asked.lock().unwrap().len(), 13, "no question asked again");
+    assert!(got[..10]
         .iter()
         .all(|(_, d)| d.as_ref().unwrap().parent.is_none()));
     assert_eq!(
-        got[100],
+        got[10],
         (
-            key(101),
+            key(11),
             Err(Outcome::Spent {
                 pool: Pool::Priced,
                 until: At::new(1_767_225_600 + 60),
@@ -455,36 +478,44 @@ fn a_rate_limit_on_the_second_parents_question_spends_only_its_tickets() {
 }
 
 /// The calls kit run #1 made of tehas-app/tehas-factory, as
-/// `out/calls.log` holds them, each with the recording of its answer.
+/// `out/calls.log` holds them, each with the recording of its answer: the
+/// REST reads by their words, the parents' questions by the numbers they
+/// asked, each under an alias of its own, renamed to the slots (`slots`).
 const LIVE_CALLS: &[(&str, &str)] = &[
+    ("parents 2824", "parent-2824.json"),
+    ("parents 2597", "parent-2597.json"),
+    ("parents 2597 2824", "parents-2597-2824.json"),
     (
-        "api graphql -F owner=tehas-app -F name=tehas-factory -f query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId n2824: issue(number: 2824) { number parent { number repository { databaseId nameWithOwner } } } } }",
-        "parent-2824.json",
+        "api repos/tehas-app/tehas-factory/issues/2824",
+        "rest-2824.json",
     ),
     (
-        "api graphql -F owner=tehas-app -F name=tehas-factory -f query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId n2597: issue(number: 2597) { number parent { number repository { databaseId nameWithOwner } } } } }",
-        "parent-2597.json",
+        "api repos/tehas-app/tehas-factory/issues/2597",
+        "rest-2597.json",
     ),
-    (
-        "api graphql -F owner=tehas-app -F name=tehas-factory -f query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId n2597: issue(number: 2597) { number parent { number repository { databaseId nameWithOwner } } } n2824: issue(number: 2824) { number parent { number repository { databaseId nameWithOwner } } } } }",
-        "parents-2597-2824.json",
-    ),
-    ("api repos/tehas-app/tehas-factory/issues/2824", "rest-2824.json"),
-    ("api repos/tehas-app/tehas-factory/issues/2597", "rest-2597.json"),
 ];
 
 /// A replay of `LIVE_CALLS`: a call answered from the recording of that
-/// very call, its whole text; any other call panics.
+/// very call; any other call panics. A parents' question is written down
+/// by the numbers it asks.
 struct Live {
     asked: Asked,
 }
 
 impl GhRunner for Live {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        let call = args.join(" ");
+        let mut call = args.join(" ");
+        let mut asked = Vec::new();
+        if slots::field(args, "query") == Some(&slots::document("IssueParents")) {
+            assert_eq!(slots::field(args, "owner"), Some("tehas-app"));
+            assert_eq!(slots::field(args, "name"), Some("tehas-factory"));
+            asked = slots::asked(args);
+            let words: Vec<String> = asked.iter().map(u64::to_string).collect();
+            call = format!("parents {}", words.join(" "));
+        }
         self.asked.lock().unwrap().push(call.clone());
         match LIVE_CALLS.iter().find(|(c, _)| *c == call) {
-            Some((_, file)) => Ok(live(file)),
+            Some((_, file)) => Ok(slots::reslot(&live(file), &asked, |n| format!("n{n}"))),
             None => panic!("no recording of {call}"),
         }
     }
@@ -567,7 +598,8 @@ fn the_parent_is_graphqls_since_rest_leaves_out_the_field_of_none() {
 /// project's, as one set to its name does.
 #[test]
 fn a_renamed_project_is_still_here_by_its_repository_id() {
-    let (issue, answer) = (live("rest-2824.json"), live("parent-2824.json"));
+    let issue = live("rest-2824.json");
+    let answer = slots::reslot(&live("parent-2824.json"), &[2824], |n| format!("n{n}"));
     for configured in [
         "tehas-app/factory-before",
         "tehas-app/tehas-factory",
@@ -607,8 +639,8 @@ fn another_repositorys_id_is_elsewhere_whatever_its_name() {
     // An answer that names no id of this project's repository leaves the
     // handle nothing to tell here from elsewhere by.
     let unlearned = PARENT.replace(
-        r#"{"repository":{"databaseId":7001,"n7""#,
-        r#"{"repository":{"n7""#,
+        r#"{"repository":{"databaseId":7001,"s0""#,
+        r#"{"repository":{"s0""#,
     );
     let (mut gh, _) = adapter(vec![Ok(ISSUE), Ok(&unlearned)]);
     assert_eq!(

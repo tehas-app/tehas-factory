@@ -347,7 +347,7 @@ fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
         &r.out,
         "refuse #7: it is a pull request, not an issue the factory works on",
     );
-    has(&w.gh(), "issueOrPullRequest(number: 7");
+    has(&w.gh(), "-F n0=7 -F use0=true ");
     assert_eq!(
         w.gh()
             .lines()
@@ -374,7 +374,7 @@ fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
         "refuse #7: GitHub's answer for it could not be read",
     );
     lacks(&r.out, "it is a pull request");
-    has(&w.gh(), "issueOrPullRequest(number: 7");
+    has(&w.gh(), "-F n0=7 -F use0=true ");
     assert_eq!(work_calls(&w), "");
     lacks(&w.gh(), "issue edit");
     assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
@@ -400,8 +400,8 @@ fn a_number_that_names_nothing_is_refused_on_its_null_answer() {
         "refuse #7: GitHub's answer for it could not be read",
     );
     lacks(&r.out, "it is a pull request");
-    has(&w.gh(), "issueOrPullRequest(number: 7");
-    assert_eq!(count_having(&w.gh(), "issueOrPullRequest(number: 7"), 1);
+    has(&w.gh(), "-F n0=7 -F use0=true ");
+    assert_eq!(count_having(&w.gh(), "-F n0=7 -F use0=true "), 1);
     assert_eq!(work_calls(&w), "");
     lacks(&w.gh(), "issue edit");
 }

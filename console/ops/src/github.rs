@@ -1,13 +1,22 @@
 //! The factory's GitHub App: an installation token, made from the app's key
 //! and kept fresh in one file (docs/specs/2026-10-24-github-app.md).
 //!
-//!   console tehasbot github-token [--cycle | --session] [--check] [--login]
+//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check] [--login]
 //!
 //! Prints a token with at least 10 minutes left, making one when the kept one
-//! has less. --check says when the token runs out and whether it reaches
-//! TEHAS_REPO, and never prints the token. --cycle is the cycle's token
+//! has less. --check says when the token runs out and whether it reaches its
+//! repository, and never prints the token. Every token is narrowed (#3338): it
+//! names one repository and the permissions of the one who asks (`Caller`),
+//! and no mint asks for all the installation has. With no flag it is the
+//! host's own token, the gh shim's: TEHAS_REPO with the permissions of the
+//! app's manifest. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/github-cycle.
+//! --access is the plugin gate's, for its access questions alone (spec 10.5):
+//! TEHAS_REPO with Metadata read, kept in state/github-access. --release is
+//! the update's read of tehas's releases: TEHAS_RELEASE_REPO with Contents
+//! read, kept in state/github-release with its own installation and login, so
+//! a release repository of another owner never rewrites the app's lookup.
 //! A planning turn and a dev session are given the same body in
 //! state/github-session (--session), which a thread of the command keeps
 //! fresh while the container runs, as `tehas-cycle renew` keeps a cycle's
@@ -56,7 +65,8 @@ use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
-const USAGE: &str = "usage: tehasbot github-token [--cycle | --session] [--check] [--login]";
+const USAGE: &str =
+    "usage: tehasbot github-token [--cycle | --session | --access | --release] [--check] [--login]";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -252,16 +262,22 @@ impl App {
     }
 
     /// GitHub's whole answer for a new installation token: the token, its
-    /// expiry and its permissions. Keeps nothing. `narrow` is the JSON body
-    /// that limits the token's repositories and permissions; None asks for
-    /// all the installation has.
-    pub fn mint(&self, installation: &str, narrow: Option<&str>) -> Option<Vec<u8>> {
+    /// expiry and its permissions. Keeps nothing. `narrowing` is the body
+    /// that limits the token to one repository and the caller's permissions:
+    /// there is no mint without one, so none asks for all the installation
+    /// has.
+    pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
         let jwt = self.jwt()?;
         let url = format!("{}/app/installations/{installation}/access_tokens", api());
-        let mut flags = vec!["-X", "POST"];
-        if let Some(body) = narrow {
-            flags.extend(["-H", "Content-Type: application/json", "--data", body]);
-        }
+        let body = narrowing.body();
+        let flags = [
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--data",
+            &body,
+        ];
         let answer = curl(&jwt, &flags, &url);
         if answer.is_none() {
             eprintln!("tehas: GitHub did not give the app a token for installation {installation}");
@@ -564,34 +580,133 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
     }
 }
 
-/// The body that narrows a cycle's token: the product repository alone, and
-/// what a cycle writes. It reads issues and never writes them or their labels. None when TEHAS_REPO is not `<owner>/<name>`.
-///
-/// On a read-only instance it writes nothing: the container's gh and git
-/// configuration stop the writes a cycle means to make, and the token stops
-/// any other request made with it.
-fn narrowed(repo: &str, read_only: bool) -> Option<String> {
-    let (owner, name) = repo.split_once('/')?;
-    let word = |w: &str| {
-        !w.is_empty()
-            && w.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-    };
-    let write = if read_only { "read" } else { "write" };
-    (word(owner) && word(name)).then(|| {
+/// Who asks for a token, and so the permissions it is minted with (#3338).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// The dispatcher, the cycle supervisor and the console: the host's own
+    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
+    /// permissions (`setup::manifest`), written and read.
+    Writer,
+    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
+    /// with what a cycle writes. It reads issues and never writes them or
+    /// their labels. On a read-only instance it writes nothing: the
+    /// container's gh and git configuration stop the writes a cycle means to
+    /// make, and the token stops any other request made with it.
+    Cycle,
+    /// The plugin gate's access questions, identity and access only (spec
+    /// 10.5): whether the repository is public and a collaborator's
+    /// permission, which GitHub answers under Metadata read.
+    Access,
+    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
+    /// contents read and nothing written.
+    Release,
+}
+
+/// The host's own token's permissions, and so the app's: its manifest asks
+/// for these (`setup::manifest`), and the token for no more.
+const WRITER: &[(&str, &str)] = &[
+    ("contents", "write"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+    ("metadata", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "write"),
+];
+const CYCLE: &[(&str, &str)] = &[
+    ("contents", "write"),
+    ("pull_requests", "write"),
+    ("issues", "read"),
+];
+const CYCLE_READ_ONLY: &[(&str, &str)] = &[
+    ("contents", "read"),
+    ("pull_requests", "read"),
+    ("issues", "read"),
+];
+const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
+const RELEASE: &[(&str, &str)] = &[("contents", "read")];
+
+impl Caller {
+    /// The caller's permissions; `read_only` is the instance's setting, which
+    /// only the cycle's token follows.
+    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Caller::Writer => WRITER,
+            Caller::Cycle if read_only => CYCLE_READ_ONLY,
+            Caller::Cycle => CYCLE,
+            Caller::Access => ACCESS,
+            Caller::Release => RELEASE,
+        }
+    }
+}
+
+/// What a token is minted with: exactly one repository, `<owner>/<name>`,
+/// and the permissions of one caller. Made only by `Narrowing::of`, and
+/// `App::mint` takes nothing else: a token for every repository the app is
+/// installed on, or with every permission it holds, cannot be asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Narrowing {
+    repo: String,
+    caller: Caller,
+    read_only: bool,
+}
+
+impl Narrowing {
+    /// The narrowing of `caller`'s token on `repo`; None when `repo` is not
+    /// `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
+    pub fn of(repo: &str, caller: Caller, read_only: bool) -> Option<Narrowing> {
+        let (owner, name) = repo.split_once('/')?;
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        };
+        (word(owner) && word(name)).then(|| Narrowing {
+            repo: repo.to_string(),
+            caller,
+            read_only,
+        })
+    }
+
+    /// The repository, `<owner>/<name>`: its installation is the one minted on.
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
+    /// The JSON body of the mint: the repository's name alone in
+    /// `repositories`, the caller's permissions in their order. Each string
+    /// is written by serde_json, so no name can end its own.
+    pub fn body(&self) -> String {
+        let quote = |w: &str| Value::String(w.to_string()).to_string();
+        let name = self.repo.split_once('/').map_or("", |(_, name)| name);
+        let permissions: Vec<String> = self
+            .caller
+            .permissions(self.read_only)
+            .iter()
+            .map(|(what, level)| format!("{}:{}", quote(what), quote(level)))
+            .collect();
         format!(
-            r#"{{"repositories":["{name}"],"permissions":{{"contents":"{write}","pull_requests":"{write}","issues":"read"}}}}"#
+            r#"{{"repositories":[{}],"permissions":{{{}}}}}"#,
+            quote(name),
+            permissions.join(",")
         )
-    })
+    }
+
+    /// The instance's read-only setting for a token that follows it (the
+    /// cycle's), kept as a mark beside it; None for one that does not.
+    fn mark(&self) -> Option<bool> {
+        (self.caller == Caller::Cycle).then_some(self.read_only)
+    }
 }
 
 /// A token with at least 10 minutes left, or None with one line on standard
 /// error: no key, the exchange failed or answered no token.
 ///
 /// `lookup` is where the app's installation and login are kept; the cycle's
-/// token shares the app's, state/github.
-fn token(app: &App, dir: &Path, lookup: &Path, repo: &str, narrow: Option<&str>) -> Option<String> {
-    let read_only = narrow.map(|_| read_only::on());
+/// token shares the app's, state/github, the release read keeps its own.
+fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<String> {
+    let read_only = narrowing.mark();
+    let repo = narrowing.repo();
     if let Some(token) = kept(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
@@ -624,13 +739,13 @@ fn token(app: &App, dir: &Path, lookup: &Path, repo: &str, narrow: Option<&str>)
     }
     let had_one = lookup.join("installation").exists();
     let installation = app.installation(repo, lookup)?;
-    let answer = match app.mint(&installation, narrow) {
+    let answer = match app.mint(&installation, narrowing) {
         Some(answer) => answer,
         None if had_one => {
             // The kept installation may be an old one: look it up once more.
             let _ = fs::remove_file(lookup.join("installation"));
             let installation = app.installation(repo, lookup)?;
-            app.mint(&installation, narrow)?
+            app.mint(&installation, narrowing)?
         }
         None => return None,
     };
@@ -721,11 +836,7 @@ fn reaches_any(token: &str, repo: &str) -> Option<bool> {
     }))
 }
 
-fn check(app: &App, dir: &Path, lookup: &Path, token: &str) -> u8 {
-    if let Err(rc) = settings::require(&["TEHAS_REPO"]) {
-        return rc;
-    }
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
+fn check(app: &App, dir: &Path, lookup: &Path, token: &str, repo: &str) -> u8 {
     let login = env::var("TEHAS_BOT_LOGIN").unwrap_or_default();
     let installation = text(&lookup.join("installation"))
         .and_then(|t| t.split_once(' ').map(|(_, id)| id.to_string()))
@@ -738,7 +849,7 @@ fn check(app: &App, dir: &Path, lookup: &Path, token: &str) -> u8 {
         .and_then(|until| until.parse().ok())
         .map_or_else(|| "an expiry that cannot be read".to_string(), time::iso);
     say(&format!("token good until {until}"));
-    let Some(found) = reaches_any(token, &repo) else {
+    let Some(found) = reaches_any(token, repo) else {
         eprintln!("tehas github-token: the token could not list its repositories");
         return 1;
     };
@@ -758,7 +869,19 @@ pub struct Ask {
     pub check: bool,
     pub cycle: bool,
     pub session: bool,
+    pub access: bool,
+    pub release: bool,
     pub login: bool,
+}
+
+impl Ask {
+    /// How many of the flags that name a token were given: at most one.
+    fn tokens(&self) -> usize {
+        [self.cycle, self.session, self.access, self.release]
+            .iter()
+            .filter(|on| **on)
+            .count()
+    }
 }
 
 pub fn words(given: &[String]) -> Result<Ask, u8> {
@@ -770,8 +893,10 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
     for word in given {
         let seen = match word.as_str() {
             "--check" => std::mem::replace(&mut ask.check, true),
-            "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.session,
-            "--session" => std::mem::replace(&mut ask.session, true) || ask.cycle,
+            "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.tokens() > 1,
+            "--session" => std::mem::replace(&mut ask.session, true) || ask.tokens() > 1,
+            "--access" => std::mem::replace(&mut ask.access, true) || ask.tokens() > 1,
+            "--release" => std::mem::replace(&mut ask.release, true) || ask.tokens() > 1,
             "--login" => std::mem::replace(&mut ask.login, true),
             _ => true,
         };
@@ -793,6 +918,44 @@ fn kept_in(cycle: bool) -> PathBuf {
     })
 }
 
+/// The token `ask` names: its narrowing, the directory it is kept in and the
+/// one its installation and login are looked up in. `repo` is TEHAS_REPO and
+/// `release` the release read's repository. Pure: the caller reads the
+/// settings. Err is the line to say when a repository is not
+/// `<owner>/<name>`.
+fn chosen(
+    ask: &Ask,
+    repo: &str,
+    release: &str,
+    read_only: bool,
+) -> Result<(Narrowing, TokenDir, TokenDir), String> {
+    let (on, caller, dir, lookup) = if ask.release {
+        (
+            release,
+            Caller::Release,
+            TokenDir::Release,
+            TokenDir::Release,
+        )
+    } else if ask.access {
+        (repo, Caller::Access, TokenDir::Access, TokenDir::App)
+    } else if ask.session {
+        (repo, Caller::Cycle, TokenDir::Session, TokenDir::App)
+    } else if ask.cycle {
+        (repo, Caller::Cycle, TokenDir::Cycle, TokenDir::App)
+    } else {
+        (repo, Caller::Writer, TokenDir::App, TokenDir::App)
+    };
+    let narrowing = Narrowing::of(on, caller, read_only).ok_or_else(|| {
+        let name = if ask.release {
+            "TEHAS_RELEASE_REPO"
+        } else {
+            "TEHAS_REPO"
+        };
+        format!("{name} ({on}) is not <owner>/<name>")
+    })?;
+    Ok((narrowing, dir, lookup))
+}
+
 /// The kept token's directory; `TokenDir::Session` holds a planning turn's or
 /// a dev session's narrowed token.
 fn token_dir(t: TokenDir) -> PathBuf {
@@ -809,14 +972,41 @@ fn home_dir(dir: &str) -> PathBuf {
 pub fn token_env() -> Result<String, u8> {
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    token(
-        &App::loaded(),
-        &kept_in(false),
-        &kept_in(false),
-        &repo,
-        None,
-    )
-    .ok_or(1)
+    let Some(narrowing) = Narrowing::of(&repo, Caller::Writer, read_only::on()) else {
+        eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
+        return Err(78);
+    };
+    token(&App::loaded(), &kept_in(false), &kept_in(false), &narrowing).ok_or(1)
+}
+
+/// The token of the update's read of tehas's own releases, when the instance
+/// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
+/// one built in): Contents read on that repository alone, kept in
+/// state/github-release with its own installation and login. None when the
+/// instance names none, when the settings name no app, or when no token
+/// could be had (said on standard error): the read then goes through the gh
+/// the host finds, as before, and a private release repository it cannot
+/// read says so.
+pub fn release_token() -> Option<String> {
+    if NEEDS
+        .iter()
+        .any(|name| env::var_os(name).is_none_or(|v| v.is_empty()))
+    {
+        return None;
+    }
+    let narrowing = release_narrowing(&env::var("TEHAS_RELEASE_REPO").unwrap_or_default())?;
+    let dir = token_dir(TokenDir::Release);
+    token(&App::loaded(), &dir, &dir, &narrowing)
+}
+
+/// The release read's narrowing for the instance's TEHAS_RELEASE_REPO: None
+/// when it is empty or names the repository built in, which is public and
+/// read as before, or is not `<owner>/<name>`.
+fn release_narrowing(setting: &str) -> Option<Narrowing> {
+    if setting.is_empty() || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+        return None;
+    }
+    Narrowing::of(setting, Caller::Release, false)
 }
 
 /// Give the gh children of this process the app's credential when the
@@ -842,7 +1032,7 @@ pub fn give_gh_the_app() -> Result<(), u8> {
 pub fn session_token_env() -> Result<String, u8> {
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let Some(body) = narrowed(&repo, read_only::on()) else {
+    let Some(narrowing) = Narrowing::of(&repo, Caller::Cycle, read_only::on()) else {
         eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
         return Err(78);
     };
@@ -850,8 +1040,7 @@ pub fn session_token_env() -> Result<String, u8> {
         &App::loaded(),
         &token_dir(TokenDir::Session),
         &kept_in(false),
-        &repo,
-        Some(&body),
+        &narrowing,
     )
     .ok_or(1)
 }
@@ -893,21 +1082,15 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let narrow = if ask.cycle || ask.session {
-        let Some(body) = narrowed(&repo, read_only::on()) else {
-            eprintln!("tehas github-token: TEHAS_REPO ({repo}) is not <owner>/<name>");
+    let release = tehas_core::release::repo().unwrap_or_default();
+    let (narrowing, dir, lookup) = match chosen(&ask, &repo, &release, read_only::on()) {
+        Ok(chosen) => chosen,
+        Err(line) => {
+            eprintln!("tehas github-token: {line}");
             return 78;
-        };
-        Some(body)
-    } else {
-        None
+        }
     };
-    let dir = if ask.session {
-        token_dir(TokenDir::Session)
-    } else {
-        kept_in(ask.cycle)
-    };
-    let lookup = kept_in(false);
+    let (dir, lookup) = (token_dir(dir), token_dir(lookup));
     let app = App::loaded();
     if ask.login {
         let Some(login) = app.login(&lookup) else {
@@ -916,11 +1099,11 @@ pub fn main(given: &[String]) -> u8 {
         say(&login);
         return 0;
     }
-    let Some(token) = token(&app, &dir, &lookup, &repo, narrow.as_deref()) else {
+    let Some(token) = token(&app, &dir, &lookup, &narrowing) else {
         return 1;
     };
     if ask.check {
-        return check(&app, &dir, &lookup, &token);
+        return check(&app, &dir, &lookup, &token, narrowing.repo());
     }
     say(&token);
     0
@@ -931,6 +1114,17 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    /// The cycle's body on `repo`, as it was made before the callers had a
+    /// table.
+    fn cycle(repo: &str, read_only: bool) -> Option<String> {
+        Narrowing::of(repo, Caller::Cycle, read_only).map(|n| n.body())
+    }
+
+    /// The host's own token on acme/widget.
+    fn writer() -> Narrowing {
+        Narrowing::of("acme/widget", Caller::Writer, false).unwrap()
+    }
 
     fn dir(name: &str) -> TestDir {
         TestDir::new(&format!("github-{name}"))
@@ -1158,8 +1352,7 @@ mod tests {
             Ok(Ask {
                 check,
                 cycle,
-                session: false,
-                login: false,
+                ..Ask::default()
             })
         };
         assert_eq!(words_of(&[]), ask(false, false));
@@ -1171,19 +1364,16 @@ mod tests {
         assert_eq!(
             words_of(&["--login"]),
             Ok(Ask {
-                check: false,
-                cycle: false,
-                session: false,
-                login: true
+                login: true,
+                ..Ask::default()
             })
         );
         assert_eq!(
             words_of(&["--session", "--check"]),
             Ok(Ask {
                 check: true,
-                cycle: false,
                 session: true,
-                login: false
+                ..Ask::default()
             })
         );
         assert_eq!(words_of(&["--session", "--cycle"]), Err(64));
@@ -1197,7 +1387,7 @@ mod tests {
 
     #[test]
     fn a_cycles_token_is_narrowed_to_the_product_and_what_a_cycle_writes() {
-        let body: Value = serde_json::from_str(&narrowed("acme/widget", false).unwrap()).unwrap();
+        let body: Value = serde_json::from_str(&cycle("acme/widget", false).unwrap()).unwrap();
         assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         assert_eq!(
             body["permissions"],
@@ -1211,13 +1401,13 @@ mod tests {
             "acme/wid\"get",
             "acme/a b",
         ] {
-            assert_eq!(narrowed(bad, false), None, "{bad}");
+            assert_eq!(cycle(bad, false), None, "{bad}");
         }
     }
 
     #[test]
     fn a_cycles_token_leaves_issues_and_their_labels_alone() {
-        let body = narrowed("acme/widget", false).unwrap();
+        let body = cycle("acme/widget", false).unwrap();
         assert_eq!(
             body,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#
@@ -1226,13 +1416,13 @@ mod tests {
 
     #[test]
     fn a_read_only_instances_cycle_token_writes_nothing() {
-        let body: Value = serde_json::from_str(&narrowed("acme/widget", true).unwrap()).unwrap();
+        let body: Value = serde_json::from_str(&cycle("acme/widget", true).unwrap()).unwrap();
         assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         assert_eq!(
             body["permissions"],
             serde_json::json!({"contents": "read", "pull_requests": "read", "issues": "read"})
         );
-        assert_eq!(narrowed("widget", true), None);
+        assert_eq!(cycle("widget", true), None);
     }
 
     #[test]
@@ -1306,10 +1496,12 @@ mod tests {
     }
 
     // A fake GitHub on a local port: each route is (METHOD path, status,
-    // body); every request line it gets is kept.
+    // body); every request line it gets is kept, and every request body
+    // beside its route.
     struct Fake {
         url: String,
         hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        bodies: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     }
 
     fn fake(routes: &[(&str, u16, &str)]) -> Fake {
@@ -1335,6 +1527,8 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let hits = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&hits);
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::clone(&bodies);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -1351,6 +1545,20 @@ mod tests {
                     line.next().unwrap_or("")
                 );
                 seen.lock().unwrap().push(route.clone());
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                if length > 0 && stream.read_exact(&mut body).is_ok() {
+                    sent.lock()
+                        .unwrap()
+                        .push((route.clone(), String::from_utf8_lossy(&body).to_string()));
+                }
                 let (status, head, body) = routes
                     .iter()
                     .find(|(r, _, _, _)| *r == route)
@@ -1364,10 +1572,21 @@ mod tests {
                 );
             }
         });
-        Fake { url, hits }
+        Fake { url, hits, bodies }
     }
 
     impl Fake {
+        /// The bodies sent to `route`, in order.
+        fn sent(&self, route: &str) -> Vec<String> {
+            self.bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(r, _)| r == route)
+                .map(|(_, b)| b.clone())
+                .collect()
+        }
+
         fn count(&self, route: &str) -> usize {
             self.hits
                 .lock()
@@ -1673,7 +1892,7 @@ mod tests {
             ),
         ]);
         let tokens = d.join("tokens");
-        let got = against(&f, || token(&app, &tokens, d.path(), "acme/widget", None));
+        let got = against(&f, || token(&app, &tokens, d.path(), &writer()));
         assert_eq!(got.as_deref(), Some("ghs_new"));
         assert_eq!(f.count("POST /app/installations/11/access_tokens"), 1);
         assert_eq!(f.count("GET /repos/acme/widget/installation"), 1);
@@ -1691,7 +1910,7 @@ mod tests {
         fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
         let f = fake(&[INSTALLED]);
         let tokens = d.join("tokens");
-        let got = against(&f, || token(&app, &tokens, d.path(), "acme/widget", None));
+        let got = against(&f, || token(&app, &tokens, d.path(), &writer()));
         assert_eq!(got, None);
         assert_eq!(f.count("GET /repos/acme/widget/installation"), 1);
         assert_eq!(f.count("POST /app/installations/77/access_tokens"), 1);
@@ -1732,7 +1951,7 @@ mod tests {
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
         env::set_var("TEHAS_GITHUB_API", &f.url);
         let tokens = d.join("tokens");
-        let got = token(&app, &tokens, d.path(), "acme/widget", None);
+        let got = token(&app, &tokens, d.path(), &writer());
         env::remove_var("TEHAS_GITHUB_API");
         let (bot, wright) = (
             env::var("TEHAS_BOT_LOGIN"),
@@ -1770,7 +1989,7 @@ mod tests {
         env::set_var("TEHAS_BOT_LOGIN", "acme-old[bot]");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
         env::set_var("TEHAS_GITHUB_API", &f.url);
-        let got = token(&app, &d.join("tokens"), d.path(), "acme/widget", None);
+        let got = token(&app, &d.join("tokens"), d.path(), &writer());
         env::remove_var("TEHAS_GITHUB_API");
         let (bot, wright) = (
             env::var("TEHAS_BOT_LOGIN"),
@@ -1858,5 +2077,355 @@ mod tests {
         let got = against(&f, || app.login(d.path()));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(f.count("GET /app"), 1);
+    }
+
+    // #3338: one law per caller. Each caller's token names exactly one
+    // repository and exactly its permissions; the table is the one place
+    // they are written.
+
+    /// The words given, as `words` reads them.
+    fn asked(given: &[&str]) -> Ask {
+        words(&given.iter().map(|w| w.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    /// The body a caller's flags choose, with the directories its token is
+    /// kept and looked up in.
+    fn chosen_of(given: &[&str], read_only: bool) -> (String, TokenDir, TokenDir) {
+        let (n, dir, lookup) =
+            chosen(&asked(given), "acme/widget", "tehas-co/releases", read_only).unwrap();
+        (n.body(), dir, lookup)
+    }
+
+    #[test]
+    fn the_hosts_own_token_names_the_product_and_the_manifests_permissions() {
+        // The dispatcher, the cycle supervisor and the console ask with no
+        // flag, through the gh shim, `token_env` and `access`'s console.
+        for read_only in [false, true] {
+            let (body, dir, lookup) = chosen_of(&[], read_only);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["repositories"], serde_json::json!(["widget"]));
+            assert_eq!(
+                body["permissions"],
+                serde_json::json!({
+                    "contents": "write",
+                    "issues": "write",
+                    "pull_requests": "write",
+                    "metadata": "read",
+                    "actions": "read",
+                    "checks": "read",
+                    "statuses": "write"
+                })
+            );
+            assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
+        }
+        assert_eq!(
+            writer().body(),
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
+        );
+    }
+
+    #[test]
+    fn the_hosts_own_token_asks_what_the_manifest_gives_and_no_more() {
+        let manifest: Value =
+            serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
+        let (body, _, _) = chosen_of(&[], false);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["permissions"], manifest["default_permissions"]);
+    }
+
+    #[test]
+    fn a_cycles_and_a_sessions_token_are_the_cycles_body_each_in_its_own_directory() {
+        for (flag, kept) in [
+            ("--cycle", TokenDir::Cycle),
+            ("--session", TokenDir::Session),
+        ] {
+            let (body, dir, lookup) = chosen_of(&[flag], false);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"repositories": ["widget"], "permissions":
+                    {"contents": "write", "pull_requests": "write", "issues": "read"}}),
+                "{flag}"
+            );
+            assert_eq!((dir, lookup), (kept, TokenDir::App), "{flag}");
+            let (body, _, _) = chosen_of(&[flag], true);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                body["permissions"],
+                serde_json::json!({"contents": "read", "pull_requests": "read", "issues": "read"}),
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_gates_token_reads_the_products_metadata_alone_in_its_own_directory() {
+        for read_only in [false, true] {
+            let (body, dir, lookup) = chosen_of(&["--access"], read_only);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"repositories": ["widget"], "permissions": {"metadata": "read"}})
+            );
+            assert_eq!((dir, lookup), (TokenDir::Access, TokenDir::App));
+        }
+    }
+
+    #[test]
+    fn the_release_reads_token_reads_the_release_repositorys_contents_alone() {
+        for read_only in [false, true] {
+            let (body, dir, lookup) = chosen_of(&["--release"], read_only);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"repositories": ["releases"], "permissions": {"contents": "read"}})
+            );
+            assert!(!body.to_string().contains("widget"));
+            assert!(!body.to_string().contains("write"));
+            // Its own installation and login: a release repository of another
+            // owner never rewrites the app's lookup.
+            assert_eq!((dir, lookup), (TokenDir::Release, TokenDir::Release));
+        }
+        let (n, _, _) = chosen(
+            &asked(&["--release"]),
+            "acme/widget",
+            "tehas-co/releases",
+            false,
+        )
+        .unwrap();
+        assert_eq!(n.repo(), "tehas-co/releases");
+    }
+
+    #[test]
+    fn a_repository_that_is_not_owner_and_name_mints_nothing() {
+        let bad = |given: &[&str], repo, release| {
+            chosen(&asked(given), repo, release, false).unwrap_err()
+        };
+        assert!(bad(&[], "widget", "tehas-co/releases").starts_with("TEHAS_REPO (widget)"));
+        assert!(bad(&["--access"], "", "tehas-co/releases").starts_with("TEHAS_REPO ()"));
+        assert!(bad(&["--release"], "acme/widget", "releases")
+            .starts_with("TEHAS_RELEASE_REPO (releases)"));
+        assert!(chosen(&asked(&["--release"]), "widget", "tehas-co/releases", false).is_ok());
+    }
+
+    #[test]
+    fn every_narrowing_names_exactly_one_repository_and_no_more_than_the_manifest() {
+        let manifest: Value =
+            serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
+        let rank = |level: &str| match level {
+            "read" => 1,
+            "write" => 2,
+            _ => 99,
+        };
+        for caller in [
+            Caller::Writer,
+            Caller::Cycle,
+            Caller::Access,
+            Caller::Release,
+        ] {
+            for read_only in [false, true] {
+                let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
+                let body: Value = serde_json::from_str(&n.body()).unwrap();
+                let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+                assert_eq!(keys, ["permissions", "repositories"], "{caller:?}");
+                assert_eq!(
+                    body["repositories"],
+                    serde_json::json!(["widget"]),
+                    "{caller:?}"
+                );
+                let permissions = body["permissions"].as_object().unwrap();
+                assert!(!permissions.is_empty(), "{caller:?}");
+                for (what, level) in permissions {
+                    let most = manifest["default_permissions"][what].as_str().unwrap_or("");
+                    assert!(
+                        rank(level.as_str().unwrap()) <= rank(most) && !most.is_empty(),
+                        "{caller:?} asks {what} {level}, the manifest gives {most}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_cannot_end_its_own_string_in_the_body() {
+        for bad in [
+            "acme/wid\"get",
+            "acme/a b",
+            "acme/w}",
+            "acme/w,",
+            "a\"/w",
+            "acme/w/x",
+        ] {
+            assert_eq!(Narrowing::of(bad, Caller::Writer, false), None, "{bad}");
+        }
+        let n = Narrowing::of("a-b_c.d/e-f_g.h", Caller::Release, false).unwrap();
+        let body: Value = serde_json::from_str(&n.body()).unwrap();
+        assert_eq!(body["repositories"], serde_json::json!(["e-f_g.h"]));
+    }
+
+    #[test]
+    fn the_access_and_release_flags_are_arguments_and_one_token_is_named_at_a_time() {
+        assert_eq!(
+            asked(&["--access", "--check"]),
+            Ask {
+                access: true,
+                check: true,
+                ..Ask::default()
+            }
+        );
+        assert_eq!(
+            asked(&["--release"]),
+            Ask {
+                release: true,
+                ..Ask::default()
+            }
+        );
+        let words_of =
+            |given: &[&str]| words(&given.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        for two in [
+            ["--access", "--release"],
+            ["--release", "--access"],
+            ["--access", "--cycle"],
+            ["--session", "--access"],
+            ["--release", "--cycle"],
+            ["--session", "--release"],
+            ["--access", "--access"],
+            ["--release", "--release"],
+        ] {
+            assert_eq!(words_of(&two), Err(64), "{two:?}");
+        }
+    }
+
+    // Recorded request bodies, no network: what each caller's mint sends.
+    #[test]
+    fn each_callers_mint_sends_its_narrowing_and_nothing_else() {
+        let d = dir("mint-bodies");
+        let app = app_of(&d);
+        fs::write(d.join("installation"), "acme 77\n").unwrap();
+        fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
+        const ROUTE: &str = "POST /app/installations/77/access_tokens";
+        let f = fake(&[SLUG, MINTED]);
+        let callers = [
+            (Caller::Writer, false),
+            (Caller::Cycle, false),
+            (Caller::Cycle, true),
+            (Caller::Access, false),
+        ];
+        let made: Vec<_> = against(&f, || {
+            callers
+                .iter()
+                .enumerate()
+                .map(|(i, (caller, read_only))| {
+                    let n = Narrowing::of("acme/widget", *caller, *read_only).unwrap();
+                    let got = token(&app, &d.join(format!("t{i}")), d.path(), &n);
+                    (n, got)
+                })
+                .collect()
+        });
+        let sent = f.sent(ROUTE);
+        assert_eq!(sent.len(), callers.len(), "{sent:?}");
+        for ((n, got), body) in made.iter().zip(&sent) {
+            assert_eq!(got.as_deref(), Some("ghs_new"));
+            assert_eq!(body, &n.body());
+            let body: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(body["repositories"], serde_json::json!(["widget"]));
+        }
+        assert_eq!(f.count(ROUTE), callers.len());
+    }
+
+    #[test]
+    fn the_release_mint_looks_up_its_own_owner_in_its_own_directory() {
+        let d = dir("mint-release");
+        let app = app_of(&d);
+        fs::write(d.join("installation"), "acme 77\n").unwrap();
+        fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
+        let release = d.join("release");
+        let f = fake(&[
+            SLUG,
+            (
+                "GET /repos/tehas-co/releases/installation",
+                200,
+                r#"{"id":88}"#,
+            ),
+            (
+                "POST /app/installations/88/access_tokens",
+                201,
+                r#"{"token":"ghs_rel","expires_at":"2099-01-01T00:00:00Z"}"#,
+            ),
+        ]);
+        let n = Narrowing::of("tehas-co/releases", Caller::Release, false).unwrap();
+        let got = against(&f, || token(&app, &release, &release, &n));
+        assert_eq!(got.as_deref(), Some("ghs_rel"));
+        assert_eq!(
+            f.sent("POST /app/installations/88/access_tokens"),
+            [r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#]
+        );
+        assert_eq!(
+            fs::read_to_string(release.join("installation")).unwrap(),
+            "tehas-co 88\n"
+        );
+        // The app's own lookup is left as it was.
+        assert_eq!(
+            fs::read_to_string(d.join("installation")).unwrap(),
+            "acme 77\n"
+        );
+        assert_eq!(f.count("POST /app/installations/77/access_tokens"), 0);
+    }
+
+    #[test]
+    fn a_release_token_is_asked_only_for_a_release_repository_of_the_instances_own() {
+        let pinned = tehas_core::release::pinned_repo();
+        for none in ["", pinned, &pinned.to_uppercase(), "releases"] {
+            assert_eq!(release_narrowing(none), None, "{none}");
+        }
+        let n = release_narrowing("tehas-co/releases").unwrap();
+        assert_eq!(n.repo(), "tehas-co/releases");
+        assert_eq!(
+            n.body(),
+            r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#
+        );
+    }
+
+    // The MCP server mints nothing until #3325: no token command, no
+    // installation token and no mint anywhere in its source.
+    #[test]
+    fn the_mcp_server_mints_nothing() {
+        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mcp");
+        let mut files = Vec::new();
+        sources(&root.join("src"), &mut files);
+        sources(&root.join("tests"), &mut files);
+        assert!(files.len() > 3, "{}", root.display());
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(
+            !manifest.contains("tehas-ops"),
+            "the MCP server takes no ops"
+        );
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            for word in [
+                "github-token",
+                "installation_token",
+                "access_tokens",
+                ".mint(",
+                "github-app.pem",
+                "with_installation",
+            ] {
+                assert!(
+                    !text.contains(word),
+                    "{} names {word}: the MCP server mints nothing until #3325",
+                    file.display()
+                );
+            }
+        }
     }
 }

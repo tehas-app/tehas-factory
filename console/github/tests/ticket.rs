@@ -447,7 +447,11 @@ fn pages_that_disagree_are_inconsistent_and_never_a_part_as_the_whole() {
         Ok(2)
     );
     let asked = asked.lock().unwrap();
-    assert!(asked[0].starts_with("api graphql -F owner=acme -F name=widget -F number=7 -f query="));
+    assert!(asked[0].starts_with(
+        "api graphql -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT"
+    ));
+    assert_eq!(asked[0].matches(" -f types[]=").count(), 14, "{}", asked[0]);
+    assert!(asked[0].contains(" -f query=query IssueEvents("));
     assert!(!asked[0].contains("cursor="));
     assert!(asked[1].ends_with(" -f cursor=A"), "{}", asked[1]);
     // A cursor handed back twice.
@@ -995,14 +999,17 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
     let (mut gh, asked) = stub(vec![page(end, &[node(1, bug, 1)])]);
     assert_eq!(gh.list(&filter, bound(5)).map(|w| w.items().len()), Ok(0));
     let asked = asked.lock().unwrap();
-    assert!(asked[0].starts_with("api graphql -F owner=acme -F name=widget -f query="));
+    // The filter is the document's variables, never its text: the one
+    // fixed list question asks it.
     assert!(
-        asked[0].contains(
-            r#"filterBy: {states: [OPEN], labels: ["bug", "tehas:pause"], milestoneNumber: "3"})"#
+        asked[0].starts_with(
+            "api graphql -F owner=acme -F name=widget -f states[]=OPEN -f labels[]=bug -f labels[]=tehas:pause -f milestone=3 -f query=query IssueList("
         ),
         "{}",
         asked[0]
     );
+    assert!(asked[0]
+        .contains("filterBy: {states: $states, labels: $labels, milestoneNumber: $milestone})"));
     assert!(asked[0].contains("orderBy: {field: CREATED_AT, direction: ASC}"));
     let (mut gh, asked) = stub(vec![page(end, &[])]);
     assert_eq!(
@@ -1010,7 +1017,15 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
             .map(|w| w.items().len()),
         Ok(0)
     );
-    assert!(!asked.lock().unwrap()[0].contains("filterBy"));
+    // No filter gives no variable of it: the same document asks it.
+    let all = asked.lock().unwrap()[0].clone();
+    assert!(
+        all.starts_with("api graphql -F owner=acme -F name=widget -f query=query IssueList("),
+        "{all}"
+    );
+    assert!(
+        !all.contains("states[]=") && !all.contains("labels[]=") && !all.contains("milestone=")
+    );
 
     let list = |answers| {
         stub(answers)
@@ -1237,7 +1252,12 @@ fn the_recent_read_asks_the_search_and_holds_every_hit_to_the_callers_filter() {
         asked[0]
     );
     assert!(
-        asked[0].contains("search(type: ISSUE, query: $q, first: 20)"),
+        asked[0].contains(" -F first=20 -f query=query SearchIssues("),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains("search(type: ISSUE, query: $q, first: $first)"),
         "{}",
         asked[0]
     );
