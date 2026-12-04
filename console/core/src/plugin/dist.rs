@@ -116,7 +116,11 @@ enum Side {
 /// the plugin `m`.
 pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
     let mut out = Vec::new();
-    let paths: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let paths: BTreeSet<&str> = files
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| plain_name(p))
+        .collect();
     let listed = vendor_files(m);
     let modules: BTreeSet<&str> = m
         .wasm
@@ -130,9 +134,9 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
         let len = bytes.len() as u64;
-        if path.chars().any(|c| c.is_control() || c == '\\') {
+        if !plain_name(path) {
             out.push(format!(
-                "{path}: a name vetting cannot list: a control character or a backslash"
+                "{path}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"
             ));
             continue;
         }
@@ -215,6 +219,15 @@ pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
     }
 }
 
+/// Whether `path` is a name a browser, a shell's listing and vetting all
+/// read alike: ASCII letters, digits and `._-/`, with no empty, `.` or
+/// `..` part. A `%`, a `\\` or a space could each be read another way.
+fn plain_name(path: &str) -> bool {
+    path.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
 /// Each file the manifest's vendor lists, by its path in the repository,
 /// with its library and sha256.
 fn vendor_files(m: &Manifest) -> BTreeMap<String, (&str, &str)> {
@@ -294,9 +307,12 @@ fn code(
     }
     // A use of an interface the world lacks is said once, however many of
     // its functions the file calls.
-    let mut misfits: Vec<String> = facts.uses.iter().filter_map(|u| fit(m, u)).collect();
-    misfits.dedup();
-    out.extend(misfits);
+    let known = functions();
+    for misfit in facts.uses.iter().filter_map(|u| fit(m, &known, u)) {
+        if !out.contains(&misfit) {
+            out.push(misfit);
+        }
+    }
     out
 }
 
@@ -402,7 +418,7 @@ fn page(
         if url.is_empty() || url.starts_with('#') {
             continue;
         }
-        let why = if url.starts_with("data:") && !r.script {
+        let why = if url.starts_with("data:") && !r.code {
             None
         } else if let Some(why) = outside(url) {
             Some(why)
@@ -426,7 +442,6 @@ fn page(
 /// What a call needs of the asks.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Need {
-    Input,
     Git,
     Model,
     Module,
@@ -434,10 +449,9 @@ enum Need {
 
 /// What each call needs, by the floating file's part 5 table: a function
 /// as `<interface>.<function>`, or a whole interface as `<interface>.*`.
-const NEEDS: [(&str, Need); 6] = [
-    ("fs.read", Need::Input),
-    ("fs.list", Need::Input),
-    ("fs.stat", Need::Input),
+/// `fs` needs none: a run always reads and writes its own `/out`, and the
+/// path, which only the run knows, decides the rest.
+const NEEDS: [(&str, Need); 3] = [
     ("git.*", Need::Git),
     ("model.*", Need::Model),
     ("wasm.load", Need::Module),
@@ -456,15 +470,6 @@ impl Need {
     fn met(self, m: &Manifest) -> bool {
         let asks = || m.asks.iter().map(String::as_str);
         match self {
-            Need::Input => asks().any(|a| {
-                [
-                    "product", "history", "files", "cycles", "issues", "pages", "keep",
-                ]
-                .contains(&a)
-                    || ["feed:", "live:", "industry:"]
-                        .iter()
-                        .any(|p| a.starts_with(p))
-            }),
             Need::Git => asks().any(|a| a == "product" || a == "history"),
             Need::Model => asks().any(is_model_budget),
             Need::Module => !m.wasm.is_empty(),
@@ -473,7 +478,6 @@ impl Need {
 
     fn says(self) -> &'static str {
         match self {
-            Need::Input => "a grant that gives an input: product, history, files, cycles, issues, pages, keep, feed:, live: or industry:",
             Need::Git => "product or history",
             Need::Model => "model:<tokens>",
             Need::Module => "a module the manifest's wasm lists",
@@ -525,8 +529,7 @@ pub fn covers(m: &Manifest, interface: &str, function: &str) -> bool {
 
 /// Why a use of the API does not fit the asks: a function the world does
 /// not have, or a grant the asks do not hold.
-fn fit(m: &Manifest, u: &js::Use) -> Option<String> {
-    let known = functions();
+fn fit(m: &Manifest, known: &BTreeMap<&str, Vec<String>>, u: &js::Use) -> Option<String> {
     let (named, needs): (String, BTreeSet<Need>) = match (&u.interface, &u.function) {
         (None, _) => (
             format!("the whole {} API", js::TEHAS),

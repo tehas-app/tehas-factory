@@ -1,14 +1,17 @@
 //! What vetting reads of a page or a style sheet of a plugin's `dist/`
 //! (plugin spec 2.0.0, part 3): each address it loads, so none is outside,
 //! and no script written into the page, which no rule of part 3 could read.
+//! What it cannot read as a browser would (a character reference in an
+//! address, a `<base>`, markup in a style tag) is refused, not guessed at.
 
 /// One address a page or a style sheet names, and its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ref {
     pub url: String,
     pub line: usize,
-    /// A script's `src`: code, so a `data:` address is no file of `dist/`.
-    pub script: bool,
+    /// Code, a document or a sheet, not an image or a medium: a `data:`
+    /// address there is no file of `dist/`.
+    pub code: bool,
 }
 
 /// What a file names, and the rules it breaks, each with its line.
@@ -18,11 +21,31 @@ pub struct Read {
     pub refusals: Vec<String>,
 }
 
-/// The attributes that load an address.
-const LOADS: [&str; 2] = ["src", "href"];
+/// The attributes that load one address.
+const LOADS: [&str; 9] = [
+    "src",
+    "href",
+    "xlink:href",
+    "data",
+    "action",
+    "formaction",
+    "poster",
+    "background",
+    "manifest",
+];
 
-/// A page: the `src` and `href` of each tag, the sheets of its `style`
-/// tags, and any script written into it.
+/// The attributes that load a list of candidates, each an address and its
+/// size.
+const SETS: [&str; 2] = ["srcset", "imagesrcset"];
+
+/// The tags whose `src`, `srcset`, `poster` or `href` is an image or a
+/// medium, which a `data:` address may give.
+const MEDIA: [&str; 8] = [
+    "img", "picture", "source", "video", "audio", "track", "input", "image",
+];
+
+/// A page: the addresses each tag loads, the sheets of its `style` tags and
+/// attributes, a page in `srcdoc`, and any script written into it.
 pub fn html(text: &str) -> Read {
     let mut r = Read::default();
     let lower = text.to_ascii_lowercase();
@@ -41,40 +64,147 @@ pub fn html(text: &str) -> Read {
             continue;
         }
         let tag = lower[i + 1..i + 1 + name_len].to_string();
+        let tag_line = line_at(text, i);
         let (attrs, end) = attributes(text, i + 1 + name_len);
-        let script = tag == "script";
-        for (name, value, at) in attrs {
-            if LOADS.contains(&name.as_str()) {
-                r.refs.push(Ref {
-                    url: value,
-                    line: line_at(text, at),
-                    script,
-                });
-            }
+        if tag == "base" {
+            r.refusals.push(format!(
+                "line {tag_line}: a <base>, which would change what every other address names"
+            ));
+        } else {
+            tag_attributes(&mut r, text, &tag, &attrs);
         }
         i = end;
+        let script = tag == "script";
         if script || tag == "style" {
-            let close = format!("</{tag}");
-            let stop = lower[i..].find(&close).map_or(text.len(), |e| i + e);
+            let stop = closing(&lower, i, &tag);
             let body = &text[i..stop];
             if script && !body.trim().is_empty() {
                 r.refusals.push(format!(
                     "line {}: a script written into the page",
                     line_at(text, i)
                 ));
+            } else if !script && body.contains('<') {
+                r.refusals
+                    .push(format!("line {}: markup in a style tag", line_at(text, i)));
             } else if !script {
-                let base = line_at(text, i) - 1;
-                let sheet = css(body);
-                r.refs.extend(sheet.refs.into_iter().map(|mut s| {
-                    s.line += base;
-                    s
-                }));
-                r.refusals.extend(sheet.refusals);
+                merge(&mut r, css(body), line_at(text, i));
             }
             i = stop;
         }
     }
     r
+}
+
+/// What the attributes of one tag load, and the script they hold.
+fn tag_attributes(r: &mut Read, text: &str, tag: &str, attrs: &[(String, String, usize)]) {
+    let media = MEDIA.contains(&tag);
+    let refresh = tag == "meta"
+        && attrs
+            .iter()
+            .any(|(n, v, _)| n == "http-equiv" && v.eq_ignore_ascii_case("refresh"));
+    for (name, value, at) in attrs {
+        let line = line_at(text, *at);
+        if name.starts_with("on") {
+            r.refusals.push(format!(
+                "line {line}: a script written into the page: {name}"
+            ));
+            continue;
+        }
+        let reads = LOADS.contains(&name.as_str())
+            || SETS.contains(&name.as_str())
+            || ["ping", "style", "srcdoc"].contains(&name.as_str())
+            || (refresh && name == "content");
+        if !reads {
+            continue;
+        }
+        if value.contains('&') {
+            r.refusals.push(format!(
+                "line {line}: {name} holds a character reference (&), which vetting does not decode"
+            ));
+            continue;
+        }
+        let image =
+            media && ["src", "srcset", "poster", "href", "xlink:href"].contains(&name.as_str());
+        let urls: Vec<&str> = match name.as_str() {
+            "style" => {
+                merge(r, css(value), line);
+                continue;
+            }
+            "srcdoc" => {
+                merge(r, html(value), line);
+                continue;
+            }
+            "ping" => value.split_ascii_whitespace().collect(),
+            "content" => refresh_url(value).into_iter().collect(),
+            n if SETS.contains(&n) => value
+                .split(',')
+                .filter_map(|c| c.split_ascii_whitespace().next())
+                .collect(),
+            _ => vec![value.as_str()],
+        };
+        r.refs.extend(urls.into_iter().map(|url| Ref {
+            url: url.to_string(),
+            line,
+            code: !image,
+        }));
+    }
+}
+
+/// The address a refresh's `content` goes to: after the delay and a `;` or
+/// `,`, past an optional `url=`, without its quotes. None: it reloads the
+/// page.
+fn refresh_url(content: &str) -> Option<&str> {
+    let rest = content
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+        .trim_start()
+        .trim_start_matches([';', ','])
+        .trim_start();
+    let rest = match rest.get(..3) {
+        Some(u) if u.eq_ignore_ascii_case("url") => {
+            match rest[3..].trim_start().strip_prefix('=') {
+                Some(after) => after.trim_start(),
+                None => rest,
+            }
+        }
+        _ => rest,
+    };
+    let url = rest.trim_matches(['"', '\'']).trim();
+    (!url.is_empty()).then_some(url)
+}
+
+/// Where the body of a `<tag>` opened before `i` ends: at `</tag` followed
+/// by a space, a `/` or a `>`, as a browser ends it, or at the end.
+fn closing(lower: &str, mut i: usize, tag: &str) -> usize {
+    let close = format!("</{tag}");
+    while let Some(e) = lower[i..].find(&close) {
+        let at = i + e;
+        match lower.as_bytes().get(at + close.len()) {
+            None => return at,
+            Some(b) if b.is_ascii_whitespace() || *b == b'/' || *b == b'>' => return at,
+            Some(_) => i = at + close.len(),
+        }
+    }
+    lower.len()
+}
+
+/// `part`'s addresses and refusals, read at `line` of the file, into `r`.
+fn merge(r: &mut Read, part: Read, line: usize) {
+    let base = line - 1;
+    r.refs.extend(part.refs.into_iter().map(|mut s| {
+        s.line += base;
+        s
+    }));
+    r.refusals.extend(part.refusals.into_iter().map(|w| {
+        match w
+            .strip_prefix("line ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(n, why)| Some((n.parse::<usize>().ok()?, why)))
+        {
+            Some((n, why)) => format!("line {}:{why}", n + base),
+            None => w,
+        }
+    }));
 }
 
 /// A tag's attributes from `i`, each lower-cased name with its value and
@@ -126,48 +256,186 @@ fn attributes(text: &str, mut i: usize) -> (Vec<(String, String, usize)>, usize)
     }
 }
 
-/// A style sheet: what each `@import` and `url()` loads.
+/// One character of a sheet, its escapes decoded, with its line.
+#[derive(Clone, Copy)]
+struct Ch {
+    ch: char,
+    /// Written as an escape: never a quote, a bracket or a comment's mark.
+    esc: bool,
+    line: usize,
+}
+
+/// A sheet's characters, each escape decoded as a browser decodes it: a
+/// backslash and up to six hex digits (and one space after them), or a
+/// backslash and any other character but a line's end.
+fn decode(text: &str) -> Vec<Ch> {
+    let s: Vec<char> = text.chars().collect();
+    let mut out = Vec::with_capacity(s.len());
+    let mut line = 1;
+    let mut i = 0;
+    while i < s.len() {
+        let here = line;
+        if s[i] == '\\' && s.get(i + 1).is_some_and(|c| *c != '\n') {
+            let hex: String = s[i + 1..]
+                .iter()
+                .take(6)
+                .take_while(|c| c.is_ascii_hexdigit())
+                .collect();
+            let ch = if hex.is_empty() {
+                i += 2;
+                s[i - 1]
+            } else {
+                i += 1 + hex.len();
+                if s.get(i).is_some_and(|c| c.is_whitespace()) {
+                    if s[i] == '\n' {
+                        line += 1;
+                    }
+                    i += 1;
+                }
+                u32::from_str_radix(&hex, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .filter(|c| *c != '\0')
+                    .unwrap_or('\u{fffd}')
+            };
+            out.push(Ch {
+                ch,
+                esc: true,
+                line: here,
+            });
+            continue;
+        }
+        if s[i] == '\n' {
+            line += 1;
+        }
+        out.push(Ch {
+            ch: s[i],
+            esc: false,
+            line: here,
+        });
+        i += 1;
+    }
+    out
+}
+
+/// The functions whose strings are addresses, as `url()`'s are.
+const LOADING: [&str; 3] = ["image-set", "-webkit-image-set", "src"];
+
+/// A style sheet: what each `@import`, `url()`, `image-set()` and `src()`
+/// loads, read through its escapes and comments.
 pub fn css(text: &str) -> Read {
     let mut r = Read::default();
-    let b = text.as_bytes();
+    let c = decode(text);
+    let plain = |i: usize, ch: char| c.get(i).is_some_and(|x| x.ch == ch && !x.esc);
+    let name_char = |i: usize| {
+        c.get(i).is_some_and(|x| {
+            x.esc || x.ch.is_alphanumeric() || x.ch == '-' || x.ch == '_' || !x.ch.is_ascii()
+        })
+    };
+    let add = |r: &mut Read, url: String, line: usize, code: bool| {
+        r.refs.push(Ref { url, line, code });
+    };
+    // After an `@import`, its string or `url()` is a sheet.
+    let mut import = false;
+    // The depth of brackets, and the depths of open functions whose strings
+    // load.
+    let mut depth = 0usize;
+    let mut loading: Vec<usize> = Vec::new();
     let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                let stop = text[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
-                let body = text[i + 2..stop.min(b.len())].trim_start();
-                if (body.starts_with('#') || body.starts_with('@'))
-                    && body[1..].trim_start().starts_with("sourceMappingURL=")
-                {
-                    r.refusals
-                        .push(format!("line {}: a source map", line_at(text, i)));
-                }
-                i = stop;
+    while i < c.len() {
+        let line = c[i].line;
+        if plain(i, '/') && plain(i + 1, '*') {
+            let from = i + 2;
+            i = from;
+            while i < c.len() && !(plain(i, '*') && plain(i + 1, '/')) {
+                i += 1;
             }
-            q @ (b'"' | b'\'') => {
-                let stop = text[i + 1..].find(q as char).map_or(b.len(), |e| i + 1 + e);
-                if text[..i].trim_end().ends_with("@import") {
-                    r.refs.push(Ref {
-                        url: text[i + 1..stop].to_string(),
-                        line: line_at(text, i),
-                        script: false,
-                    });
-                }
-                i = stop + 1;
+            let body: String = c[from..i.min(c.len())].iter().map(|x| x.ch).collect();
+            let body = body.trim_start();
+            if (body.starts_with('#') || body.starts_with('@'))
+                && body[1..].trim_start().starts_with("sourceMappingURL=")
+            {
+                r.refusals.push(format!("line {line}: a source map"));
             }
-            _ if b[i..].len() >= 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") => {
-                let from = i + 4;
-                let stop = text[from..].find(')').map_or(b.len(), |e| from + e);
-                let url = text[from..stop].trim().trim_matches(['"', '\'']);
-                r.refs.push(Ref {
-                    url: url.to_string(),
-                    line: line_at(text, i),
-                    script: false,
-                });
-                i = stop + 1;
-            }
-            _ => i += 1,
+            i += 2;
+            continue;
         }
+        if plain(i, '"') || plain(i, '\'') {
+            let q = c[i].ch;
+            let mut s = String::new();
+            i += 1;
+            while i < c.len() && !plain(i, q) && !plain(i, '\n') {
+                if plain(i, '\\') {
+                    i += 2;
+                    continue;
+                }
+                s.push(c[i].ch);
+                i += 1;
+            }
+            i += 1;
+            if import || !loading.is_empty() {
+                add(&mut r, s, line, import);
+            }
+            import = false;
+            continue;
+        }
+        if plain(i, '@') {
+            let from = i + 1;
+            i = from;
+            while name_char(i) {
+                i += 1;
+            }
+            let word: String = c[from..i].iter().map(|x| x.ch).collect();
+            import = word.eq_ignore_ascii_case("import");
+            continue;
+        }
+        if name_char(i) {
+            let from = i;
+            while name_char(i) {
+                i += 1;
+            }
+            if !plain(i, '(') {
+                import = false;
+                continue;
+            }
+            let word: String = c[from..i]
+                .iter()
+                .map(|x| x.ch.to_ascii_lowercase())
+                .collect();
+            i += 1;
+            let mut open = i;
+            while c.get(open).is_some_and(|x| x.ch.is_whitespace() && !x.esc) {
+                open += 1;
+            }
+            if word == "url" && !(plain(open, '"') || plain(open, '\'')) {
+                let mut stop = open;
+                while stop < c.len() && !plain(stop, ')') {
+                    stop += 1;
+                }
+                let url: String = c[open..stop].iter().map(|x| x.ch).collect();
+                add(&mut r, url.trim().to_string(), line, import);
+                import = false;
+                i = stop + 1;
+                continue;
+            }
+            depth += 1;
+            if word == "url" || LOADING.contains(&word.as_str()) {
+                loading.push(depth);
+            }
+            continue;
+        }
+        if plain(i, '(') {
+            depth += 1;
+        } else if plain(i, ')') {
+            if loading.last() == Some(&depth) {
+                loading.pop();
+                import = false;
+            }
+            depth = depth.saturating_sub(1);
+        } else if !c[i].ch.is_whitespace() {
+            import = false;
+        }
+        i += 1;
     }
     r
 }
@@ -188,7 +456,7 @@ mod tests {
     fn urls(r: &Read) -> Vec<(&str, usize, bool)> {
         r.refs
             .iter()
-            .map(|r| (r.url.as_str(), r.line, r.script))
+            .map(|r| (r.url.as_str(), r.line, r.code))
             .collect()
     }
 
