@@ -238,12 +238,15 @@ fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[Str
                 o.push(("previews".to_string(), p));
             }
             // The queue's own file beside the health file carries what the
-            // dashboard draws of the queue itself (#3897).
+            // dashboard draws of the queue itself (#3897). The starts are
+            // there only when the health record says read-only, as is the
+            // readOnly field itself (#4080).
             let queue = fs::read_to_string(beside(file, "status.json"))
                 .ok()
                 .and_then(|t| J::parse(&t));
             if let (J::Obj(o), Some(q)) = (&mut said, queue.as_ref()) {
-                o.extend(queue_fields(q));
+                let read_only = health.get("checks").get("readOnly").is_true();
+                o.extend(queue_fields(q, read_only));
             }
             tehas_core::outln!("{}", said.dump())
         }
@@ -887,7 +890,12 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         J::Obj(o) => J::Obj(o.iter().filter(|(k, _)| k != "reason").cloned().collect()),
         other => other.clone(),
     };
-    let running = checks.get("cycles").items().iter().map(cycle_row).collect();
+    let running = checks
+        .get("cycles")
+        .items()
+        .iter()
+        .filter_map(cycle_row)
+        .collect();
     let planning = checks
         .get("plans")
         .items()
@@ -973,11 +981,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         .collect())
     };
     // The last start's entry of the health file, in a running row's shape.
+    // A file that names no last, or one whose number cannot be a row the
+    // contract allows, is null here and the key is left out below: the
+    // field is never null in the answer.
     let last = checks.get("last");
-    let last_row = if matches!(last, J::Obj(_)) {
-        cycle_row(last)
-    } else {
-        J::Null
+    let last_row = match last {
+        J::Obj(_) => cycle_row(last).unwrap_or(J::Null),
+        _ => J::Null,
     };
     let mut fields = vec![
         ("api", J::num(1.0)),
@@ -1002,7 +1012,8 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("order", checks.get("order").or(&J::Null).clone()),
         ("running", J::Arr(running)),
         // Left out when the health file names no last, as files written
-        // before it did not.
+        // before it did not, and when its last is no row the contract
+        // allows. The schema types it an object, never null.
         ("last", last_row),
         ("planning", J::Arr(planning)),
         ("demand", demand),
@@ -1070,9 +1081,28 @@ pub fn previews(list: &J) -> Option<J> {
     ))
 }
 
+/// A whole number the contract allows for a cycle's number or its attempt:
+/// an integer, at least one (api/status.schema.json). A copy keeps this
+/// limit rather than the file's value (#4080).
+fn whole_at_least_one(v: &J) -> bool {
+    v.as_f64().is_some_and(|n| n.fract() == 0.0 && n >= 1.0)
+}
+
+/// A word the contract asks to say something: a string that is not empty
+/// (api/status.schema.json). A copy keeps this limit (#4080).
+fn not_empty(v: &J) -> bool {
+    v.as_str().is_some_and(|s| !s.is_empty())
+}
+
 /// One cycle of the health file as the answer lists it: a running cycle, or
-/// the last one. The same shape for both, so one reader serves them.
-fn cycle_row(c: &J) -> J {
+/// the last one. The same shape for both, so one reader serves them. The
+/// copies keep the limits the schema declares for their fields, and a row
+/// whose number cannot be one the contract allows is no row (None): the
+/// field is required (#4080).
+fn cycle_row(c: &J) -> Option<J> {
+    if !whole_at_least_one(c.get("issue")) {
+        return None;
+    }
     let mut f = vec![("issue", c.get("issue").clone())];
     let part = |k: &str| c.get(k).as_f64().filter(|n| n.fract() == 0.0);
     if let Some(id) = part("issue")
@@ -1093,16 +1123,22 @@ fn cycle_row(c: &J) -> J {
             f.push((k, c.get(k).clone()));
         }
     }
-    for k in ["status", "statusText", "console"] {
-        if matches!(c.get(k), J::Str(_)) {
-            f.push((k, c.get(k).clone()));
-        }
+    // status and console say something or are left out; statusText has no
+    // floor of its own.
+    if not_empty(c.get("status")) {
+        f.push(("status", c.get("status").clone()));
+    }
+    if matches!(c.get("statusText"), J::Str(_)) {
+        f.push(("statusText", c.get("statusText").clone()));
+    }
+    if not_empty(c.get("console")) {
+        f.push(("console", c.get("console").clone()));
     }
     // The view's time of the last report, named as the queue's rows name it.
     if matches!(c.get("time"), J::Str(_)) {
         f.push((queue_lists::UPDATED_AT, c.get("time").clone()));
     }
-    if matches!(c.get("attempt"), J::Num(_)) {
+    if whole_at_least_one(c.get("attempt")) {
         f.push(("attempt", c.get("attempt").clone()));
     }
     // Where the step is, each only when known. Driver-specific, so it
@@ -1122,7 +1158,7 @@ fn cycle_row(c: &J) -> J {
     if !p.is_empty() {
         f.push(("progress", obj(p)));
     }
-    obj(f)
+    Some(obj(f))
 }
 
 /// One start of a read-only instance as the answer lists it. A row the
@@ -1157,12 +1193,14 @@ fn start_row(r: &J) -> Option<J> {
 }
 
 /// The queue facts of the queue's own file beside the health file, as the
-/// dashboard draws them: the four lists, the links beside them, and whether
-/// the last round found no resources. A list is there when the file names
-/// it as an array; the links and the word are left out when the file gives
-/// them incompletely, and all of it when the file is not there, cannot be
-/// read, or is not valid JSON, as on a host that never polled.
-fn queue_fields(q: &J) -> Vec<(String, J)> {
+/// dashboard draws them: the four lists, the links beside them, whether the
+/// last round found no resources, and the starts of a read-only instance.
+/// A list is there when the file names it as an array; the links and the
+/// word are left out when the file gives them incompletely, and all of it
+/// when the file is not there, cannot be read, or is not valid JSON, as on
+/// a host that never polled. `read_only` is what the health record says,
+/// and the starts follow it rather than the queue file's own word (#4080).
+fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
     let mut out = Vec::new();
     for (name, closed) in [
         (queue_lists::QUEUED, false),
@@ -1201,12 +1239,14 @@ fn queue_fields(q: &J) -> Vec<(String, J)> {
     if matches!(q.get("noResources"), J::Bool(_)) {
         out.push(("noResources".to_string(), q.get("noResources").clone()));
     }
-    // The starts a read-only instance left, as the queue's own file holds
-    // them. The word `readOnly` stays what health says, a bool; this table
-    // is the field beside it, rows that can be shown.
-    let ro = q.get("readOnly");
-    if ro.get("on").is_true() {
-        if let J::Arr(rows) = ro.get("starts") {
+    // The starts a read-only instance left. The word `readOnly` is what
+    // health says, and this table follows it rather than the queue file's
+    // own word (#4080): the field sits beside readOnly and the two say the
+    // same thing. The rows come from the queue's own file, and a file that
+    // is missing or malformed holds no table, as does an instance that is
+    // not read-only.
+    if read_only {
+        if let J::Arr(rows) = q.get("readOnly").get("starts") {
             out.push((
                 "starts".to_string(),
                 J::Arr(rows.iter().filter_map(start_row).collect()),
@@ -1315,7 +1355,7 @@ mod tests {
             ),
             ("noResources", J::Bool(true)),
         ]);
-        let f = queue_fields(&q);
+        let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(
             names,
@@ -1347,12 +1387,12 @@ mod tests {
         // Links without one of the five give no links; a word that is no
         // bool gives no word.
         let q = h(r#"{"queued":[],"links":{"queued":"https://a"},"noResources":"yes"}"#);
-        let f = queue_fields(&q);
+        let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, [queue_lists::QUEUED]);
         // A file that is none of these gives nothing, as on a host that
         // never polled.
-        assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#)).is_empty());
+        assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false).is_empty());
     }
 
     #[test]
@@ -1820,7 +1860,7 @@ mod tests {
                 "not a row"
             ]}}"#,
         );
-        let f = queue_fields(&q);
+        let f = queue_fields(&q, true);
         assert_eq!(
             f.iter()
                 .find(|(k, _)| k == "starts")
@@ -1830,11 +1870,40 @@ mod tests {
                 r#"[{"issue":7,"how":"cycle","at":"2026-10-16T15:00:00Z","workspace":"factory-7","change":{"title":"A fix","branch":"v2/a-fix","body":"Why."}},{"issue":9,"how":"refresh","at":"2026-10-17T08:00:00Z"}]"#
             )
         );
-        // An instance that is not read-only has no such field.
-        assert!(
-            queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#))
-                .iter()
-                .all(|(k, _)| k != "starts")
+        // The table follows what health says, not the queue file's own
+        // word: the same file on an instance that is not read-only gives
+        // no starts (#4080).
+        assert!(queue_fields(&q, false).iter().all(|(k, _)| k != "starts"));
+        // A queue file that is none of these gives nothing, as on a host
+        // that never polled; a missing one (null) and one of another shape
+        // are no file at all for this table (#4080).
+        for q in [
+            h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#),
+            J::Null,
+            h(r#"["not","an","object"]"#),
+            h(r#""read only, says the file""#),
+            h(r#"{"readOnly":{"on":true,"starts":"not a list"}}"#),
+            h(r#"{"readOnly":{"on":true,"starts":{"issue":7}}}"#),
+        ] {
+            assert!(
+                queue_fields(&q, true).iter().all(|(k, _)| k != "starts"),
+                "{}",
+                q.dump()
+            );
+        }
+        // The queue file's own word asks for nothing the health record
+        // refuses: a section whose `on` says false still gives its rows
+        // when the instance is read-only, for rows is all the word holds.
+        let f = queue_fields(
+            &h(r#"{"readOnly":{"on":false,"starts":[{"issue":7,"how":"cycle"}]}}"#),
+            true,
+        );
+        assert_eq!(
+            f.iter()
+                .find(|(k, _)| k == "starts")
+                .map(|(_, v)| v.dump())
+                .as_deref(),
+            Some(r#"[{"issue":7,"how":"cycle"}]"#)
         );
     }
 
@@ -1942,6 +2011,67 @@ mod tests {
         );
         // The last start shares the running row's shape, so it says null too.
         assert_eq!(said.get("last").dump(), r#"{"issue":11,"since":null}"#);
+    }
+
+    /// The copies keep the limits the schema declares for their fields
+    /// (#4080): a number that is no whole number at least one is not
+    /// copied, a word that says nothing is not copied, and a row whose
+    /// number the contract cannot carry is no row at all. A last that is
+    /// no row is no field either, so the answer never says last null.
+    #[test]
+    fn the_copies_keep_the_limits_the_schema_declares() {
+        let health = h(r#"{"status":"pass","checks":{"cycles":[
+              {"issue":12,"startedAt":"2026-10-17T13:50:20Z","attempt":0},
+              {"issue":13,"startedAt":"2026-10-17T13:50:20Z","attempt":-2},
+              {"issue":14,"startedAt":"2026-10-17T13:50:20Z","attempt":1.5},
+              {"issue":15,"startedAt":"2026-10-17T13:50:20Z","status":"","console":""},
+              {"issue":16,"startedAt":"2026-10-17T13:50:20Z","status":"running","statusText":"","console":"c-16.txt"},
+              {"issue":17,"startedAt":"2026-10-17T13:50:20Z","statusText":""},
+              {"issue":0,"startedAt":"2026-10-17T13:50:20Z"},
+              {"issue":-1,"startedAt":"2026-10-17T13:50:20Z"},
+              {"issue":3.5,"startedAt":"2026-10-17T13:50:20Z"},
+              {"startedAt":"2026-10-17T13:50:20Z","attempt":2},
+              {"issue":null,"startedAt":"2026-10-17T13:50:20Z"},
+              {"issue":"7","startedAt":"2026-10-17T13:50:20Z"}]}}"#);
+        assert_eq!(
+            status_json(&health, NOW, false).get("running").dump(),
+            r#"[{"issue":12,"since":"2026-10-17T13:50:20Z"},{"issue":13,"since":"2026-10-17T13:50:20Z"},{"issue":14,"since":"2026-10-17T13:50:20Z"},{"issue":15,"since":"2026-10-17T13:50:20Z"},{"issue":16,"since":"2026-10-17T13:50:20Z","status":"running","statusText":"","console":"c-16.txt"},{"issue":17,"since":"2026-10-17T13:50:20Z","statusText":""}]"#
+        );
+        // The last start is said in the same shape, so its number carries
+        // the same weight: a last the contract cannot carry leaves the key
+        // out, and the answer never holds a last that is null.
+        let keys = |v: &J| -> Vec<String> {
+            match v {
+                J::Obj(o) => o.iter().map(|(k, _)| k.clone()).collect(),
+                _ => vec![],
+            }
+        };
+        let good = h(
+            r#"{"status":"pass","checks":{"last":{"issue":18,"startedAt":"2026-10-17T09:00:00Z","attempt":2}}}"#,
+        );
+        assert_eq!(
+            status_json(&good, NOW, false).get("last").dump(),
+            r#"{"issue":18,"cycle":"18-2","since":"2026-10-17T09:00:00Z","attempt":2}"#
+        );
+        for last in [
+            r#"{"issue":0,"startedAt":"2026-10-17T09:00:00Z"}"#,
+            r#"{"startedAt":"2026-10-17T09:00:00Z"}"#,
+            r#"{"issue":null,"startedAt":"2026-10-17T09:00:00Z"}"#,
+            r#"{"issue":"7","startedAt":"2026-10-17T09:00:00Z"}"#,
+        ] {
+            let said = status_json(
+                &h(&format!(
+                    r#"{{"status":"pass","checks":{{"last":{last}}}}}"#
+                )),
+                NOW,
+                false,
+            );
+            assert!(
+                !keys(&said).contains(&"last".to_string()),
+                "the answer names a last it cannot carry: {}",
+                said.dump()
+            );
+        }
     }
 
     #[test]

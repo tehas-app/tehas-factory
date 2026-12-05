@@ -24,7 +24,7 @@
     },
     "readOnly": {"const": true},
     "starts": {
-      "description": "The starts a read-only instance left, from the queue's own file: what each start left, and under change the pull request the cycle would have opened. There when the queue's file is a read-only instance's; left out on any other, as is readOnly. A row is left out when it cannot be shown.",
+      "description": "The starts a read-only instance left, from the queue's own file: what each start left, and under change the pull request the cycle would have opened. There when the instance is read-only, as is readOnly, and the queue's own file holds its starts. A row is left out when it cannot be shown.",
       "type": "array",
       "items": {
         "type": "object",
@@ -43,7 +43,7 @@
             "properties": {
               "title": {"type": "string"},
               "branch": {"type": "string"},
-              "body": {"description": "The body, at most four thousand characters.", "type": "string"}
+              "body": {"description": "The body, at most four thousand characters.", "type": "string", "maxLength": 4000}
             }
           }
         }
@@ -128,8 +128,8 @@
       }
     },
     "last": {
-      "description": "The factory's last start, its ending once the cycle ended, in a running cycle's row shape. Left out when the health file names no last, as the files written before tehas 2.1 did.",
-      "type": ["object", "null"],
+      "description": "The factory's last start, its ending once the cycle ended, in a running cycle's row shape. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number cannot be one the contract allows. The field is never null.",
+      "type": "object",
       "required": ["issue", "since"],
       "additionalProperties": false,
       "properties": {
