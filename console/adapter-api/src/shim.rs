@@ -169,11 +169,15 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// what the host copies of each answer is held to `ANSWER`. The engine
     /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
     /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
+    /// The component's imports are held to the world first (`imports`):
+    /// a component that asks for more than the host gives is refused
+    /// before any of its code runs.
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
     ) -> wasmtime::Result<Adapter<T>> {
+        crate::imports::check(component, store.engine())?;
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
         let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
