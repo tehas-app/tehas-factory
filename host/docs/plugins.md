@@ -215,7 +215,10 @@ item or a blockquote, such as `- # Steps` or `> ## Note`, moves down
 too, at any depth. Code is kept as written. A skill whose headings start
 at `###` or deeper is kept as written. After the move the text is still
 at most 8192 bytes. A heading underlined with `===` or `---` is refused,
-in a list item or a blockquote too: write it with `#`.
+in a list item or a blockquote too: write it with `#`. A link reference
+definition is refused too, wherever it is: it renders as nothing, so its
+label, its address and its title are text a model reads and a person
+never sees. Write the link out, such as `[text](address)`.
 
 Two shapes that readers of Markdown read in different ways are refused
 too: a list item with nothing in it after a marker on a line of its
