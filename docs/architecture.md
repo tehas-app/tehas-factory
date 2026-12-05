@@ -767,13 +767,21 @@ T5's last steps, planned for 2.1 (#3768).
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
-The max today is **178** (181 at TF-B54, 2026-11-30, three fewer since): the pattern took clauses
-for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields of names
-ending in status or code, and `HTTP {}` format strings, and counts 20
-the old pattern missed (core 14, ops 5, dispatch 1); the max moved
-because the pattern now sees more, not because code added calls. The
-198 above stands as the alpha.1 history. console/src/top.rs is allowed:
-its 401 and 201 are the clamped test's terminal columns and rows.
+The max today is **158** (the v3 move of 2026-12-05: the check is the
+standard's rust library's from there on, whose pattern is the pre-TF-B54
+one, and v3 keeps the pattern with the standard: a repository holds
+scope and counts, never a pattern. Measured 158 at the merge base's tree
+and at the head's, both under the library's pattern; the 20 places the
+repository's added clauses saw leave the count with them, not the code,
+and the reads they pinned stay the T4 work of #3774. Before the move:
+**178** (181 at TF-B54, 2026-11-30, three fewer since), where the pattern
+took clauses for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields
+of names ending in status or code, and `HTTP {}` format strings, and
+counted 20 the old pattern missed (core 14, ops 5, dispatch 1); the max
+moved then because the pattern saw more, not because code added calls).
+The 198 above stands as the alpha.1 history. console/src/top.rs is
+allowed: its 401 and 201 are the clamped test's terminal columns and
+rows.
 
 Cause: gh's error text, which names GitHub's HTTP statuses, is still
 read outside the adapter to classify a failure, and most of the count is
@@ -830,6 +838,37 @@ At the rc, the store's SQL fixtures of v0.30 to v0.32 (10), core's draft
 samples (4) and mcp's log sample (1) are allowed by name, a floor in the
 table under "Departures and floors": `tests-stub-gh` was 169 then; 147
 on 2026-12-01.
+
+### The shipped front end (v3 R11 to R13)
+
+The code this repository ships to a browser is `host/fun`: the factory's
+pages under `host/fun/factory`, their five islands and the kit in
+`host/fun/kit`. The kit's Solid and its declarations are the only vendor
+files, each named with a sha256 in `host/fun/kit/MANIFEST`, and the
+browser test checks those hashes. The checks of R11 to R13 came in with
+the v3 move of 2026-12-05; what stays open is here.
+
+- `ts-escape`, 14: the kit's own feed, state, island, press, request and
+  stream carry the page's JSON as `any` by their contract (9 places),
+  and the vendored `host/fun/kit/vendor/solid.d.ts` keeps 5: its hash in
+  the MANIFEST is its pin, it is not edited here, the same way the
+  standard's two vendored scripts stand in `py-escape`. End: #4258, the
+  kit's typing of what its feed and state answer.
+- `rs-escape`, 292, and `sh-escape`, 151: both hold today's count and
+  both have a ticket. #4256 takes the harness fields the tests never
+  read out of the Rust first. #4257 holds the two `bootstrap.sh` places;
+  the `test/` part falls with #2597, the T15 ports of the shell tests to
+  Rust, file by file.
+- The plain page scripts that poll the live files with a direct fetch
+  (`dock.js`, `epics-view.js`, `versions.js`, `tehas-factory-tail.js`
+  and the host bridge `host-bridge.js`, which the kit's feed itself
+  reads through) are page code, outside the island and render files
+  R11's `kit-own-fetch` counts: #4237, the front-end clean-up, holds
+  them as its finding.
+- `py-escape` is 0 and `mypy --strict` is not in CI over the
+  repository's own two scripts yet. New Python enters typed, as R12 asks
+  of new code. The checker job of the standard's CI table is open work,
+  and #4237 names tsc over the page scripts outside the kit.
 
 ### Temporary rises
 
