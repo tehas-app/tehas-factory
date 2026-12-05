@@ -186,6 +186,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -695,11 +696,29 @@ mod wiring {
     /// adapter finds it: in /usr/bin or /bin. It runs with the adapter's
     /// own environment either way.
     fn curl() -> tehas_github::Curl {
+        curl_on_path().map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    fn curl_on_path() -> Option<std::path::PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
             .map(|d| d.join("curl"))
             .find(|p| tehas_core::file::runnable(p))
-            .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    /// Who a person's token is: the login GitHub's `GET /user` names, asked
+    /// through the adapter's authorised curl, found as [`curl`] finds it.
+    /// None for a repository that is not `owner/name`.
+    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
+        use tehas_github::Trade;
+        let curl = curl_on_path().map_or_else(
+            tehas_github::AuthorisedCurl::default,
+            tehas_github::AuthorisedCurl::at,
+        );
+        let access = tehas_github::Access::new(curl, repo)?;
+        Some(Box::new(move |token: &str| {
+            access.user(token).map(|person| person.login)
+        }))
     }
 
     /// A mark as the adapter spells it, for a command that writes its label

@@ -2112,11 +2112,11 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | any | The session's own, as Docker reports it |
-| 1 | `--disposable`: the branch could not be fetched from the product's remote; nothing made, no container |
+| 1 | `--disposable`: the branch could not be fetched from the product's remote, or with `--login` GitHub could not be asked whose the token is; nothing made, no container |
 | 4 | With `--issue`: an image or file the issue links could not be fetched; no container |
-| 64 | A bad argument, no bot token or no git identity; no container |
+| 64 | A bad argument, no bot token or no git identity; with `--login`: no `--disposable`, no token given for the login in time, or a token GitHub does not take as the login's; no container |
 | 74 | `--disposable`: the session ended and what it leaves could not all be removed |
-| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, a session without it names what a disposable one left, or `<name>.disposable` is not a regular file; no container |
+| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, or with `--login` a session that acts as the login is open; no container |
 
 ### tehas index
 

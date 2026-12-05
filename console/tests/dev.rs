@@ -19,7 +19,7 @@ use common::*;
 use docker_args::*;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::{symlink, MetadataExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, Once};
@@ -2201,4 +2201,388 @@ fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
     assert_eq!(read(d.devs.join("p-rex/mine.txt")), "mine\n");
     assert!(d.devs.join("p-rex.disposable").is_dir());
     assert_eq!(d.containers(), 0);
+}
+
+// --- A session that acts as its caller (--login) -----------------------------
+
+/// The curl of the caller cases: what it is given on standard input is
+/// recorded, and it answers `GET /user` with `$T/fx/user.answer`.
+const CURL_USER: &str = r#"cat >>"$T/calls/curl.stdin"
+cat "$T/fx/user.answer""#;
+
+/// How the caller gives a session its first token.
+enum Give<'a> {
+    /// With `console dev token`, as a caller does.
+    Command(&'a str),
+    /// Put in the login's directory by a hand, in one rename, as no write
+    /// of the command could: a token GitHub no longer takes, say.
+    Planted(&'a str),
+}
+
+impl Dev {
+    /// GitHub answers that a token is `login`'s, or with `status` alone.
+    fn user_is(&self, status: u16, login: &str) {
+        self.w.stub("curl", CURL_USER);
+        let body = format!("{{\"id\":1,\"login\":\"{login}\"}}");
+        self.w
+            .fx("fx/user.answer", &format!("HTTP/2 {status}\r\n\r\n{body}"));
+    }
+
+    /// The caller writes `token` for `login`, as the factory's user, on
+    /// standard input.
+    fn give(&self, login: &str, token: &str) -> Run {
+        let console = self.t().join("tree/libexec/console");
+        self.w.sh(&format!(
+            "printf '%s\\n' {} | {} dev token {}",
+            quote(token),
+            console.display(),
+            quote(login)
+        ))
+    }
+
+    /// The token directory of `login`.
+    fn logins(&self, login: &str) -> PathBuf {
+        self.w.at().login_token_dir(login)
+    }
+
+    /// The lock a session that acts as `login` holds.
+    fn login_lock(&self, login: &str) -> PathBuf {
+        self.w
+            .at()
+            .token_dir(TokenDir::Logins)
+            .join(format!("{login}.lock"))
+    }
+
+    /// What a session that acts as `login` has made, held by another
+    /// process: its lock and its directory.
+    fn open_as(&self, login: &str) -> Holder {
+        let held = hold(&self.login_lock(login));
+        fs::create_dir_all(self.logins(login)).unwrap();
+        fs::set_permissions(self.logins(login), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(
+            self.logins(login).parent().unwrap(),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        held
+    }
+
+    /// tehas dev with these words as a host runs it, and its caller giving
+    /// the first token for `login` once the session has made the login's
+    /// directory. What the giving printed is `calls/give.out`, its status
+    /// `calls/give.rc`.
+    fn dev_giving(&self, words: &[&str], login: &str, give: Give) -> Run {
+        let dir = quote(&self.logins(login).display().to_string());
+        let console = self.t().join("tree/libexec/console");
+        let giving = match give {
+            Give::Command(token) => format!(
+                "printf '%s\\n' {} | '{}' dev token {} >\"$T/calls/give.out\" 2>&1; echo $? >\"$T/calls/give.rc\"",
+                quote(token),
+                console.display(),
+                quote(login)
+            ),
+            Give::Planted(token) => format!(
+                "printf '%s\\n' {} >{dir}/.planted && mv {dir}/.planted {dir}/token",
+                quote(token)
+            ),
+        };
+        let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
+        let cmd = self.t().join("tree/bin/tehas");
+        let r = self.w.sh(&format!(
+            "( i=0; while [ ! -d {dir} ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done; \
+             [ -d {dir} ] && {{ {giving}; }} ) </dev/null >/dev/null 2>&1 &\n\
+             {} dev {}\nrc=$?\nwait\nexit $rc",
+            cmd.display(),
+            words.join(" "),
+        ));
+        assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
+        r
+    }
+}
+
+fn mode_of(p: &Path) -> u32 {
+    fs::symlink_metadata(p).unwrap().mode() & 0o777
+}
+
+#[test]
+fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
+    let d = Dev::new("caller-keep");
+    d.user_is(200, "Alice");
+    // No session: nothing asked, nothing made, 3.
+    let r = d.give("Alice", "ghu_one");
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "no session acts as alice");
+    assert!(!d.logins("alice").exists());
+    assert_eq!(d.w.calls("curl"), "");
+    // A directory a session killed before its end left, whose lock no one
+    // holds: nothing is put in it.
+    fs::create_dir_all(d.logins("alice")).unwrap();
+    let r = d.give("alice", "ghu_one");
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(names(&d.logins("alice"), |_| true), Vec::<String>::new());
+    // While a session of the login runs: kept after one question.
+    let held = d.open_as("alice");
+    let r = d.give("Alice", "ghu_one");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let file = d.logins("alice").join("token");
+    assert_eq!(read(&file), "ghu_one\n");
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(mode_of(&d.logins("alice")), 0o700);
+    assert_eq!(mode_of(d.logins("alice").parent().unwrap()), 0o700);
+    // One call, and the token only on its standard input.
+    assert_eq!(d.w.calls("curl").lines().count(), 1);
+    lacks(&d.w.calls("curl"), "ghu_one");
+    assert!(d.w.calls("curl").trim_end().ends_with(".com/user"));
+    has(
+        &d.w.calls("curl.stdin"),
+        "header = \"Authorization: Bearer ghu_one\"",
+    );
+    lacks(&r.out, "ghu_one");
+    // The caller writes it again before it expires: it is replaced whole.
+    let r = d.give("alice", "ghu_two");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(&file), "ghu_two\n");
+    assert_eq!(names(&d.logins("alice"), |_| true), ["token"]);
+    held.release();
+    let r = d.give("alice", "ghu_three");
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(read(&file), "ghu_two\n");
+}
+
+#[test]
+fn a_token_github_does_not_take_as_the_logins_is_not_kept() {
+    let d = Dev::new("caller-refused");
+    let _held = d.open_as("alice");
+    d.user_is(200, "bob");
+    let r = d.give("alice", "ghu_bob");
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "the token is bob's, not alice's");
+    assert!(!d.logins("alice").join("token").exists());
+    d.user_is(401, "");
+    let r = d.give("alice", "ghu_old");
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "does not take the token");
+    assert!(!d.logins("alice").join("token").exists());
+    // Asked nothing: no token, a token of another kind, or not a login.
+    d.again();
+    d.user_is(200, "alice");
+    let r = d.give("alice", "");
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "no token on standard input");
+    for other in ["ghp_classic", "gho_oauth", "github_pat_x"] {
+        let r = d.give("alice", other);
+        assert_eq!(r.rc, 64, "{}", r.out);
+        has(&r.out, "not a GitHub App user access token");
+        lacks(&r.out, other);
+    }
+    let r = d.give("../alice", "ghu_x");
+    assert_eq!(r.rc, 64, "{}", r.out);
+    assert_eq!(d.w.calls("curl"), "");
+    assert!(!d.logins("alice").join("token").exists());
+}
+
+#[test]
+fn a_session_with_a_login_reads_its_callers_token_from_its_directory_alone() {
+    let d = Dev::new("caller-session");
+    // The mounts of the same session acting as the App.
+    let r = d.dev(&["p-alice", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let session = d.w.at().token_dir(TokenDir::Session);
+    let callers = d.logins("alice");
+    let want: Vec<String> = d
+        .after("-v")
+        .into_iter()
+        .map(|m| {
+            m.replace(
+                &session.display().to_string(),
+                &callers.display().to_string(),
+            )
+        })
+        .collect();
+    d.again();
+    d.user_is(200, "alice");
+    // The container finds the token there, and the caller rewrites it while
+    // the session runs.
+    let console = d.t().join("tree/libexec/console");
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}\ncat '{dir}/token' >>\"$T/calls/docker.seen\"\n\
+             printf 'ghu_two\\n' | '{console}' dev token alice >/dev/null 2>&1\n\
+             cat '{dir}/token' >>\"$T/calls/docker.seen\"",
+            docker(),
+            dir = callers.display(),
+            console = console.display(),
+        ),
+    );
+    d.w.clear_calls();
+    let r = d.dev_giving(
+        &["p-alice", "--disposable", "--login", "Alice"],
+        "alice",
+        Give::Command("ghu_one"),
+    );
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/give.rc")), "0\n");
+    has(&r.out, "waiting up to 120 seconds for the token of alice");
+    assert_eq!(read(d.t().join("calls/docker.seen")), "ghu_one\nghu_two\n");
+    assert_eq!(sorted(d.after("-v")), sorted(want));
+    assert_eq!(
+        d.exactly(&format!("{}:/run/tehas/github:ro", callers.display())),
+        1
+    );
+    lacks(&d.session_args().join("\n"), "github-session");
+    // No GH_TOKEN: not by name to the container, not to the docker client.
+    let mut env: Vec<&str> = WANT_ENV.to_vec();
+    env.retain(|n| *n != "GH_TOKEN");
+    let got: Vec<String> = d
+        .after("-e")
+        .iter()
+        .map(|e| e.split('=').next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        sorted(got),
+        sorted(env.iter().map(|s| s.to_string()).collect())
+    );
+    assert_eq!(read(d.t().join("calls/docker.token.1")), "\n");
+    let args = d.session_args().join("\n");
+    lacks(&args, "ghu_");
+    lacks(&r.out, "ghu_");
+    // One question at the first token, one at the start, one at the rewrite.
+    assert_eq!(d.w.calls("curl").lines().count(), 3);
+    has(&r.out, "acts on GitHub as alice");
+    // Gone with the session, and a write after its end puts nothing back.
+    assert!(!callers.exists());
+    has(&r.out, "removed the token of alice");
+    assert_eq!(d.devs_with("p-alice"), Vec::<String>::new());
+    let r = d.give("alice", "ghu_three");
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert!(!callers.exists());
+}
+
+#[test]
+fn a_session_with_a_login_needs_disposable_and_its_callers_token_in_time() {
+    let d = Dev::new("caller-refusals");
+    d.env(&["TEHAS_DEV_TOKEN_WAIT=1"]);
+    d.user_is(200, "alice");
+    let r = d.dev(&["p-alice", "--login", "alice"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "--login needs --disposable");
+    let r = d.dev(&["p-alice", "--disposable", "--login", "a/b"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    // No token given in time: GitHub is not asked, nothing stays.
+    let r = d.dev(&["p-alice", "--disposable", "--login", "alice"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "no token of alice was given within 1 seconds");
+    assert_eq!(d.w.calls("curl"), "");
+    assert!(!d.logins("alice").exists());
+    // A token GitHub says is another's, or does not take: refused, and the
+    // token goes with the refusal.
+    for (status, login) in [(200, "bob"), (401, "")] {
+        d.user_is(status, login);
+        let r = d.dev_giving(
+            &["p-alice", "--disposable", "--login", "alice"],
+            "alice",
+            Give::Planted("ghu_one"),
+        );
+        assert_eq!(r.rc, 64, "{}", r.out);
+        has(&r.out, "not starting a session");
+        assert!(!d.logins("alice").exists());
+    }
+    // The lock is free again: a later write is not kept.
+    d.user_is(200, "alice");
+    assert_eq!(d.give("alice", "ghu_one").rc, 3);
+    assert_eq!(d.containers(), 0);
+    lacks(&d.w.calls(DOCKER_BIN), "run ");
+    assert_eq!(d.devs_with("p-alice"), Vec::<String>::new());
+}
+
+#[test]
+fn a_second_session_acting_as_a_login_is_refused_while_one_is_open() {
+    let d = Dev::new("caller-one");
+    d.user_is(200, "alice");
+    let held = d.open_as("alice");
+    assert_eq!(d.give("alice", "ghu_one").rc, 0);
+    let r = d.dev(&["p-alice", "--disposable", "--login", "alice"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "a session that acts as alice is open");
+    assert_eq!(d.containers(), 0);
+    // The open session's token is its own: the refused one takes nothing.
+    assert_eq!(read(d.logins("alice").join("token")), "ghu_one\n");
+    held.release();
+}
+
+#[test]
+fn a_session_with_a_login_first_removes_what_sessions_killed_before_their_end_left() {
+    let d = Dev::new("caller-sweep");
+    d.user_is(200, "alice");
+    // bob's session was killed: its lock is free. carol's is open.
+    write(d.logins("bob").join("token"), "ghu_bob\n");
+    let carol = d.open_as("carol");
+    write(d.logins("carol").join("token"), "ghu_carol\n");
+    // A link and a name that is no login are not a session's.
+    let elsewhere = d.t().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, d.logins("dave")).unwrap();
+    fs::create_dir_all(d.logins("x").parent().unwrap().join("Not_A_Login")).unwrap();
+    let r = d.dev_giving(
+        &["p-alice", "--disposable", "--login", "alice"],
+        "alice",
+        Give::Command("ghu_one"),
+    );
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        &format!(
+            "removed {}, a caller's token no session holds",
+            d.logins("bob").display()
+        ),
+    );
+    assert!(!d.logins("bob").exists());
+    assert_eq!(read(d.logins("carol").join("token")), "ghu_carol\n");
+    assert!(d.logins("dave").is_symlink());
+    assert!(elsewhere.is_dir());
+    assert!(d.logins("x").parent().unwrap().join("Not_A_Login").is_dir());
+    assert!(!d.logins("alice").exists());
+    carol.release();
+}
+
+#[test]
+fn of_two_writers_neither_takes_the_others_question_for_a_session() {
+    let d = Dev::new("caller-two-writers");
+    d.user_is(200, "alice");
+    // A directory a session killed before its end left, whose lock no one
+    // holds.
+    fs::create_dir_all(d.logins("alice")).unwrap();
+    let logins = d.logins("alice").parent().unwrap().to_path_buf();
+    // The first writer is asking whether a session of alice runs: it holds
+    // the lock of the login's writes and, for the moment of its question,
+    // the session's lock. The second writer starts then, and must wait for
+    // the writes' lock before it asks, so it never takes the first one's
+    // question for a session: it asks GitHub nothing and keeps nothing.
+    let console = console_of(&d);
+    let r = d.w.sh(&format!(
+        "exec 8>>{writes} && flock 8 && exec 9>>{session} && flock 9 || exit 70\n\
+         ( exec 8>&- 9>&-; printf 'ghu_two\\n' | '{console}' dev token alice >\"$T/calls/second.out\" 2>&1; \
+           echo $? >\"$T/calls/second.rc\" ) &\n\
+         second=$!\n\
+         sleep 1\n\
+         kill -0 $second 2>/dev/null && echo second-waits\n\
+         flock -u 9 && exec 9>&-\n\
+         flock -u 8 && exec 8>&-\n\
+         wait $second",
+        writes = quote(&logins.join("alice.write.lock").display().to_string()),
+        session = quote(&logins.join("alice.lock").display().to_string()),
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "second-waits");
+    let out = read(d.t().join("calls/second.out"));
+    assert_eq!(read(d.t().join("calls/second.rc")).trim(), "3", "{out}");
+    has(&out, "no session acts as alice");
+    assert_eq!(d.w.calls("curl"), "");
+    assert_eq!(names(&d.logins("alice"), |_| true), Vec::<String>::new());
+}
+
+/// The console program a caller runs.
+fn console_of(d: &Dev) -> String {
+    d.t().join("tree/libexec/console").display().to_string()
 }

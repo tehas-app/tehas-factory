@@ -13,7 +13,7 @@
 //!
 //! Every list here is docker options, one word each.
 
-use crate::home::TokenDir;
+use crate::home::{Home, TokenDir};
 use crate::models::{self, ModelFile};
 use crate::plugin;
 use crate::slice::{self, Load, Probe, Usable};
@@ -92,6 +92,50 @@ impl Kind {
     }
 }
 
+/// Whose GitHub token a container acts with. `App`: its kind's, made from
+/// the App, read from the kind's token directory and given as GH_TOKEN by
+/// name. `Caller`: for a session alone, the token its caller gave for the
+/// login named (#3426), read only from that login's token directory, which
+/// the factory names from the login itself. Never in the container's
+/// environment and never on a command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Token<'a> {
+    App,
+    Caller(&'a str),
+}
+
+/// The most characters of a GitHub login.
+const LOGIN_MAX: usize = 39;
+
+/// Whether `login` may name a caller's token directory: a GitHub login as
+/// tehas folds it, so one person has one directory.
+pub fn caller_login_ok(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= LOGIN_MAX
+        && crate::settings::rules::is_login(login)
+        && crate::accounts::folded(login) == login
+}
+
+/// The host directory of the token a container of `kind` reads at
+/// /run/tehas/github, under `home`. Err is the line for standard error.
+fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, String> {
+    match token {
+        Token::App => Ok(kind.app_dir().map(|dir| format!("{home}/{dir}"))),
+        Token::Caller(_) if kind != Kind::Session => {
+            Err("tehas: only a session is given a caller's token".to_string())
+        }
+        Token::Caller(login) if !caller_login_ok(login) => Err(format!(
+            "tehas: not a login a token directory is named for: {login}"
+        )),
+        Token::Caller(login) => Ok(Some(
+            Home::of_text(home)
+                .login_token_dir(login)
+                .display()
+                .to_string(),
+        )),
+    }
+}
+
 /// Where a cycle's container has its issue relay, read and written by both
 /// sides: host/sandbox/gh-shim asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
@@ -107,6 +151,16 @@ pub fn give_cycle_token(cmd: &mut Command) -> &mut Command {
     match env::var(CYCLE_TOKEN) {
         Ok(t) if !t.is_empty() => cmd.env("GH_TOKEN", t),
         _ => cmd.env_remove("GH_TOKEN"),
+    }
+}
+
+/// A docker client that starts a container acting with `token`: the App's
+/// as [`give_cycle_token`] gives it, and for a caller's none at all, so no
+/// token of the host's reaches a container that acts as a person.
+pub fn give_token<'c>(cmd: &'c mut Command, token: Token) -> &'c mut Command {
+    match token {
+        Token::App => give_cycle_token(cmd),
+        Token::Caller(_) => cmd.env_remove("GH_TOKEN"),
     }
 }
 
@@ -402,7 +456,37 @@ pub fn env_options(
     ensemble: &[String],
     tokens: &[String],
 ) -> Vec<String> {
-    env_options_of(kind, who, ensemble, tokens, crate::read_only::on())
+    env_options_with(kind, who, ensemble, tokens, Token::App)
+}
+
+/// [`env_options`] of a container acting with `token`. A caller's token is
+/// read from its directory alone: the container is given no GH_TOKEN.
+pub fn env_options_with(
+    kind: Kind,
+    who: &Identity,
+    ensemble: &[String],
+    tokens: &[String],
+    token: Token,
+) -> Vec<String> {
+    let read_only = crate::read_only::on();
+    let vars = env_options_of(kind, who, ensemble, tokens, read_only);
+    match token {
+        Token::App => vars,
+        Token::Caller(_) => without_gh_token(vars),
+    }
+}
+
+/// The -e options with the one of GH_TOKEN taken out.
+fn without_gh_token(vars: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(vars.len());
+    let mut words = vars.into_iter();
+    while let Some(flag) = words.next() {
+        let value = words.next().unwrap_or_default();
+        if value != "GH_TOKEN" {
+            out.extend([flag, value]);
+        }
+    }
+    out
 }
 
 /// [`env_options`] with the host's read-only setting given, not read: the
@@ -960,6 +1044,13 @@ pub fn settings_ok() -> Result<(), String> {
 /// <host>; the caller also writes <state>/models.json. Asks [`settings_ok`] again, and says
 /// why on Err.
 pub fn prepared_mounts(kind: Kind, p: &Paths) -> Result<Vec<String>, String> {
+    prepared_mounts_with(kind, p, Token::App)
+}
+
+/// [`prepared_mounts`] of a container acting with `token`. A caller's token
+/// directory is not made here: it is the one the token was written to, a
+/// directory of this account, or the container is not started.
+pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<String>, String> {
     if [p.tree, p.host, p.state, p.runs]
         .iter()
         .any(|d| d.is_empty())
@@ -976,10 +1067,16 @@ pub fn prepared_mounts(kind: Kind, p: &Paths) -> Result<Vec<String>, String> {
     if kind == Kind::Cycle {
         dirs.push(format!("{}/relay", p.state));
     }
-    let app = kind
-        .app_dir()
-        .map(|dir| format!("{}/{dir}", env::var("TEHAS_HOME").unwrap_or_default()));
-    dirs.extend(app.clone());
+    let app = token_source(kind, &env::var("TEHAS_HOME").unwrap_or_default(), token)?;
+    match (&app, token) {
+        (Some(dir), Token::Caller(_)) => {
+            let made = fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+            if !made {
+                return Err(format!("tehas: no token directory {dir}"));
+            }
+        }
+        _ => dirs.extend(app.clone()),
+    }
     for dir in dirs {
         fs::create_dir_all(&dir).map_err(|e| format!("tehas: cannot make {dir}: {e}"))?;
     }
@@ -1768,6 +1865,72 @@ mod tests {
         want.extend(shared_env());
         want.extend(words("-e CARGO_TARGET_DIR=/home/vscode/.tehas-target"));
         assert_eq!(env_of(Kind::Session), want);
+    }
+
+    #[test]
+    fn a_session_acting_with_its_callers_token_is_given_no_gh_token() {
+        let mut want = shared_env();
+        want.extend(words("-e CARGO_TARGET_DIR=/home/vscode/.tehas-target"));
+        assert_eq!(without_gh_token(env_of(Kind::Session)), want);
+        // Only the name GH_TOKEN goes: a value that merely holds it stays.
+        let kept = words("-e GH_TOKEN_X -e A=GH_TOKEN");
+        assert_eq!(without_gh_token(kept.clone()), kept);
+    }
+
+    #[test]
+    fn a_login_names_a_token_directory_only_as_tehas_folds_it() {
+        for good in ["alice", "a-b", "x1", &"a".repeat(39)] {
+            assert!(caller_login_ok(good), "{good}");
+        }
+        for bad in [
+            "",
+            "Alice",
+            "-a",
+            "a/b",
+            "../a",
+            ".",
+            "a.b",
+            "a b",
+            "a_b",
+            &"a".repeat(40),
+        ] {
+            assert!(!caller_login_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_session_reads_a_callers_token_and_from_its_logins_directory() {
+        assert_eq!(
+            token_source(Kind::Session, "/h", Token::Caller("alice")),
+            Ok(Some("/h/state/github-logins/alice".to_string()))
+        );
+        for kind in [Kind::Cycle, Kind::Turn] {
+            assert_eq!(
+                token_source(kind, "/h", Token::Caller("alice")),
+                Err("tehas: only a session is given a caller's token".to_string()),
+                "{kind:?}"
+            );
+        }
+        for bad in ["Alice", "../alice", "a/b", ""] {
+            assert!(token_source(Kind::Session, "/h", Token::Caller(bad)).is_err());
+        }
+        assert_eq!(
+            token_source(Kind::Session, "/h", Token::App),
+            Ok(Some("/h/state/github-session".to_string()))
+        );
+        assert_eq!(
+            token_source(Kind::Cycle, "/h", Token::App),
+            Ok(Some("/h/state/github-cycle".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_docker_client_of_a_callers_session_carries_no_gh_token() {
+        let mut cmd = Command::new("true");
+        cmd.env("GH_TOKEN", "host");
+        give_token(&mut cmd, Token::Caller("alice"));
+        let token = cmd.get_envs().find(|(k, _)| *k == "GH_TOKEN");
+        assert_eq!(token, Some((std::ffi::OsStr::new("GH_TOKEN"), None)));
     }
 
     const PATHS: Paths = Paths {
