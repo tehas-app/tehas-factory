@@ -9,7 +9,10 @@
 //! beyond the site; each that is not on the list must be refused, by
 //! name, before any of the component's code runs.
 
+// One probe fixture, two test binaries: the laws binary uses the parts of
+// it this one does not, so they read as dead here.
 #[path = "probe/mod.rs"]
+#[allow(dead_code)]
 mod probe;
 
 use std::sync::Arc;

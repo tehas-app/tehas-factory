@@ -6,7 +6,10 @@
 //! component that answers nothing: they must break for it, so a passing
 //! law above says something about the adapter.
 
+// One probe fixture, two test binaries: the imports binary uses the parts
+// of it this one does not, so they read as dead here.
 #[path = "../probe/mod.rs"]
+#[allow(dead_code)]
 mod probe;
 
 mod code_host;
