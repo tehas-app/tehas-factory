@@ -643,10 +643,10 @@ mod tests {
         assert_ne!(layer_sum(&file).unwrap(), one);
     }
 
-    /// Where jiti keeps its compile cache when a `node_modules` sits beside
-    /// pi's bundled loader, instead of under each child's own TMPDIR (#4245).
-    const JITI_HOME: &str =
-        "/opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules";
+    /// pi-rukas's switch for how a child loads the extension (#4245, pi-rukas #2826).
+    const CHILD_LOAD: &str = "ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot";
+    /// The bundle `aot` loads; pi-rukas's `install.sh` builds it but goes on without it.
+    const BUNDLE_CHECK: &str = "test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js";
     const INSTALL: &str = "./install.sh";
     const SWALLOWED: &str = "|| true";
     const DOCKER_PACKAGE: &str = "docker.io";
@@ -657,20 +657,14 @@ mod tests {
     }
 
     #[test]
-    fn the_base_ships_pi_rukas_compiled_and_fails_the_build_when_the_cache_stays_empty() {
+    fn the_base_loads_children_from_pi_rukas_bundles_and_fails_the_build_without_them() {
         let recipe = base_recipe();
-        let made = format!("mkdir {JITI_HOME}");
-        let owned = format!("chown vscode:vscode {JITI_HOME}");
-        let filled = format!("test -n \"$(find {JITI_HOME}/.cache/jiti -type f -print -quit)\"");
-        let (made, owned, filled) = (
-            recipe.find(&made).expect("the base makes the cache folder"),
-            recipe.find(&owned).expect("the cycle user owns it"),
-            recipe
-                .find(&filled)
-                .expect("the build checks it was filled"),
-        );
-        let installed = recipe.find(INSTALL).unwrap();
-        assert!(installed < made && made < owned && owned < filled);
+        let installed = recipe.find(INSTALL).expect("the base runs install.sh");
+        let checked = recipe
+            .find(BUNDLE_CHECK)
+            .expect("the build checks the bundle");
+        let set = recipe.find(CHILD_LOAD).expect("the base sets the switch");
+        assert!(installed < checked && checked < set);
     }
 
     #[test]

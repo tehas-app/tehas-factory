@@ -25,8 +25,8 @@
 #     and no model download: tehas's layer fetches the model itself.
 #   - no docker.io: a cycle is never given a Docker socket, so neither the
 #     engine nor the client has anything to talk to.
-#   - pi-rukas compiled once at build (see the jiti cache below), not by
-#     every pi a cycle starts.
+#   - pi-rukas's children load its bundles, not its TypeScript (see
+#     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below).
 # Kept: gh, git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
 # tini, the build tools, the pi-rukas checkout with its extension's
 # packages, install.sh and the entrypoint, and the everyday tools the
@@ -209,6 +209,11 @@ USER vscode
 ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/vscode
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /home/vscode/.bun/install/cache
 RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
+# install.sh builds the bundles a child loads in aot mode, and goes on without
+# them if that fails; aot then falls back to compiling the TypeScript, 15 s
+# per child, so a missing bundle fails the build here instead.
+RUN test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js \
+ || { echo "base: pi-rukas's install.sh left no aot bundles" >&2; exit 1; }
 RUN test ! -e "$HOME/.pi/agent/npm/node_modules/pi-mcp-adapter" \
  && test ! -e "$HOME/.pi/agent/extensions/pi-mcp-adapter"
 
@@ -216,23 +221,9 @@ USER root
 RUN ln -sf ${PI_ENSEMBLE_DIR}/bin/pi-rukas-headless /usr/local/bin/pi-rukas-headless \
  && pi-rukas-headless --capabilities > /tmp/caps.json && jq -e .schemaVersion /tmp/caps.json >/dev/null && rm -f /tmp/caps.json
 
-# pi loads pi-rukas through jiti, which compiles its TypeScript and keeps the
-# result under TMPDIR unless a node_modules folder sits beside pi's loader.
-# pi-rukas gives each child a fresh TMPDIR, so without this folder every pi a
-# cycle starts compiles pi-rukas again: 14 s, against 1.4 s from the cache.
-# The folder is the cycle user's, as jiti uses no cache it cannot write.
-RUN mkdir /opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules \
- && chown vscode:vscode /opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules
-
 USER vscode
 RUN mkdir -p /home/vscode/.pi/agent/sessions /home/vscode/.pi/agent/ensemble-runs /home/vscode/.pi/agent/review-state \
              /home/vscode/.vipune /home/vscode/.cache /home/vscode/.bun /home/vscode/.cargo
-# One pi run fills the cache. It loads pi-rukas, then stops at the model call,
-# as no provider is set here; its exit status says nothing, the cache does. A
-# pi or jiti that moves the loader leaves the folder empty and fails the build.
-RUN cd /tmp && { timeout 300 pi -p warm --no-session >/dev/null 2>&1 || true; } \
- && { test -n "$(find /opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules/.cache/jiti -type f -print -quit)" \
-      || { echo "base: one pi run left no jiti cache beside pi's loader; did a pi or jiti update move it?" >&2; exit 1; }; }
 USER root
 RUN mkdir -p /commandhistory && chown vscode:vscode /commandhistory
 COPY --chown=vscode:vscode .devcontainer/entrypoint.sh /usr/local/bin/pi-rukas-entrypoint
@@ -255,5 +246,8 @@ RUN for try in 1 2; do \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 ENV PI_ENSEMBLE_SANDBOX_MODE=1
+# A child pi loads pi-rukas from the bundles install.sh built, not from its
+# TypeScript. An instance setting of the same name wins.
+ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/pi-rukas-entrypoint"]
 CMD ["pi"]
