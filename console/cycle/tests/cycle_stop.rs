@@ -137,25 +137,26 @@ wait "$s""#
     // it.
     assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
-    // A call cut at its bound is a write that failed, or one GitHub may have
-    // taken that no read could settle (the read hangs too): under load either.
-    let maybe = r.out.contains("WARN: a write on #7 may have been posted");
+    // A call cut at its bound is a write that GitHub may have taken and no
+    // read could settle: the read that would tell hangs too. The label
+    // taken off is exactly that write, so the WARN names it.
     assert!(
-        maybe || r.out.contains("WARN: label change on #7 failed"),
+        r.out.contains("WARN: a write on #7 may have been posted"),
         "{}",
         r.out
     );
     // One try of each call after a stop, by count: apply.rs,
     // `after_a_stop_each_write_is_one_try`. Before the runner the start
     // reads the issue twice, the second time with the ticket's question.
-    // The stop's four calls are the list of pull requests, then the
-    // repository's name, the label taken off (one that may have been posted
-    // was started) and at most three issue reads, one per state write the
-    // stop makes whose answer was cut short: the mark taken off, the mark
-    // of a person's attention and the question's mark. Their notes settle
-    // by reads of the comment thread, which answer no such line. Every
-    // call is counted. Under load a call whose second is up before gh
-    // starts is not made.
+    // The stub writes the line of a call before it hangs, so the log holds
+    // every call the report made and the counts below are exact, not
+    // bounds: the list of pull requests, then the repository's name once
+    // before the writes, the label taken off once (the write that may have
+    // been posted was started), and one issue read for each of the three
+    // state writes the stop makes whose answer was cut short: the mark
+    // taken off, the mark of a person's attention and the question's mark.
+    // Their notes settle by reads of the comment thread, which answer no
+    // such line. No other call is made.
     let gh = w.gh();
     let calls: Vec<&str> = gh.lines().collect();
     let issue = "api repos/acme/widget/issues/7";
@@ -172,9 +173,10 @@ wait "$s""#
     let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
     let read = stop.iter().filter(|l| **l == issue).count();
     assert_eq!(n(ticket), 0, "{gh}");
-    assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
-    assert!(name <= 1 && read <= 3, "{gh}");
-    assert_eq!(stop.len(), name + unlabel + read, "{gh}");
+    assert_eq!(name, 1, "{gh}");
+    assert_eq!(unlabel, 1, "{gh}");
+    assert_eq!(read, 3, "{gh}");
+    assert_eq!(stop.len(), 5, "{gh}");
 }
 
 #[test]
