@@ -2542,7 +2542,13 @@ Two things run there:
   `[self-hosted, kani]`. It is three jobs, `proofs (1)` to `proofs (3)`:
   each takes every third harness and checks four at a time, so with three
   `kani` runners they run side by side, and with fewer they queue. The
-  proofs run only here, not in `scripts/verify.sh` or on pull requests.
+  proofs run only here, not in `scripts/verify.sh` or on pull requests,
+  and they run last: they start only once the gate and the names check
+  have passed, so a quicker failure is reported first. A run with the
+  proofs therefore takes the gate's time and then the proofs' time, which
+  can pass `tag-release`'s default wait of 90 minutes; give a release that
+  needs the proofs a longer `--gate-wait` (180 covers both jobs' time
+  limits). A run that is not green in time tags nothing.
   With no `kani` runner online the jobs wait, and the run is not green
   until all three have run. The run's title is `release-gate <commit>`.
   An alpha or a beta skips the proofs: `tag-release` starts its run with
