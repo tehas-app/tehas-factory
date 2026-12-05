@@ -1210,6 +1210,51 @@ fn a_view_names_the_driver_on_record_and_no_driver_when_none() {
     assert_eq!(v8.get("driver"), None);
 }
 
+/// Who chose lean is kept beside the driver (#3551): `driver_by` says
+/// `default` when the host's default chose it, the one word it takes, and the
+/// view gives it back. A label's choice writes no key.
+#[test]
+fn the_default_s_choice_of_lean_is_kept_and_no_other_word_is() {
+    let home = home("approval-driver-by");
+    for (name, body) in [
+        (
+            "label.json",
+            r#"{"links":[],"driver":"lean","driver_by":"label"}"#,
+        ),
+        (
+            "number.json",
+            r#"{"links":[],"driver":"lean","driver_by":1}"#,
+        ),
+    ] {
+        let file = write_file(&home, name, body.as_bytes());
+        let (code, line) = record_with(&home, 9, 5, &file).unwrap_err();
+        assert_eq!(code, 1, "{line}");
+        assert!(line.contains("holds driver_by of another type"), "{line}");
+    }
+    let by_default = input(
+        &home,
+        r#"{"links":[],"driver":"lean","driver_by":"default"}"#,
+    );
+    record_extra(
+        &home,
+        9,
+        1760000000,
+        "alice",
+        "approved",
+        &["--input-file", &by_default, "--event-id", "LE_1", "--label-id", "LA_1"],
+    );
+    assert_eq!(
+        current(&home, 9)["approval"]["input"]["driver_by"],
+        "default"
+    );
+    used(&home, 9);
+    let v = view(&home, 9, None);
+    assert_eq!(
+        (v["driver"].clone(), v["driver_by"].clone()),
+        (json!("lean"), json!("default"))
+    );
+}
+
 #[test]
 fn a_view_of_a_person_s_label_is_field_for_field_what_the_dispatcher_wrote() {
     let home = home("approval-view-label");

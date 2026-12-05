@@ -12,6 +12,12 @@ use tehas_ports::{Mark, State};
 
 mod templates;
 
+const READY: &str = tehas_core::label_pins::GRANTING[0];
+
+fn retry_line() -> String {
+    format!("To retry, apply `{READY}`")
+}
+
 const PR: &str = "https://github.com/acme/widget/pull/41";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
@@ -44,8 +50,31 @@ fn ended(name: &str, rc: i64, prs: Value, driver: &str) -> Report {
     read(name, &doc(name), rc, prs, driver)
 }
 
+/// The driver the approval this start used names, its `driver_by`, and the
+/// how of the start.
+struct Chose<'a> {
+    driver: &'a str,
+    by: Option<&'a str>,
+    how: &'a str,
+}
+
+impl<'a> From<&'a str> for Chose<'a> {
+    fn from(driver: &'a str) -> Self {
+        Chose {
+            driver,
+            by: None,
+            how: "approved",
+        }
+    }
+}
+
 /// The report of the result `result`, in a directory of its own named `case`.
-fn read(case: &str, result: &str, rc: i64, prs: Value, driver: &str) -> Report {
+fn read<'a>(case: &str, result: &str, rc: i64, prs: Value, driver: impl Into<Chose<'a>>) -> Report {
+    let chose = driver.into();
+    let mut input = json!({"links": [], "driver": chose.driver});
+    if let Some(by) = chose.by {
+        input["driver_by"] = json!(by);
+    }
     let dir = TestDir::new(&format!("lean-{case}"));
     fs::write(dir.join("result.json"), result).unwrap();
     fs::write(dir.join("stream.jsonl"), "").unwrap();
@@ -63,10 +92,10 @@ fn read(case: &str, result: &str, rc: i64, prs: Value, driver: &str) -> Report {
         "signalled": false,
         "started": 1000,
         "now": 1600,
-        "start": {"attempt": 2, "by": "alice", "how": "approved"},
+        "start": {"attempt": 2, "by": "alice", "how": chose.how},
         "files": {"result.json": result, "progress.json": progress, "runner_exit": format!("{rc}\n")},
         "record": {"cycle": {"attempt": 2}},
-        "approval": {"current": {"used_by": 2, "how": "approved", "input": {"links": [], "driver": driver}}},
+        "approval": {"current": {"used_by": 2, "how": chose.how, "input": input}},
         "github": {"prs": prs, "attention": false},
     });
     let f = Facts::from_json(&facts).expect("the facts read");
@@ -192,29 +221,38 @@ fn a_lean_run_with_no_pull_request_parks_with_its_reason() {
     );
 }
 
+/// The park record's reason.
+fn park_reason(r: &Report) -> Option<String> {
+    let words = r.actions.iter().find_map(|a| match a {
+        Action::Park(p) => Some(p.record_words()),
+        _ => None,
+    })?;
+    let i = words.iter().position(|w| w == "--reason")?;
+    words.get(i + 1).cloned()
+}
+
+/// The result `name` with its failure's message replaced by `message`.
+fn with_message(name: &str, message: &str) -> String {
+    let mut d: Value = serde_json::from_str(&doc(name)).unwrap();
+    d["issues"][0]["failure"]["message"] = json!(message);
+    d.to_string()
+}
+
 #[test]
-fn a_lean_run_that_found_the_issue_not_ready_asks_for_a_pi_spec_block() {
-    let r = ended("notready", 11, json!([]), "lean");
+fn a_lean_run_that_declined_the_spec_lists_the_rules_it_failed() {
+    let r = ended("declined", 11, json!([]), "lean");
     assert_eq!(r.arm, "not-ready");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(comment.contains("not ready to build from"), "{comment}");
-    assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
+    assert!(comment.contains("The rules it failed follow"), "{comment}");
     assert!(!comment.contains("The issue's text is fine"), "{comment}");
-    assert!(!comment.contains("verify.test"), "{comment}");
     assert_eq!(
-        comment.matches("no pi-spec v1 block").count(),
+        comment.matches("no acceptance criteria").count(),
         1,
         "{comment}"
     );
-    let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.record_words()),
-        _ => None,
-    });
-    assert!(park
-        .unwrap()
-        .windows(2)
-        .any(|w| w == ["--reason", "not-ready"]));
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
 }
 
 #[test]
@@ -232,9 +270,9 @@ fn lean_s_own_comment_on_the_issue_is_not_repeated() {
 
 #[test]
 fn a_not_ready_report_lean_posted_itself_still_asks_for_a_pi_spec_block() {
-    let forge = doc("notready").replace("\"channel\": \"host\"", "\"channel\": \"forge\"");
+    let forge = doc("declined").replace("\"channel\": \"host\"", "\"channel\": \"forge\"");
     assert!(forge.contains("\"channel\": \"forge\""));
-    let r = read("notready-forge", &forge, 11, json!([]), "lean");
+    let r = read("declined-forge", &forge, 11, json!([]), "lean");
     assert_eq!(r.arm, "not-ready");
     let (_, comment) = said(&r);
     assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
@@ -243,70 +281,120 @@ fn a_not_ready_report_lean_posted_itself_still_asks_for_a_pi_spec_block() {
         "{comment}"
     );
     assert!(!comment.contains("The rules it failed follow"), "{comment}");
-    assert!(!comment.contains("no pi-spec v1 block"), "{comment}");
+    assert!(!comment.contains("no acceptance criteria"), "{comment}");
 }
 
 #[test]
-fn a_lean_run_declined_for_the_repository_s_setup_says_the_issue_is_fine() {
-    let r = ended("norunner", 11, json!([]), "lean");
+fn a_lean_run_that_read_no_spec_block_says_so_in_tehas_s_words() {
+    let r = read(
+        "nospec",
+        &with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS"),
+        11,
+        json!([]),
+        "lean",
+    );
+    assert_eq!(r.arm, "not-ready");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    // Its own opening words, the key of its row in the troubleshooting table.
+    assert!(
+        comment.contains(
+            "Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text ("
+        ),
+        "{comment}"
+    );
+    assert!(!comment.contains("not ready to build from"), "{comment}");
+    assert_eq!(
+        comment.matches("pi-spec v1` block in this").count(),
+        1,
+        "{comment}"
+    );
+    assert!(comment.contains("lean did not read"), "{comment}");
+    assert!(!comment.contains("Lean's own comment"), "{comment}");
+    assert!(!comment.contains("fix the block"), "{comment}");
+    assert!(!comment.contains("rules it failed"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert!(comment.contains(&retry_line()), "{comment}");
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+}
+
+#[test]
+fn a_lean_run_stopped_on_the_repository_s_setup_says_the_issue_is_fine() {
+    let r = read(
+        "setup",
+        &with_message("setup", "verify.test is unset HIDDEN-WORDS"),
+        10,
+        json!([]),
+        "lean",
+    );
     assert_eq!(r.arm, "not-ready");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(comment.contains("The issue's text is fine"), "{comment}");
     assert!(comment.contains("`.pi/work.json`"), "{comment}");
+    assert!(comment.contains(&retry_line()), "{comment}");
     assert!(comment.contains("`verify.test`"), "{comment}");
     assert!(
         comment.contains("host/docs/new-project.md#the-lean-drivers-settings"),
         "{comment}"
     );
-    assert!(!comment.contains("not ready to build from"), "{comment}");
+    assert!(!comment.contains("without a pull request"), "{comment}");
     assert!(!comment.contains("pi-spec"), "{comment}");
-    assert!(!comment.contains("rules it failed"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+}
+
+#[test]
+fn the_setup_park_is_keyed_on_the_failure_kind() {
+    // The rule text of the setup refusal, on a run of another kind: neither
+    // the body nor the exit status makes it a setup park.
+    let old_rule = "no test runner configured (.pi/work.json verify.test)";
+    let process =
+        with_message("setup", old_rule).replace("\"kind\":\"setup\"", "\"kind\":\"process\"");
+    assert!(process.contains("\"kind\":\"process\""), "{process}");
+    let declined = with_message("declined", old_rule);
+    for (case, result, rc) in [
+        ("setup-process", process, 10),
+        ("setup-declined", declined, 11),
+    ] {
+        let r = read(case, &result, rc, json!([]), "lean");
+        let (_, comment) = said(&r);
+        assert!(
+            !comment.contains("The issue's text is fine"),
+            "{case}: {comment}"
+        );
+        assert!(!comment.contains("repository's setup"), "{case}: {comment}");
+    }
+}
+
+#[test]
+fn a_lean_run_with_a_red_test_gap_asks_to_restate_the_criterion() {
+    let r = read(
+        "redgap",
+        &with_message("redgap", "criterion AC2 has no red test HIDDEN-WORDS"),
+        10,
+        json!([]),
+        "lean",
+    );
+    assert_eq!(r.arm, "parked");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(
-        comment.contains("To retry, apply `tehas:ready`"),
+        comment.contains("Lean could not write a failing test for a criterion"),
         "{comment}"
     );
+    assert!(comment.contains("restate it"), "{comment}");
+    assert!(comment.contains("close the issue"), "{comment}");
+    assert!(!comment.contains("It failed"), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    // The rules come once, in lean's handback.
     assert_eq!(
-        comment.matches("no test runner configured").count(),
+        comment.matches("criterion AC2 has no red test").count(),
         1,
         "{comment}"
     );
-    let park = r.actions.iter().find_map(|a| match a {
-        Action::Park(p) => Some(p.record_words()),
-        _ => None,
-    });
-    assert!(park
-        .unwrap()
-        .windows(2)
-        .any(|w| w == ["--reason", "not-ready"]));
-}
-
-#[test]
-fn a_lean_run_whose_work_json_does_not_load_names_the_file() {
-    let bad = doc("norunner").replace(
-        "no test runner configured (.pi/work.json verify.test)",
-        ".pi/work.json is unusable: budgets.biuld is not a state",
-    );
-    let r = read("unusable", &bad, 11, json!([]), "lean");
-    assert_eq!(r.arm, "not-ready");
-    let (_, comment) = said(&r);
-    assert!(comment.contains("The issue's text is fine"), "{comment}");
-    assert!(comment.contains("`.pi/work.json`"), "{comment}");
-    assert!(!comment.contains("pi-spec"), "{comment}");
-}
-
-#[test]
-fn a_repository_rule_beside_an_issue_rule_keeps_the_spec_text() {
-    let both = doc("norunner").replace(
-        "no test runner configured (.pi/work.json verify.test)",
-        "pi-spec v1 block is empty; no test runner configured (.pi/work.json verify.test)",
-    );
-    let r = read("both", &both, 11, json!([]), "lean");
-    assert_eq!(r.arm, "not-ready");
-    let (_, comment) = said(&r);
-    assert!(comment.contains("not ready to build from"), "{comment}");
-    assert!(comment.contains("needs a `pi-spec v1` block"), "{comment}");
-    assert!(!comment.contains("The issue's text is fine"), "{comment}");
 }
 
 #[test]
@@ -326,4 +414,153 @@ fn a_lean_runner_that_died_is_looked_up_on_lean_s_branch() {
     );
     let (_, comment) = said(&r);
     assert!(comment.contains("with pull request #41 open"), "{comment}");
+}
+
+// --- A lean run the default chose, declined before any model call (#3551) ---
+
+/// The report of the result `result` of a lean start the host's default
+/// chose.
+fn by_default(case: &str, result: &str, rc: i64) -> Report {
+    read(
+        case,
+        result,
+        rc,
+        json!([]),
+        Chose {
+            driver: "lean",
+            by: Some("default"),
+            how: "approved",
+        },
+    )
+}
+
+/// The park of a report.
+fn the_park(r: &Report) -> &tehas_cycle::report::Park {
+    r.actions
+        .iter()
+        .find_map(|a| match a {
+            Action::Park(p) => Some(p.as_ref()),
+            _ => None,
+        })
+        .expect("a park")
+}
+
+const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
+
+#[test]
+fn a_setup_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
+    let result = with_message("setup", "verify.test is unset HIDDEN-WORDS");
+    let r = by_default("default-setup", &result, 10);
+    assert_eq!(r.arm, "lean-fallback");
+    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
+    let p = the_park(&r);
+    assert!(!p.asks(), "no question");
+    assert_eq!(p.auto, CLASSIC_NEXT);
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
+    assert!(comment.contains("): this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings](https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings)."), "{comment}");
+    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
+    assert!(!comment.contains(&retry_line()), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert_eq!(comment.matches("Tehas ").count(), 2, "{comment}");
+    // Not on record, it says it waits for a person instead.
+    let off = p.comment(false, false);
+    assert!(!off.contains(CLASSIC_NEXT), "{off}");
+    assert!(off.contains("waits for a person"), "{off}");
+}
+
+#[test]
+fn a_no_spec_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
+    let result = with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS");
+    let r = by_default("default-nospec", &result, 11);
+    assert_eq!(r.arm, "lean-fallback");
+    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
+    let p = the_park(&r);
+    assert!(!p.asks(), "no question");
+    assert_eq!(p.auto, CLASSIC_NEXT);
+    let (_, comment) = said(&r);
+    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
+    assert!(comment.contains("): it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block."), "{comment}");
+    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
+    assert!(!comment.contains(&retry_line()), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+}
+
+#[test]
+fn a_setup_or_no_spec_end_a_label_chose_parks_as_before() {
+    for (name, rc) in [("setup", 10), ("nospec", 11)] {
+        let r = read(name, &doc(name), rc, json!([]), "lean");
+        assert_eq!(r.arm, "not-ready", "{name}");
+        assert_eq!(park_reason(&r).as_deref(), Some("not-ready"), "{name}");
+        assert!(the_park(&r).asks(), "{name}");
+        assert_eq!(the_park(&r).auto, "", "{name}");
+        let (_, comment) = said(&r);
+        assert!(comment.contains(&retry_line()), "{name}: {comment}");
+        assert!(!comment.contains("classic"), "{name}: {comment}");
+    }
+}
+
+#[test]
+fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
+    let provider = with_message("setup", "the endpoint went away")
+        .replace("\"kind\":\"setup\"", "\"kind\":\"provider\"");
+    assert!(provider.contains("\"kind\":\"provider\""), "{provider}");
+    for (case, result, rc) in [
+        ("default-redgap", doc("redgap"), 10),
+        ("default-draft", doc("draft"), 10),
+        ("default-provider", provider, 10),
+    ] {
+        let r = by_default(case, &result, rc);
+        assert_ne!(r.arm, "lean-fallback", "{case}");
+        assert_ne!(park_reason(&r).as_deref(), Some("lean-declined"), "{case}");
+        if let Some(Action::Park(p)) = r.actions.iter().find(|a| matches!(a, Action::Park(_))) {
+            assert!(!p.auto.contains("classic"), "{case}");
+        }
+    }
+}
+
+/// Classic takes a declined run's place only for a first start a label
+/// approved. A host start parks for a person, and so does a reply, an answer,
+/// a refresh or a retry, which would lose what it carried: a setup or no-spec
+/// end of one parks as a label's does, promising no classic run.
+#[test]
+fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
+    for how in [
+        "approved",
+        "host",
+        "reply",
+        "answer",
+        "refresh",
+        "outage-retry",
+    ] {
+        for (name, rc) in [("setup", 10), ("nospec", 11)] {
+            let r = read(
+                &format!("first-{how}-{name}"),
+                &doc(name),
+                rc,
+                json!([]),
+                Chose {
+                    driver: "lean",
+                    by: Some("default"),
+                    how,
+                },
+            );
+            let first = how == "approved";
+            let (_, comment) = said(&r);
+            if first {
+                assert_eq!(r.arm, "lean-fallback", "{how} {name}");
+                assert_eq!(the_park(&r).auto, CLASSIC_NEXT, "{how} {name}");
+            } else {
+                assert_eq!(r.arm, "not-ready", "{how} {name}");
+                assert_eq!(
+                    park_reason(&r).as_deref(),
+                    Some("not-ready"),
+                    "{how} {name}"
+                );
+                assert!(the_park(&r).asks(), "{how} {name}");
+                assert!(!comment.contains("classic"), "{how} {name}: {comment}");
+            }
+        }
+    }
 }

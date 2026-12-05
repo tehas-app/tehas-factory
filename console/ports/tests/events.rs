@@ -339,6 +339,15 @@ fn each_name_is_written_once_and_its_serde_name_is_its_text() {
 }
 
 #[test]
+fn a_classic_start_after_lean_declined_has_a_how_of_its_own() {
+    assert_eq!(to_node(&How::LeanFallback).unwrap(), text("lean-fallback"));
+    assert_eq!(
+        from_node::<How>(text("lean-fallback")).unwrap(),
+        How::LeanFallback
+    );
+}
+
+#[test]
 fn the_words_read_and_write_as_the_factory_api_prints_them() {
     let words: Vec<Node> = End::ALL.iter().map(|e| to_node(e).unwrap()).collect();
     let want = [

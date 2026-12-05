@@ -6,8 +6,9 @@ mod common;
 use common::words::label_of;
 use common::{has, lacks, park_body, World};
 use serde_json::json;
+use tehas_core::driver::Driver;
 use tehas_core::label_pins::GRANTING;
-use tehas_ports::{Act, Mark};
+use tehas_ports::{Act, Mark, State};
 
 const READY: &str = GRANTING[0];
 
@@ -57,6 +58,9 @@ fn lean_parked(w: &World, input: &str, reason: &str) {
     w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
     w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
 }
+
+/// The text of `BLOCK_BODY`.
+const SPEC_BODY: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```\n\nMake it fast.";
 
 const BLOCK_BODY: &str = r#"{"title":"Faster search","body":"```pi-spec v1\n{\"intent\":\"faster search\"}\n```\n\nMake it fast."}"#;
 
@@ -347,4 +351,438 @@ fn a_retry_tick_after_a_start_still_refuses_a_lean_label_of_an_account_off_the_l
             lean()
         ),
     );
+}
+// --- Who chose lean (#3551) --------------------------------------------------
+
+/// The queue of the ready label on #7 with `more`, its text `BLOCK_BODY`.
+fn ready_with_block(w: &World, more: &[&str]) {
+    let labels: Vec<_> = std::iter::once(READY)
+        .chain(more.iter().copied())
+        .map(|l| json!({"name": l}))
+        .collect();
+    w.fx_json("ready.json", &json!([{"number": 7, "labels": labels}]));
+    w.fx("issue-7.json", BLOCK_BODY);
+}
+
+#[test]
+fn a_lean_start_the_default_chose_says_so_on_its_record() {
+    let w = World::new("lean");
+    lean_on(&w);
+    w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    ready_with_block(&w, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean","default"]"#
+    );
+}
+
+#[test]
+fn a_lean_start_a_label_chose_names_no_default() {
+    let w = World::new("lean");
+    lean_on(&w);
+    let lean = Driver::Lean.label();
+    ready_with_block(&w, &[lean]);
+    w.label_events(7, &[&format!("{lean}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean",null]"#
+    );
+}
+
+// --- Rule 4c: a lean run the default chose that lean declined (#3551) -------
+
+/// When #7's lean cycle began: 2026-01-01T02:00:00Z.
+const BEGAN: i64 = 1_767_232_800;
+
+/// The park of a lean run lean declined before any model call.
+const DECLINED: &str = "lean-declined";
+
+/// Under TEHAS_DRIVER=lean, #7's lean cycle on alice's approval with the
+/// inputs `input` ended parked on `reason`, with no question. The issue is
+/// open with the park's label and `more`, its text unchanged.
+fn declined(w: &World, input: &str, reason: &str, more: &[&str]) {
+    declined_as(w, "alice", "approved", input, reason, more);
+}
+
+/// The same, the lean cycle started on `by`'s approval of `how`.
+fn declined_as(w: &World, by: &str, how: &str, input: &str, reason: &str, more: &[&str]) {
+    w.reset();
+    lean_on(w);
+    w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    w.fx("ready.json", "[]");
+    w.fs("lean-input.json", input);
+    let file = w.t().join("lean-input.json");
+    w.t_approve(
+        7,
+        by,
+        how,
+        BEGAN - 60,
+        &["--input-file", &file.to_string_lossy()],
+    );
+    w.t_started(7, Some(BEGAN), &[]);
+    let r = w.sh(
+        r#"flock -w 5 "$T_CYCLES/7.lock" "$T/store-bin" cycle-end 7 --attempt 1 --status failed --parked >/dev/null"#,
+    );
+    assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
+    w.t_park(7, reason, "-", &[]);
+    let labels: Vec<_> = std::iter::once(ATTENTION)
+        .chain(more.iter().copied())
+        .map(|l| json!({"name": l}))
+        .collect();
+    w.fx_json(
+        "issue-7.json",
+        &json!({"title": "Faster search", "body": SPEC_BODY, "state": "OPEN", "labels": labels}),
+    );
+    w.fx_json("asking.json", &json!([{"number": 7, "labels": labels}]));
+    w.clear_calls();
+}
+
+/// The park's label.
+const ATTENTION: &str = "needs-human-attention";
+
+const BY_DEFAULT: &str = r#"{"links":[],"driver":"lean","driver_by":"default"}"#;
+
+/// The line rule 4c says when it holds the classic start back.
+const HELD: &str = "Tehas did not run this issue on classic: ";
+
+#[test]
+fn a_park_lean_declined_of_the_default_s_start_runs_classic_once_and_says_nothing_more() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    has(&r.out, "start #7 (requeued by alice)");
+    assert_eq!(
+        w.approval("[.how, .by, .driver, .driver_by] | tostring", 7),
+        r#"["lean-fallback","alice",null,null]"#
+    );
+    assert_eq!(
+        w.row(&["cycle-show", "7"])["cycle"]["requeued"],
+        json!(true)
+    );
+    assert!(
+        w.off(7, Mark::State(State::NeedsPerson)),
+        "{:?}",
+        w.writes_of(7)
+    );
+    // The start's own comment, and no other.
+    let said = w.said(7);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Tehas cycle started"), "{said:?}");
+    assert!(
+        said[0]
+            .contains("@alice's start of the lean cycle that lean declined before any model call"),
+        "{said:?}"
+    );
+    assert!(w.park_of().is_null(), "{}", w.park_of());
+}
+
+#[test]
+fn an_allowed_tehas_lean_since_holds_the_classic_start_and_says_so_once() {
+    let w = World::new("lean");
+    let lean = Driver::Lean.label();
+    declined(&w, BY_DEFAULT, DECLINED, &[lean]);
+    w.label_events(7, &[&format!("{lean}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(w.park_of()["retries"], json!(1));
+    let held: Vec<_> = w
+        .said(7)
+        .into_iter()
+        .filter(|b| b.starts_with(HELD))
+        .collect();
+    assert_eq!(held.len(), 1, "{:?}", w.said(7));
+    assert!(held[0].contains(&format!("`{lean}`")), "{}", held[0]);
+    assert!(
+        held[0].ends_with(&format!("Apply `{READY}` to start it again.")),
+        "{}",
+        held[0]
+    );
+    // Spent: the next poll says nothing again.
+    w.clear_calls();
+    assert_eq!(w.poll().rc, 0);
+    assert_eq!(w.said(7), Vec::<String>::new());
+}
+
+#[test]
+fn a_text_changed_since_the_lean_cycle_began_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    w.fx(
+        "edit-7.json",
+        r#"{"data":{"repository":{"issue":{"lastEditedAt":"2026-01-01T02:05:00Z","editor":{"login":"mallory"}}}}}"#,
+    );
+    w.fx(
+        "edits-7.json",
+        r#"{"totalCount":1,"nodes":[{"editedAt":"2026-01-01T02:05:00Z","editor":{"__typename":"User","login":"mallory"},"diff":"a"}]}"#,
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    has(&r.out, "its text was changed by 'mallory'");
+    assert_eq!(w.park_of()["retries"], json!(1));
+    assert_eq!(
+        w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
+        1,
+        "{:?}",
+        w.said(7)
+    );
+}
+
+#[test]
+fn rule_4a_takes_no_park_lean_declined_and_rule_4c_no_outage() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, "provider-outage", &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(w.approval(".how", 7), "outage-retry");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.approval(".how", 7), "lean-fallback");
+    lacks(&w.gh(), "provider outage");
+}
+
+// --- What a retry follows (#3551) --------------------------------------------
+
+/// Under TEHAS_DRIVER=lean, issue 7 parked with its Retry box ticked by
+/// alice. Its last start was `how` with the inputs `input`, on its text
+/// `SPEC_BODY`, and it carries the park's labels and `more`.
+fn parked_lean_default(w: &World, how: &str, input: &str, more: &[&str]) {
+    use sha2::{Digest, Sha256};
+    w.reset();
+    lean_on(w);
+    w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    w.fx("ready.json", "[]");
+    let labels: Vec<_> = [ATTENTION, "tehas:question"]
+        .into_iter()
+        .chain(more.iter().copied())
+        .map(|l| json!({"name": l}))
+        .collect();
+    w.fx_json("asking.json", &json!([{"number": 7, "labels": labels}]));
+    w.fx_json(
+        "issue-7.json",
+        &json!({"title": "Faster search", "body": SPEC_BODY}),
+    );
+    w.fs("lean-input.json", input);
+    let file = w.t().join("lean-input.json");
+    let sum = format!("{:x}", Sha256::digest(SPEC_BODY.as_bytes()));
+    w.t_approve(
+        7,
+        "alice",
+        how,
+        1_700_000_000,
+        &["--input-file", &file.to_string_lossy(), "--body-sha", &sum],
+    );
+    w.t_started(7, None, &[]);
+    let r = w.sh(
+        r#"flock -w 5 "$T_CYCLES/7.lock" "$T/store-bin" cycle-end 7 --attempt 1 --status failed --parked >/dev/null"#,
+    );
+    assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
+    w.t_park(7, "failed", "4001", &[]);
+    w.comments(7, &park_body(&["x", " "]), "alice", json!([]));
+}
+
+#[test]
+fn a_retry_tick_on_the_park_of_a_classic_start_after_lean_declined_stays_classic() {
+    let w = World::new("lean");
+    parked_lean_default(&w, "lean-fallback", r#"{"links":[]}"#, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["reply",null]"#
+    );
+}
+
+#[test]
+fn a_retry_with_an_allowed_tehas_lean_on_a_default_s_lean_record_says_the_label_chose() {
+    let w = World::new("lean");
+    let lean = Driver::Lean.label();
+    parked_lean_default(&w, "approved", BY_DEFAULT, &[lean]);
+    w.label_events(7, &[&format!("{lean}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.driver, .driver_by] | tostring", 7),
+        r#"["lean",null]"#
+    );
+}
+
+/// A start `tehas start` made is owed no classic start: the park waits for a
+/// person, and rule 4c spends nothing and says nothing.
+#[test]
+fn a_park_lean_declined_of_a_host_start_is_not_owed_and_starts_nothing() {
+    let w = World::new("lean");
+    declined_as(&w, "host", "host", BY_DEFAULT, DECLINED, &[]);
+    assert_eq!(w.park_of()["automatic"], json!(false));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(w.park_of()["retries"], json!(0));
+    assert_eq!(
+        w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
+        0,
+        "{:?}",
+        w.said(7)
+    );
+}
+
+#[test]
+fn an_issue_marked_running_holds_the_classic_start_and_says_so() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &["tehas:running"]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(w.park_of()["retries"], json!(1));
+    let held: Vec<_> = w
+        .said(7)
+        .into_iter()
+        .filter(|b| b.starts_with(HELD))
+        .collect();
+    assert_eq!(
+        held,
+        [format!(
+            "{HELD}it carries `tehas:running`. Apply `{READY}` to start it again."
+        )]
+    );
+}
+
+/// The one line rule 4c said on #7, which holds the classic start back.
+#[track_caller]
+fn held_once(w: &World, why: &str) {
+    assert_eq!(w.started(), "");
+    assert_eq!(w.park_of()["retries"], json!(1));
+    let held: Vec<_> = w
+        .said(7)
+        .into_iter()
+        .filter(|b| b.starts_with(HELD))
+        .collect();
+    assert_eq!(held.len(), 1, "{:?}", w.said(7));
+    assert!(held[0].contains(why), "{}", held[0]);
+}
+
+/// A person's `tehas:ready` asks for its own start, which the default's
+/// driver runs: rule 4c starts nothing in its place and says nothing.
+#[test]
+fn a_park_lean_declined_that_carries_the_ready_label_is_left_to_that_label() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[READY]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_ne!(w.approval(".how", 7), "lean-fallback");
+    assert_eq!(w.approval(".driver", 7), "lean");
+    assert_eq!(
+        w.said(7).iter().filter(|b| b.starts_with(HELD)).count(),
+        0,
+        "{:?}",
+        w.said(7)
+    );
+}
+
+#[test]
+fn a_stranger_s_driver_label_holds_the_classic_start() {
+    let w = World::new("lean");
+    let lean = Driver::Lean.label();
+    declined(&w, BY_DEFAULT, DECLINED, &[lean]);
+    w.label_events(7, &[&format!("{lean}=mallory")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(&w, "mallory");
+}
+
+#[test]
+fn an_allowed_tehas_classic_lets_the_classic_start_run() {
+    let w = World::new("lean");
+    let classic = Driver::Classic.label();
+    declined(&w, BY_DEFAULT, DECLINED, &[classic]);
+    w.label_events(7, &[&format!("{classic}=alice")]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["lean-fallback",null]"#
+    );
+}
+
+#[test]
+fn a_closed_issue_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    w.fx_json(
+        "issue-7.json",
+        &json!({"title": "Faster search", "body": SPEC_BODY, "state": "CLOSED",
+                "labels": [{"name": ATTENTION}]}),
+    );
+    w.fx("state-7.json", r#"{"state":"CLOSED"}"#);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(&w, "it is not open");
+}
+
+#[test]
+fn an_approver_no_longer_allowed_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined_as(&w, "mallory", "approved", BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(
+        &w,
+        "`mallory`, who started its lean cycle, may not approve a start in this factory",
+    );
+}
+
+/// An approval by a GitHub account named `host` is not the host's word
+/// (#2571): the account must be allowed.
+#[test]
+fn an_approver_named_host_who_is_not_allowed_holds_the_classic_start() {
+    let w = World::new("lean");
+    declined_as(&w, "host", "approved", BY_DEFAULT, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    held_once(
+        &w,
+        "`host`, who started its lean cycle, may not approve a start in this factory",
+    );
+}
+
+#[test]
+fn a_dry_run_says_the_classic_start_and_spends_nothing() {
+    let w = World::new("lean");
+    declined(&w, BY_DEFAULT, DECLINED, &[]);
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "would run a cycle for #7 on classic (lean declined it, started by alice)",
+    );
+    assert_eq!(w.started(), "");
+    assert_eq!(w.park_of()["retries"], json!(0));
+    assert_eq!(w.said(7), Vec::<String>::new());
+}
+
+/// The park's reason is the report's word that the default chose lean: a
+/// record without `driver_by` changes nothing.
+#[test]
+fn a_park_lean_declined_whose_record_names_no_default_still_runs_classic() {
+    let w = World::new("lean");
+    declined(&w, r#"{"links":[],"driver":"lean"}"#, DECLINED, &[]);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(w.approval(".how", 7), "lean-fallback");
 }

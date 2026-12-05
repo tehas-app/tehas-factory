@@ -596,3 +596,40 @@ fn an_issue_that_carries_tehas_awaiting_merge_and_tehas_question_has_both_taken_
         w.writes_of(7)
     );
 }
+
+/// Under TEHAS_DRIVER=lean, the last cycle of #7 was the classic start after
+/// lean declined (#3551), on a text that holds a `pi-spec v1` block. Its
+/// refresh stays classic: the default would pick lean for the block.
+#[test]
+fn a_refresh_after_the_classic_start_lean_declined_stays_classic() {
+    use sha2::{Digest, Sha256};
+    let w = refresh_world("lean-fallback", &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    w.env("TEHAS_TEST_FEATURES", "lean");
+    let body = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```\n\nMake it fast.";
+    w.fx_json(
+        "edit-7.json",
+        &json!({"data": {"repository": {"issue": {"lastEditedAt": null, "editor": null, "body": body}}}}),
+    );
+    let sum = format!("{:x}", Sha256::digest(body.as_bytes()));
+    w.t_approve(
+        7,
+        "alice",
+        "lean-fallback",
+        epoch("2026-10-02T00:00:00Z"),
+        &["--body-sha", &sum],
+    );
+    w.t_started(7, None, &[]);
+    let end = format!(
+        r#"flock -w 5 "$T_CYCLES/7.lock" "$T/store-bin" cycle-end 7 --attempt {} --status handoff >/dev/null"#,
+        w.attempt(7)
+    );
+    let r = w.sh(&end);
+    assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["refresh",null]"#
+    );
+}

@@ -355,7 +355,7 @@ fn every_64_names_the_flag_and_an_enumerated_word() {
             &[
                 "approval-record", "1", "--at", "5", "--by", "a", "--how", "bogus", "--body-sha", SHA,
             ][..],
-            "usage approval-record: --how is not one of millwright, approved, refresh, outage-retry, host, answer, reply: \"bogus\"",
+            "usage approval-record: --how is not one of millwright, approved, refresh, outage-retry, host, answer, reply, lean-fallback: \"bogus\"",
         ),
         (
             &[

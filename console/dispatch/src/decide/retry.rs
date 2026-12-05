@@ -1,27 +1,30 @@
 //! Rules 4, 4a and 4b: a cycle started by a retry ticked in a park's
 //! question, by the one retry a provider outage is owed, and by a refresh
 //! request. Each takes the room rules 2 and 3 left, as the bash dispatcher did.
+//! Rule 4c, the classic start a lean run lean declined is owed, is in
+//! `fallback`.
 
-use super::clean::iso;
+use super::clean::{iso, RUNNING};
 use super::known::Known;
 use super::{
     has, or_unknown, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick, Room, Spend,
-    Start, StartExtra, Step, CLASSIC, LEAN,
+    Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN,
 };
+use crate::snapshot::Raw;
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked};
 #[cfg(test)]
 use crate::snapshot::refresh_count;
-use crate::snapshot::{CycleRow, Given, PullNode, PullRead, View};
+use crate::snapshot::{CycleRow, Given, OwedPark, PullNode, PullRead, View, ViewRead};
 use crate::text;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, LEAN_DECLINED};
 
-const ISSUE_MAX: u64 = 9_999_999_999;
-const TIME_MAX: u64 = 99_999_999_999;
+pub(super) const ISSUE_MAX: u64 = 9_999_999_999;
+pub(super) const TIME_MAX: u64 = 99_999_999_999;
 
 /// Why the labels `have` of an issue keep its refresh from starting, None
 /// when they do not.
@@ -144,6 +147,17 @@ fn parked(history: &[Value], at: &str) -> (bool, bool) {
 
 /// The label of an issue that waits on its question.
 pub(crate) const ASKS: [&str; 1] = ["tehas:question"];
+
+/// The label that approves a start, as the pins name it.
+pub(super) const READY: &str = tehas_core::label_pins::GRANTING[0];
+
+/// The labels of `ASKS` that `have` carries, which an owed start takes off.
+pub(super) fn asks_on(have: &[String]) -> Vec<String> {
+    ASKS.iter()
+        .filter(|l| has(have, l))
+        .map(|l| l.to_string())
+        .collect()
+}
 impl Poll<'_> {
     /// A choice the poll does not act on: an answer of `tehas answer` is
     /// taken away with the note, and a reply's choice is answered by the
@@ -611,30 +625,79 @@ impl Poll<'_> {
         Err(End(0))
     }
 
-    /// Rule 4a: a cycle a provider outage parked starts again once, on the
-    /// word of whoever started it.
-    pub(super) fn outage(&mut self, room: &Room) -> Step {
-        if room.want <= 0 {
-            return Ok(());
-        }
-        let owed = match self.s.owed.clone() {
+    /// The parks owed a start, None while the store has not been asked.
+    pub(super) fn owed_parks(&mut self) -> Step<Option<Vec<OwedPark>>> {
+        match self.s.owed.clone() {
             None => {
                 self.need("owed");
-                return Ok(());
+                Ok(None)
             }
             Some(Err(e)) => {
                 let rc = if e.rc == 1 { 1 } else { 78 };
-                return Err(self.fail(
+                Err(self.fail(
                     format!(
                         "ERROR: the state store could not list the parks owed a retry ({})",
                         e.word
                     ),
                     rc,
-                ));
+                ))
             }
-            Some(Ok(o)) => o,
+            Some(Ok(o)) => Ok(Some(o)),
+        }
+    }
+
+    /// The issue of an owed park the classic start of rule 4c weighs, as the
+    /// poll viewed it: no cycle runs it, the poll viewed it, and it carries
+    /// no `tehas:ready` of its own, which its start is left to. None leaves
+    /// it to a later poll; a view that could not be read ends the poll, as
+    /// the outage retry's does.
+    pub(super) fn owed_park_view(&mut self, n: u64) -> Step<Option<ViewRead>> {
+        if self.running(n) {
+            return Ok(None);
+        }
+        let view = match self.s.issues.get(&n).and_then(|i| i.view.clone()) {
+            None => {
+                // An issue the page left out: the own read of the poll says
+                // what it is, as every other rule that spends what is owed of
+                // one does. None when the own read says nothing of it.
+                match self.known(n) {
+                    Known::Closed(_) => {
+                        return Ok(Some(ViewRead {
+                            state: Some("CLOSED".into()),
+                            labels: Vec::new(),
+                            title: None,
+                            body: None,
+                            raw: Raw::Missing,
+                        }))
+                    }
+                    _ => {
+                        self.need("view");
+                        return Ok(None);
+                    }
+                }
+            }
+            Some(View::Failed) => return Err(self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)),
+            Some(View::Read(v)) => v,
         };
-        for p in owed {
+        if has(&view.labels, READY) {
+            return Ok(None);
+        }
+        Ok(Some(view))
+    }
+
+    /// Rule 4a: a cycle a provider outage parked starts again once, on the
+    /// word of whoever started it. A park lean declined is rule 4c's.
+    pub(super) fn outage(&mut self, room: &Room) -> Step {
+        if room.want <= 0 {
+            return Ok(());
+        }
+        let Some(owed) = self.owed_parks()? else {
+            return Ok(());
+        };
+        for p in owed
+            .into_iter()
+            .filter(|p| p.reason.text_or_empty() != LEAN_DECLINED)
+        {
             // A row of a shape the store never writes is said: one with no
             // issue cannot be spent, one with no start is spent once.
             let Some(n) = p.issue.filter(|n| (1..=ISSUE_MAX).contains(n)) else {
@@ -739,8 +802,8 @@ impl Poll<'_> {
             };
             let held = matches!(driver, Choice::Stranger(_))
                 || view.state.as_deref() != Some("OPEN")
-                || !has(&have, "needs-human-attention")
-                || has(&have, "tehas:running")
+                || !has(&have, ATTENTION)
+                || has(&have, RUNNING)
                 || self.plan_open(n)
                 || !self.c.allowed(&by)
                 || !self.unchanged_since(
@@ -780,11 +843,7 @@ impl Poll<'_> {
                 ));
                 return Err(End(0));
             }
-            let mut remove = if has(&have, "tehas:question") {
-                vec!["tehas:question".to_string()]
-            } else {
-                Vec::new()
-            };
+            let mut remove = asks_on(&have);
             self.act_gates(n);
             self.act(Action::Say {
                 issue: n,
