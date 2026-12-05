@@ -15,7 +15,7 @@ use tehas_core::accounts::Accounts;
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, Realm, Refusal, Scope, Site,
+    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, Realm, Scope, Site,
     TicketWrites, Tickets,
 };
 
@@ -26,7 +26,7 @@ use tehas_ports::{
 /// board read handle.
 pub type MakeRunner = Arc<dyn Fn(&Actor) -> Got<Box<dyn GhRunner>> + Send + Sync>;
 
-/// GitHub as a `Site`: the code host and its own tracker, both realms.
+/// GitHub as a `Site`: the code host and its own tracker, all three realms.
 #[derive(Clone)]
 pub struct GitHubSite {
     repo: String,
@@ -95,17 +95,6 @@ impl GitHubSite {
     pub fn with_people_client(self, client: PeopleClient) -> GitHubSite {
         let people = People::new(client, &self.repo, AuthorisedCurl::default()).map(Arc::new);
         GitHubSite { people, ..self }
-    }
-
-    /// A site that only signs a person in, the wiring's one use of the
-    /// sign-in handle: its identity handle of the factory's own account at
-    /// read scope trades a code through curl and runs no gh, so its runner
-    /// source refuses and the bot's facts name no sign-in. None for a
-    /// project that is not `owner/name`.
-    pub fn sign_in(repo: &str, client: PeopleClient) -> Option<GitHubSite> {
-        let make: MakeRunner = Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
-        let site = GitHubSite::new(repo, "", None, make).with_people_client(client);
-        site.people.is_some().then_some(site)
     }
 
     /// The same site with the client for people trading through `trade`, a
@@ -222,8 +211,9 @@ impl GhRunner for NoCalls {
     }
 }
 
-/// The realms GitHub serves: issues are its own tracker's tickets.
-const REALMS: [Realm; 2] = [Realm::CodeHost, Realm::Tickets];
+/// The realms GitHub serves: its own issues are the blueprints and the
+/// tickets.
+const REALMS: [Realm; 3] = [Realm::CodeHost, Realm::Issues, Realm::Tickets];
 
 impl Site for GitHubSite {
     fn realms(&self) -> &[Realm] {

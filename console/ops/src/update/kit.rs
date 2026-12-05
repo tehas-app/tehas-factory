@@ -601,7 +601,59 @@ mod tests {
         let library = fs::read_to_string(host.join(LIBRARY)).unwrap();
         let dts = fs::read_to_string(host.join(TYPES)).unwrap();
         assert_eq!(types(&library, &dts), Vec::<String>::new());
-        assert_eq!(declared(&dts).len(), 27);
+        assert_eq!(declared(&dts).len(), 41);
+    }
+
+    /// The helpers Solid 2's compiler imports from `@solidjs/web` for a
+    /// plugin view's JSX (docs/specs/2026-11-25-plugins-operator-floating.md,
+    /// part 6, "Kit change"), which the import map sends to the kit.
+    #[test]
+    fn the_real_library_exports_the_helpers_compiled_jsx_imports() {
+        let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host");
+        let exported = exports(&fs::read_to_string(host.join(LIBRARY)).unwrap());
+        for name in [
+            "template",
+            "insert",
+            "createComponent",
+            "delegateEvents",
+            "spread",
+            "effect",
+            "memo",
+            "mergeProps",
+            "ref",
+            "setAttribute",
+            "className",
+            "setStyleProperty",
+            "heldRead",
+            "readShallow",
+        ] {
+            assert!(exported.iter().any(|e| e == name), "{name}");
+        }
+        assert_eq!(exported.len(), 41);
+    }
+
+    /// The kit exports `mergeProps` for compiled views, which are not under
+    /// `host/fun`; a file of `host/fun` that names it is still refused.
+    #[test]
+    fn the_kit_may_export_merge_props_and_a_page_may_still_not_name_it() {
+        let d = dir("kit-merge-props");
+        d.file(
+            "host/fun/kit/vendor/solid.js",
+            "var a,m;export{a as For,m as mergeProps};",
+        );
+        d.file(
+            "host/fun/kit/vendor/solid.d.ts",
+            "export const For: any;\nexport function mergeProps(...s: unknown[]): unknown;\n",
+        );
+        assert_eq!(run(&d), Vec::<String>::new());
+        d.file(
+            "host/fun/q.render.js",
+            "import { mergeProps } from \"./kit/vendor/solid.js\";",
+        );
+        assert_eq!(
+            run(&d),
+            ["fun/q.render.js: names \"mergeProps\", a Solid 1.x API"]
+        );
     }
 
     #[test]

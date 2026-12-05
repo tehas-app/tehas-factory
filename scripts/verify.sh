@@ -7,10 +7,12 @@
 #                              of test/, shellcheck,
 #                              every shell test, the tests of the cargo
 #                              workspace, its format and lints (rustfmt,
-#                              clippy) and, where node is installed, the
-#                              tests of the front page
+#                              clippy), the build of tehas-core without the
+#                              mask feature and, where node is installed,
+#                              the tests of the front page
 #   scripts/verify.sh --full   the above, and the front page's tests even
-#                              where node is missing
+#                              where node is missing, and a missing rustfmt
+#                              or clippy a failure rather than a skip
 #   scripts/verify.sh --changed  only what the change since the merge base with
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
@@ -329,6 +331,14 @@ elif [ "$strict" = 1 ]; then
   failed=1
 else
   echo "skip  the workspace's lints (clippy is not installed)"
+fi
+if has cargo; then
+  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
 fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log

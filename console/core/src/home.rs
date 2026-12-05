@@ -186,10 +186,25 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
+    /// The plugin gate's token, for its access questions alone.
+    Access,
+    /// The token of the update's read of tehas's releases, with the
+    /// installation and login of the release repository's owner beside it.
+    Release,
+    /// The tokens callers give their sessions, a directory for each login
+    /// ([`Home::login_token_dir`]). Not the app's: a person's.
+    Logins,
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 3] = [TokenDir::App, TokenDir::Cycle, TokenDir::Session];
+    pub const ALL: [TokenDir; 6] = [
+        TokenDir::App,
+        TokenDir::Cycle,
+        TokenDir::Session,
+        TokenDir::Access,
+        TokenDir::Release,
+        TokenDir::Logins,
+    ];
 
     /// The path relative to the home, for the consts and tests that pin it.
     pub const fn relative(self) -> &'static str {
@@ -197,6 +212,9 @@ impl TokenDir {
             TokenDir::App => "state/github",
             TokenDir::Cycle => "state/github-cycle",
             TokenDir::Session => "state/github-session",
+            TokenDir::Access => "state/github-access",
+            TokenDir::Release => "state/github-release",
+            TokenDir::Logins => "state/github-logins",
         }
     }
 }
@@ -352,6 +370,12 @@ impl Home {
 
     pub fn token_dir(&self, t: TokenDir) -> PathBuf {
         self.root.join(t.relative())
+    }
+
+    /// `state/github-logins/<login>`, the token directory of one caller's
+    /// login, as the caller of it has folded and checked the login.
+    pub fn login_token_dir(&self, login: &str) -> PathBuf {
+        self.token_dir(TokenDir::Logins).join(login)
     }
 
     /// `live/`, the views the factory publishes, for the mount and the MCP
@@ -565,13 +589,27 @@ mod tests {
             (TokenDir::App, "/h/state/github"),
             (TokenDir::Cycle, "/h/state/github-cycle"),
             (TokenDir::Session, "/h/state/github-session"),
+            (TokenDir::Access, "/h/state/github-access"),
+            (TokenDir::Release, "/h/state/github-release"),
+            (TokenDir::Logins, "/h/state/github-logins"),
         ];
         for (t, want) in cases {
             assert_eq!(at(h().token_dir(t)), want, "{t:?}");
         }
         assert_eq!(
             TokenDir::ALL.map(|t| t.relative()),
-            ["state/github", "state/github-cycle", "state/github-session"]
+            [
+                "state/github",
+                "state/github-cycle",
+                "state/github-session",
+                "state/github-access",
+                "state/github-release",
+                "state/github-logins"
+            ]
+        );
+        assert_eq!(
+            at(h().login_token_dir("alice")),
+            "/h/state/github-logins/alice"
         );
     }
 }

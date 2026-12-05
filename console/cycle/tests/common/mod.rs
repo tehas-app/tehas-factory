@@ -96,7 +96,7 @@ taken() {
   jq -n --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "[{id: 4002, body: \$b, created_at: \$t}]" >"$T/fx/comments.json"
 }
-not_found() { echo "message: Not Found" >&2; exit 1; }
+not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 # api_rest <verb> <path-glob>: whether this is gh api -X <verb> on that path
 # of the issues endpoint.
 api_rest() {
@@ -166,14 +166,36 @@ case "$1 $2" in
   "api "*)
     case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
     # The question a ticket read asks beside the issue's: nothing beside it.
+    # ticket-fails fails it at once, as GitHub refusing the ask; and
+    # ticket-answer.json is the case's own answer to it, however broken.
     # What a number names that is no issue: a pull request.
     case "$*" in
       *"subIssues(first: 100"*)
+        fails ticket-fails
+        if [ -e "$T/fx/ticket-answer.json" ]; then
+          cat "$T/fx/ticket-answer.json"
+          exit 0
+        fi
         sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
         exit 0 ;;
       *"issueOrPullRequest(number: "*)
-        n=$(printf "%s" "$*" | sed -n "s/.*issueOrPullRequest(number: \([0-9]*\)).*/\1/p")
-        echo "{\"data\":{\"repository\":{\"n$n\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        # what-is-fails fails the ask of what a number is.
+        fails what-is-fails
+        # The number in the first slot, the only one the start asks.
+        n=$(printf "%s\n" "$@" | sed -n "s/^n0=//p")
+        # what-is-null answers it for a number that names nothing: the
+        # alias null with its NOT_FOUND error and gh exiting 1, as GitHub
+        # does (console/github/tests/recorded/what/live).
+        if [ -e "$T/fx/what-is-null" ]; then
+          echo "{\"data\":{\"repository\":{\"s0\":null}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"s0\"],\"message\":\"Could not resolve to an issue or pull request with the number of $n.\"}]}"
+          exit 1
+        fi
+        echo "{\"data\":{\"repository\":{\"s0\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
+        exit 0 ;;
+      # Who last edited the body of an issue touched since it was opened:
+      # nobody, it was never edited.
+      *"issue(number: \$number) { lastEditedAt"*)
+        echo '{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}'
         exit 0 ;;
     esac
     for a in "$@"; do
@@ -185,7 +207,7 @@ esac
 /// What a call of the code host's list of the bot's pull requests on a
 /// branch holds, the branch next.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const PRS_ASKED: &str = "-f owner=acme -f name=widget -f head=";
+pub const PRS_ASKED: &str = "-f order=CREATED_AT -f direction=ASC -f head=";
 
 /// How many lines of `text` hold `part`.
 #[allow(dead_code)] // each test file uses a part of this module

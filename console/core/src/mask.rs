@@ -10,8 +10,7 @@
 //! The file of the host is read once for the run, bounded, and by the same
 //! rule the store reads a host file by (file::read_regular): a missing,
 //! unreadable, oversized, linked or malformed file adds nothing, and nothing
-//! says so on any output. A caller that has already read the file says so with
-//! set_models, as it gives the names of the host with set_private.
+//! says so on any output.
 //!
 //! models::keys_ok refuses a literal apiKey that holds `$` or `!` at the load of
 //! the commands that check it; the mask serves the programs that do not, so it
@@ -102,6 +101,106 @@ pub fn mask(s: &str) -> String {
     hide(PRIVATE.get().and_then(Option::as_ref), &s)
 }
 
+/// The lines of a window masked as one whole: what the single-string rule of
+/// [`crate::secret`] does when a key is one string, a tail reader needs when
+/// it keeps lines. A header whose footer is not on its line opens a block:
+/// the line keeps its header, and the lines through the footer's line answer
+/// `***`. A footer met with no open block mutes from the segment's start, the
+/// window's first line or just after the last closed block, through itself:
+/// the window can start inside a key, and its body lines have no shape of
+/// their own to be caught by. A leading run of the key's body lines at the
+/// window's start mutes the same way before any marker, and a plain line
+/// ends the run; leading blanks, trailing blanks and the console line's
+/// time-and-speaker prefix do not hide a body line.
+/// A header the write-time mask hid behind stars opens a block when the
+/// stars end the line: the mask saw only its entry, and the key may go on
+/// in a later one; stars with text after them are a key the rule closed
+/// within its entry, and open nothing. A footer sharing its line with a new
+/// header closes the block and opens the new one. A block the window never
+/// ends mutes to the window's end. The state is one flag and a start index,
+/// so the buffer is the caller's window, which both tail readers bound.
+/// #4019.
+///
+/// The second value is that state at the window's end, for a reader that
+/// stopped short of it: `Some(i)` says the window ends inside a run of
+/// blank and body lines that no footer has met, or inside a block from
+/// where it opened; `None` says every run closed before the end. A reader
+/// that can read on reads on and asks again. A reader that cannot, as a
+/// search at its byte cap cannot, mutes from there and answers the rest as
+/// it always did: a run a plain line closed is closed at the cap too, and
+/// a plain log keeps its answers. #4093.
+pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_block = false;
+    let mut seg_start = 0;
+    let mut open_from = 0;
+    let mut leading = true;
+    for (i, line) in lines.iter().enumerate() {
+        if in_block {
+            out.push("***".to_string());
+            if crate::secret::block_end(line) {
+                // A new header on the closing line opens the next block.
+                in_block = crate::secret::open_block(line);
+                if in_block {
+                    open_from = i + 1;
+                } else {
+                    seg_start = i + 1;
+                }
+            }
+        } else if crate::secret::block_end(line) {
+            for muted in &mut out[seg_start..] {
+                *muted = "***".to_string();
+            }
+            out.push("***".to_string());
+            in_block = crate::secret::open_block(line);
+            if in_block {
+                open_from = i + 1;
+            } else {
+                seg_start = i + 1;
+            }
+            leading = false;
+        } else if crate::secret::open_block(line) {
+            in_block = true;
+            open_from = i + 1;
+            leading = false;
+            out.push(mask(line));
+        } else if leading && (line.is_empty() || crate::secret::key_body_line(line)) {
+            // The window starts inside a key: its body lines and blank lines
+            // mute until a plain line or a marker ends the run.
+            out.push(if line.is_empty() {
+                String::new()
+            } else {
+                "***".to_string()
+            });
+        } else {
+            leading = false;
+            out.push(mask(line));
+        }
+    }
+    // The tail probe. An open block is open from where it opened. A run of
+    // blank and body lines that reaches the window's end could still be a
+    // key: that is the one reading on asks about, and the one a reader at
+    // its cap mutes. A run a plain line closed is closed, and a plain line
+    // at the window's end reads as the plain log it is.
+    let tail = if in_block {
+        Some(open_from)
+    } else if lines
+        .last()
+        .is_some_and(|l| l.is_empty() || crate::secret::key_body_line(l))
+    {
+        let mut start = lines.len() - 1;
+        while start > seg_start
+            && (lines[start - 1].is_empty() || crate::secret::key_body_line(&lines[start - 1]))
+        {
+            start -= 1;
+        }
+        Some(start)
+    } else {
+        None
+    };
+    (out, tail)
+}
+
 // The literal values the mask hides: the values this program was started with
 // whose names say they are secret, and the provider keys the host's models.json
 // holds as literals. Each is hidden as literal text wherever it appears,
@@ -116,21 +215,8 @@ static ENV_SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     secret_values(std::env::vars(), &models)
 });
 
-/// The text of the host's models.json, for the rest of the run: what a caller
-/// that has already read the file gives wins, as with set_private. A process
-/// that gives none has the file read from `$HOME` once, at the first mask().
-/// The text is the argument rather than a path, so the mask reads no file it
-/// was not given and no test has to repoint HOME to say what a host holds.
-pub fn set_models(text: &str) {
-    let _ = MODELS.set(text.to_string());
-}
-
-// The text of the host's file, given by a caller; None is "read it yourself".
-static MODELS: OnceLock<String> = OnceLock::new();
-
 // The name of the host's file under a home, as models::host_path writes it:
-// .pi/agent/models.json. The mask keeps that one name, as the loader does, and
-// a program that reads the file another way passes its text with set_models.
+// .pi/agent/models.json. The mask keeps that one name, as the loader does.
 fn models_of_home(home: &Path) -> PathBuf {
     home.join(".pi/agent/models.json")
 }
@@ -157,17 +243,13 @@ fn read_models_of_home(home: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-// The text to take keys from: what a caller gave, else the host's file.
+// The text to take keys from: the host's file.
 fn model_values() -> Vec<String> {
-    let text = match MODELS.get() {
-        Some(text) => text.clone(),
-        None => host_text().clone(),
-    };
-    model_key_values(&text)
+    model_key_values(host_text())
 }
 
-// What the file of the host holds, read once for the run of a process that was
-// given none. Nothing here may panic: it runs inside the LazyLock above.
+// What the file of the host holds, read once for the run. Nothing here may
+// panic: it runs inside the LazyLock above.
 fn host_text() -> &'static String {
     HOST_TEXT.get_or_init(|| {
         home()
@@ -381,7 +463,8 @@ fn hide(names: Option<&Regex>, s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        mask, model_key_values, models_of_home, read_models_of_home, secret_values, MODELS_BYTES,
+        mask, mask_lines, model_key_values, models_of_home, read_models_of_home, secret_values,
+        MODELS_BYTES,
     };
     use crate::testdir::TestDir;
     use std::path::Path;
@@ -546,6 +629,360 @@ mod tests {
         assert_eq!(mask(&format!("sk-ant-{}", "x".repeat(30))), "sk-***");
         assert_eq!(mask("a task-oriented run"), "a task-oriented run");
         assert_eq!(mask("sk-short"), "sk-short");
+    }
+
+    // The tail readers keep lines and mask them one by one, so a key that
+    // crosses lines needs the one owner to answer for the window too. #4019.
+
+    #[test]
+    fn masks_a_key_across_the_lines_of_a_window() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----",
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=",
+            "-----END EC PRIVATE KEY-----",
+        ];
+        let out = mask_lines(&lines.map(String::from)).0;
+        assert_eq!(
+            out,
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+            ],
+        );
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+    }
+
+    #[test]
+    fn an_orphan_footer_mutes_the_window_above_it() {
+        // The window can start inside a key: body lines and a footer, with
+        // no header before them. The muting starts at the window's first line.
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----END EC PRIVATE KEY-----".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unterminated_block_masks_to_the_end_of_the_window() {
+        let lines = [
+            "key -----BEGIN PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRn".to_string(),
+            "and the file stops mid-key".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "key -----BEGIN PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_whole_key_on_one_line_mutes_itself_only() {
+        // A header and its footer on one line are the whole-string rule's:
+        // the lines above it are logs and stay.
+        let lines = [
+            "the cycle started".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----TVh5Z2lmd2FiMTIzNDU=-----END RSA PRIVATE KEY-----"
+                .to_string(),
+            "done".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "the cycle started".to_string(),
+                "-----BEGIN RSA PRIVATE KEY-----***".to_string(),
+                "done".to_string(),
+            ],
+        );
+    }
+
+    // A header written as stars is a block the whole-string rule masked at
+    // write time, and the key may go on in a LATER entry whose lines the
+    // write-time mask never saw: such a header opens a block, and only stars
+    // with text after them, a key the rule closed within its entry, do not.
+    // #4019 review round.
+
+    #[test]
+    fn a_masked_header_with_no_footer_in_the_window_mutes_to_the_end() {
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "nothing secret here".to_string(),
+            format!("key is {key} ok"),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_masked_header_mutes_through_a_footer_that_comes_later() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----END EC PRIVATE KEY-----".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "-----BEGIN EC PRIVATE KEY-----***".to_string(),
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_indented_masked_header_opens_a_block_too() {
+        // The further lines of an entry are indented in the file, so a
+        // masked header can meet the rule behind the indent.
+        let lines = [
+            "                    -----BEGIN EC PRIVATE KEY-----***".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        assert_eq!(out[1], "***");
+    }
+
+    #[test]
+    fn a_key_closed_within_its_entry_masks_nothing_after_it() {
+        // Stars with text after them are the whole-string rule's own work on
+        // a key it saw whole: the footer was eaten into the stars, the key
+        // ended inside its entry, and the log lines that follow are logs.
+        let lines = [
+            "-----BEGIN RSA PRIVATE KEY-----*** the key was shown here".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        assert_eq!(out[0], lines[0]);
+        assert_eq!(out[1], "the cycle is running");
+    }
+
+    // The bounded read cuts whole lines and drops the one it cut: a window
+    // can start on a body entry's own first line, time and speaker before
+    // the base64, with the header already gone above the read. Judged whole,
+    // such a line ends the leading run and the key prints from there on;
+    // judged after the time-and-speaker columns it is body. #4030 round.
+
+    #[test]
+    fn a_window_starting_on_a_prefixed_body_line_mutes_to_its_end() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            format!("00:00:01 agent      {body}"),
+            format!("{}{body}", " ".repeat(crate::secret::ENTRY_PREFIX_COLUMNS)),
+            format!("00:00:02 agent      {body}"),
+        ];
+        let out = mask_lines(&lines).0;
+        assert!(out.iter().all(|l| l == "***"), "{out:?}");
+    }
+
+    #[test]
+    fn a_trailing_space_or_tab_does_not_end_the_leading_run() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            format!("{body} "),
+            format!("{body}\t"),
+            "plain log line here".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        assert_eq!(out[0], "***");
+        assert_eq!(out[1], "***");
+        assert_eq!(out[2], "plain log line here");
+    }
+
+    // A footer sharing its line with a new header, as when PEM files are
+    // concatenated without a newline: the block closes and a new one opens
+    // on that line, in both states. #4030 review round.
+
+    #[test]
+    fn a_footer_with_a_new_header_on_its_line_closes_and_reopens() {
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----",
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "-----END EC PRIVATE KEY----------BEGIN RSA PRIVATE KEY-----",
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=",
+            "-----END RSA PRIVATE KEY-----",
+            "done",
+        ];
+        let out = mask_lines(&lines.map(String::from)).0;
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
+        assert_eq!(out[2], "***");
+        assert_eq!(out[4], "***");
+        assert_eq!(out[5], "done");
+    }
+
+    #[test]
+    fn an_orphan_footer_with_a_new_header_on_its_line_mutes_above_and_reopens() {
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "-----END RSA PRIVATE KEY----------BEGIN EC PRIVATE KEY-----",
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=",
+            "-----END EC PRIVATE KEY-----",
+        ];
+        let out = mask_lines(&lines.map(String::from)).0;
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert!(!joined.contains("TVh5Z2lmd2Fi"), "{joined}");
+        assert!(out.iter().all(|l| l == "***"), "{joined}");
+    }
+
+    #[test]
+    fn a_malformed_footer_after_the_header_on_its_line_leaves_the_block_open() {
+        // The whole-string rule sees no footer in "-----END x" and masks to
+        // the end; the line rule answers the same: the block stays open.
+        let lines = [
+            "key -----BEGIN RSA PRIVATE KEY----- and -----END x here".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRn".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        let joined = out.join("\n");
+        assert!(!joined.contains("MHcCAQEE"), "{joined}");
+        assert_eq!(out[1], "***");
+    }
+
+    #[test]
+    fn a_leading_run_of_body_lines_is_masked_until_a_plain_line() {
+        // The window can start inside a key with neither marker in it: a
+        // run of key-body-shaped lines at its start mutes, and a plain log
+        // line ends the run.
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn indented_and_cr_terminated_body_lines_start_the_run() {
+        // A console file indents the further lines of an entry and a file's
+        // line can end with a CR: the run must still read them as body.
+        let lines = [
+            "                    MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=\r".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(
+            mask_lines(&lines).0,
+            vec![
+                "***".to_string(),
+                "***".to_string(),
+                "the cycle is running".to_string(),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_short_last_line_inside_an_open_block_is_masked_too() {
+        // Inside an open block the state masks every line: a last line too
+        // short to be a body line does not print under a key.
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "abc".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        assert_eq!(out[0], "-----BEGIN EC PRIVATE KEY-----***");
+        assert_eq!(out[1], "***");
+        assert_eq!(out[2], "***");
+    }
+
+    #[test]
+    fn a_plain_log_line_ends_the_leading_run() {
+        // Spaces and punctuation end the run: a plain log is not masked, and
+        // a body-shaped line after it is a log too, until a header opens.
+        let lines = [
+            "the cycle started".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----BEGIN EC PRIVATE KEY-----".to_string(),
+            "TVh5Z2lmd2FiMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWZ=".to_string(),
+        ];
+        let out = mask_lines(&lines).0;
+        assert_eq!(out[0], "the cycle started");
+        assert_eq!(
+            out[1],
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
+        );
+        assert_eq!(out[2], "-----BEGIN EC PRIVATE KEY-----***");
+        assert_eq!(out[3], "***");
+    }
+
+    // The tail probe answers one question about the window's end: whether
+    // it stands open, for the reader that can read on and for the one that
+    // cannot, which mutes from where the tail opens. A plain log with a
+    // blank line and a commit SHA closes its runs at the stop: the probe
+    // sees it closed. #4093.
+
+    #[test]
+    fn the_tail_probe_sees_a_plain_log_with_a_blank_and_a_sha_line_closed() {
+        let lines = [
+            "needle one".to_string(),
+            String::new(),
+            "needle two".to_string(),
+            "3f789abcdef0123456789abcdef0123456789ab".to_string(),
+            "needle three".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, None);
+        let lines = [
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, None);
+    }
+
+    #[test]
+    fn the_tail_probe_opens_at_the_run_that_reaches_the_window_end() {
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        let lines = [
+            "saw one".to_string(),
+            "saw two".to_string(),
+            body.to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, Some(2));
+        let lines = ["saw one".to_string(), body.to_string(), String::new()];
+        assert_eq!(mask_lines(&lines).1, Some(1));
+    }
+
+    #[test]
+    fn the_tail_probe_of_an_open_block_names_where_the_block_opened() {
+        let lines = [
+            "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+        ];
+        assert_eq!(mask_lines(&lines).1, Some(1));
     }
 
     #[test]

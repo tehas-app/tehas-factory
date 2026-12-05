@@ -49,6 +49,7 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_INDEX_START_CMD",
     "TEHAS_INDEX_LOCK_WAIT",
     "TEHAS_DEV_LOCK_WAIT",
+    "TEHAS_DEV_TOKEN_WAIT",
     "TEHAS_CYCLE_START_CMD",
     "TEHAS_CYCLE_STOP_CMD",
     "TEHAS_CYCLE_START_WAIT",
@@ -1880,8 +1881,8 @@ mod tests {
     }
 
     #[test]
-    fn both_adapters_are_github_unless_the_instance_says_another() {
-        for name in ["TEHAS_CODE_HOST", "TEHAS_TICKETS"] {
+    fn every_roles_supplier_is_github_unless_the_instance_says_another() {
+        for name in ["TEHAS_CODE_HOST", "TEHAS_ISSUES", "TEHAS_TICKETS"] {
             assert_eq!(loads(&[]).text(name), "github");
             assert_eq!(loads(&[&format!("{name}=")]).text(name), "github");
             assert_eq!(loads(&[&format!("{name}=github")]).text(name), "github");
@@ -1891,6 +1892,28 @@ mod tests {
                     format!("{name} is not valid: expected github: others are not built in this release (see {FILE})")
                 );
             }
+        }
+    }
+
+    /// One selector serves every role (plugin spec 2.0.0, 10.1): a name of
+    /// a selector per role is no setting, so it warns as unknown and picks
+    /// nothing.
+    #[test]
+    fn a_selector_per_role_is_an_unknown_name() {
+        for name in [
+            "TEHAS_ADAPTER_CODE_HOST",
+            "TEHAS_ADAPTER_ISSUES",
+            "TEHAS_ADAPTER_TICKETS",
+        ] {
+            let mut vars = start(&[]);
+            let mut host = Fake::with(&[&format!("{name}=github")]);
+            assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
+            assert_eq!(
+                host.warned,
+                [format!(
+                    "{name} is no setting tehas reads: nothing uses it; remove it from the instance"
+                )]
+            );
         }
     }
 

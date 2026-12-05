@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use tehas_core::queue_lists::{AWAITING, COMPLETED, QUEUED, RUNNING, STOPPED};
-use tehas_ports::{BlueprintNo, ChangeNo, Cite, Cites, Ref};
+use tehas_ports::{Actor, BlueprintNo, Caller, ChangeNo, Cite, CodeHost, Ref, Scope};
 
 // The words an answer may give for an outcome or a kind, and the words the
 // filters of `factory_sessions` accept. The outcomes are the core's one
@@ -362,12 +362,24 @@ pub fn tools() -> Vec<Value> {
 /// Where a person opens an issue and its pull request, as the code host
 /// links them (`Cites::link`). With no code host for the repository, or a
 /// number that is no item's, nothing is linked.
-pub struct Linker(Option<Box<dyn Cites + Send>>);
+pub struct Linker(Option<Box<dyn CodeHost + Send>>);
+
+/// Who the server reads as: the factory's account at read scope, which the
+/// site gives no write handle. A link is made with no request.
+const READER: Actor = Actor::Ours(Scope::Read);
+
+/// The name the server's handles are metered under.
+const CALLER: Caller = Caller::new("mcp");
 
 impl Linker {
-    /// The links of the repository `repo` names, made by `links`.
+    /// The links of the repository `repo` names: the code host's read
+    /// handle of the site `links` makes. A site that makes none links
+    /// nothing.
     pub fn of(links: Links, repo: Option<&str>) -> Linker {
-        Linker(repo.and_then(links))
+        Linker(
+            repo.and_then(links)
+                .and_then(|site| site.code_host(&READER, CALLER).ok()),
+        )
     }
 
     fn link(&self, what: Cite) -> Option<String> {

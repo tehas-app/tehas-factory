@@ -254,3 +254,36 @@ fn step_6_no_state_store_is_a_warning_and_the_other_steps_still_run() {
     );
     has(&r.out, "clean: freed ");
 }
+
+#[test]
+fn step_8_a_callers_token_no_session_holds_goes_and_one_a_session_holds_stays() {
+    let h = Host::new("login-tokens");
+    let logins = h.th("/state/github-logins");
+    // bob's session was killed before its end; carol's is open.
+    write(format!("{logins}/bob/token"), "ghu_bob\n");
+    write(format!("{logins}/carol/token"), "ghu_carol\n");
+    let _carol = hold(format!("{logins}/carol.lock"));
+    // A link and a name that is no login are not a session's.
+    write(h.t("/elsewhere/token"), "kept\n");
+    std::os::unix::fs::symlink(h.t("/elsewhere"), format!("{logins}/dave")).unwrap();
+    write(format!("{logins}/Not_A_Login/token"), "kept\n");
+    let r = h.clean(&["--dry-run"]);
+    rc(&r, 0);
+    has(
+        &r.out,
+        &format!("would remove {logins}/bob: a caller's token no session of its login holds"),
+    );
+    there(format!("{logins}/bob/token"));
+    let r = h.clean(&[]);
+    rc(&r, 0);
+    has(
+        &r.out,
+        &format!("removed {logins}/bob: a caller's token no session of its login holds"),
+    );
+    lacks(&r.out, "carol");
+    gone(format!("{logins}/bob"));
+    there(format!("{logins}/carol/token"));
+    there(h.t("/elsewhere/token"));
+    there(format!("{logins}/dave"));
+    there(format!("{logins}/Not_A_Login/token"));
+}

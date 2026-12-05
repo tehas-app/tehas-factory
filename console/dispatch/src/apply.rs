@@ -672,14 +672,21 @@ impl Writer {
                 return;
             }
         };
-        if let Some(f) = &file {
-            if f.try_lock().is_err() {
-                log.push(format!(
-                    "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
-                ));
-                return;
-            }
-        }
+        // The lock goes back by unlocking, not by the close alone: a thread
+        // that forked a child while it was taken would keep it held until
+        // that child execs (#3798).
+        let _held = match file {
+            Some(f) => match tehas_core::lock::Held::try_take(f) {
+                Ok(held) => Some(held),
+                Err(_) => {
+                    log.push(format!(
+                        "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
+                    ));
+                    return;
+                }
+            },
+            None => None,
+        };
         self.reap(name, why, log);
     }
 
@@ -1344,3 +1351,6 @@ impl Writer {
 #[cfg(test)]
 #[path = "apply_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lock_tests;

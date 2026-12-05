@@ -4,7 +4,8 @@
 //! allowed accounts that may write, up to the tick, not edited after it, not
 //! the bot's. This takes from the record only what fits that shape, and only
 //! for the start that may carry it: a comments retry's comments, the task of
-//! a refresh.
+//! a refresh. One exception to the title rule: the refresh note carries
+//! id 0, which the runner drops until pi-rukas#2724 lands.
 
 use regex::Regex;
 use serde::Serialize;
@@ -16,8 +17,33 @@ pub const CUT_ITEM: usize = 4000;
 pub const BLOB_MAX: usize = 64 * 1024;
 pub const FILE: &str = "comments.json";
 
-static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9T:.Z-]+\z").unwrap());
-static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]+(\[bot\])?\z").unwrap());
+/// The checks of the runner's `parseItem`, as they are on the line tehas
+/// follows (pi-rukas release 0.15,
+/// extension/src/work-driver-issue-comments.ts). An item that fails there
+/// is left out here, not written for the runner to drop without a word. The
+/// tests keep an independent mirror of the runner.
+static AT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z").unwrap()
+});
+// The runner's login keeps a dot and an underscore after the first
+// character, so this does too.
+static BY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(\[bot\])?\z").unwrap());
+static URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^https://[A-Za-z0-9._~%/?&=+:#-]{1,300}\z").unwrap());
+// Format characters (bidi, zero-width) reach the runner as text, so tehas
+// leaves those items out too. The runner's own rule stops at the backtick
+// and the control characters. Characters that show as nothing go further:
+// combining marks and variation selectors (Mn), the Hangul fillers U+115F
+// and U+3164, the line and paragraph separators, and the no-break space. A
+// plain space stays legal, as git paths hold them.
+static PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[^`\p{Cc}\p{Cf}\p{Mn}\u{A0}\u{2028}\u{2029}\u{115F}\u{3164}]{1,300}\z").unwrap()
+});
+// The text keeps its words but not characters that show as nothing: the
+// bidi controls and tag characters go, and with them the zero-width joiner,
+// so a joiner sequence reaches the runner as its parts.
+static CF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").unwrap());
 /// A record written before #1492 names a comment `pr-comment:<id>`.
 static OLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pr-comment:([0-9]{1,20})\z").unwrap());
 
@@ -35,8 +61,17 @@ fn is(v: Option<&str>, re: &Regex) -> bool {
     v.is_some_and(|s| re.is_match(s))
 }
 
+/// The runner's positive id: a whole number that fits a safe integer.
+fn pos(n: u64) -> bool {
+    n > 0 && n < 1 << 53
+}
+
 fn cut(text: &str) -> String {
-    text.replace('\r', "").chars().take(CUT_ITEM).collect()
+    CF.replace_all(text, "")
+        .replace('\r', "")
+        .chars()
+        .take(CUT_ITEM)
+        .collect()
 }
 
 /// One entry of the record's `retry_context`, as this reads it: each field
@@ -83,6 +118,10 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
         if how != "refresh" || !is(at, &AT) {
             return None;
         }
+        let url = format!("https://github.com/{repo}/issues/{issue}");
+        if !URL.is_match(&url) {
+            return None;
+        }
         return Some(Item {
             at: at?.to_string(),
             by: "tehas".to_string(),
@@ -92,7 +131,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
             pr: None,
             source: "refresh".to_string(),
             text: cut(text),
-            url: format!("https://github.com/{repo}/issues/{issue}"),
+            url,
         });
     }
     if !is(by, &BY) || !is(at, &AT) {
@@ -101,11 +140,15 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
     let (by, at) = (by?.to_string(), at?.to_string());
     if let Some(c) = OLD.captures(source) {
         let id: u64 = c[1].parse().ok()?;
-        if !matches!(how, "answer" | "reply") {
+        if !pos(id) || !matches!(how, "answer" | "reply") {
             return None;
         }
         // GitHub keeps a pull request's conversation comment as an issue
         // comment, and the old record names no pull request.
+        let url = tehas_core::forge::issue_comment_url(repo, id);
+        if !URL.is_match(&url) {
+            return None;
+        }
         return Some(Item {
             at,
             by,
@@ -115,7 +158,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
             pr: None,
             source: "issue-comment".to_string(),
             text: cut(text),
-            url: tehas_core::forge::issue_comment_url(repo, id),
+            url,
         });
     }
     // The shape of #1492, written for a comments retry alone.
@@ -128,15 +171,34 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
         return None;
     }
     let id = e.id?;
+    if !pos(id) || !is(e.url, &URL) {
+        return None;
+    }
     let url = e.url?.to_string();
-    let pr = if on_pr { Some(e.pr?) } else { None };
+    let pr = if on_pr {
+        let pr = e.pr?;
+        if !pos(pr) {
+            return None;
+        }
+        Some(pr)
+    } else {
+        None
+    };
     let inline = source == "review-comment";
+    let path = e.path.filter(|_| inline);
+    if !path.is_none_or(|p| PATH.is_match(p)) {
+        return None;
+    }
+    let line = e.line.filter(|_| inline);
+    if !line.is_none_or(pos) {
+        return None;
+    }
     Some(Item {
         at,
         by,
         id,
-        line: e.line.filter(|_| inline),
-        path: e.path.filter(|_| inline).map(String::from),
+        line,
+        path: path.map(String::from),
         pr,
         source: source.to_string(),
         text: cut(text),
@@ -186,7 +248,12 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
         return None;
     }
     items.sort_by(|a, b| a.at.cmp(&b.at));
-    let until = record.get("at").cloned().unwrap_or(Value::Null);
+    // The runner wants an ISO `until` or rejects the whole blob, so a record
+    // that cannot give one gets no file rather than one that is dropped.
+    let until = record
+        .get("at")
+        .and_then(Value::as_str)
+        .filter(|s| AT.is_match(s))?;
     let mut dropped = 0;
     loop {
         let mut v = json!({"version": 1, "issue": issue, "until": until, "items": items});
@@ -216,7 +283,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
 mod tests {
     use super::*;
 
-    /// The runner's `parseItem` (pi-rukas v0.16.0,
+    /// The runner's `parseItem` (pi-rukas release 0.15,
     /// extension/src/work-driver-issue-comments.ts): an item it would drop
     /// without a word fails here instead.
     mod runner {
@@ -262,6 +329,10 @@ mod tests {
             if v["issue"] != issue {
                 return vec!["the whole blob: issue-mismatch".into()];
             }
+            // Deliberately stricter than the runner on one point: a JSON
+            // float that holds a safe integer (7.0) passes the runner's JS
+            // check and not `as_u64`. The mirror drops what tehas never
+            // writes; an item of that shape cannot reach the blob.
             let pos_int = |v: &Value| v.as_u64().is_some_and(|n| n > 0 && n < 1 << 53);
             let is = |v: Option<&Value>, re: &Regex| {
                 v.and_then(Value::as_str).is_some_and(|s| re.is_match(s))
@@ -492,24 +563,114 @@ mod tests {
         assert_eq!(runner::drops(&b.text, ISSUE), [v["items"][0].to_string()]);
     }
 
-    /// A record with no `at` gives `until` null, and the runner rejects the
-    /// whole blob. The mirror says so, so `items` fails on such a blob.
+    /// A record whose `at` cannot serve as the runner's `until` gives no
+    /// blob: the runner would reject such a file whole, so tehas writes none.
+    /// The mirror still checks the whole-blob rules it can see.
     #[test]
-    fn the_mirror_rejects_a_blob_the_runner_rejects_whole() {
+    fn a_record_without_a_usable_at_gives_no_blob() {
         let ctx = [said("issue-comment", 1, "2026-11-03T09:00:00Z", "x")];
-        let no_at = blob(
-            &json!({"how": "reply", "retry_context": ctx}),
-            ISSUE,
-            "acme/widget",
-        );
-        let b = no_at.unwrap();
-        assert_eq!(runner::drops(&b.text, ISSUE), ["the whole blob: bad-blob"]);
+        for untilless in [
+            json!({"how": "reply"}),
+            json!({"how": "reply", "at": null}),
+            json!({"how": "reply", "at": "yesterday"}),
+        ] {
+            let mut record = untilless.clone();
+            record["retry_context"] = json!(ctx);
+            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{untilless}");
+        }
         let b = of("reply", &ctx).unwrap();
         assert_eq!(
             runner::drops(&b.text, ISSUE + 1),
             ["the whole blob: issue-mismatch"]
         );
         assert!(runner::drops(&b.text, ISSUE).is_empty());
+    }
+
+    /// The item checks that the runner's `parseItem` makes and tehas's own
+    /// checks used to miss: an item that fails there now leaves here, so the
+    /// blob holds only items the runner keeps.
+    #[test]
+    fn an_item_the_runner_would_drop_is_left_out_here() {
+        for bad_at in ["2026", "2026-11-03T09:00", "2026-11-03 09:00:00Z", "T"] {
+            let ctx = [said("issue-comment", 1, bad_at, "x")];
+            assert_eq!(of("reply", &ctx), None, "{bad_at}");
+        }
+        for bad_by in ["-alice", &"a".repeat(40), "a b", ""] {
+            let mut e = said("issue-comment", 1, "2026-11-03T09:00:00Z", "x");
+            e.by = bad_by.to_string();
+            assert_eq!(of("reply", &[e]), None, "{bad_by}");
+        }
+        for bad_id in [0, 1u64 << 53] {
+            let ctx = [said("issue-comment", bad_id, "2026-11-03T09:00:00Z", "x")];
+            assert_eq!(of("reply", &ctx), None, "{bad_id}");
+        }
+        let mut no_https = said("issue-comment", 1, "2026-11-03T09:00:00Z", "x");
+        no_https.url = Some("http://example.com/x#1".to_string());
+        assert_eq!(of("reply", &[no_https]), None);
+        let mut long_url = said("issue-comment", 1, "2026-11-03T09:00:00Z", "x");
+        long_url.url = Some(format!("https://example.com/{}", "x".repeat(300)));
+        assert_eq!(of("reply", &[long_url]), None);
+        let mut inline = said("review-comment", 126, "2026-11-03T09:03:00Z", "line");
+        inline.pr = Some(57);
+        inline.path = Some("src/x.rs".to_string());
+        inline.line = Some(88);
+        let mut zero_pr = inline.clone();
+        zero_pr.pr = Some(0);
+        assert_eq!(of("reply", &[zero_pr]), None);
+        let mut tick_path = inline.clone();
+        tick_path.path = Some("src/`x`.rs".to_string());
+        assert_eq!(of("reply", &[tick_path]), None);
+        let mut ctrl_path = inline.clone();
+        ctrl_path.path = Some("src/x\u{1}.rs".to_string());
+        assert_eq!(of("reply", &[ctrl_path]), None);
+        let mut fmt_path = inline.clone();
+        fmt_path.path = Some("src/x\u{200e}.rs".to_string());
+        assert_eq!(of("reply", &[fmt_path]), None);
+        // Characters that show as nothing leave too: an Mn mark, a variation
+        // selector, the Hangul fillers, the separators, the no-break space.
+        for hidden in [
+            "src/x\u{301}.rs",
+            "src/x\u{fe0f}.rs",
+            "src/x\u{115f}.rs",
+            "src/x\u{3164}.rs",
+            "src/x\u{2028}.rs",
+            "src/x\u{2029}.rs",
+            "src/x\u{a0}.rs",
+        ] {
+            let mut hidden_path = inline.clone();
+            hidden_path.path = Some(hidden.to_string());
+            assert_eq!(of("reply", &[hidden_path]), None, "{hidden:?}");
+        }
+        // A plain space is a git path: it stays.
+        let mut space_path = inline.clone();
+        space_path.path = Some("src/my file.rs".to_string());
+        assert_eq!(of("reply", &[space_path]).unwrap().count, 1);
+        let mut long_path = inline.clone();
+        long_path.path = Some(format!("src/{}.rs", "x".repeat(296)));
+        assert_eq!(of("reply", &[long_path]), None);
+        // The cap is on the whole path: 300 characters stay.
+        let mut full_path = inline.clone();
+        full_path.path = Some(format!("src/{}", "x".repeat(296)));
+        assert_eq!(of("reply", &[full_path]).unwrap().count, 1);
+        let mut zero_line = inline.clone();
+        zero_line.line = Some(0);
+        assert_eq!(of("reply", &[zero_line]), None);
+        // A good inline item still passes.
+        assert_eq!(of("reply", &[inline]).unwrap().count, 1);
+    }
+
+    /// Logins the runner's rule keeps: a dot and an underscore after the
+    /// first character, and the bot suffix. The mirror agrees with tehas.
+    #[test]
+    fn a_login_the_runner_accepts_is_kept() {
+        let mut e = said("issue-comment", 1, "2026-11-03T09:00:00Z", "x");
+        e.by = "jane.doe".to_string();
+        let b = of("reply", &[e]).unwrap();
+        assert_eq!(items(&b)[0].by, "jane.doe");
+        let mut e = said("issue-comment", 2, "2026-11-03T09:00:00Z", "x");
+        e.by = "a.b_c-d[bot]".to_string();
+        let b = of("reply", &[e]).unwrap();
+        assert_eq!(items(&b)[0].by, "a.b_c-d[bot]");
     }
 
     #[test]
@@ -539,12 +700,12 @@ mod tests {
     #[test]
     fn each_item_is_cut_and_past_the_cap_the_oldest_are_dropped_and_counted() {
         let long = "\u{e4}".repeat(5000);
-        let ctx: Vec<Said> = (0..40)
+        let ctx: Vec<Said> = (1..=40)
             .map(|i| {
                 said(
                     "issue-comment",
                     i,
-                    &format!("2026-11-03T09:{i:02}:00Z"),
+                    &format!("2026-11-03T09:{:02}:00Z", i % 60),
                     &long,
                 )
             })
@@ -557,17 +718,33 @@ mod tests {
         assert_eq!(b.count + b.dropped, 40);
         assert!(b.dropped > 0);
         assert_eq!(v["dropped"], b.dropped);
-        assert_eq!(got.last().unwrap().id, 39);
-        assert_eq!(got[0].id, b.dropped as u64);
+        assert_eq!(got.last().unwrap().id, 40);
+        assert_eq!(got[0].id, b.dropped as u64 + 1);
         assert_eq!(
             (b.bytes, b.count, b.dropped, b.sha256.as_str()),
             (
                 65286,
                 8,
                 32,
-                "44ec9e4b0af2e09b618f211ead31d65f446cd11bbd2233efea28e3a76553382c"
+                "e0ebe3d002d0e2c5ea038c3a03cd94927b5709a94e722966b491b8aece0e204c"
             )
         );
+    }
+
+    /// A format character leaves the text, not the item: the bidi controls
+    /// and a tag character go, and with them the zero-width joiner, so a
+    /// joiner sequence reaches the runner as its parts.
+    #[test]
+    fn invisible_characters_leave_the_text_and_the_item_stays() {
+        let e = said(
+            "issue-comment",
+            7,
+            "2026-11-03T09:07:00Z",
+            "a\u{202b}b\u{202e}c\u{e0041}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        );
+        let b = of("reply", &[e]).unwrap();
+        assert_eq!((b.count, b.dropped), (1, 0));
+        assert_eq!(items(&b)[0].text, "abc\u{1f468}\u{1f469}\u{1f467}");
     }
 
     #[test]

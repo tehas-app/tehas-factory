@@ -461,8 +461,9 @@ fn a_record_that_cannot_be_read_changes_nothing_1_when_busy_78_when_there_is_no_
 /// ticket it is a part of answers none, and the label's removal answers
 /// nothing.
 const GH: &str = r#"case "$*" in *"parent {"*) acc=""
-  for n in $(printf %s "$*" | grep -o " n[0-9][0-9]*: issue(number:" | sed "s/^ n\([0-9]*\):.*/\1/"); do
-    acc="$acc,\"n$n\":{\"number\":$n,\"parent\":null}"
+  for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+    k=${kn%%:*}; n=${kn#*:}
+    acc="$acc,\"s$k\":{\"number\":$n,\"parent\":null}"
   done
   echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
 case "$1 $2" in

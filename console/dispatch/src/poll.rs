@@ -310,6 +310,12 @@ fn plan_bounds_of_env() -> Result<(u64, u64), String> {
     )
 }
 
+/// The seconds of the snapshot's caps probe, by the core's one reading; the
+/// words of a refusal name the setting and the shape it accepts.
+fn caps_wait_of_env() -> Result<u64, String> {
+    tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
+}
+
 fn writer(
     home: &Path,
     settings: &Settings,
@@ -620,6 +626,25 @@ fn adopt_login(home: &Path, settings: &Settings) -> Option<Settings> {
     Some(now)
 }
 
+/// The poll's lock: `state/dispatch.lock` opened and its flock taken as a
+/// `Held`, so the drop unlocks before the close: a child another thread
+/// forked while the lock was taken would keep it held until its exec, and
+/// the next poll would skip on a lock that is gone. Err is that the file
+/// could not be opened, None that another poll holds it.
+fn take_poll_lock(layout: &Home) -> Result<Option<tehas_core::lock::Held>, ()> {
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(layout.state(State::DispatchLock))
+    else {
+        return Err(());
+    };
+    match tehas_core::lock::Held::try_take(file) {
+        Ok(held) => Ok(Some(held)),
+        Err((_, _)) => Ok(None),
+    }
+}
+
 /// One poll. The exit status the bash poll would end with.
 pub fn run_poll(
     home: &Path,
@@ -634,52 +659,57 @@ pub fn run_poll(
         say(&format!("ERROR: {why}"));
         return 78;
     }
+    // The snapshot's caps probe waits by this setting, so a value the poll
+    // cannot read stops it before the lock, a write or any call.
+    if let Err(why) = caps_wait_of_env() {
+        say(&format!("ERROR: {why}"));
+        return 78;
+    }
     let layout = Home::new(home);
     for d in [layout.cycles_dir(), home.join("logs"), layout.live_dir()] {
         let _ = std::fs::create_dir_all(d);
     }
-    let Ok(lock) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(layout.state(State::DispatchLock))
-    else {
-        say("ERROR: could not open the dispatcher's lock");
-        return 1;
-    };
     let (taken, stuck) = (
         layout.state(State::DispatchTaken),
         layout.state(State::DispatchStuck),
     );
-    if lock.try_lock().is_err() {
-        if dry {
-            say("another poll holds the dispatcher's lock");
+    let lock = match take_poll_lock(&layout) {
+        Err(()) => {
+            say("ERROR: could not open the dispatcher's lock");
+            return 1;
         }
-        let first = |p: &PathBuf| {
-            std::fs::read(p)
-                .map(|b| {
-                    String::from_utf8_lossy(&b[..b.len().min(16)])
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .unwrap_or_default()
-        };
-        let at = first(&taken);
-        let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
-        if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
-            if at.len() <= 12
-                && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
-                && (dry || first(&stuck) != at)
-            {
-                say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
-                if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
-                    say(&format!("WARN: could not write {}", stuck.display()));
+        Ok(None) => {
+            if dry {
+                say("another poll holds the dispatcher's lock");
+            }
+            let first = |p: &PathBuf| {
+                std::fs::read(p)
+                    .map(|b| {
+                        String::from_utf8_lossy(&b[..b.len().min(16)])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .unwrap_or_default()
+            };
+            let at = first(&taken);
+            let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
+            if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
+                if at.len() <= 12
+                    && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
+                    && (dry || first(&stuck) != at)
+                {
+                    say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
+                    if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
+                        say(&format!("WARN: could not write {}", stuck.display()));
+                    }
                 }
             }
+            return 0;
         }
-        return 0;
-    }
+        Ok(Some(lock)) => lock,
+    };
     // A cycle that ended asked for a poll, and this is it: taken only now,
     // once the lock is ours. A poll that found it held would drop the ask of
     // the running one, and the freed slot would wait for the timer.
@@ -1104,6 +1134,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
+        &inputs.answers,
         &inputs.marks_before,
         pins,
         &approvers,
@@ -1687,6 +1718,34 @@ mod tests {
         }
     }
 
+    /// The process's `TEHAS_CAPS_WAIT`, taken off and put back as it was
+    /// when the guard goes, a panic included; held under a lock, since every
+    /// poll reads it and the tests share the process's environment.
+    #[allow(dead_code)] // the lock is held, never read
+    struct CapsWait(
+        std::sync::MutexGuard<'static, ()>,
+        Option<std::ffi::OsString>,
+    );
+
+    impl CapsWait {
+        fn take() -> CapsWait {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = std::env::var_os("TEHAS_CAPS_WAIT");
+            std::env::remove_var("TEHAS_CAPS_WAIT");
+            CapsWait(held, kept)
+        }
+    }
+
+    impl Drop for CapsWait {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var("TEHAS_CAPS_WAIT", v),
+                None => std::env::remove_var("TEHAS_CAPS_WAIT"),
+            }
+        }
+    }
+
     #[test]
     fn a_login_the_first_mint_wrote_is_the_bot_and_the_millwright_of_the_poll() {
         let _env = Logins::take();
@@ -1855,6 +1914,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_finds_the_lock_held_leaves_the_ask_for_the_next_poll() {
+        let _env = CapsWait::take();
         let home = poll_home("again-held");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1879,6 +1939,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_takes_the_lock_takes_the_ask_with_it() {
+        let _env = CapsWait::take();
         let home = poll_home("again-taken");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1891,5 +1952,74 @@ mod tests {
         );
         // This poll is the one that was asked for, so the ask is gone.
         assert!(!again.exists(), "the poll that ran left the ask");
+    }
+
+    /// A caps wait the poll cannot read stops it with 78, before the lock,
+    /// a write or any call: the refused poll takes nothing of the home.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_poll_before_the_lock() {
+        let _env = CapsWait::take();
+        std::env::set_var("TEHAS_CAPS_WAIT", "1.5");
+        let home = poll_home("caps-wait-unreadable");
+        let taken = Home::new(&*home).state(State::DispatchTaken);
+        let rc = run_poll(
+            &home,
+            &Settings::parse(&json!({})),
+            false,
+            crate::events::wiring(),
+            no_wiring(),
+        );
+        assert_eq!(rc, 78, "a wait it cannot read is no wait");
+        assert!(
+            !taken.exists(),
+            "the refused poll took the dispatcher's lock"
+        );
+        assert!(
+            !home.join("logs").exists(),
+            "the refused poll wrote to the home"
+        );
+    }
+
+    /// The poll's lock gives the flock back by unlocking, not by the close
+    /// alone: a child another thread forked while it was taken would keep the
+    /// gone lock held until its exec, and the next poll would skip with
+    /// "another poll holds the dispatcher's lock" with no poll running.
+    #[test]
+    fn the_poll_lock_gives_itself_back_by_unlocking() {
+        let d = tehas_core::testdir::TestDir::new("poll-lock-unlock");
+        let home = Home::new(d.join("home"));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        // Children started all the while: each holds a copy of every open
+        // descriptor of this process until its exec.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut refused = 0;
+        for _ in 0..200 {
+            // No other poll runs here, so a take refused is the child's
+            // doing: it inherited the fd and still holds the gone lock.
+            match take_poll_lock(&home).unwrap() {
+                Some(held) => drop(held),
+                None => refused += 1,
+            }
+            let path = home.state(State::DispatchLock);
+            match tehas_core::lock::Held::try_take(File::create(&path).unwrap()) {
+                Ok(held) => drop(held),
+                Err(_) => refused += 1,
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a dropped poll lock was still held");
     }
 }

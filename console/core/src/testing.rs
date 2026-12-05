@@ -55,6 +55,16 @@ pub fn copy_exe(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> 
     install(from.as_ref(), to.as_ref())
 }
 
+/// Make `<dir>/gh` the stub gh of a case: `body` is the shell after the
+/// shebang. The name has one owner here, as the names above; the script of
+/// the case stays with the case, and the count of places that run gh asks
+/// this one.
+pub fn stub_gh(dir: impl AsRef<Path>, body: impl AsRef<str>) -> io::Result<PathBuf> {
+    let gh = dir.as_ref().join("gh");
+    write_exe(&gh, format!("#!/bin/sh\n{}\n", body.as_ref()))?;
+    Ok(gh)
+}
+
 /// Make `<home>/shim/gh` a runnable delegate to the `gh` of the run's PATH,
 /// where a test's stub of gh stands. A set home asks GitHub only through its
 /// shim, and a run stops when the shim cannot be run rather than take gh of

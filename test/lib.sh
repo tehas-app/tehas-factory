@@ -376,7 +376,7 @@ if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
     "api "*) case "$*" in *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;; *"{ databaseId nameWithOwner } }") jq -cn --arg r "${4#owner=}/${6#name=}" '{data: {repository: {databaseId: 7001, nameWithOwner: $r}}}' >"$t_got" ;;
       # The update carry's gh api reads of the old control issue: a no-pause answer, so an ordinary install carries nothing; a case plants $T/gh-issue to make the digest say otherwise. The line goes when the carry goes in 2.1.
-      *"parent {"*) echo '{"data":{"repository":{"n1":{"number":1,"parent":null}}}}' >"$t_got" ;; *"/events"*) echo '[]' >"$t_got" ;; *"issues/"*[0-9]) if [ -e "$T/gh-issue" ]; then cat "$T/gh-issue" >"$t_got"; else echo '{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[]}' >"$t_got"; fi ;; esac ;;
+      *"parent {"*) echo '{"data":{"repository":{"s0":{"number":1,"parent":null}}}}' >"$t_got" ;; *"/events"*) echo '[]' >"$t_got" ;; *"issues/"*[0-9]) if [ -e "$T/gh-issue" ]; then cat "$T/gh-issue" >"$t_got"; else echo '{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[]}' >"$t_got"; fi ;; esac ;;
   esac
 fi
 if command -p grep -q '"login"' "$t_got" &&
@@ -657,7 +657,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed ops plugin plugin-gate ports review-render store wiki-collect wiki-render xtask; do
+  for member in adapter-api analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store wiki-collect wiki-render xtask; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"

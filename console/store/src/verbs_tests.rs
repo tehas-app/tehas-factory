@@ -767,15 +767,13 @@ fn a_constraint_failure_is_exit_1_conflict_not_78() {
 #[test]
 fn files_are_read_before_the_write_lock() {
     // The verb must judge the file before it asks for the write lock: the
-    // bytes it answered with are the bytes it read, not the bytes that are
-    // there when it gets the lock. Sleeps of a quarter of the write bound
-    // timed this until #3476: a descheduled thread met the bound and its
-    // designed `busy` answer made a false red. The store now says when it
-    // sits on the lock (the notice of `crate::tests::TEST_BUSY_PREFIX`, one
-    // line per first look when asked), and the change and the release
-    // follow that word. The verb runs as a host runs it, a child that pays
-    // the installed pair; the parent lets go the moment it has read the
-    // line.
+    // bytes it answered with are the bytes it read, not the bytes there
+    // when it gets the lock. Sleeps of a quarter of the write bound timed
+    // this until a descheduled thread made a false red in #3476; the store
+    // now says when it sits on the lock (the notice of
+    // `crate::tests::TEST_BUSY_PREFIX`, one line per first look), and the
+    // change and the release follow that word. The verb runs as a host
+    // runs it; the parent lets go the moment it has read the line.
     use std::io::{BufRead, BufReader, Read};
     let home = home("files-first");
     let (_lock, attempt) = start(&home, 7);

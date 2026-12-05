@@ -155,11 +155,22 @@ pub const REQUEST_BOUND: u64 = 4096;
 
 /// refresh_requests: the issues with a request, lowest first, with what each
 /// file holds (null when it cannot be read as JSON), and a warning for each
-/// file over the bound, which is not read.
+/// file over the bound, which is not read, and for a directory that cannot be
+/// listed. Only its absence is quiet.
 pub fn requests(home: &Path) -> (Vec<(u64, Value)>, Vec<String>) {
     let dir = Home::new(home).state(State::Refreshes);
     let mut warn = Vec::new();
-    let mut out: Vec<(u64, Value)> = fs::read_dir(&dir)
+    // A directory that cannot be listed is a warning, not an empty list:
+    // the poll would decide as though no request waited.
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            warn.push(format!("WARN: {} could not be listed: {e}", dir.display()));
+            None
+        }
+    };
+    let mut out: Vec<(u64, Value)> = entries
         .into_iter()
         .flatten()
         .flatten()
@@ -659,6 +670,31 @@ mod tests {
         let (got, warn) = requests(&h);
         assert!(got[2].1["at"].is_string());
         assert!(warn.is_empty());
+    }
+
+    /// A refresh directory that cannot be listed is said, not read as
+    /// empty: the poll would decide as though no request waited. Only its
+    /// absence is quiet.
+    #[test]
+    fn a_refresh_directory_that_cannot_be_listed_is_warned() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = home("requests-listing");
+        let dir = Home::new(&*h).state(State::Refreshes);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("7.json"), "{}").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let (got, warn) = requests(&h);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        assert!(
+            warn[0].starts_with(&format!("WARN: {} could not be listed: ", dir.display())),
+            "{warn:?}"
+        );
+        // No directory at all is no requests and no word.
+        fs::remove_dir_all(&dir).unwrap();
+        let (got, warn) = requests(&h);
+        assert!(got.is_empty() && warn.is_empty(), "{got:?} {warn:?}");
     }
 
     // The parser is core's; the row that matters here is one this reader used

@@ -3,7 +3,7 @@
 use crate::common;
 use common::SESSIONS_SHAPE;
 
-use common::fake_links;
+use common::{fake_links, seen, seen_links};
 use mcp::sessions::{find, Linker};
 use mcp::snapshot::Snapshot;
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
@@ -13,6 +13,7 @@ use tehas_core::file::READ_BOUND_LEN;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 use tehas_core::time::{iso, now};
+use tehas_ports::{Actor, PortName, Scope as By};
 
 // A live dir and a sessions dir, removed when dropped. The logs dir is never
 // made: no tool here may open it.
@@ -387,6 +388,31 @@ fn bad_ids() {
     let env = Env::new("badids", Some("a/b"), &[]);
     let snap = Snapshot::open(&env.dirs.sessions, now()).unwrap();
     assert!(matches!(find(&snap, "../x"), Err(ToolError::BadArgs(_))));
+}
+
+#[test]
+fn the_links_come_from_a_read_handle_of_the_code_host_that_sends_nothing() {
+    // The server is read only: it asks the site for the code host's read
+    // handle as the factory at read scope, and for nothing else.
+    let repo = "acme/links-read-only";
+    let links = Linker::of(seen_links, Some(repo));
+    assert_eq!(
+        links.issue(3),
+        Some("https://fake.test/acme/links-read-only/b/3".into())
+    );
+    assert_eq!(
+        links.pr(4),
+        Some("https://fake.test/acme/links-read-only/c/4".into())
+    );
+    assert_eq!(
+        seen(repo),
+        vec![(
+            repo.to_string(),
+            Actor::Ours(By::Read),
+            PortName::CodeHost,
+            false
+        )]
+    );
 }
 
 #[test]

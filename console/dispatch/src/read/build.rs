@@ -16,7 +16,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
-use tehas_ports::{BlockerState, BlueprintNo, Board, Bound, Outcome, Unread};
+use tehas_ports::{
+    BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
+};
 
 /// Where the snapshot reads from, and with what.
 pub struct Sources<'a> {
@@ -287,6 +289,19 @@ fn read<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> 
     }
 }
 
+/// The page's events for the whole history it read for the judge: Some of
+/// the events a read that answered whole took, and none for a read that
+/// failed or came back holding more than it took. The judge reads a `more`
+/// history as cut and lets the issue wait, and the page says so rather
+/// than show a cut history as whole; the page's own caller shapes the
+/// answer the REST list would have given.
+fn page_events(got: &Option<tehas_ports::Got<Took<TicketEvent>>>) -> Option<&[TicketEvent]> {
+    match got {
+        Some(Ok(took)) if !took.more => Some(&took.items),
+        _ => None,
+    }
+}
+
 /// The snapshot, or the line the poll logs when a read it cannot do
 /// without failed.
 pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
@@ -388,7 +403,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         }
         issues.insert(o.number.to_string(), Value::Object(i));
     }
-    // Those the page left out are read as the bash reads them, side by side.
+    // Those the page left out have their whole history read of the port,
+    // once each: the answer serves the page and the credit judge alike.
     // The bot's `RUNNING` mark is the one label the queue does not ask about:
     // every running cycle carries it, the bot applies it alone, and the rules
     // read the mark and the lock file rather than its events.
@@ -408,12 +424,30 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })
         .map(|o| o.number)
         .collect();
-    for (n, r) in dropped.iter().zip(events_all(calls, &c.repo, &dropped)) {
-        issues[&n.to_string()]["events"] = r;
+    // The dropped issues' events are the whole histories the credit judge
+    // reads of them: one read of the port answers both, bounded by the
+    // port's own cap. The page keeps the shape the REST read gave, and a
+    // history that could not be read is the same failed answer.
+    let mut answers: BTreeMap<u64, Got<Took<TicketEvent>>> = BTreeMap::new();
+    for &n in &dropped {
+        let got = NonZeroU64::new(n).and_then(|no| {
+            src.tickets
+                .as_deref_mut()
+                .map(|t| credit::whole_history(t, no))
+        });
+        issues[&n.to_string()]["events"] = match page_events(&got) {
+            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+                board::event_nodes(items, &src.mark_name)}})),
+            None => json!({"failed": true}),
+        };
+        if let Some(got) = got {
+            answers.insert(n, got);
+        }
     }
     src.credit = Some(credit::Inputs {
         work,
         cut: dropped.iter().copied().collect(),
+        answers,
         marks_before: marks,
     });
     for (key, label) in [
@@ -1300,7 +1334,32 @@ mod tests {
     use crate::read::run;
     use std::time::Duration;
     use tehas_ports::fake::World;
-    use tehas_ports::TicketKey;
+    use tehas_ports::{Mark, TicketKey};
+
+    /// The page shows a whole history it read, refuses one that failed,
+    /// and refuses one that came back holding more than it took: the
+    /// judge reads that answer as a cut history, and the page does not
+    /// show it as whole.
+    #[test]
+    fn the_events_answer_refuses_a_history_holding_more_than_it_took() {
+        let mark_name = &|_: &Mark| String::new();
+        let answer = |got: &Option<Got<Took<TicketEvent>>>| match page_events(got) {
+            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+                board::event_nodes(items, mark_name)}})),
+            None => json!({"failed": true}),
+        };
+        let mut took = Took::default();
+        took.more = false;
+        assert!(answer(&Some(Ok(took))).is_array());
+        let mut took = Took::default();
+        took.more = true;
+        assert_eq!(answer(&Some(Ok(took))), json!({"failed": true}));
+        assert_eq!(
+            answer(&Some(Err(Outcome::Unread(Unread::Cut)))),
+            json!({"failed": true})
+        );
+        assert_eq!(answer(&None), json!({"failed": true}));
+    }
 
     /// The edit history is read only of an edited issue a rule may start,
     /// a question whose Retry box may be ticked among them.
@@ -2481,7 +2540,7 @@ esac"#,
     #[test]
     fn an_epic_titled_issue_is_listed_and_its_events_read_whole_when_the_page_shows_none() {
         use tehas_ports::{At, Happened, Mark};
-        let mut w = world();
+        let w = world();
         let at = Some(At::new(
             tehas_core::time::from_iso("2026-10-02T00:00:00Z").unwrap(),
         ));
@@ -2494,18 +2553,59 @@ esac"#,
             })
             .ticket(32, |t| t.title(epic).marked(Mark::Epic, "alice"))
             .ticket(33, |t| t.title("feat: a part of epic 30"));
-        w["events"]["30"] = json!([{"event": "unlabeled", "label": {"name": "epic"},
-            "actor": {"login": "bob"}, "created_at": "2026-09-01T00:00:00Z"}]);
         let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
         assert_eq!(snap["epic_titled"], json!([30, 31]));
+        // #30's events are read through the tickets port, as the credit
+        // judge's read of it is: the page's REST read beside it is gone, so
+        // no issue of the page pays a read by name. Its history is empty,
+        // and the rules read it empty rather than a failed REST answer.
         for n in 30..=33 {
             let read = calls
                 .iter()
                 .filter(|c| c.contains(&format!("issues/{n}/events?")))
                 .count();
-            assert_eq!(read, usize::from(n == 30), "#{n}: {calls:?}");
+            assert_eq!(read, 0, "#{n}: {calls:?}");
         }
-        assert_eq!(snap["issues"]["30"]["events"], w["events"]["30"]);
+        assert_eq!(snap["issues"]["30"]["events"], json!([]));
+    }
+
+    /// An issue whose page timeline disagrees with its labels is read whole
+    /// once, through the tickets port: the REST events read beside the page
+    /// is not made at all, and what the rules read is the history the port
+    /// gave - the same read the credit judge judges, one owner in `credit`.
+    #[test]
+    fn a_cut_page_issue_is_answered_from_the_port_history_once() {
+        use tehas_ports::{Act, At, Happened, Mark};
+        let at = Some(At::new(
+            tehas_core::time::from_iso("2026-10-01T00:00:00Z").unwrap(),
+        ));
+        // #30 carries the blocked label with no event of it on the page, so
+        // the guard reads it whole; its one event is the epic mark's.
+        let epics = blocked().ticket(30, |t| {
+            t.title("issue 30")
+                .text("a body")
+                .author("alice")
+                .mark(Mark::Act(Act::Block))
+                .mark(Mark::Epic)
+                .event(Happened::Marked(Mark::Epic), Some("bob"), at)
+        });
+        let mut w = world();
+        // The answer the REST read would have given, had it been made: no
+        // rule may read this, for the read is not made.
+        w["events"]["30"] = json!([{"event": "labeled", "label": {"name": crate::decide::BLOCKED},
+            "actor": {"login": "alice"}, "created_at": "2026-09-01T00:00:00Z"}]);
+        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let read = calls
+            .iter()
+            .filter(|c| c.contains("issues/30/events?"))
+            .count();
+        assert_eq!(read, 0, "no REST events read by name: {calls:?}");
+        let ev = &snap["issues"]["30"]["events"];
+        assert_eq!(ev.as_array().map(Vec::len), Some(1), "{ev}");
+        assert_eq!(ev[0]["event"], json!("labeled"));
+        assert_eq!(ev[0]["label"]["name"], json!("epic"));
+        assert_eq!(ev[0]["actor"]["login"], json!("bob"));
+        assert_eq!(ev[0]["created_at"], json!("2026-10-01T00:00:00Z"));
     }
 
     /// A ready issue whose page timeline was cut right after the `tehas:ready`

@@ -195,7 +195,9 @@ pub struct TicketAnswer {
     pub author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_commit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Input only: run() reads it into the answer's own readAt, which is
+    // the field that serialises. A second writer cannot exist.
+    #[serde(skip)]
     pub read_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -292,6 +294,13 @@ pub fn run(sessions: &Path, call: &Call) -> Result<Answer, String> {
         // How far the reads have come: the last change read, oldest first.
         read_up_to = c["since"].as_str().map(str::to_string);
         read_at = c["read"].as_str().map(str::to_string);
+    }
+    // readAt has one owner: the answer's own field, written here. The
+    // ticket's time joins it as input only, its field being skipped on
+    // serialise. The cursor's read wins when it has one, as the answer
+    // has always let it.
+    if let Part::One(t) = &part {
+        read_at = read_at.or_else(|| t.read_at.clone());
     }
     Ok(Answer {
         api: 1,

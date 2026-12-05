@@ -1,0 +1,1125 @@
+//! The ports' traits over one pass's instance of an adapter (10.2, 10.6: a
+//! pass is one instance). Every answer crosses through `cross::from`, so a
+//! caller sees the ports' types and outcomes alone. A call that traps is
+//! the port's failure: `Unavailable { why: Server, sent: Maybe }`, never a
+//! value, and the handle reports it. A list answer of more items than its
+//! bound, `first` or window asked is `Unread(Cut)`, and so is one read with
+//! a whole window that says more wait, and an answer past what the host
+//! copies of one (`ANSWER`). What core answers itself (a token, a person's
+//! sign-in) is answered here and never asked of the adapter, and so is
+//! what is not in the world yet (a stream, a git remote).
+
+use std::cell::Cell;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use tehas_ports::{
+    Access, Account, AccountId, Actor, At, Blocker, Bound, Branch, Caller, Change, ChangeDelta,
+    ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeToken, ChangedFile,
+    Checks, Cite, Cites, ClosedTicket, CodeHost, Comment, CommentId, CommitId, Compared, Cursor,
+    Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind,
+    Login, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part, Passing, PortName, ProjectName,
+    Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret,
+    Sent, SignInCode, SignInState, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, Unread, WebLink, Whole, Window,
+    WithCloser, Within,
+};
+use wasmtime::component::{Component, Linker, ResourceAny};
+use wasmtime::{ResourceLimiter, Store};
+
+use crate::bindings;
+use crate::bindings::exports::tehas::adapter::site::Guest;
+use crate::bindings::tehas::adapter::outcome as w;
+use crate::cross::{from, to};
+
+/// What a call that trapped answers. The adapter may have sent its
+/// request before it trapped, so a write is never taken as not sent.
+pub const TRAPPED: Outcome = Outcome::Unavailable {
+    why: Passing::Server,
+    sent: Sent::Maybe,
+};
+
+/// What `Tickets::new_ticket_link` answers where the adapter's call traps
+/// or its link does not keep `WebLink`'s rule: the method has no failure,
+/// so it answers a link that opens nothing (`.invalid`, RFC 6761).
+pub const NO_LINK: &str = "https://adapter.invalid/";
+
+/// What a method not in the world yet answers.
+const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
+
+/// What an answer past its bound, or past `ANSWER`, is.
+const CUT: Outcome = Outcome::Unread(Unread::Cut);
+
+/// The most bytes the host holds of one answer as it reads it, save for
+/// a moment's slack: growing the last string may hold its old and its new
+/// buffer together (`ANSWER`). Half of a run's memory cap (operator, part
+/// 1.4), so even that moment stays under the cap.
+const HOST: usize = 64 << 20;
+
+/// The budget of one answer, a third of `HOST`. wasmtime counts each
+/// string's bytes, and each list's items at their size in the host, as it
+/// lifts an answer, and stops the lift before the copy that would pass it
+/// (`Store::set_hostcall_fuel`, a budget of each call): each item is held
+/// to the bound strictly. Every string and list counts, though it points
+/// at bytes another did, so an answer whose items share one buffer of the
+/// adapter's memory is held to this however many times it names the
+/// buffer, and so are its items: each counts at least a byte.
+///
+/// A string counts its bytes in the adapter's own encoding, and the host
+/// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
+/// at most three, and the string grows by doubling as it is decoded, so
+/// the host holds about three times the count, `HOST`. The one moment the
+/// hold passes `HOST` is that growth: the old block of the last string may
+/// be held beside its new one, measured at up to 1.22 times `HOST`, still
+/// under a run's memory cap. Read whole, an answer is then moved into the
+/// ports' types: its strings are moved, and its lists' items, counted once
+/// here, are held twice for a moment.
+const ANSWER: usize = HOST / 3;
+
+/// The most items an answer read with `window` holds.
+fn most(window: Window) -> u32 {
+    match window {
+        Window::Whole(bound) => bound.get(),
+        Window::Last(n) => n.get(),
+    }
+}
+
+/// A list answer of `len` items holds at most `most`, else it is
+/// `Unread(Cut)`, as a list past its bound is (`Bound`). Checked before
+/// any item is crossed.
+fn at_most(len: usize, most: u32) -> Got<()> {
+    if u32::try_from(len).map_or(true, |n| n > most) {
+        return Err(CUT);
+    }
+    Ok(())
+}
+
+/// A `Took` answer of `len` items read with `window`, or with none (None
+/// takes none): it holds at most the window's, and one read with
+/// `Window::Whole` holds every item, so its `more` is false (`Window`).
+/// Else it is `Unread(Cut)`.
+fn taken(len: usize, more: bool, window: Option<Window>) -> Got<()> {
+    at_most(len, window.map_or(0, most))?;
+    match window {
+        Some(Window::Whole(_)) if more => Err(CUT),
+        _ => Ok(()),
+    }
+}
+
+/// How a call of the adapter gave no answer.
+enum Fault {
+    /// It trapped.
+    Trapped,
+    /// Its answer was past `ANSWER`.
+    Past,
+}
+
+impl Fault {
+    /// The budget is spent past its end either as the host reads the
+    /// answer, which is `Past`, or as it reads what the adapter gave one
+    /// of its imports, which is the adapter's own fault, a trap. wasmtime
+    /// marks a fault raised while the adapter's code runs with its frames
+    /// (`WasmBacktrace`, on in an engine unless it is configured off); the
+    /// answer is read after that code returned.
+    fn of(e: &wasmtime::Error) -> Fault {
+        let running = e.downcast_ref::<wasmtime::WasmBacktrace>().is_some();
+        match e.downcast_ref::<wasmtime::Trap>() {
+            Some(wasmtime::Trap::HostcallFuelExhausted) if !running => Fault::Past,
+            _ => Fault::Trapped,
+        }
+    }
+
+    fn outcome(&self) -> Outcome {
+        match self {
+            Fault::Trapped => TRAPPED,
+            Fault::Past => CUT,
+        }
+    }
+}
+
+/// One pass's instance: its store and the world's exports.
+struct Pass<T: 'static> {
+    store: Store<T>,
+    world: bindings::Adapter,
+}
+
+/// One pass's instance of an adapter, which makes the handles of its site.
+pub struct Adapter<T: 'static> {
+    pass: Arc<Mutex<Pass<T>>>,
+    realms: Vec<Realm>,
+}
+
+fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
+    pass.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A cite's call of a handle's resource, as the world's bindings make it.
+type CiteCall<T, A> = fn(&Guest, &mut Store<T>, ResourceAny, &w::Cite) -> wasmtime::Result<A>;
+
+/// A call of the site's exports, as the world's bindings make it.
+type Call<'a, T, W> = Box<
+    dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
+>;
+
+impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
+    /// The adapter of a pass: `component` instantiated in `store` through
+    /// `linker`, and the realms it serves, asked once. The store's data
+    /// gives the limiter of its memory, which holds the instance from its
+    /// start, so what the adapter holds stays within the store's limits;
+    /// what the host copies of each answer is held to `ANSWER`. The engine
+    /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
+    /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
+    pub fn new(
+        mut store: Store<T>,
+        component: &Component,
+        linker: &Linker<T>,
+    ) -> wasmtime::Result<Adapter<T>> {
+        store.limiter(|data| data.as_mut());
+        store.set_hostcall_fuel(ANSWER);
+        let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
+        let realms = world
+            .tehas_adapter_site()
+            .call_realms(&mut store)?
+            .into_iter()
+            .map(from::realm)
+            .collect();
+        Ok(Adapter {
+            pass: Arc::new(Mutex::new(Pass { store, world })),
+            realms,
+        })
+    }
+
+    /// The realms it serves, as `Site::realms`.
+    pub fn realms(&self) -> &[Realm] {
+        &self.realms
+    }
+
+    /// A handle of `port`, made by the resource's `open`.
+    fn open(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        open: impl FnOnce(
+            &Guest,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
+        let mut pass = lock(&self.pass);
+        let Pass { store, world } = &mut *pass;
+        let opened = open(
+            world.tehas_adapter_site(),
+            &mut *store,
+            &to::actor(by),
+            &caller.as_str().to_string(),
+        );
+        match opened {
+            Ok(Ok(handle)) => Ok(Handle {
+                pass: Arc::clone(&self.pass),
+                port,
+                handle,
+                trapped: Cell::new(0),
+                past: Cell::new(0),
+            }),
+            Ok(Err(o)) => Err(from::outcome(o)),
+            Err(_) => Err(TRAPPED),
+        }
+    }
+
+    /// An identity handle, as `Site::identity`.
+    pub fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        let h = self.open(PortName::Identity, by, caller, |g, s, by, caller| {
+            g.identity().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(IdentityHandle(h)))
+    }
+
+    /// A tickets read handle, as `Site::tickets`.
+    pub fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        let h = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+            g.tickets().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(TicketsHandle(h)))
+    }
+
+    /// A code host read handle, as `Site::code_host`.
+    pub fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+            g.code_host().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(CodeHostHandle(h)))
+    }
+}
+
+/// A handle of the adapter's: its port, its resource in the pass's
+/// instance, and the calls of it that trapped, and that answered past
+/// `ANSWER`, since the last take. The counters are `Cell`s so that the
+/// methods of `Cites` (`&self`) count a fault as a `&mut self` method does.
+struct Handle<T: 'static> {
+    pass: Arc<Mutex<Pass<T>>>,
+    port: PortName,
+    handle: ResourceAny,
+    trapped: Cell<u32>,
+    past: Cell<u32>,
+}
+
+impl<T> Drop for Handle<T> {
+    fn drop(&mut self) {
+        let mut pass = lock(&self.pass);
+        // A trapped instance cannot drop it; the pass ends with the
+        // instance either way.
+        let _ = self.handle.resource_drop(&mut pass.store);
+    }
+}
+
+impl<T: Send + 'static> Handle<T> {
+    /// A call of the handle's resource. Its answer is read by `read`; a
+    /// trap is counted.
+    fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
+        match self.raw(call) {
+            Ok(Ok(value)) => read(value),
+            Ok(Err(o)) => Err(from::outcome(o)),
+            Err(fault) => Err(self.failed(&fault)),
+        }
+    }
+
+    /// What a call that gave no answer answers; a trap, and an answer
+    /// past `ANSWER`, is counted.
+    fn failed(&self, fault: &Fault) -> Outcome {
+        let count = match fault {
+            Fault::Trapped => &self.trapped,
+            Fault::Past => &self.past,
+        };
+        count.set(count.get().saturating_add(1));
+        fault.outcome()
+    }
+
+    /// A call of the handle's resource, as it answered, or how it gave
+    /// none. It counts nothing itself: its callers count a fault through
+    /// `failed`. An answer past `ANSWER` leaves the instance as a trap
+    /// does: wasmtime enters it no more, and later calls trap.
+    fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
+        let mut pass = lock(&self.pass);
+        let Pass { store, world } = &mut *pass;
+        call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
+    }
+
+    /// A call that answers a value of each key it was asked of. Each key
+    /// asked has its answer: a key the adapter leaves out is `Unread`, one
+    /// it was not asked of is dropped, and a trap fails each key.
+    fn each<K: Clone + PartialEq, W, R>(
+        &mut self,
+        keys: &[K],
+        call: Call<'_, T, Vec<W>>,
+        read: impl FnMut(W) -> Got<(K, Got<R>)>,
+    ) -> Vec<(K, Got<R>)> {
+        let answered = match self.raw(call) {
+            Ok(Ok(answered)) => answered,
+            Ok(Err(o)) => {
+                let o = from::outcome(o);
+                return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+            }
+            Err(fault) => {
+                let o = self.failed(&fault);
+                return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+            }
+        };
+        let read: Vec<(K, Got<R>)> = answered
+            .into_iter()
+            .map(read)
+            .filter_map(Result::ok)
+            .collect();
+        let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
+        keys.iter()
+            .map(|k| {
+                read.iter_mut()
+                    .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
+                    .and_then(Option::take)
+                    .unwrap_or_else(|| (k.clone(), Err(from::MALFORMED)))
+            })
+            .collect()
+    }
+
+    /// The reports of the resource, with this handle's own of its traps
+    /// and of its answers past `ANSWER`.
+    fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
+        let mut reports: Vec<Report> = match self.raw(take) {
+            Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
+            _ => Vec::new(),
+        };
+        for (fault, calls) in [
+            (Fault::Trapped, self.trapped.take()),
+            (Fault::Past, self.past.take()),
+        ] {
+            if calls > 0 {
+                let mut own = Report::new(self.port, fault.outcome());
+                own.calls = calls;
+                reports.push(own);
+            }
+        }
+        reports
+    }
+
+    /// `Cites::cite`: a cite the world does not hold, or a call that gave
+    /// no answer, names nothing; how it gave none, a trap or an answer
+    /// past `ANSWER`, is counted as a counted read counts it.
+    fn cite(&self, what: &Cite, call: CiteCall<T, String>) -> String {
+        let Some(what) = to::cite(what) else {
+            return String::new();
+        };
+        match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => String::new(),
+            Err(fault) => {
+                self.failed(&fault);
+                String::new()
+            }
+        }
+    }
+
+    /// `Cites::link`: None where the call gave no answer or its link does
+    /// not read; how it gave none, a trap or an answer past `ANSWER`, is
+    /// counted as a counted read counts it.
+    fn link(&self, what: &Cite, call: CiteCall<T, Option<String>>) -> Option<WebLink> {
+        let what = to::cite(what)?;
+        let link = match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+            Ok(Ok(link)) => link?,
+            Ok(Err(_)) => return None,
+            Err(fault) => {
+                self.failed(&fault);
+                return None;
+            }
+        };
+        from::web_link(link).ok()
+    }
+}
+
+/// An identity handle over the adapter's `identity` resource.
+struct IdentityHandle<T: 'static>(Handle<T>);
+
+impl<T: Send + 'static> Reports for IdentityHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.identity().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Identity for IdentityHandle<T> {
+    fn me(&mut self) -> Got<Account> {
+        self.0
+            .ask(Box::new(|g, s, h| g.identity().call_me(s, h)), |a| {
+                Ok(from::account(a))
+            })
+    }
+
+    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
+        let who = who.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.identity().call_standing(s, h, &who)),
+            |x| Ok(from::standing(x)),
+        )
+    }
+
+    fn account(&mut self, who: &AccountId) -> Got<Account> {
+        let who = who.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
+            |a| Ok(from::account(a)),
+        )
+    }
+
+    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
+        let login = login.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.identity().call_account_by_login(s, h, &login)),
+            |a| Ok(from::account(a)),
+        )
+    }
+
+    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
+        let name = name.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.identity().call_is_organisation(s, h, &name)),
+            Ok,
+        )
+    }
+
+    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
+        let who = who.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.identity().call_assignable(s, h, &who)),
+            Ok,
+        )
+    }
+
+    /// Core mints the factory's tokens (10.2).
+    fn token(&mut self, _scope: Scope) -> Got<Token> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+
+    /// Core mints the factory's tokens (10.2).
+    fn token_over(&mut self, _scope: Scope, _projects: &[ProjectName]) -> Got<Token> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+
+    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
+        let state = state.as_str().to_string();
+        // `&self`: the trap is not counted, as the trait gives no handle
+        // to count it on.
+        match self.0.raw(Box::new(move |g, s, h| {
+            g.identity().call_sign_in_link(s, h, &state)
+        })) {
+            Ok(Ok(text)) => from::web_link(text),
+            Ok(Err(o)) => Err(from::outcome(o)),
+            Err(fault) => Err(fault.outcome()),
+        }
+    }
+
+    /// Core keeps a person's sign-in (10.2, 10.10).
+    fn signed_in(&mut self, _code: &SignInCode) -> Got<(Account, Secret)> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+}
+
+/// A tickets read handle over the adapter's `tickets` resource.
+struct TicketsHandle<T: 'static>(Handle<T>);
+
+fn keys(keys: &[TicketKey]) -> Vec<w::TicketKey> {
+    keys.iter().map(to::ticket_key).collect()
+}
+
+impl<T: Send + 'static> Reports for TicketsHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.tickets().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Cites for TicketsHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.0
+            .cite(what, |g, s, h, what| g.tickets().call_cite(s, h, what))
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.0
+            .link(what, |g, s, h, what| g.tickets().call_link(s, h, what))
+    }
+}
+
+impl<T: Send + 'static> Tickets for TicketsHandle<T> {
+    fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        let key = to::ticket_key(key);
+        // Without a window, `Depth::Cut`, the history holds none.
+        let asked = history.or(depth.history());
+        let depth = to::depth(&depth);
+        let history = history.as_ref().map(to::window);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_ticket(s, h, &key, depth, history)),
+            |t| {
+                taken(t.history.items.len(), t.history.more, asked)?;
+                from::ticket(t)
+            },
+        )
+    }
+
+    fn what_is(&mut self, number: NonZeroU64) -> Got<Item> {
+        let number = number.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_what_is(s, h, &number)),
+            from::item,
+        )
+    }
+
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        let asked: Vec<String> = numbers.iter().map(|n| n.get().to_string()).collect();
+        self.0.each(
+            numbers,
+            Box::new(move |g, s, h| g.tickets().call_what_are(s, h, &asked).map(Ok)),
+            |(n, item)| {
+                Ok((
+                    from::nonzero(&n)?,
+                    item.map_err(from::outcome).and_then(from::item),
+                ))
+            },
+        )
+    }
+
+    fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let filter = to::filter(filter);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_list(s, h, &filter, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::ticket_digest)
+            },
+        )
+    }
+
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        let filter = to::filter(filter);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_recent(s, h, &filter, first.get())),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_ticket_digest(t)
+            },
+        )
+    }
+
+    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_recently_closed(s, h, first.get())),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_closed_ticket(t)
+            },
+        )
+    }
+
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        let filter = to::filter(filter);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_count(s, h, &filter)),
+            |n| from::decimal(&n),
+        )
+    }
+
+    fn several(&mut self, keys_: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        let asked = keys(keys_);
+        self.0.each(
+            keys_,
+            Box::new(move |g, s, h| g.tickets().call_several(s, h, &asked).map(Ok)),
+            |(k, d)| {
+                Ok((
+                    from::ticket_key(k)?,
+                    d.map_err(from::outcome).and_then(from::ticket_digest),
+                ))
+            },
+        )
+    }
+
+    fn several_with_closers(&mut self, keys_: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        let asked = keys(keys_);
+        self.0.each(
+            keys_,
+            Box::new(move |g, s, h| g.tickets().call_several_with_closers(s, h, &asked).map(Ok)),
+            |(k, d)| {
+                Ok((
+                    from::ticket_key(k)?,
+                    d.map_err(from::outcome).and_then(from::with_closer),
+                ))
+            },
+        )
+    }
+
+    fn history(
+        &mut self,
+        key: &TicketKey,
+        window: Window,
+        only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        let key = to::ticket_key(key);
+        let asked = Some(window);
+        let window = to::window(&window);
+        let only: Option<Vec<w::HappenedKind>> =
+            only.map(|k| k.iter().map(to::happened_kind).collect());
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.tickets()
+                    .call_history(s, h, &key, window, only.as_deref())
+            }),
+            |t| {
+                taken(t.items.len(), t.more, asked)?;
+                from::took_ticket_event(t)
+            },
+        )
+    }
+
+    fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        let key = to::ticket_key(key);
+        let asked = Some(window);
+        let window = to::window(&window);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_notes(s, h, &key, window)),
+            |t| {
+                taken(t.items.len(), t.more, asked)?;
+                from::took_comment(t)
+            },
+        )
+    }
+
+    fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        let id = id.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_note_edits(s, h, &id, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::edit)
+            },
+        )
+    }
+
+    fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        let key = to::ticket_key(key);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_blockers(s, h, &key)),
+            |l| from::whole(l, from::blocker),
+        )
+    }
+
+    fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        let key = to::ticket_key(key);
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_parts(s, h, &key)),
+            |l| from::whole(l, from::part),
+        )
+    }
+
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        let filter = to::filter(filter);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.tickets()
+                    .call_closed_since(s, h, &filter, since.secs(), bound.get())
+            }),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::closed_ticket)
+            },
+        )
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        let words = words.to_string();
+        let within = to::within(&within);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.tickets()
+                    .call_search(s, h, &words, within, open, first.get())
+            }),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_ticket_digest(t)
+            },
+        )
+    }
+
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        let by = by.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.tickets()
+                    .call_filed_by(s, h, &by, since.secs(), bound.get())
+            }),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::filed)
+            },
+        )
+    }
+
+    fn find_marked(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        let mark = to::mark(mark);
+        let kind = to::marker_kind(kind);
+        let key = key.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_find_marked(s, h, &mark, &kind, &key, open)),
+            |l| from::whole(l, from::ticket_key),
+        )
+    }
+
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        self.0
+            .ask(Box::new(|g, s, h| g.tickets().call_kinds(s, h)), |l| {
+                from::whole(l, from::kind)
+            })
+    }
+
+    fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_marks(s, h, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::mark_held)
+            },
+        )
+    }
+
+    fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_targets(s, h, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::target)
+            },
+        )
+    }
+
+    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let target = target.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_members(s, h, &target, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::ticket_digest)
+            },
+        )
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let since = since.map(|t| t.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_changed(s, h, since.as_ref())),
+            |(changed, token)| Ok((changed, ChangeToken::new(token))),
+        )
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        let cursor = from_.map(|c| c.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.tickets().call_delta(s, h, cursor.as_ref(), bound.get())),
+            |d| {
+                at_most(d.tickets.len().saturating_add(d.notes.len()), bound.get())?;
+                from::ticket_delta(d)
+            },
+        )
+    }
+
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        let (title, text) = (title.to_string(), text.to_string());
+        let link = self
+            .0
+            .raw(Box::new(move |g, s, h| {
+                g.tickets()
+                    .call_new_ticket_link(s, h, &title, &text)
+                    .map(Ok)
+            }))
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|l| from::web_link(l).ok());
+        match link {
+            Some(link) => link,
+            None => WebLink::new(NO_LINK).expect("NO_LINK keeps the rule"),
+        }
+    }
+}
+
+/// A code host read handle over the adapter's `code-host` resource.
+struct CodeHostHandle<T: 'static>(Handle<T>);
+
+impl<T: Send + 'static> Reports for CodeHostHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.code_host().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Cites for CodeHostHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.0
+            .cite(what, |g, s, h, what| g.code_host().call_cite(s, h, what))
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.0
+            .link(what, |g, s, h, what| g.code_host().call_link(s, h, what))
+    }
+}
+
+fn commit(text: String) -> Got<CommitId> {
+    CommitId::new(text).map_err(|_| from::MALFORMED)
+}
+
+impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
+    fn facts(&mut self) -> Got<Facts> {
+        self.0.ask(
+            Box::new(|g, s, h| g.code_host().call_facts(s, h)),
+            from::facts,
+        )
+    }
+
+    fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
+        let name = name.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_branch(s, h, &name)),
+            |c| c.map(commit).transpose(),
+        )
+    }
+
+    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
+        let (base, head) = (base.as_str().to_string(), head.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_compare(s, h, &base, &head)),
+            from::compared,
+        )
+    }
+
+    /// An answer past `limit` is `Unread(TooLarge)`: the adapter was asked
+    /// for at most `limit` bytes. The bytes are in the host before the
+    /// check: wasmtime 51 copies a `list<u8>` whole as it lifts it, and its
+    /// lazy `WasmList` is read only after the export's post-return, which
+    /// may free it. `ANSWER` caps the copy.
+    fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
+        let path = path.as_str().to_string();
+        let at = to::rev(at);
+        let most = limit.to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_file(s, h, &path, &at, &most)),
+            |bytes| {
+                if u64::try_from(bytes.len()).map_or(true, |n| n > limit) {
+                    Err(Outcome::Unread(tehas_ports::Unread::TooLarge))
+                } else {
+                    Ok(bytes)
+                }
+            },
+        )
+    }
+
+    fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
+        let filter = to::change_filter(filter);
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_changes(s, h, &filter, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::change_digest)
+            },
+        )
+    }
+
+    fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+        let no = no.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_change(s, h, &no, bound.get())),
+            |c| {
+                for len in [c.files.len(), c.reviews.len(), c.comments.len()] {
+                    at_most(len, bound.get())?;
+                }
+                from::change(c)
+            },
+        )
+    }
+
+    fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
+        let no = no.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_changed_files(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::changed_file)
+            },
+        )
+    }
+
+    fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
+        let no = no.get().to_string();
+        let asked = Some(window);
+        let window = to::window(&window);
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_activity(s, h, &no, window)),
+            |t| {
+                taken(t.items.len(), t.more, asked)?;
+                from::took_change_event(t)
+            },
+        )
+    }
+
+    fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
+        let no = no.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_reviews(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::change_review)
+            },
+        )
+    }
+
+    fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
+        let no = no.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_review_comments(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::review_comment)
+            },
+        )
+    }
+
+    fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
+        let no = no.get().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_conversation(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::comment)
+            },
+        )
+    }
+
+    fn may_write(&mut self, who: &Login) -> Got<bool> {
+        let who = who.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_may_write(s, h, &who)),
+            Ok,
+        )
+    }
+
+    fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks> {
+        let at = at.as_str().to_string();
+        let name = name.map(str::to_string);
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_checks(s, h, &at, name.as_deref())),
+            from::checks,
+        )
+    }
+
+    fn branch_checks(
+        &mut self,
+        branch: &Branch,
+        name: Option<&str>,
+    ) -> Got<Option<(CommitId, Checks)>> {
+        let branch = branch.as_str().to_string();
+        let name = name.map(str::to_string);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.code_host()
+                    .call_branch_checks(s, h, &branch, name.as_deref())
+            }),
+            |found| {
+                found
+                    .map(|(head, checks)| Ok((commit(head)?, from::checks(checks)?)))
+                    .transpose()
+            },
+        )
+    }
+
+    fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_tags(s, h, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::tag)
+            },
+        )
+    }
+
+    fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_recent_tags(s, h, first.get())),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_tag(t)
+            },
+        )
+    }
+
+    fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId> {
+        let name = name.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_resolve_tag(s, h, &name)),
+            commit,
+        )
+    }
+
+    fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_releases(s, h, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::release)
+            },
+        )
+    }
+
+    fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_recent_releases(s, h, first.get())),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_release(t)
+            },
+        )
+    }
+
+    fn latest_release(&mut self) -> Got<Option<Release>> {
+        self.0.ask(
+            Box::new(|g, s, h| g.code_host().call_latest_release(s, h)),
+            |r| r.map(from::release).transpose(),
+        )
+    }
+
+    fn release(&mut self, tag: &TagName) -> Got<Release> {
+        let tag = tag.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_release(s, h, &tag)),
+            from::release,
+        )
+    }
+
+    /// The bytes cross as a stream, to come (10.2).
+    fn download(
+        &mut self,
+        _tag: &TagName,
+        _file: &FileName,
+        _limit: u64,
+        _into: &mut dyn std::io::Write,
+    ) -> Did {
+        Err(LATER)
+    }
+
+    /// The bytes cross as a stream, to come (10.2).
+    fn archive(&mut self, _at: &CommitId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {
+        Err(LATER)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let since = since.map(|t| t.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_changed(s, h, since.as_ref())),
+            |(changed, token)| Ok((changed, ChangeToken::new(token))),
+        )
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        let cursor = from_.map(|c| c.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_delta(s, h, cursor.as_ref(), bound.get())),
+            |d| {
+                at_most(
+                    d.changes.len().saturating_add(d.comments.len()),
+                    bound.get(),
+                )?;
+                from::change_delta(d)
+            },
+        )
+    }
+
+    /// The remote crosses as its URL and the host adds the credential
+    /// (10.2), to come.
+    fn remote(&mut self, _access: Access) -> Got<Remote> {
+        Err(LATER)
+    }
+}

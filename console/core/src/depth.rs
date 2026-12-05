@@ -42,6 +42,19 @@ pub fn words(depth: u32) -> Vec<String> {
     }
 }
 
+/// Bring <src>'s refs/remotes/origin/<branch> to the tip the product's remote
+/// has now: no tags, no branch of <src> moved, bounded as a fetch into a tree
+/// is. False when it failed, the remote unreachable included.
+pub fn fetch_tip(src: &str, branch: &str) -> bool {
+    let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    said(
+        FETCH_WAIT,
+        src,
+        &["fetch", "-q", "--no-tags", "origin", &spec],
+    )
+    .is_some()
+}
+
 /// What one git call in `dir` printed, under `timeout`, when it succeeded.
 fn said(wait: &str, dir: &str, args: &[&str]) -> Option<String> {
     let out = Command::new("timeout")

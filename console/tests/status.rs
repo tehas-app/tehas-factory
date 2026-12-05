@@ -364,24 +364,31 @@ fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_la
     issues(
         &w,
         &[
-            issue(1, "tehas:ready", "OPEN"),
-            issue(3, "tehas:ready", "OPEN"),
-            issue(1, "tehas:running", "OPEN"),
-            issue(1, "needs-human-attention", "OPEN"),
-            issue(1, "tehas:awaiting-merge", "OPEN"),
-            issue(3, "tehas:awaiting-merge", "OPEN"),
+            issue(
+                1,
+                "tehas:ready,tehas:running,needs-human-attention,tehas:awaiting-merge",
+                "OPEN",
+            ),
+            issue(3, "tehas:ready,tehas:awaiting-merge", "OPEN"),
             issue(6, "needs-human-attention", "OPEN"),
         ],
     );
     ok(&w.status());
     assert_eq!(
         sc(&w, "[.queued, .running, .stopped, .awaiting] | map(length)"),
-        "[2,1,2,2]"
+        "[1,1,1,2]"
     );
     assert_eq!(sr(&w, "[.running[]?.number] | join(\",\")"), "1");
-    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "1,3");
-    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "1,6");
+    assert_eq!(sr(&w, "[.queued[].number] | join(\",\")"), "3");
+    assert_eq!(sr(&w, "[.stopped[].number] | join(\",\")"), "6");
     assert_eq!(sr(&w, "[.awaiting[].number] | join(\",\")"), "1,3");
+    assert_eq!(
+        sr(
+            &w,
+            "[.queued, .running, .stopped, .awaiting] | map(map(.number)) | add | unique | join(\",\")"
+        ),
+        "1,3,6"
+    );
 }
 
 // A cycle starts with --restart and pi-rukas takes needs-human-attention off
@@ -419,11 +426,11 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
     assert_eq!(sr(&w, ".planning"), "3");
     assert_eq!(sc(&w, ".planned | map(.number)"), "[1,7,8]");
     assert_eq!(sr(&w, ".queued | length"), "1");
-    assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
+    assert_eq!(gh_count(&w, "sort:created-asc"), 1);
     let search: String = w
         .gh()
         .lines()
-        .filter(|l| l.contains("sort:updated-desc"))
+        .filter(|l| l.contains("sort:created-asc"))
         .collect::<Vec<_>>()
         .join("\n");
     has(&search, "repo:acme/widget is:issue");
@@ -440,10 +447,11 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
 #[test]
 fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
     let w = World::new("queue-big");
-    // 800 issues in line with titles of 200 characters: a status.json over
-    // 128 KiB.
-    let wide = "x".repeat(200);
-    let list: Vec<String> = (0..800)
+    // 200 issues in line, the bound's own number, with titles of 800
+    // characters: a status.json over 128 KiB. Past the bound the read would
+    // be cut and named, so the whole list the snapshot holds is this one.
+    let wide = "x".repeat(800);
+    let list: Vec<String> = (0..200)
         .map(|i| {
             render(
                 include_str!("fixtures/big-issue.json"),
@@ -459,7 +467,7 @@ fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
     ok(&w.status());
     assert!(fs::metadata(w.live_file("status.json")).unwrap().len() > 131072);
     assert_eq!(hr(&w, ".status"), "pass");
-    assert_eq!(hr(&w, ".checks.queue.inLine"), "800");
+    assert_eq!(hr(&w, ".checks.queue.inLine"), "200");
 }
 
 #[test]
@@ -490,7 +498,10 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
     let gh = w.gh();
     // The queue's list is the site's own search: open tickets carrying the
     // watched labels, the two hundred most recently moved.
-    has(&gh, "search(type: ISSUE, query: $q, first: 200)");
+    has(
+        &gh,
+        "search(type: ISSUE, query: $q, first: 100, after: $cursor)",
+    );
     has(&sr(&w, ".links.completed"), "label%3Atehas%3Ashipped");
     // The closed tickets come from the tickets port, in one read of the
     // events' window that the shipped issues take their slice of.
@@ -809,7 +820,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     );
     let r = w.status();
     ok(&r);
-    has(&w.gh(), "sort:updated-desc");
+    has(&w.gh(), "sort:created-asc");
     has(&r.out, "WARN status: the list of issues was not read");
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
@@ -892,7 +903,7 @@ fn a_read_on_a_bad_minute_is_tried_once_more_and_the_snapshot_is_whole() {
     w.gh_fail(1, 1, "HTTP 502: Bad Gateway");
     let r = w.status();
     ok(&r);
-    assert_eq!(gh_count(&w, "sort:updated-desc"), 2);
+    assert_eq!(gh_count(&w, "sort:created-asc"), 2);
     assert_eq!(sc(&w, ".stale"), "null");
     lacks(&r.out, "WARN status");
     assert!(!w.at().state(State::GithubFailures).exists());
@@ -933,7 +944,7 @@ fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
     w.gh_fail(1, 1, "secondary rate limit exceeded");
     let r = w.status();
     ok(&r);
-    assert_eq!(gh_count(&w, "sort:updated-desc"), 1);
+    assert_eq!(gh_count(&w, "sort:created-asc"), 1);
     let failures: Vec<String> = w
         .read_home(w.at().state(State::GithubFailures))
         .lines()

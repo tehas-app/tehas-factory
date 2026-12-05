@@ -59,6 +59,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
 use tehas_core::env_file::{self, Entry};
+use tehas_core::exit;
 use tehas_core::features;
 use tehas_core::jq::{self, J};
 use tehas_core::sandbox;
@@ -66,8 +67,6 @@ use tehas_core::settings::load::{self, Host, Sourced, Vars};
 use tehas_core::settings::renamed;
 use tehas_core::settings::rules::{self, Setting, When, TABLE};
 use tehas_core::settings::INSTANCE_SETTINGS;
-
-const REFUSED: u8 = 78;
 
 /// fd 3 keeps the pipe from everything the file starts. `set -a` is off for the
 /// list, so its own two names stay out of it. The list is made with builtins:
@@ -249,13 +248,13 @@ fn run_load(uid: &str, bash: &str) -> u8 {
         .write_all(&load::script(&start, &vars))
         .is_err()
     {
-        return REFUSED;
+        return exit::SETTINGS;
     }
     match got {
         Ok(()) => 0,
         Err(line) => {
             say_refused(&start, &line);
-            REFUSED
+            exit::SETTINGS
         }
     }
 }
@@ -271,7 +270,7 @@ fn run_require(uid: &str, bash: &str) -> u8 {
     let mut vars = start.clone();
     if let Err(line) = load_into(&mut vars, uid, bash) {
         say_refused(&start, &line);
-        return REFUSED;
+        return exit::SETTINGS;
     }
     match require(&INSTANCE_SETTINGS, &vars) {
         Ok(()) => 0,
@@ -312,7 +311,7 @@ pub fn load_here(uid: &str, bash: &str) -> Result<Vars, u8> {
         Ok(()) => Ok(vars),
         Err(line) => {
             say_refused(&start, &line);
-            Err(REFUSED)
+            Err(exit::SETTINGS)
         }
     }
 }
@@ -322,7 +321,7 @@ pub fn require(names: &[&str], vars: &Vars) -> Result<(), u8> {
     match refusal(names, vars) {
         Some(line) => {
             eprintln!("{line}");
-            Err(REFUSED)
+            Err(exit::SETTINGS)
         }
         None => Ok(()),
     }
@@ -622,7 +621,7 @@ pub fn main(given: &[String]) -> u8 {
             Ok(()) => 0,
             Err(line) => {
                 eprintln!("{line}");
-                REFUSED
+                exit::SETTINGS
             }
         },
         ["branch"] => match tehas_core::settings::branch() {
@@ -632,7 +631,7 @@ pub fn main(given: &[String]) -> u8 {
             }
             Err(line) => {
                 eprintln!("{line}");
-                REFUSED
+                exit::SETTINGS
             }
         },
         _ => {

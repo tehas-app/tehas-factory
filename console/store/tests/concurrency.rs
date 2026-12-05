@@ -9,12 +9,12 @@
 
 use rusqlite::{params, Connection, ErrorCode, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tehas_core::home::{Home, State};
@@ -29,6 +29,10 @@ const LOAD: Duration = Duration::from_secs(2);
 const FLOOR: usize = 5;
 /// Past this a process still short of `FLOOR` is starved, whatever the machine.
 const STARVED: Duration = Duration::from_secs(120);
+/// The longest the held-lock releaser sleeps before it looks at the clock
+/// again. A child that never prints its first-try line never notifies, so the
+/// sleep must end on its own to let the `STARVED` bound be seen at all.
+const RELEASE_POLL: Duration = Duration::from_secs(30);
 /// The waits of one call that the load is allowed to cause. Eight writers
 /// opening one database at once do arrive at its lock together, and the one
 /// SQLite turns away is asked again a millisecond later: in load after load the
@@ -100,8 +104,12 @@ fn store(home: &Path, args: &[&str]) -> Command {
 /// The line of the first try is the prefix of `store::TEST_BUSY_PREFIX` and
 /// a `0`.
 fn met_lock(out: &Output) -> usize {
+    met_lock_bytes(&out.stderr)
+}
+
+fn met_lock_bytes(stderr: &[u8]) -> usize {
     let retry = format!("{}0", store::TEST_BUSY_PREFIX);
-    String::from_utf8_lossy(&out.stderr)
+    String::from_utf8_lossy(stderr)
         .lines()
         .filter(|line| *line == retry)
         .count()
@@ -212,6 +220,69 @@ fn said(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     )
+}
+
+/// What a watched call answered with: its exit, its bytes, and the waits it
+/// named on its own.
+struct Watched {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    waits: usize,
+}
+
+fn said_watch(watched: &Watched) -> String {
+    format!(
+        "exit {:?}, stdout {:?}, stderr {:?}",
+        watched.code,
+        String::from_utf8_lossy(&watched.stdout),
+        String::from_utf8_lossy(&watched.stderr)
+    )
+}
+
+/// Run a store call and watch what it says as it says it: the line of the
+/// first try at a lock adds one to `seen` and wakes whoever waits on it, once
+/// for this child. Both streams are kept whole, so the caller counts the waits
+/// from the child's own bytes and quotes its answer.
+fn run_watch(home: &Path, args: &[&str], seen: &(Mutex<usize>, Condvar)) -> Watched {
+    let retry = format!("{}0", store::TEST_BUSY_PREFIX);
+    let mut child = store(home, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let stdout = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        out.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let err = child.stderr.take().unwrap();
+    let mut reader = BufReader::new(err);
+    let mut stderr = Vec::new();
+    let mut told = false;
+    loop {
+        let mut line = Vec::new();
+        if reader.read_until(b'\n', &mut line).unwrap() == 0 {
+            break;
+        }
+        stderr.extend_from_slice(&line);
+        let word: Vec<u8> = line.iter().copied().filter(|b| *b != b'\n').collect();
+        if !told && word == retry.as_bytes() {
+            told = true;
+            let (lock, cvar) = seen;
+            *lock.lock().unwrap() += 1;
+            cvar.notify_all();
+        }
+    }
+    let status = child.wait().unwrap();
+    let waits = met_lock_bytes(&stderr);
+    Watched {
+        code: status.code(),
+        stdout: stdout.join().unwrap(),
+        stderr,
+        waits,
+    }
 }
 
 fn db(home: &Path) -> PathBuf {
@@ -352,10 +423,12 @@ impl Load {
             let refs: Vec<&str> = a.iter().map(String::as_str).collect();
             self.asks.fetch_add(1, Ordering::SeqCst);
             // Taken in the parent: its elapsed covers spawn and startup as
-            // well as the call, so it is a lower bound on what the child
-            // itself waited. The wait lines of the answer (met_lock) carry
-            // the truth of the child's own waiting; this only rejects the
-            // busy that came in milliseconds.
+            // well as the call, so it is an upper bound on what the child
+            // itself waited: on a starved runner a late spawn can carry a
+            // short wait past this check. The wait lines of the answer
+            // (met_lock) carry the truth of the child's own waiting; this
+            // only rejects the busy that came in milliseconds, and
+            // BUSY_ROOM bounds the notes that pass.
             let began = Instant::now();
             let asked = run(&self.home, &refs);
             let asked_waits = met_lock(&asked);
@@ -672,15 +745,6 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
     let out = run(&held, &["test-write", "--batch", "1", "--rows", "1"]);
     assert!(out.status.success(), "{}", said(&out));
     let holder = held_lock(&held, "held");
-    // The holder lets go two seconds after it is taken, and both calls below are
-    // already waiting by then, so each is a wait that was waited out rather than
-    // met to its end: the call writes, or reads, instead of answering the `busy`
-    // that says a bound ran out. Two seconds is well inside either bound and
-    // well outside the moment the calls take to start.
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
-        drop(holder);
-    });
     // The reader is asked of a lock of its own, in a home of its own: WAL lets a
     // reader go on while a writer's transaction is open, so only the one lock
     // that keeps the file itself away -- `locking_mode EXCLUSIVE`, which holds it
@@ -694,20 +758,50 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
             .success()
     );
     let read_holder = held_lock(&read_home, "held");
-    let reader = std::thread::spawn(move || {
-        let out = run(&read_home, &["check"]);
-        (read_home, met_lock(&out), said(&out))
-    });
-    let waits = met_lock(&run(&held, &["test-write", "--batch", "2", "--rows", "1"]));
-    let (reader_home, read_waits, read_said) = reader.join().unwrap();
-    drop(read_holder);
+    // The holders let go when both calls below have said they met the lock, not
+    // after a fixed moment: a timer raced child start-up, and a child slower
+    // than the timer met its lock to the end instead of being waited out.
+    // `STARVED` releases anyway, so a call that never says it waited fails its
+    // own assertion instead of hanging: the releaser sleeps no longer than
+    // `RELEASE_POLL` at a stretch, so the bound is seen even with no notice.
+    let seen = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let releaser = {
+        let seen = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*seen;
+            let start = Instant::now();
+            let mut guard = lock.lock().unwrap();
+            while *guard < 2 && start.elapsed() < STARVED {
+                // wait_timeout, not wait: the elapsed check needs a wake-up of
+                // its own, or a child that never notifies hangs this thread and
+                // the holders never drop.
+                let (held, _timed_out) = cvar.wait_timeout(guard, RELEASE_POLL).unwrap();
+                guard = held;
+            }
+            drop(guard);
+            drop(holder);
+            drop(read_holder);
+        })
+    };
+    let reader = {
+        let seen = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let watched = run_watch(&read_home, &["check"], &seen);
+            (read_home, watched)
+        })
+    };
+    let writer = run_watch(&held, &["test-write", "--batch", "2", "--rows", "1"], &seen);
+    let (reader_home, watched) = reader.join().unwrap();
+    releaser.join().unwrap();
     assert!(
-        waits >= 1,
-        "a writer kept out of the store by a held lock said nothing"
+        writer.waits >= 1,
+        "a writer kept out of the store by a held lock said nothing: {}",
+        said_watch(&writer)
     );
     assert!(
-        read_waits >= 1,
-        "a reader kept out of the store by a held lock said nothing: {read_said}"
+        watched.waits >= 1,
+        "a reader kept out of the store by a held lock said nothing: {}",
+        said_watch(&watched)
     );
     // Both waits were waited out rather than met, so both calls did their work:
     // the rows are there and the store still reads well.

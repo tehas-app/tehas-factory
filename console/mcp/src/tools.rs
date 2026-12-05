@@ -8,6 +8,7 @@ use crate::args::{Arg, Args};
 use crate::decisions;
 use crate::disk;
 use crate::events;
+use crate::git;
 use crate::logs::{self, LogGuard};
 use crate::outcomes;
 use crate::outcomes_schema;
@@ -15,6 +16,7 @@ use crate::park;
 use crate::sessions;
 use crate::snapshot::Scalar;
 use crate::spec::Spec;
+use crate::tickets;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -22,9 +24,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
-use tehas_core::mask::mask;
+use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
+use tehas_core::text::bidi;
 
 /// The most of a console a call returns, and the default.
 pub const CONSOLE_MAX: u64 = 65536;
@@ -50,16 +53,19 @@ pub struct Dirs {
     /// The sessions snapshot and the outcomes counts, never published.
     pub sessions: PathBuf,
     pub logs: PathBuf,
-    /// The code host's links of a repository, as the wiring makes them.
+    /// The code host of a repository, as the wiring makes it, whose links
+    /// an answer gives.
     pub links: Links,
 }
 
-/// What links the items of the repository `owner/name` for a person to open:
-/// the code host's `Cites`, made by the program's wiring. None links nothing.
-pub type Links = fn(&str) -> Option<Box<dyn tehas_ports::Cites + Send>>;
+/// The site of the repository `owner/name`, made by the program's wiring:
+/// the ports' `Site`, which the server asks only for the code host's read
+/// handle (`sessions::Linker`), whose links a person opens. None links
+/// nothing.
+pub type Links = fn(&str) -> Option<std::sync::Arc<dyn tehas_ports::Site>>;
 
 /// Links nothing: a server, or a test, with no code host.
-pub fn no_links(_: &str) -> Option<Box<dyn tehas_ports::Cites + Send>> {
+pub fn no_links(_: &str) -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
     None
 }
 
@@ -782,9 +788,7 @@ const TITLE_MAX: usize = 200;
 pub(crate) fn title(v: Option<&str>) -> Option<String> {
     let t: String = v?
         .chars()
-        .filter(|c| {
-            !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        .filter(|c| !bidi(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(TITLE_MAX)
         .collect();
@@ -848,7 +852,8 @@ pub fn known(name: &str) -> bool {
 
 /// The served tool names, in the order the table holds them. The surface
 /// guard reads the tool lines of api/surface-2.0.txt from here, so the
-/// table has one owner.
+/// table has one owner, and adds the five names of `tickets::NAMES` and
+/// `git::NAMES`, which `rpc::listed` serves beside the table.
 pub fn called() -> &'static [&'static str] {
     &CALLED
 }
@@ -860,17 +865,25 @@ pub fn called() -> &'static [&'static str] {
 /// untyped document leaves this crate.
 #[derive(Debug)]
 pub struct ToolSurface {
-    pub name: &'static str,
+    pub name: String,
     pub args: Vec<String>,
     pub answers: Vec<String>,
 }
 
 /// The surface of every served tool, in the order the table holds them. The
 /// input and output schemas of `build_entries` are the one owner of what an
-/// argument and an answer are; this only reads them out.
+/// argument and an answer are; this only reads them out. The five ticket and
+/// git tools are listed by `rpc::listed` beside the table, so their entries
+/// are read from their own modules the same way, the checkout's with its
+/// catalog complete: they carry no output schema, the departure written down
+/// in docs/architecture.md, "Departures and floors".
 pub fn surface() -> Vec<ToolSurface> {
+    let ticket_entries = tickets::entries(Scope::Full);
+    let git_entries = git::entries_in(Scope::Full, true);
     entries()
         .iter()
+        .chain(ticket_entries.iter())
+        .chain(git_entries.iter())
         .filter_map(|t| {
             let name = t["name"].as_str()?;
             let args = t["inputSchema"]["properties"]
@@ -902,7 +915,7 @@ pub fn surface() -> Vec<ToolSurface> {
                 }
             }
             Some(ToolSurface {
-                name,
+                name: name.to_string(),
                 args,
                 answers,
             })
@@ -1047,7 +1060,7 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
         Call::Park(asked) => park::call(dirs, asked)?.into(),
         Call::Decisions(asked) => decisions::call(dirs, asked)?.into(),
-        Call::Disk => disk::call(dirs)?.into(),
+        Call::Disk => disk::call(dirs)?.try_into()?,
     };
     out.insert("api".into(), json!(1));
     let out = Value::Object(out);
@@ -1668,44 +1681,20 @@ const CONSOLE_LEAD: u64 = 4096;
 /// as CONSOLE_LEAD, are masked whole first and then cut, as a log is: a value
 /// cut from the name that marks it would be missed by the mask.
 fn masked_tail(path: &Path, n: u64) -> Option<String> {
-    let (text, whole) = read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let (bytes, whole) = tehas_core::tail::read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let text = String::from_utf8_lossy(&bytes);
     // A first line the read cut is left out when another line follows it.
-    let text = match text.split_once('\n') {
+    let text: &str = match text.split_once('\n') {
         Some((_, rest)) if !whole => rest,
-        _ => text.as_str(),
+        _ => &text,
     };
-    let masked: String = text
-        .split_inclusive('\n')
-        .map(|line| match line.strip_suffix('\n') {
-            Some(body) => format!("{}\n", mask(body)),
-            None => mask(line),
-        })
-        .collect();
+    let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let masked: String = mask_lines(&lines).0.join("\n");
     let start = masked
         .len()
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
     let start = (start..=masked.len()).find(|i| masked.is_char_boundary(*i))?;
     Some(masked[start..].to_string())
-}
-
-/// The last `n` bytes of a file, cut forward to the start of a character, and
-/// whether they are the whole file. Only those bytes are read: a console only
-/// grows.
-fn read_tail(path: &Path, n: u64) -> Option<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
-    let mut text = Vec::with_capacity(n.min(len) as usize);
-    f.take(n).read_to_end(&mut text).ok()?;
-    let start = text
-        .iter()
-        .position(|b| b & 0b1100_0000 != 0b1000_0000)
-        .unwrap_or(text.len());
-    Some((
-        String::from_utf8_lossy(&text[start..]).into_owned(),
-        len <= n,
-    ))
 }
 
 pub(crate) use tehas_core::time::now;

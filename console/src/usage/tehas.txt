@@ -15,10 +15,12 @@ Usage:
   tehas status [--json]            print the state of the factory
   tehas api [--json]               what this factory speaks, for a program
   tehas disk [--full] [--json]     how full this host is, and what fills it
+  tehas preview [--json]           the previews of the open pull requests
   tehas limit [set ...|clear]      an outside cap on what this factory starts
   tehas config set <NAME=VALUE>    change the counts of a running factory
   tehas order [set ...|clear]      the order ready issues start in
   tehas blockers [--json]          which issues hold which, as the last poll read them
+  tehas epics [--json]             the open epics, and what is labelled epic without links
   tehas start <issue> [--clear]    approve an issue for a start, from the host
   tehas answer <issue> <choice> --by LOGIN  answer a stop or a planning question
   tehas question <issue> [--json]  the question an issue waits on, and its choices
@@ -29,6 +31,7 @@ Usage:
   tehas export --after C <dir>     copy them elsewhere, masked
   tehas state pack|unpack -|check  move a factory's state, or check its store
   tehas top [--once|--json]        one screen of what the factory is doing
+  tehas console <issue> [--json]   the tail of an issue's console file
   tehas analytics copy --to <f>    the factory's last 365 days of runs
   tehas mcp key                    a new key for the read-only MCP server
   tehas github check|writes        the GitHub App's token, its writes of the day

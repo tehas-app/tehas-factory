@@ -140,6 +140,7 @@ impl GhRunner for Counted {
     }
 }
 
+#[cfg(feature = "mask")]
 impl GhRunner for Bounded {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
         self.call(args, None).map_err(|f| f.why)
@@ -161,12 +162,14 @@ impl GhRunner for Bounded {
 /// twice of its own: `tehas tidy` and `tehasbot status` read the tickets
 /// port through it. A write is never tried again: only `run` and
 /// `run_answer` of a read go through the rule.
+#[cfg(feature = "mask")]
 pub struct Retried<R> {
     pub inner: R,
     pub budget: crate::retry::Budget,
     pub sleep: fn(u64),
 }
 
+#[cfg(feature = "mask")]
 impl<R: GhRunner> GhRunner for Retried<R> {
     fn run(&mut self, args: &[&str]) -> Result<String, String> {
         self.run_answer(args).map_err(|f| f.why)
@@ -221,10 +224,12 @@ impl<R: GhRunner> GhRunner for Retried<R> {
 }
 
 /// The clock the retry of a read measures its waits against.
+#[cfg(feature = "mask")]
 fn retried_now() -> Option<u64> {
     u64::try_from(crate::time::now()).ok()
 }
 
+#[cfg(feature = "mask")]
 impl Bounded {
     fn call(&mut self, args: &[&str], input: Option<&str>) -> Result<String, Failed> {
         let failed = |why: String| Failed { why, answer: None };
@@ -248,32 +253,63 @@ impl Bounded {
             .map_err(|e| failed(format!("{} could not be run: {e}", self.program)))?;
         // Both pipes are drained on their own thread: a child that fills one
         // while the other is still being read would never get to its end.
+        // The answer comes over a channel, not a join: a join waits on the
+        // stream's end, which a descendant outside the child's own end can
+        // hold open; the deadline below waits on the call.
         let out = child.stdout.take().expect("piped");
         // None when the stream could not be read to its end: an empty answer
         // is then no answer of gh's.
         let drain = |mut s: Box<dyn Read + Send>| {
+            let (send, got) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut text = Vec::new();
-                s.read_to_end(&mut text).ok()?;
-                Some(String::from_utf8_lossy(&text).into_owned())
-            })
+                let answer = s
+                    .read_to_end(&mut text)
+                    .ok()
+                    .map(|_| String::from_utf8_lossy(&text).into_owned());
+                let _ = send.send(answer);
+            });
+            got
         };
         let reading = drain(Box::new(out));
         let reading_err = drain(Box::new(child.stderr.take().expect("piped")));
-        // Dropped once written, so gh sees the end of its input.
+        // Dropped once written, so gh sees the end of its input. The end of
+        // the writing comes over a channel, not a join: a join waits on the
+        // thread, whose write a descendant outside the group can hold open
+        // by keeping stdin's read end unread; the deadline below waits on
+        // the call.
         let writing = child.stdin.take().map(|mut pipe| {
             let text = input.unwrap_or_default().to_string();
+            let (send, done) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = pipe.write_all(text.as_bytes());
-            })
+                let _ = send.send(());
+            });
+            done
         });
 
         let ended = wait(&mut child, self.bound, self.grace);
-        if let Some(w) = writing {
-            let _ = w.join();
+        if let Some(done) = writing {
+            let _ = done.recv_timeout(self.grace);
         }
-        let out = reading.join().ok().flatten();
-        let err = reading_err.join().ok().flatten().unwrap_or_default();
+        // The group's end is the child's end: whatever of it still runs
+        // holds a pipe open and would hold its drain with it, so it is
+        // stopped now. Each drain is then given the grace to see the
+        // closing through; one that outlives it means a member ignored the
+        // TERM, or left the group before the signals and reaches no KILL,
+        // and holds its pipe open for good. The wait after the KILL carries
+        // the same deadline as the wait before it: a drain that cannot
+        // answer by then is no answer of the call's, None.
+        let group = format!("-{}", child.id());
+        signal("-TERM", &group);
+        let drained = |got: std::sync::mpsc::Receiver<Option<String>>| {
+            got.recv_timeout(self.grace).unwrap_or_else(|_| {
+                signal("-KILL", &group);
+                got.recv_timeout(self.grace).unwrap_or(None)
+            })
+        };
+        let out = drained(reading);
+        let err = drained(reading_err).unwrap_or_default();
         match ended {
             Ended::Exit(0) => {
                 out.ok_or_else(|| failed(format!("{}'s answer could not be read", self.program)))
@@ -296,6 +332,7 @@ impl Bounded {
 }
 
 /// How a call ended.
+#[cfg(feature = "mask")]
 enum Ended {
     /// The child's own exit status.
     Exit(i32),
@@ -308,6 +345,7 @@ enum Ended {
 
 /// How the child ended. It leads a group of its own, so the signals go to it
 /// and to what it started, as `timeout -k` sends them.
+#[cfg(feature = "mask")]
 fn wait(
     child: &mut std::process::Child,
     bound: std::time::Duration,
@@ -349,6 +387,7 @@ fn wait(
 }
 
 /// One signal to the group, in a call that can neither print nor block.
+#[cfg(feature = "mask")]
 fn signal(which: &str, group: &str) {
     use std::process::Stdio;
 
@@ -752,6 +791,141 @@ mod tests {
             began.elapsed()
         );
         assert!(got.unwrap_err().contains("ran out of its 1s bound"));
+    }
+
+    /// A child that exits on its own while a descendant it started holds the
+    /// pipes open is done: the call answers soon after the child's end, the
+    /// group stopped with it. Joining the drains alone would wait on the
+    /// descendant, not the child.
+    #[test]
+    fn a_call_that_exits_leaves_no_descendant_holding_the_pipes() {
+        let d = crate::testdir::TestDir::new("forge-run-orphan-pipes");
+        let program = d.join("runner");
+        crate::testing::write_exe(&program, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let got = runner.run(&["api", "x"]);
+        assert_eq!(got, Ok(String::new()));
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The group's end does not reach a process that left the group before
+    /// the signals: it holds its inherited pipe, its drain never sees the
+    /// end, and the final wait must not wait on it forever. The call then
+    /// answers a failed read in its own time; the holder, outside the group,
+    /// is ended by the only hand left, the test's, by pid.
+    #[test]
+    fn a_pipe_holder_that_left_the_group_is_answered_as_a_failed_read() {
+        let d = crate::testdir::TestDir::new("forge-run-escaped-holder");
+        let program = d.join("runner");
+        crate::testing::write_exe(
+            &program,
+            format!(
+                "#!/bin/sh\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' &\nexit 0\n",
+                d.join("hold.pid").display()
+            ),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        let began = Instant::now();
+        let got = runner.run(&["api", "x"]);
+        // The holder is outside the group, so the test ends it by pid, and
+        // before the asserts: a failed one leaks nothing.
+        let holder = d.join("hold.pid");
+        for _ in 0..100 {
+            if holder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(text) = std::fs::read_to_string(&holder) {
+            let pid = text.trim();
+            if !pid.is_empty() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", pid])
+                    .stdin(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let why = got.expect_err("a pipe held open from outside the group is no answer");
+        assert!(why.ends_with("'s answer could not be read"), "{why}");
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The writer's wait is the same class of wait: a holder outside the
+    /// group that keeps stdin's read end open and unread fills the pipe's
+    /// buffer with an input larger than it, the writer never finishes, and
+    /// the wait before the signals would wait on it forever. The call then
+    /// answers a failed read in its own time; the holder, outside the group,
+    /// is ended by the only hand left, the test's, by pid.
+    #[test]
+    fn a_stdin_holder_that_left_the_group_is_answered_as_a_failed_read() {
+        let d = crate::testdir::TestDir::new("forge-run-escaped-stdin-holder");
+        let program = d.join("runner");
+        // The read end is handed over through a saved duplicate: a plain
+        // `&` gets its input from /dev/null, and <&0 is overridden with it.
+        crate::testing::write_exe(
+            &program,
+            format!(
+                "#!/bin/sh\nexec 3<&0\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' <&3 &\nexit 0\n",
+                d.join("hold.pid").display()
+            ),
+        )
+        .unwrap();
+        let mut runner = Bounded {
+            program: program.to_str().unwrap().to_string(),
+            bound: Duration::from_secs(10),
+            grace: Duration::from_secs(1),
+            token: None,
+        };
+        // Over the pipe's 64 KiB buffer, so the write cannot finish while
+        // the holder keeps the read end unread.
+        let input = "x".repeat(128 * 1024);
+        let began = Instant::now();
+        let got = runner.run_input(&["api", "x"], &input);
+        // The holder is outside the group, so the test ends it by pid, and
+        // before the asserts: a failed one leaks nothing.
+        let holder = d.join("hold.pid");
+        for _ in 0..100 {
+            if holder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(text) = std::fs::read_to_string(&holder) {
+            let pid = text.trim();
+            if !pid.is_empty() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", pid])
+                    .stdin(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let why = got.expect_err("a stdin held open from outside the group is no answer");
+        assert!(why.ends_with("'s answer could not be read"), "{why}");
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]

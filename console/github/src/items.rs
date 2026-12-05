@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::corpus::Vars;
 use crate::graphql::{limited, priced, Error, Step};
 use crate::GitHub;
 use tehas_ports::{
@@ -28,27 +29,32 @@ const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
 /// The most numbers one question asks: more go in another question.
-pub(crate) const PER_QUESTION: usize = 100;
+pub(crate) const PER_QUESTION: usize = crate::corpus::SLOTS;
 
-/// The alias a number is asked under.
-pub(crate) fn alias(n: u64) -> String {
-    format!("n{n}")
+/// The question of what each number names, a slot a number, each node
+/// asked `fields` beside its number: [`ITEMS`] or [`BLOCKERS`].
+fn question(name: &str, fields: &str) -> String {
+    format!(
+        "query {name}($owner: String!, $name: String!{}) {{ repository(owner: $owner, name: $name) {{{} }} }}",
+        crate::corpus::slot_vars(),
+        crate::corpus::slotted(
+            "issueOrPullRequest",
+            &format!("__typename ... on Issue {{ number{fields} }} ... on PullRequest {{ number{fields} }}")
+        )
+    )
 }
 
-/// The question of what each number names, one alias a number, each
-/// node asked `fields` beside its number.
-fn question(numbers: &[u64], fields: &str) -> String {
-    let mut q = String::from(
-        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {",
-    );
-    for n in numbers {
-        q.push_str(&format!(
-            " {}: issueOrPullRequest(number: {n}) {{ __typename ... on Issue {{ number{fields} }} ... on PullRequest {{ number{fields} }} }}",
-            alias(*n)
-        ));
-    }
-    q.push_str(" } }");
-    q
+/// What a number names: `what_are`'s fields, none beside the number.
+const ITEMS: (&str, &str) = ("Items", "");
+
+/// What a number names with its state: `as_blockers`' fields.
+const BLOCKERS: (&str, &str) = ("ItemsWithState", " state");
+
+/// The documents this module sends.
+pub(crate) fn corpus() -> Vec<String> {
+    [ITEMS, BLOCKERS]
+        .map(|(name, fields)| question(name, fields))
+        .to_vec()
 }
 
 #[derive(Deserialize)]
@@ -155,7 +161,7 @@ impl GitHub {
     /// `ALL_MAX` is `Unread(Cut)` for every one, with no question asked.
     pub(crate) fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
         self.each_number(numbers, |gh, chunk| {
-            gh.ask_items(chunk, "")
+            gh.ask_items(chunk, ITEMS)
                 .into_iter()
                 .map(|(n, node)| node.and_then(|node| item(n, &node)))
                 .collect()
@@ -169,7 +175,7 @@ impl GitHub {
         numbers: &[NonZeroU64],
     ) -> Vec<(NonZeroU64, Got<Blocker>)> {
         self.each_number(numbers, |gh, chunk| {
-            gh.ask_items(chunk, " state")
+            gh.ask_items(chunk, BLOCKERS)
                 .into_iter()
                 .map(|(n, node)| node.and_then(|node| blocker(n, &node)))
                 .collect()
@@ -209,10 +215,13 @@ impl GitHub {
 
     /// One question of distinct numbers, each node asked `fields` beside
     /// what it is: each number with its node, in order.
-    fn ask_items(&mut self, numbers: &[u64], fields: &str) -> Vec<(u64, Got<Node>)> {
-        let aliases: Vec<String> = numbers.iter().map(|n| alias(*n)).collect();
+    fn ask_items(
+        &mut self,
+        numbers: &[u64],
+        (name, fields): (&str, &str),
+    ) -> Vec<(u64, Got<Node>)> {
         let nodes: Vec<Got<Node>> =
-            self.ask_aliased("the items' question", &question(numbers, fields), &aliases);
+            self.ask_slots("the items' question", &question(name, fields), numbers);
         numbers.iter().copied().zip(nodes).collect()
     }
 
@@ -236,8 +245,22 @@ impl GitHub {
         call: &str,
         question: &str,
         aliases: &[String],
+        vars: &Vars,
     ) -> Vec<Got<T>> {
-        self.ask_aliased_beside(call, question, aliases).nodes
+        self.ask_aliased_beside(call, question, aliases, vars).nodes
+    }
+
+    /// [`GitHub::ask_aliased`] of a document of slots, filled with
+    /// `numbers`, at most [`crate::corpus::SLOTS`]: each number's node, in
+    /// order.
+    pub(crate) fn ask_slots<T: DeserializeOwned>(
+        &mut self,
+        call: &str,
+        question: &str,
+        numbers: &[u64],
+    ) -> Vec<Got<T>> {
+        let aliases = crate::corpus::slots(numbers.len());
+        self.ask_aliased(call, question, &aliases, &crate::corpus::fill(numbers))
     }
 
     /// [`GitHub::ask_aliased`], with the `viewer`'s `databaseId` where the
@@ -248,8 +271,9 @@ impl GitHub {
         call: &str,
         question: &str,
         aliases: &[String],
+        vars: &Vars,
     ) -> Aliased<T> {
-        self.ask_several(call, question, Items::Aliases(aliases))
+        self.ask_several(call, question, Items::Aliases(aliases), vars)
     }
 
     /// [`GitHub::ask_aliased`] of a question of `count` nodes by id, read
@@ -259,8 +283,10 @@ impl GitHub {
         call: &str,
         question: &str,
         count: usize,
+        vars: &Vars,
     ) -> Vec<Got<T>> {
-        self.ask_several(call, question, Items::Nodes(count)).nodes
+        self.ask_several(call, question, Items::Nodes(count), vars)
+            .nodes
     }
 
     fn ask_several<T: DeserializeOwned>(
@@ -268,6 +294,7 @@ impl GitHub {
         call: &str,
         question: &str,
         items: Items,
+        vars: &Vars,
     ) -> Aliased<T> {
         let asked = items.len();
         let all = |o: Outcome| Aliased {
@@ -277,7 +304,9 @@ impl GitHub {
         };
         let (owner, name) = self.owner_name();
         let query = format!("query={question}");
-        let args = ["api", "graphql", "-F", &owner, "-F", &name, "-f", &query];
+        let mut args = vec!["api", "graphql", "-F", &owner, "-F", &name];
+        args.extend(vars.words());
+        args.extend(["-f", &query]);
         let (out, failed) = match self.call_answer(call, &args) {
             Ok(out) => (out, None),
             Err((e, Some(out))) => (out, Some(e)),
@@ -392,11 +421,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_number_is_asked_under_its_own_alias() {
-        let q = question(&[12, 34], "");
-        assert!(q.contains(" n12: issueOrPullRequest(number: 12) { __typename "));
-        assert!(q.contains(" n34: issueOrPullRequest(number: 34) { __typename "));
+    fn each_number_is_asked_in_its_own_slot() {
+        let q = question(ITEMS.0, ITEMS.1);
+        assert!(q.starts_with(
+            "query Items($owner: String!, $name: String!, $n0: Int!, $use0: Boolean!,"
+        ));
+        assert!(
+            q.contains(" s0: issueOrPullRequest(number: $n0) @include(if: $use0) { __typename ")
+        );
+        assert!(
+            q.contains(" s9: issueOrPullRequest(number: $n9) @include(if: $use9) { __typename ")
+        );
+        assert!(!q.contains("$n10"));
         assert!(q.ends_with(" } }"));
+        assert!(question(BLOCKERS.0, BLOCKERS.1).contains("... on Issue { number state }"));
+    }
+
+    /// A document of the corpus, which the gate check lets through.
+    fn doc() -> String {
+        question(ITEMS.0, ITEMS.1)
     }
 
     /// gh's exit 1 on an answer with errors, the answer beside it.
@@ -424,8 +467,9 @@ mod tests {
         let ask = |answer: String| {
             GitHub::new("acme/widget", Box::new(Answers(answer))).ask_nodes::<Value>(
                 "the nodes",
-                "query",
+                &doc(),
                 2,
+                &Vars::default(),
             )
         };
         assert_eq!(
@@ -445,8 +489,9 @@ mod tests {
         let ask = |answer: String| {
             GitHub::new("acme/widget", Box::new(Answers(answer))).ask_aliased::<Value>(
                 "the aliases",
-                "query",
+                &doc(),
                 &["n1".to_string(), "n2".to_string()],
+                &Vars::default(),
             )
         };
         assert_eq!(
@@ -463,7 +508,7 @@ mod tests {
         let answer = r#"{"data":{"repository":{"n1":null}},"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
         let got = GitHub::new("acme/widget", Box::new(Answers(answer.into())))
             .on_clock(|| 1_000)
-            .ask_aliased::<Value>("the aliases", "query", &["n1".to_string()]);
+            .ask_aliased::<Value>("the aliases", &doc(), &["n1".to_string()], &Vars::default());
         let [Err(Outcome::Spent { pool, until })] = got.as_slice() else {
             panic!("{got:?}");
         };

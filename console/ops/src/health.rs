@@ -1560,6 +1560,11 @@ fn brief(c: &J) -> J {
             f.push((k, c.get(k).clone()));
         }
     }
+    for k in ["statusText", "console"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
     obj(f)
 }
 
@@ -2136,10 +2141,20 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ])
     };
 
+    // The last start's entry of the view, in a running cycle's shape: null
+    // when nothing has run yet. The status answer copies it beside its
+    // running rows (#3897).
+    let last_check = if last.is_null() {
+        J::Null
+    } else {
+        brief(&last)
+    };
+
     let mut checks = vec![
         ("queue", queue_check),
         ("cycle", cycle),
         ("cycles", cycles),
+        ("last", last_check),
         ("plans", plans),
         ("failed", failed_list),
         ("disk", disk_check),
@@ -2205,6 +2220,15 @@ mod tests {
             r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[]}"#,
         );
         h
+    }
+
+    /// A fixture beside the status tests' fixtures, as the bytes it holds.
+    fn fixture(name: &str) -> String {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
     }
 
     /// A file of the layout a test writes: a name of `state/` or `live/`, or
@@ -2415,6 +2439,39 @@ mod tests {
         assert_eq!(c[0].get("stepSince").text(), "1970-01-01T00:06:00Z");
         assert!(c[0].get("roundLimit").is_null());
         assert!(c[1].get("round").is_null());
+    }
+
+    /// The line of a running cycle and the file of its console reach the
+    /// health file (#3897), and `checks.last` is the last start in a running
+    /// cycle's shape, null when nothing has run.
+    #[test]
+    fn a_published_cycle_keeps_its_words_and_the_checks_name_the_last_start() {
+        let h = home("last-words");
+        h.write(Live::Running, &fixture("last-words.running.json"));
+        let r = h.report(&Given::default());
+        let c = r.at(&["checks", "cycles"]).items();
+        assert_eq!(c[0].get("statusText").text(), "Testing.");
+        assert_eq!(c[0].get("console").text(), "console-8.txt");
+        let l = r.at(&["checks", "last"]);
+        assert_eq!(
+            [
+                l.get("issue").text(),
+                l.get("status").text(),
+                l.get("statusText").text(),
+                l.get("console").text(),
+                l.get("time").text(),
+            ],
+            [
+                "7",
+                "merged",
+                "Merged.",
+                "console-7.txt",
+                "1970-01-01T00:03:20Z"
+            ]
+        );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
+        let r = h.report(&Given::default());
+        assert!(r.at(&["checks", "last"]).is_null());
     }
 
     /// The start's attempt, how and account go into the health file, so
