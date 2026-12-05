@@ -1,0 +1,510 @@
+//! The operator's real `fs` port: a run's files on the operator's disk.
+//! `/product` answers only from the narrow view core prepared (#3342;
+//! spec part 1.5 H1 and part 5): core places the view in a directory the
+//! operator's user can read, and the operator reads nothing else. `/out`
+//! is the run's own and always writable; `/state` is the run's kept files,
+//! writable with `keep`; `/feed`, `/live` and `/given` are the files core
+//! placed for the run, read-only, and only their granted names answer
+//! (the rules of `tehas_plugin_api::grant` run before a call reaches this
+//! port, so a path here holds no `..`, no empty part and no control
+//! character, and nothing joined under a root can leave it).
+//!
+//! The port answers as the fakes of `tehas_plugin_api::fake` do, from
+//! bytes on disk instead of a map: `missing` for no file, `refused` for a
+//! directory asked as a file, `too-large` for a write over its cap.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
+use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::grant::{refused, Live, Name, Rel, Root, RunPath};
+use tehas_plugin_api::port::Fs;
+
+/// The cap on one file a run writes: the `/state` quota of the operator's
+/// limits (normative part 1.4), as the fakes cap a write.
+pub const WRITE_CAP: usize = 256 << 20;
+
+/// Where the operator keeps one run's roots on its disk. A root with no
+/// directory holds no files for the run: it answers `missing`, its grant
+/// having passed already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Roots {
+    /// The narrow view core prepared: tracked files at the commit, the
+    /// left-out paths gone. The operator never reads a clone.
+    pub product: Option<PathBuf>,
+    /// The run's own directory, writable.
+    pub out: PathBuf,
+    /// The run's kept files, writable with `keep`.
+    pub state: Option<PathBuf>,
+    /// The directory of the run's feed files, `<name>.json` each.
+    pub feed: Option<PathBuf>,
+    /// The directory of the live files core serves, `<name>.json` each.
+    pub live: Option<PathBuf>,
+    /// The directory of the given files, one directory per issue.
+    pub given: Option<PathBuf>,
+}
+
+impl Roots {
+    /// Roots with nothing but the run's own `/out`: every other root
+    /// answers `missing` until core places it.
+    pub fn new(out: impl Into<PathBuf>) -> Roots {
+        Roots {
+            product: None,
+            out: out.into(),
+            state: None,
+            feed: None,
+            live: None,
+            given: None,
+        }
+    }
+}
+
+/// The run's files, on the operator's disk. A clone is the same files:
+/// the port holds where they are and its caps, not their bytes.
+#[derive(Clone, Debug)]
+pub struct Files {
+    roots: Roots,
+    write_cap: usize,
+}
+
+impl Files {
+    /// The files under `roots`, with the cap of [`WRITE_CAP`] on a write.
+    pub fn new(roots: Roots) -> Files {
+        Files {
+            roots,
+            write_cap: WRITE_CAP,
+        }
+    }
+
+    /// The cap on one written file, in bytes.
+    pub fn with_write_cap(mut self, bytes: usize) -> Files {
+        self.write_cap = bytes;
+        self
+    }
+
+    /// The file or directory `path` names on the operator's disk, under
+    /// its root. None when the run holds no files under that root.
+    fn disk(&self, path: &RunPath) -> Option<PathBuf> {
+        let under = |dir: &Path, rel: &Rel| {
+            rel.parts()
+                .iter()
+                .fold(dir.to_path_buf(), |p, part| p.join(part))
+        };
+        match path.root() {
+            Root::Product(rel) => Some(under(self.roots.product.as_ref()?, rel)),
+            Root::Out(rel) => Some(under(&self.roots.out, rel)),
+            Root::State(rel) => Some(under(self.roots.state.as_ref()?, rel)),
+            Root::Feed(Some(name)) => Some(
+                self.roots
+                    .feed
+                    .as_ref()?
+                    .join(format!("{}.json", name.as_str())),
+            ),
+            Root::Live(Some(live)) => Some(
+                self.roots
+                    .live
+                    .as_ref()?
+                    .join(format!("{}.json", live.word())),
+            ),
+            Root::Given(Some((issue, rel))) => Some(under(
+                &self.roots.given.as_ref()?.join(issue.to_string()),
+                rel,
+            )),
+            Root::Feed(None) => self.roots.feed.clone(),
+            Root::Live(None) => self.roots.live.clone(),
+            Root::Given(None) => self.roots.given.clone(),
+        }
+    }
+
+    /// The kind of `path`, without following a link. None when it is not
+    /// there.
+    fn kind(&self, path: &RunPath) -> Option<Kind> {
+        let meta = fs::symlink_metadata(self.disk(path)?).ok()?;
+        let kind = if meta.file_type().is_symlink() {
+            Kind::Other
+        } else if meta.is_dir() {
+            Kind::Dir
+        } else {
+            Kind::File
+        };
+        Some(kind)
+    }
+
+    /// The error of a call that asked for what is not there: a directory
+    /// asked as a file is `refused`, the rest is `missing`.
+    fn absent(&self, path: &RunPath, what: &str) -> Error {
+        match self.kind(path) {
+            Some(Kind::Dir) => refused(format!("{path} is a directory")),
+            _ => missing(format!("no {what} {path}")),
+        }
+    }
+
+    /// The entries directly under the directory at `disk`, as run paths
+    /// under `prefix`: the names a listing answers. `shown` drops the
+    /// names the run's roots do not show (the feed's and the live's
+    /// `.json` files, the given issues); a link is listed and never
+    /// entered.
+    fn entries(
+        &self,
+        dir: &Path,
+        prefix: &str,
+        recursive: bool,
+        shown: &dyn Fn(&str, Kind) -> bool,
+        found: &mut BTreeMap<String, Kind>,
+    ) {
+        let Ok(read) = fs::read_dir(dir) else { return };
+        for child in read.flatten() {
+            let Some(name) = child.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Ok(kind) = child.file_type().map(|t| {
+                if t.is_symlink() {
+                    Kind::Other
+                } else if t.is_dir() {
+                    Kind::Dir
+                } else {
+                    Kind::File
+                }
+            }) else {
+                continue;
+            };
+            if !shown(&name, kind) {
+                continue;
+            }
+            let run = format!("{prefix}/{name}");
+            found.insert(run.clone(), kind);
+            if recursive && kind == Kind::Dir {
+                self.entries(&child.path(), &run, true, shown, found);
+            }
+        }
+    }
+}
+
+impl Fs for Files {
+    fn read(&mut self, path: &RunPath) -> Result<Vec<u8>, Error> {
+        match self
+            .disk(path)
+            .filter(|d| !fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
+            .and_then(|d| fs::read(d).ok())
+        {
+            Some(bytes) => Ok(bytes),
+            None => Err(self.absent(path, "file")),
+        }
+    }
+
+    fn list(&mut self, path: &RunPath, recursive: bool) -> Result<Vec<Entry>, Error> {
+        match self.kind(path) {
+            Some(Kind::File) | Some(Kind::Other) => {
+                return Err(refused(format!("{path} is not a directory")));
+            }
+            None => return Err(missing(format!("no directory {path}"))),
+            Some(Kind::Dir) => {}
+        }
+        let dir = self.disk(path).expect("a directory has its place");
+        let mut found = BTreeMap::new();
+        self.entries(&dir, path.as_str(), recursive, &shown(path), &mut found);
+        Ok(found
+            .into_iter()
+            .map(|(path, kind)| Entry { path, kind })
+            .collect())
+    }
+
+    fn stat(&mut self, path: &RunPath) -> Result<FileStat, Error> {
+        let disk = self.disk(path);
+        let meta = disk.and_then(|d| fs::symlink_metadata(d).ok());
+        match meta {
+            Some(meta) if meta.is_dir() => Ok(FileStat {
+                kind: Kind::Dir,
+                size: 0.0,
+                mtime_ms: 0.0,
+            }),
+            Some(meta) => {
+                let mtime_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0.0, |d| d.as_millis() as f64);
+                Ok(FileStat {
+                    kind: if meta.file_type().is_symlink() {
+                        Kind::Other
+                    } else {
+                        Kind::File
+                    },
+                    size: meta.len() as f64,
+                    mtime_ms,
+                })
+            }
+            None => Err(missing(format!("no file {path}"))),
+        }
+    }
+
+    fn write(&mut self, path: &RunPath, data: Vec<u8>) -> Result<(), Error> {
+        if data.len() > self.write_cap {
+            return Err(Error::TooLarge(format!(
+                "{path}: {} bytes is over the cap of {}",
+                data.len(),
+                self.write_cap
+            )));
+        }
+        if self.kind(path) == Some(Kind::Dir) {
+            return Err(refused(format!("{path} is a directory")));
+        }
+        let disk = self
+            .disk(path)
+            .ok_or_else(|| missing(format!("no root for {path}")))?;
+        if let Some(parent) = disk.parent() {
+            fs::create_dir_all(parent).map_err(unavailable(path))?;
+        }
+        fs::write(&disk, data).map_err(unavailable(path))?;
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &RunPath) -> Result<(), Error> {
+        match self.kind(path) {
+            None => Err(missing(format!("no file {path}"))),
+            Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
+            Some(_) => {
+                let disk = self.disk(path).expect("there is something to remove");
+                fs::remove_file(disk).map_err(unavailable(path))
+            }
+        }
+    }
+
+    fn is_link(&mut self, path: &RunPath) -> bool {
+        self.disk(path)
+            .is_some_and(|d| fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
+    }
+}
+
+/// What a listing of `path` shows under it: the feed's and the live's
+/// granted `.json` names and the given issue numbers only, the rest by
+/// name. (The run's grants then keep only what they cover, in
+/// `tehas_plugin_api::host`.)
+fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
+    let root = path.root();
+    move |name: &str, _kind| match root {
+        Root::Feed(None) => json_name(name).is_some_and(|stem| Name::parse(stem).is_ok()),
+        Root::Live(None) => {
+            json_name(name).is_some_and(|stem| Live::ALL.iter().any(|l| l.word() == stem))
+        }
+        Root::Given(None) => issue_number(name).is_some(),
+        _ => true,
+    }
+}
+
+/// The stem of a `<stem>.json` name.
+fn json_name(name: &str) -> Option<&str> {
+    name.strip_suffix(".json")
+}
+
+/// An issue number as the given files name it: digits, no leading zero.
+fn issue_number(part: &str) -> Option<u32> {
+    if part.is_empty() || part.starts_with('0') || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// The error of a disk that failed the operator's own work.
+fn unavailable(path: &RunPath) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.as_str().to_string();
+    move |e| Error::Unavailable(format!("{path}: the operator could not write: {e}"))
+}
+
+fn missing(why: impl Into<String>) -> Error {
+    Error::Missing(why.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view with two files, one in a directory, and a link beside them.
+    fn world() -> (tempfile::TempDir, Roots) {
+        let root = tempfile::tempdir().expect("a place for the run's files");
+        let view = root.path().join("view");
+        fs::create_dir_all(view.join("src")).expect("the view");
+        fs::write(view.join("README"), b"the product").expect("a file");
+        fs::write(view.join("src").join("main.rs"), b"fn main() {}").expect("a nested file");
+        std::os::unix::fs::symlink("../clone/.git/config", view.join("escape"))
+            .expect("a planted link");
+        let out = root.path().join("run/out");
+        fs::create_dir_all(&out).expect("the run's out");
+        let roots = Roots {
+            product: Some(view),
+            out,
+            state: None,
+            feed: None,
+            live: None,
+            given: None,
+        };
+        (root, roots)
+    }
+
+    fn path(text: &str) -> RunPath {
+        RunPath::parse(text).expect("a run path")
+    }
+
+    #[test]
+    fn a_file_reads_and_a_directory_is_refused() {
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots);
+        assert_eq!(
+            files.read(&path("/product/README")).expect("the file"),
+            b"the product"
+        );
+        assert!(matches!(
+            files.read(&path("/product/src")),
+            Err(Error::Refused(why)) if why.contains("directory")
+        ));
+        assert!(matches!(
+            files.read(&path("/product/nope")),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn the_view_never_reads_a_link_or_what_hides_behind_one() {
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots);
+        assert!(files.is_link(&path("/product/escape")));
+        assert!(matches!(
+            files.read(&path("/product/escape")),
+            Err(Error::Missing(_))
+        ));
+        assert_eq!(
+            files.stat(&path("/product/escape")).expect("the link").kind,
+            Kind::Other
+        );
+        let entries = files.list(&path("/product"), false).expect("the view");
+        let escape = entries
+            .iter()
+            .find(|e| e.path == "/product/escape")
+            .expect("the link is listed");
+        assert_eq!(escape.kind, Kind::Other);
+    }
+
+    #[test]
+    fn a_listing_names_the_view_and_recursion_names_what_is_under_it() {
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots);
+        let top = files.list(&path("/product"), false).expect("the top");
+        let top: Vec<&str> = top.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(top, ["/product/README", "/product/escape", "/product/src"]);
+        let all = files.list(&path("/product"), true).expect("the whole view");
+        let all: Vec<&str> = all.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            all,
+            [
+                "/product/README",
+                "/product/escape",
+                "/product/src",
+                "/product/src/main.rs"
+            ]
+        );
+        assert!(matches!(
+            files.list(&path("/product/README"), false),
+            Err(Error::Refused(_))
+        ));
+        assert!(matches!(
+            files.list(&path("/product/nope"), false),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn a_root_the_run_holds_no_files_under_answers_missing() {
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots);
+        assert!(matches!(
+            files.read(&path("/state/notes")),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            files.list(&path("/feed"), false),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn a_write_lands_under_its_root_and_a_read_round_trips_it() {
+        let (keep, roots) = world();
+        let mut files = Files::new(roots);
+        files
+            .write(&path("/out/report.json"), b"{}".to_vec())
+            .expect("a write");
+        assert_eq!(
+            fs::read(keep.path().join("run/out/report.json")).expect("the written file"),
+            b"{}"
+        );
+        files
+            .write(&path("/out/deep/nested.txt"), b"deep".to_vec())
+            .expect("a write makes its parents");
+        assert!(matches!(
+            files.write(&path("/out"), b"x".to_vec()),
+            Err(Error::Refused(why)) if why.contains("directory")
+        ));
+        files.remove(&path("/out/report.json")).expect("a remove");
+        assert!(matches!(
+            files.remove(&path("/out/report.json")),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn a_write_past_the_cap_is_too_large() {
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots).with_write_cap(4);
+        assert!(matches!(
+            files.write(&path("/out/x"), b"12345".to_vec()),
+            Err(Error::TooLarge(why)) if why.contains("over the cap of 4")
+        ));
+        files
+            .write(&path("/out/x"), b"1234".to_vec())
+            .expect("the cap fits");
+    }
+
+    #[test]
+    fn the_feed_and_the_live_answer_their_json_names_and_the_given_their_issues() {
+        let keep = tempfile::tempdir().expect("a place");
+        let feed = keep.path().join("feed");
+        let live = keep.path().join("live");
+        let given = keep.path().join("given");
+        fs::create_dir_all(feed.join("inner")).expect("a stray directory in the feed");
+        fs::write(feed.join("host.json"), b"{}").expect("a feed file");
+        fs::write(feed.join("not-json"), b"x").expect("a stray file");
+        fs::create_dir_all(&live).expect("the live directory");
+        fs::write(live.join("status.json"), b"{}").expect("a live file");
+        fs::write(live.join("secrets.json"), b"{}").expect("a name not in the closed list");
+        fs::create_dir_all(given.join("12")).expect("an issue");
+        fs::write(given.join("12").join("a.txt"), b"given").expect("a given file");
+        fs::create_dir_all(given.join("nope")).expect("not an issue");
+        let roots = Roots {
+            feed: Some(feed),
+            live: Some(live),
+            given: Some(given),
+            ..Roots::new(keep.path().join("out"))
+        };
+        let mut files = Files::new(roots);
+        let listing = files.list(&path("/feed"), false).expect("the feed");
+        let names: Vec<&str> = listing.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["/feed/host.json"]);
+        let listing = files.list(&path("/live"), false).expect("the live files");
+        let names: Vec<&str> = listing.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["/live/status.json"]);
+        let listing = files.list(&path("/given"), false).expect("the issues");
+        let names: Vec<&str> = listing.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["/given/12"]);
+        assert_eq!(
+            files.read(&path("/given/12/a.txt")).expect("a given file"),
+            b"given"
+        );
+    }
+
+    #[test]
+    fn the_cap_is_the_state_quota_of_the_limits() {
+        assert_eq!(WRITE_CAP, 256 << 20);
+    }
+}

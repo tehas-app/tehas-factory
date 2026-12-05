@@ -14,6 +14,7 @@
 //! The laws are in `tests/limits.rs`, on WAT components.
 
 mod deadline;
+mod files;
 mod imports;
 mod lines;
 mod limits;
@@ -21,6 +22,7 @@ mod run;
 mod slots;
 
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
+pub use files::{Files, Roots, WRITE_CAP};
 pub use imports::{Imports, HOST_CALLS};
 pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
 pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
