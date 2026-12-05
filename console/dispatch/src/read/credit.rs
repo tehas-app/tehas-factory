@@ -304,7 +304,11 @@ pub fn judge<R: Reads + ?Sized>(
                 Some(m) => m.get(n).map_or(Consumed::Never, |t| Consumed::Through(*t)),
             },
             approve: approves.and_then(|m| m.get(n)),
-            board: (!held.is_empty()).then_some(held),
+            // The board's answer passes as it came. An empty list is not
+            // folded into a withheld one: the judge weighs it, and an
+            // answer that carries the list with no entries credits
+            // nothing (#4112).
+            board: Some(held),
         })
         .collect();
     let credits = credit::judge(CreditRead {
@@ -674,6 +678,66 @@ mod tests {
         w.board_id(&Mark::Act(Act::Approve), READY_ID);
         let (why, calls) = idle_standing(w);
         assert_eq!(why, None);
+        assert!(calls.is_empty());
+    }
+
+    fn judge_open(w: World, open: &OpenWork) -> (Judged, Vec<String>) {
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            open,
+            &Default::default(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&Default::default()),
+            None,
+        );
+        (j, stub.calls)
+    }
+
+    /// The board's answer carries the marks list with no entries: an
+    /// answer that dropped the entries looks the same to the judge, so
+    /// the credit does not stand on the pins and the marks reads alone
+    /// (#4112).
+    #[test]
+    fn the_judge_refuses_a_board_answer_that_carries_no_entries() {
+        let w = world(1);
+        let mut open = work(&w);
+        let mut items = open.items.into_items();
+        for (_, item) in items.iter_mut() {
+            if let Ok(wi) = item {
+                wi.ticket.digest.marks_held.clear();
+            }
+        }
+        open.items = Whole::new(items);
+        let (j, calls) = judge_open(w, &open);
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::BoardMarksEmpty)
+        );
+        assert!(calls.is_empty());
+    }
+
+    /// The withheld shape beside it: the board saw no marks on an issue
+    /// the reads also show without marks. The two answers agree, the
+    /// empty list enforces nothing, and the issue judges as uncarried
+    /// rather than malformed (#4112).
+    #[test]
+    fn the_judge_takes_a_board_answer_with_no_entries_on_an_issue_without_marks() {
+        let w = World::new().ticket(1, |t| t.title("t").seeded(ready_by_ann()));
+        let open = work(&w);
+        let (j, calls) = judge_open(w, &open);
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::NotCarried)
+        );
         assert!(calls.is_empty());
     }
 
