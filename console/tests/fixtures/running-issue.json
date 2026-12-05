@@ -1,0 +1,1 @@
+{"__typename":"Issue","number":6,"title":"t","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/6","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":2,"nodes":[{"name":"tehas:running"},{"name":"needs-human-attention"}]},"parent":null}

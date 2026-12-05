@@ -57,8 +57,9 @@ pub fn switch(value: &str) -> Option<bool> {
     }
 }
 
-/// The adapters built in this release, for TEHAS_CODE_HOST and TEHAS_TICKETS.
-/// `github` as the tickets' adapter is the code host's own tracker.
+/// The suppliers built in this release, for TEHAS_CODE_HOST, TEHAS_ISSUES and
+/// TEHAS_TICKETS. `github` as the issues' or the tickets' supplier is the
+/// code host's own tracker.
 const ADAPTER: Rule = Rule::OneOf(
     &["github"],
     "expected github: others are not built in this release",
@@ -321,8 +322,9 @@ pub const TABLE: &[Setting] = &[
     ),
     always("TEHAS_LEAN", SWITCH, "0"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
-    // Decided 33 of the ports spec.
+    // Decided 33 and 132 of the ports spec.
     always("TEHAS_CODE_HOST", ADAPTER, "github"),
+    always("TEHAS_ISSUES", ADAPTER, "github"),
     always("TEHAS_TICKETS", ADAPTER, "github"),
     // Plugins. TEHAS_PLUGIN_GRANTS_<NAME> is a family, one per plugin of
     // TEHAS_PLUGINS: every name with the front plugin::GRANTS takes its rule,
@@ -362,6 +364,7 @@ pub const TABLE: &[Setting] = &[
     row("TEHAS_PLAN_TIMEOUT", Rule::Count, When::Always, None),
     always("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", Rule::Count, "3"),
     always("TEHAS_MILLWRIGHT_EPICS", SWITCH, "0"),
+    always("TEHAS_COMMENT_APPROVAL", SWITCH, "off"),
     always("TEHAS_REFRESH_MAX_PER_PR", Rule::Count, "2"),
     always("TEHAS_REFRESH_SLOTS", Rule::RefreshSlots, "1"),
     always("TEHAS_PREVIEWS", SWITCH, "0"),
@@ -422,7 +425,6 @@ pub const TABLE: &[Setting] = &[
     given_or("TEHAS_CLEAN_DIRS", Rule::CleanDirs, CLEAN_DIRS),
     given_or("PI_ENSEMBLE_HOST_ALIASES", Rule::HostAliases, ""),
     required("TEHAS_REPO", Rule::Repo),
-    required("TEHAS_CONTROL_ISSUE", Rule::Count),
     required("TEHAS_ALLOWED_LABELERS", Rule::Logins),
     required("PI_ENSEMBLE_SUBAGENT_MODEL", Rule::OneWord),
     required("PI_ENSEMBLE_SUBAGENT_PROVIDER", Rule::OneWord),
@@ -459,10 +461,11 @@ pub const HOST: &[Setting] = &[
 ];
 
 /// Whether ~/.config/tehas/env may set `name`: a setting of [`HOST`], or
-/// TEHAS_MANAGER_VERSION, which the program that manages the factory writes
-/// there.
+/// TEHAS_MANAGER_VERSION and TEHAS_MANAGER_NAME, which the program that
+/// manages the factory writes there.
 pub fn in_host_env(name: &str) -> bool {
     name == "TEHAS_MANAGER_VERSION"
+        || name == "TEHAS_MANAGER_NAME"
         || (name.starts_with(MODEL_KEY)
             && name.len() > MODEL_KEY.len()
             && super::load::is_name(name.as_bytes()))
@@ -998,6 +1001,7 @@ mod tests {
             "TEHAS_MCP_KEYS",
             "TEHAS_UPDATE_LOCK_WAIT",
             "TEHAS_MANAGER_VERSION",
+            "TEHAS_MANAGER_NAME",
         ] {
             assert!(in_host_env(name), "{name}");
         }
@@ -1035,7 +1039,7 @@ mod tests {
         for v in ["Pixel", "paper", "beesknees", "floor"] {
             refuses("TEHAS_DESIGN", v, "expected beesknees26 or pixel");
         }
-        for name in ["TEHAS_CODE_HOST", "TEHAS_TICKETS"] {
+        for name in ["TEHAS_CODE_HOST", "TEHAS_ISSUES", "TEHAS_TICKETS"] {
             takes(name, "github");
             refuses(
                 name,
@@ -1060,6 +1064,7 @@ mod tests {
             "TEHAS_PREVIEWS",
             "TEHAS_EDGE_ONE_LEVEL",
             "TEHAS_MILLWRIGHT_EPICS",
+            "TEHAS_COMMENT_APPROVAL",
             "TEHAS_ANALYTICS",
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
@@ -1067,7 +1072,7 @@ mod tests {
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 13);
+        assert_eq!(switches.len(), 14);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);

@@ -130,6 +130,78 @@ fn the_texts_are_the_issue_of_the_answer_or_none() {
     assert!(gh.asked.is_empty());
 }
 
+fn filler() -> String {
+    "filler x".repeat(256)
+}
+
+/// A hundred comments of two KiB each, together past the 128 KiB one
+/// argument may hold. The author's id disagrees with the one this seat's
+/// vouch test records for it; the comment authors carry the recorded id.
+fn big_answer() -> String {
+    let nodes: Vec<serde_json::Value> = (0..100)
+        .map(|i| {
+            serde_json::json!({
+                "body": format!("{i} {}", filler()),
+                "author": {"login": "alice", "databaseId": 1001},
+            })
+        })
+        .collect();
+    serde_json::json!({"data": {"repository": {"issue": {
+        "body": "the issue body",
+        "author": {"login": "alice", "databaseId": 66},
+        "comments": {"nodes": nodes},
+    }}}})
+    .to_string()
+}
+
+/// The read brings the big answer back whole and in order from one call,
+/// the issue's own body with the comments. (The Protolab's shell test read
+/// comments past that bound.)
+#[test]
+fn an_answer_past_the_one_argument_bound_is_read_whole() {
+    let mut gh = answers(Ok(&big_answer()));
+    let issue = texts("acme/widget", &mut gh, 7).expect("the read answers");
+    assert_eq!(issue["body"], "the issue body");
+    let nodes = issue["comments"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 100);
+    let read: usize = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            assert_eq!(n["body"].as_str().unwrap(), format!("{i} {}", filler()));
+            n["body"].as_str().unwrap().len()
+        })
+        .sum();
+    assert!(read > 128 * 1024, "the comments are past the bound: {read}");
+    assert_eq!(gh.asked.len(), 1);
+}
+
+/// The same answer through the vouch with accounts recorded, so the vouch
+/// is not the no-op of an empty list: the author whose id disagrees with
+/// the record is renamed, the comment authors the record vouches for keep
+/// their logins, and every `body` comes back unchanged.
+#[test]
+fn the_vouch_of_recorded_accounts_renames_the_doubtful_and_keeps_the_bodies() {
+    let mut v: serde_json::Value = serde_json::from_str(&big_answer()).unwrap();
+    crate::accounts::Accounts::new(
+        crate::accounts::listed("alice", ""),
+        crate::accounts::parse("alice 1001\n").unwrap(),
+    )
+    .vouch(&mut v);
+    let issue = &v["data"]["repository"]["issue"];
+    assert_eq!(issue["author"]["login"], "alice#66", "the vouch ran");
+    assert_eq!(issue["body"], "the issue body");
+    for (i, n) in issue["comments"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(n["body"].as_str().unwrap(), format!("{i} {}", filler()));
+        assert_eq!(n["author"]["login"], "alice", "the record vouches for it");
+    }
+}
+
 #[test]
 fn pins_that_cannot_be_read_put_no_issue_at_the_stage() {
     let home = crate::testdir::TestDir::new("feed-pins-unreadable");

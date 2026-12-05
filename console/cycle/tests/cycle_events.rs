@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{site_of, World};
+use common::{issue_answer, site_of, World};
 use std::sync::Arc;
 use tehas_core::raise::Writer;
 use tehas_cycle::{after, events};
@@ -96,6 +96,7 @@ fn a_park_raises_its_start_its_park_its_question_and_its_end_in_order() {
             Event::CycleEnded(p) => {
                 assert!(p.parked);
                 assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
+                assert_eq!(p.outcome, line["status"].as_str().unwrap());
             }
             other => panic!("{other:?}"),
         }
@@ -166,7 +167,7 @@ fn a_merged_change_ends_and_raises_its_merge_once() {
 #[test]
 fn a_start_refused_before_its_runner_raises_its_start_and_its_end_once() {
     let w = World::new("events-refused");
-    w.fx("issue-7.json", r#"{"number":7,"state":"closed"}"#);
+    w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
     let r = w.run7();
     assert_eq!(r.rc, 65, "{}", r.out);
     let all = raised(&r.out);

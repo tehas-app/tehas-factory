@@ -579,7 +579,10 @@
      {
       "issue": 5
      }
-    ]
+    ],
+    "known": {
+     "5": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -647,7 +650,12 @@
      {
       "issue": 5
      }
-    ]
+    ],
+    "known": {
+     "2": "open",
+     "3": "open",
+     "4": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -724,7 +732,12 @@
      {
       "issue": 4
      }
-    ]
+    ],
+    "known": {
+     "2": "open",
+     "3": "open",
+     "4": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -760,7 +773,12 @@
      {
       "issue": 4
      }
-    ]
+    ],
+    "known": {
+     "2": "open",
+     "3": "open",
+     "4": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -784,7 +802,10 @@
      {
       "issue": 5
      }
-    ]
+    ],
+    "known": {
+     "5": "open"
+    }
    },
    "expect": {
     "log": [
@@ -809,7 +830,12 @@
      {
       "issue": 5
      }
-    ]
+    ],
+    "known": {
+     "2": "open",
+     "3": "open",
+     "4": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -837,7 +863,10 @@
      {
       "issue": 5
      }
-    ]
+    ],
+    "known": {
+     "5": "open"
+    }
    },
    "expect": {
     "actions": [
@@ -855,12 +884,13 @@
       "issue": 5
      }
     ],
-    "control": {
-     "labels": [
-      {
-       "name": "tehas:pause"
-      }
-     ]
+    "known": {
+     "5": "open"
+    },
+    "pause_flag": {
+     "by": "boss",
+     "at": "2026-10-15T10:00:00Z",
+     "reason": "weekend"
     }
    },
    "expect": {

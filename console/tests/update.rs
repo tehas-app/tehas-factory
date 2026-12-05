@@ -22,11 +22,22 @@ const UNITS: &str = "tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.sock
 /// The pi-rukas head of the image cases: forty b.
 const IMAGE_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// Say that install.sh ran the carry and had its read: the once marker
+/// goes on, so `--pending` passes the carry's gate. A re-call of
+/// `platform` removes the home with the marker; the case does it again.
+fn carry_marker(h: &Host) {
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
+}
+
 /// A host with the minimal instance and a checkout `behind` its remote.
+/// The stub of install.sh does not run the carry, so the host starts with
+/// the carry's once marker. The guard's own case removes it.
 fn host(name: &str, behind: u32, body: &str) -> Host {
     let mut h = Host::new(name);
     h.instance();
     h.platform(behind, body);
+    carry_marker(&h);
     h
 }
 
@@ -139,11 +150,15 @@ fn cycle_bin() -> PathBuf {
 }
 
 /// A host with this repository's real install.sh and the instance it accepts.
+/// These cases are not about the carry of the old control issue, and the
+/// stubbed gh answers none of its reads: the host starts with the carry's
+/// once marker, so install.sh reads nothing.
 fn real(name: &str) -> Host {
     let mut h = Host::new(name);
     h.instance_models();
     h.env("CYCLE_BIN", &s(&cycle_bin()));
     h.real_platform();
+    carry_marker(&h);
     h
 }
 
@@ -183,7 +198,7 @@ fn missing_settings_stop_it_before_git_install_sh_docker_or_systemctl() {
 #[test]
 fn a_required_setting_left_commented_out_stops_it_before_git_and_install_sh() {
     let mut h = Host::new("commented");
-    h.instance_with(&MINIMAL[..4]);
+    h.instance_with(&MINIMAL[..3]);
     h.platform(2, "");
     let before = h.state();
     let r = h.update(&[]);
@@ -324,8 +339,8 @@ fn an_up_to_date_checkout_fetches_installs_and_runs_no_follow_up() {
     assert_eq!(h.state(), format!("main {head} {head}"));
     assert_eq!(h.calls("install"), "install ");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -352,13 +367,13 @@ fn tehas_poll_secs_writes_the_timers_drop_in_once_and_the_default_removes_it() {
             .count(),
         3
     );
-    assert_eq!(h.calls("systemctl"), restart);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), restart);
     assert_eq!(h.owed_steps(), "");
     h.clear_calls();
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "polls every");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
     h.instance();
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -367,7 +382,7 @@ fn tehas_poll_secs_writes_the_timers_drop_in_once_and_the_default_removes_it() {
         "update: tehas-dispatch.timer polls every 120 s again",
     );
     assert!(!dropin.exists());
-    assert_eq!(h.calls("systemctl"), restart);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), restart);
 }
 
 #[test]
@@ -385,7 +400,7 @@ fn a_tehas_poll_secs_out_of_bounds_stops_the_update_before_the_drop_in() {
         "TEHAS_POLL_SECS is not valid: expected a whole number of seconds from 30 to 3600",
     );
     assert!(!dropin.exists());
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -409,8 +424,8 @@ fn a_second_update_while_one_runs_exits_1_and_calls_nothing() {
     assert_eq!(h.state(), before);
     assert_eq!(h.calls("install"), "");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -546,7 +561,7 @@ fn install_sh_is_the_only_child_given_the_locks_descriptor() {
 fn a_child_the_update_starts_and_that_outlives_it_does_not_keep_the_lock() {
     let h = host("outlives", 0, "echo \"next: units tehas-dispatch.timer\"");
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then echo active; fi
 sleep 30 >/dev/null 2>&1 &
 echo $! >>"$T/calls/sleepers""#,
@@ -584,7 +599,10 @@ fn the_console_install_sh_installed_finishes_the_update_that_installed_it() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "finished by the console installed");
     lacks(&r.out, "finished by the console before");
-    has(&h.calls("systemctl"), "--user restart tehas-dispatch.timer");
+    has(
+        &h.calls(SYSTEMCTL_BIN),
+        "--user restart tehas-dispatch.timer",
+    );
     assert_eq!(h.owed_steps(), "");
 }
 
@@ -614,7 +632,10 @@ fn a_console_that_cannot_finish_an_update_leaves_it_to_the_one_install_sh_kept()
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "finished by the console before");
     lacks(&r.out, "finished by the console installed");
-    has(&h.calls("systemctl"), "--user restart tehas-dispatch.timer");
+    has(
+        &h.calls(SYSTEMCTL_BIN),
+        "--user restart tehas-dispatch.timer",
+    );
 }
 
 #[test]
@@ -699,17 +720,17 @@ compose -f {th}/edge/docs.compose.yaml up -d --force-recreate
 ps --quiet --filter label=com.docker.compose.project=tehas-edge
 compose -f {th}/edge/router.compose.yaml up -d --force-recreate"
     );
-    assert_eq!(h.calls("docker"), docker);
+    assert_eq!(h.calls(DOCKER_BIN), docker);
     let active: String = UNITS
         .split(' ')
         .map(|u| format!("--user is-active {u}\n"))
         .collect();
     let systemctl = format!("--user daemon-reload\n{active}--user restart {UNITS}");
-    assert_eq!(h.calls("systemctl"), systemctl);
+    assert_eq!(h.calls(SYSTEMCTL_BIN), systemctl);
     // Every call outside the command went through a timeout, install.sh included.
     let sys: Vec<String> = systemctl
         .lines()
-        .map(|l| format!("systemctl {l}"))
+        .map(|l| format!("{SYSTEMCTL_BIN} {l}"))
         .collect();
     let dock: Vec<String> = docker.lines().map(|l| format!("docker {l}")).collect();
     assert_eq!(
@@ -730,7 +751,7 @@ fn a_container_that_is_not_running_is_left_alone_a_unit_that_is_not_active_too()
     h.platform(1, &h.ask_all());
     h.docker_up_docs();
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in *.timer ) echo active ;; * ) echo inactive; exit 3 ;; esac
 fi"#,
@@ -741,7 +762,7 @@ fi"#,
     has(&r.out, "docs: updating the container");
     has(&r.out, "edge: not running on this host, left alone");
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         format!(
             "ps --quiet --filter label=com.docker.compose.project=tehas-docs
 compose -f {th}/edge/docs.compose.yaml up -d --force-recreate
@@ -753,7 +774,7 @@ ps --quiet --filter label=com.docker.compose.project=tehas-edge"
         .map(|u| format!("--user is-active {u}\n"))
         .collect();
     assert_eq!(
-        h.calls("systemctl"),
+        h.calls(SYSTEMCTL_BIN),
         format!("--user daemon-reload\n{active}--user restart tehas-dispatch.timer tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer")
     );
     assert_eq!(h.owed_steps(), "");
@@ -765,7 +786,7 @@ fn every_state_of_systemds_active_family_restarts_the_unit() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in
     tehas-dispatch.timer) echo activating ;;
@@ -786,7 +807,7 @@ fn a_unit_systemd_does_not_know_is_an_answer_and_leaves_that_unit_alone() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then
   case "$3" in tehas-dispatch.timer ) echo unknown; exit 3 ;; * ) echo active ;; esac
 fi"#,
@@ -813,7 +834,7 @@ fn a_docker_query_that_fails_stops_the_update_instead_of_reading_as_not_running(
     lacks(&r.out, "not running on this host");
     // The units and the sandbox build ran; the edge renewal was never reached.
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         "ps --quiet --filter label=com.docker.compose.project=tehas-docs"
     );
     assert_eq!(h.calls("build"), "build");
@@ -830,7 +851,7 @@ fn a_systemd_query_that_fails_stops_the_update_before_any_other_step() {
     h.instance();
     h.platform(1, &h.ask_all());
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = is-active ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi"#,
     );
     let r = h.update(&[]);
@@ -841,7 +862,7 @@ fn a_systemd_query_that_fails_stops_the_update_before_any_other_step() {
     );
     has(&r.out, "Failed to connect to bus");
     lacks(&r.out, "none of them runs on this host");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls("build"), "");
     assert_eq!(
         h.owed_steps(),
@@ -865,7 +886,7 @@ fn a_systemctl_that_prints_an_error_and_exits_0_is_not_read_as_active() {
     lacks(&r.out, "systemd: restarted");
     lacks(&r.out, "none of them runs on this host");
     assert_eq!(
-        h.calls("systemctl"),
+        h.calls(SYSTEMCTL_BIN),
         "--user daemon-reload\n--user is-active tehas-dispatch.timer"
     );
 }
@@ -971,11 +992,73 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     lacks(&r.out, "Login:");
 }
 
+/// The files under `dir`, each as its relative name and its bytes, sorted.
+fn file_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap().display().to_string();
+                out.push((rel, fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
+    // An update the carry cannot get past: the control issue's read has
+    // no answer, so install.sh stops with 69 at the carry, before the
+    // first copy of a program. The programs already on the host keep
+    // serving unchanged, the carry's fail flag holds the host, and no
+    // unit is restarted or enabled. The real install.sh and the real
+    // console make the run: where [ -x ] finds no built console,
+    // install.sh carries with the test console itself.
+    let mut h = real("carry-halt");
+    // The case names the control issue itself: the carry must be set to
+    // read, whatever the shared fixture holds.
+    h.instance_with(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_CONTROL_ISSUE=1",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+    ]);
+    installed_once(&h);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let libexec = h.home.join("libexec");
+    let before = file_tree(&libexec);
+    assert!(!before.is_empty(), "the install made no programs");
+    h.clear_calls();
+    // The once is spent no more: the carry must read, and nothing on the
+    // host answers the read.
+    fs::remove_file(Home::new(&h.home).state(State::PauseCarried)).unwrap();
+    h.push_one("change 2");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "is not carried");
+    has(&r.out, "nothing was installed, no unit is started");
+    assert_eq!(file_tree(&libexec), before, "a program changed");
+    let flag = fs::read_to_string(Home::new(&h.home).state(State::Pause))
+        .expect("the carry wrote its fail flag");
+    has(&flag, "could not be read");
+    lacks(&h.calls(SYSTEMCTL_BIN), "restart");
+    lacks(&h.calls(SYSTEMCTL_BIN), "enable");
+}
+
 #[test]
 fn changed_unit_files_are_not_reported_as_applied_when_systemd_did_not_reload() {
     let h = real("reload");
     h.stub(
-        "systemctl",
+        SYSTEMCTL_BIN,
         r#"if [ "$2" = daemon-reload ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi
 if [ "$2" = is-active ]; then echo active; fi"#,
     );
@@ -1417,7 +1500,7 @@ fn pending_runs_the_steps_the_record_lists_in_step_order_and_clears_it() {
     assert_eq!(step_order(&r.out), "sandbox: building\ndocs: updating");
     assert_eq!(h.calls("build"), "build");
     assert_eq!(
-        h.calls("docker"),
+        h.calls(DOCKER_BIN),
         format!(
             "ps --quiet --filter label=com.docker.compose.project=tehas-docs
 compose -f {th}/edge/docs.compose.yaml up -d --force-recreate"
@@ -1440,13 +1523,13 @@ fn pending_runs_with_no_checkout_and_no_current_and_calls_no_git() {
     let h = host("pending-no-git", 0, "");
     fs::remove_dir_all(&h.checkout).unwrap();
     h.stub(
-        "git",
+        GIT_BIN,
         "echo \"git: a --pending run must not call this\" >&2; exit 128",
     );
     h.record(&["docs --force-recreate", "sandbox"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(h.calls("git"), "");
+    assert_eq!(h.calls(GIT_BIN), "");
     has(&r.out, "sandbox: building the image");
     has(&r.out, "docs: updating the container");
     assert_eq!(h.owed_steps(), "");
@@ -1455,7 +1538,7 @@ fn pending_runs_with_no_checkout_and_no_current_and_calls_no_git() {
 #[test]
 fn pending_runs_no_install_sh_and_reads_no_release() {
     let h = host("pending-no-install", 0, "echo \"install.sh ran\"");
-    h.stub("git", "");
+    h.stub(GIT_BIN, "");
     h.record(&["sandbox"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -1500,8 +1583,8 @@ fn pending_with_an_empty_record_says_nothing_is_owed() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "update: nothing is owed");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
     assert_eq!(h.calls("install"), "");
 }
 
@@ -1619,6 +1702,7 @@ fn the_labels_step_runs_after_the_other_steps_and_a_failing_one_keeps_it_owed() 
     assert_eq!(h.calls("tehas"), "labels");
     assert_eq!(h.owed_steps(), "");
     h.platform(0, "");
+    carry_marker(&h);
     h.labels_fail();
     h.record(&["labels"]);
     let r = h.update(&["--pending"]);

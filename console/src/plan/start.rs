@@ -19,7 +19,6 @@ use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
 use tehas_core::text::disarm;
 use tehas_core::{call, models};
 use tehas_core::{settings, slice, time};
-use tehas_ports::{Act, Mark};
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 const USAGE: &str = "usage: tehas plan <issue-number> --out <file> --keep <dir> (--brief <file> | --session <id> --answer <file> [--comment <id>]) [--kind refine]";
@@ -108,6 +107,16 @@ fn refuse(line: impl AsRef<str>) -> u8 {
     78
 }
 
+/// What a turn does with a caps wait it cannot read: refuse with 78, naming
+/// the setting and the shape. The value itself belongs to the core.
+fn caps_wait_or_refuse() -> Result<u64, u8> {
+    sandbox::caps_wait().map_err(|shape| {
+        refuse(format!(
+            "tehas plan: TEHAS_CAPS_WAIT must be {shape}, not starting a turn"
+        ))
+    })
+}
+
 /// The three comments below quote what an issue or a reply links, which a
 /// person wrote, so a marker in it is broken (text::disarm).
 fn no_session(why: &str) -> String {
@@ -167,7 +176,11 @@ fn chose_file(keep: &str, answer: &str) -> bool {
 fn file_plan(w: &Words) -> u8 {
     let home = var("TEHAS_HOME");
     let path = var("PATH");
-    let ports = crate::forge::gh_program(Some(&home), &path).and_then(|program| {
+    let program = match crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh()) {
+        Ok(program) => program,
+        Err(why) => return refuse(format!("tehas plan: {why}")),
+    };
+    let ports = program.and_then(|program| {
         crate::wiring::blueprints(
             &var("TEHAS_REPO"),
             &program,
@@ -297,8 +310,11 @@ fn token() -> Result<(), u8> {
 /// text, links and all, as an approval does a cycle's (rule 5). Err when the
 /// label events could not be read.
 fn approved(issue: &str) -> Result<&'static str, ()> {
-    for act in [Act::Plan, Act::Refine] {
-        match label::allowed_issue(issue, Some(&Mark::Act(act))) {
+    for label in [
+        tehas_core::credit::GrantLabel::Plan,
+        tehas_core::credit::GrantLabel::Refine,
+    ] {
+        match label::allowed_issue(issue, Some(label)) {
             0 => return Ok("approved"),
             2 => return Err(()),
             _ => {}
@@ -451,6 +467,9 @@ pub fn start(libexec: &str, given: &[String]) -> u8 {
 }
 
 fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
+    // The probe below waits by the setting, so one it cannot read is
+    // refused before any call.
+    let caps_wait = caps_wait_or_refuse()?;
     sandbox::settings_ok().map_err(refuse)?;
     // Docker would create a missing mount source as a root-owned directory.
     settings::checkout().map_err(refuse)?;
@@ -534,7 +553,7 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
 
     // An image whose runner does not take planning turns runs none, before
     // anything is fetched or cloned.
-    let caps = review::capabilities(&image);
+    let caps = review::capabilities(&image, caps_wait);
     let lib = Path::new(libexec).join("../lib");
     if tehas_cycle::caps::mode(&caps, "planTurns", Some(&lib)).0 != "native" {
         return Err(refuse(format!("tehas plan: {image} runs no planning turns (its --capabilities has no features.planTurns), not starting a turn")));
@@ -700,6 +719,18 @@ mod tests {
         );
     }
 
+    /// A caps wait the turn cannot read stops it with 78, before any call:
+    /// a valid value gives its seconds, an unset one the default.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_turn_before_any_call() {
+        std::env::set_var("TEHAS_CAPS_WAIT", "abc");
+        assert_eq!(caps_wait_or_refuse(), Err(78), "letters are no seconds");
+        std::env::set_var("TEHAS_CAPS_WAIT", "30");
+        assert_eq!(caps_wait_or_refuse(), Ok(30));
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
+    }
+
     #[test]
     fn words_that_are_no_turn_are_refused() {
         let dir = tehas_core::testdir::TestDir::new("plan-start-bad");
@@ -800,5 +831,45 @@ mod tests {
             serde_json::from_str(&failed("abc", "the plan was not filed: refused")).unwrap();
         assert_eq!(doc["session"], "abc");
         assert_eq!(doc["why"], "the plan was not filed: refused");
+    }
+
+    /// A home whose shim of the host's program cannot be run is a stop that
+    /// names it, before any turn of filing runs (#3694, hard rule 2). The
+    /// words of the stop are the Display of MissingShim, tested beside its
+    /// source in ops/src/forge.rs; the command paths print it in the tests
+    /// of labels, tidy, plugin hook and tehas-plugin. The home goes into the
+    /// environment of a child of this test binary: a process-wide set_var in
+    /// the parallel run would race any other test that reads TEHAS_HOME.
+    #[test]
+    fn a_home_whose_shim_cannot_be_run_stops_the_filing_exit_78() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "plan::start::tests::the_child_filing_stops_78_with_no_shim",
+            ])
+            .env("TEHAS_PLAN_SHIM_CHILD", "1")
+            .env_remove("TEHAS_HOME")
+            .output()
+            .unwrap();
+        // stdout pins that the filter matched a test at all: 0 passed is a
+        // green run of nothing.
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && out.contains("1 passed"),
+            "the child did not pass: {out}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[test]
+    fn the_child_filing_stops_78_with_no_shim() {
+        // Only the parent above runs it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_PLAN_SHIM_CHILD").is_err() {
+            return;
+        }
+        let dir = tehas_core::testdir::TestDir::new("plan-start-shim");
+        env::set_var("TEHAS_HOME", dir.path());
+        let rc = file_plan(&Words::default());
+        assert_eq!(rc, 78);
     }
 }

@@ -177,6 +177,7 @@ mod api;
 mod attach;
 mod blockers;
 mod commands;
+mod console;
 mod dev;
 mod epics;
 mod export;
@@ -185,6 +186,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -401,8 +403,14 @@ fn complain(message: &str) {
 /// here, and its own code and tests know the port alone.
 mod wiring {
     use std::time::Duration;
-    use tehas_core::forge::Bounded;
+    use tehas_core::forge::{Bounded, Retried};
     use tehas_ports::{Mark, MarkName, TicketWrites};
+
+    /// The host's own gh, named once in the adapter. A module of this
+    /// program asks wiring for it and never spells the word.
+    pub(crate) fn host_gh() -> &'static str {
+        tehas_github::host_gh()
+    }
 
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`.
@@ -411,12 +419,45 @@ mod wiring {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
+    /// The handle `console update carry` reads the live pause of the old
+    /// control issue with, for install.sh: the instance's own repository,
+    /// asked through the host's gh, each call bounded like a poll's read.
+    /// None when the instance names no repository to ask. The read gets
+    /// the credential the rest of the install uses: the one mint owner
+    /// gives this process the app's token when the person gave none, so
+    /// an app-only host's first install reads the issue like everything
+    /// else. No token to make is no stop: a gh that logs in by itself
+    /// works, and a read that cannot be had fails closed.
+    pub(crate) fn carry_tickets() -> Option<Box<dyn tehas_ports::Tickets>> {
+        let repo = tehas_ops::forge::repo()?;
+        let _ = tehas_ops::github::give_gh_the_app();
+        let runner = Box::new(Bounded::new(host_gh(), tehas_ops::forge::CALL_BOUND));
+        Some(Box::new(tehas_github::GitHub::new(&repo, runner)))
+    }
+
     /// A tickets handle on `repo`, asking the site through `runner`: the
     /// tidy's, whose runner holds its bound and its retry.
     pub(crate) fn tickets_over(
         repo: &str,
         runner: Box<dyn tehas_core::forge::GhRunner>,
     ) -> Box<dyn tehas_ports::Tickets> {
+        Box::new(tehas_github::GitHub::new(repo, runner))
+    }
+
+    /// A tickets handle on `repo` for the reads a person waits on, asking
+    /// the site through `program`, each call tried again on a bad minute
+    /// from one shared budget. A write is never asked twice: a command that
+    /// writes takes the plain handle.
+    pub(crate) fn tickets_retried(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> Box<dyn tehas_ports::Tickets> {
+        let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
+            inner: Bounded::new(program, bound),
+            budget: tehas_core::retry::Budget::new(),
+            sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
+        });
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
@@ -473,12 +514,24 @@ mod wiring {
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
+    /// The gh of the release read: the host's, handed the release read's own
+    /// token when the instance has one (`github::release_token`, Contents
+    /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of
+    /// none of its calls.
+    fn release_gh(bound: Duration, token: Option<String>) -> tehas_github::MakeRunner {
+        std::sync::Arc::new(move |_| {
+            let mut runner = Bounded::new(host_gh(), bound);
+            runner.token.clone_from(&token);
+            Ok(Box::new(runner) as Box<dyn tehas_core::forge::GhRunner>)
+        })
+    }
+
     /// The runner maker of one bound's calls on `gh`: the one place of this
     /// wiring the program's own reads name that program, so a caller asks
     /// for a bound and never names it.
     fn gh_make(bound: Duration) -> tehas_github::MakeRunner {
         std::sync::Arc::new(move |_| {
-            Ok(Box::new(Bounded::new("gh", bound)) as Box<dyn tehas_core::forge::GhRunner>)
+            Ok(Box::new(Bounded::new(host_gh(), bound)) as Box<dyn tehas_core::forge::GhRunner>)
         })
     }
 
@@ -530,12 +583,13 @@ mod wiring {
         caller: &'static str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Caller, Site};
-        let make = gh_make(bound);
-        let site = tehas_github::GitHubSite::new(repo, "", None, make);
         let caller = Caller::new(caller);
         if *by != Actor::Anonymous {
+            let make = release_gh(bound, tehas_ops::github::release_token());
+            let site = tehas_github::GitHubSite::new(repo, "", None, make);
             return site.code_host(by, caller);
         }
+        let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
         anonymous(site, caller)
     }
 
@@ -589,6 +643,7 @@ mod wiring {
         use tehas_ports::{Health, Passing, Pool, Realm, Whose};
         let realm = match n.realm {
             Realm::CodeHost => "code host",
+            Realm::Issues => "issues",
             Realm::Tickets => "tickets",
         };
         let whose = match &n.whose {
@@ -641,11 +696,35 @@ mod wiring {
     /// adapter finds it: in /usr/bin or /bin. It runs with the adapter's
     /// own environment either way.
     fn curl() -> tehas_github::Curl {
+        curl_on_path().map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    fn curl_on_path() -> Option<std::path::PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
             .map(|d| d.join("curl"))
             .find(|p| tehas_core::file::runnable(p))
-            .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    /// Who a person's token is: the login GitHub's `GET /user` names, asked
+    /// through the adapter's authorised curl, found as [`curl`] finds it.
+    /// None for a repository that is not `owner/name`.
+    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
+        use tehas_github::Trade;
+        let curl = curl_on_path().map_or_else(
+            tehas_github::AuthorisedCurl::default,
+            tehas_github::AuthorisedCurl::at,
+        );
+        let access = tehas_github::Access::new(curl, repo)?;
+        Some(Box::new(move |token: &str| {
+            access.user(token).map(|person| person.login)
+        }))
+    }
+
+    /// A mark as the adapter spells it, for a command that writes its label
+    /// itself: the tidy's search and edit.
+    pub(crate) fn mark_name(mark: &Mark) -> String {
+        tehas_github::table::mark_name(mark)
     }
 
     /// The mark a label name given on a command line is: one of tehas's
@@ -708,6 +787,14 @@ mod wiring {
                 notice_words(&notice(host.clone(), Health::Recovered)),
                 "github.com (code host): the host is healthy again, seen at 1795530000"
             );
+            for (realm, word) in [(Realm::Issues, "issues"), (Realm::Tickets, "tickets")] {
+                let mut n = notice(host.clone(), Health::Recovered);
+                n.realm = realm;
+                assert_eq!(
+                    notice_words(&n),
+                    format!("github.com ({word}): the host is healthy again, seen at 1795530000")
+                );
+            }
             assert_eq!(
                 notice_words(&notice(host.clone(), Health::LedgerDown)),
                 "github.com (code host): the host cannot be checked: the ledger is down, so a change may be told twice, seen at 1795530000"
@@ -772,7 +859,7 @@ fn main() -> ExitCode {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(front::main(&given));
     }
-    if words.first().is_some_and(|w| w == "gh") {
+    if words.first().is_some_and(|w| w == tehas_github::host_gh()) {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(tehas_github::gh_shim::main(&given));
     }
@@ -809,7 +896,14 @@ fn main() -> ExitCode {
             Some("state") => return ExitCode::from(state::main(&given[1..])),
             Some("status") => return ExitCode::from(status::main(&given[1..])),
             Some("shipped") => return ExitCode::from(shipped::main(&given[1..])),
-            Some("tidy") => return ExitCode::from(tidy::main(&given[1..], &wiring::tickets_over)),
+            Some("tidy") => {
+                return ExitCode::from(tidy::main(
+                    &given[1..],
+                    &wiring::tickets_over,
+                    &wiring::mark_name,
+                    wiring::host_gh(),
+                ))
+            }
             Some("pins") => {
                 return ExitCode::from(pins::main(&given[1..], &wiring::anon_code_host))
             }
@@ -817,7 +911,13 @@ fn main() -> ExitCode {
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),
             Some("tehasbot") => return ExitCode::from(commands::tehasbot(&given[1..])),
             Some("top") => return ExitCode::from(top::main(&given[1..])),
-            Some("update") => return ExitCode::from(update::main(&given[1..], &wiring::releases)),
+            Some("update") => {
+                return ExitCode::from(update::main(
+                    &given[1..],
+                    &wiring::releases,
+                    &wiring::carry_tickets,
+                ))
+            }
             Some("usage") => return ExitCode::from(commands::usage(&given[1..])),
             _ => {}
         }

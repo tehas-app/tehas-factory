@@ -266,9 +266,10 @@ mod tests {
         assert_eq!(named("# nothing\n\n"), None);
     }
 
-    // The script is run by the shell tests (test/check_product_test.sh): a test
-    // here that spawns a process would hold the descriptors of the tests beside
-    // it across a fork, a lock among them.
+    // The script is run by the integration tests
+    // (console/tests/check_product.rs): a test here that spawns a process
+    // would hold the descriptors of the tests beside it across a fork, a lock
+    // among them.
     #[test]
     fn the_script_checks_every_tool_then_installs_in_each_directory() {
         let steps = [

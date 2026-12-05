@@ -17,10 +17,17 @@
 //! A caller can forge a cursor, so no text is answered from the middle of a
 //! line, where the mask would miss a secret: an offset must be a line's start,
 //! and one inside a long line skips to the next.
+//!
+//! A private key printed into a log spans several lines, and a body line
+//! holds no marker the mask could see on its own. The block is therefore
+//! carried from line to line: a line that opens it hides the lines until the
+//! footer, and a read that starts inside one learns the block from the bytes
+//! before it. #4110.
 
 use crate::args::{Arg, Args, Shape};
 use crate::tools::{bad, ToolError};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -29,6 +36,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::LazyLock;
 use tehas_core::mask::mask;
+use tehas_core::secret::{block_end, open_block};
 use tehas_core::time::from_iso;
 
 /// The logs, by the word an event names them with, and their file names.
@@ -47,6 +55,14 @@ pub const READ_MAX: u64 = 256 * 1024;
 pub const TEXT_CUT: usize = 1000;
 /// The bytes of a file's start the cursor's hash covers.
 const HEAD: u64 = 128;
+/// The most bytes read before a read to learn whether a private key's block
+/// stands open at its start. A read enters a block only by the header having
+/// passed through an earlier read, and a key's body is its own bytes, far
+/// under this. Past it the read answers as the line-wise mask did: no worse.
+/// #4110.
+const SEED_MAX: u64 = 1024 * 1024;
+/// The bytes of one read of that scan.
+const SCAN_CHUNK: u64 = 16 * 1024;
 const CURSOR_MAX: usize = 128;
 /// A version, then per log: inode, offset, skip, hash.
 static CURSOR: LazyLock<Regex> = LazyLock::new(|| {
@@ -248,6 +264,26 @@ struct Stream {
     last: usize,
 }
 
+/// One line of a log read against the block state: whether the line is a
+/// body line of a private key, which is no answer and no hash, with the
+/// state moved past the line either way. The shapes are the core's, beside
+/// the whole-string rule that hides a block seen whole. #4110.
+fn fold(s: &str, in_block: &mut bool) -> bool {
+    let s = s.strip_suffix('\r').unwrap_or(s);
+    match (*in_block, open_block(s), block_end(s)) {
+        (true, _, true) => {
+            *in_block = false;
+            false
+        }
+        (true, _, false) => true,
+        (false, true, false) => {
+            *in_block = true;
+            false
+        }
+        _ => false,
+    }
+}
+
 impl Stream {
     fn new(log: &'static str, segs: Vec<Seg>, gap: bool) -> Result<Stream, ToolError> {
         let start = match segs.first() {
@@ -272,12 +308,34 @@ impl Stream {
         let mut budget = READ_MAX;
         let mut key = String::new();
         let mut skip = false;
+        // Whether a private key's block stands open where the reading is:
+        // carried through the lines read, and seeded from the bytes before
+        // each segment starts. #4110.
+        let mut in_block = false;
         // The start of a line a rotated copy cut, and where it starts.
         let mut carry: Vec<u8> = Vec::new();
         let mut carry_at = None;
         for i in 0..self.segs.len() {
             let seg = &self.segs[i];
             let (from, old, len) = (seg.from, seg.old, seg.file.len);
+            // The bytes of this file before the read, folded for the block:
+            // a read that starts inside a key learns it here, its body
+            // lines holding no marker. #4110.
+            let mut seen = from.saturating_sub(SEED_MAX);
+            let mut cut: Vec<u8> = Vec::new();
+            while seen < from {
+                let n = (from - seen).min(SCAN_CHUNK);
+                let mut raw = std::mem::take(&mut cut);
+                raw.extend_from_slice(&seg.file.read(seen, n)?);
+                let e = raw.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+                for line in raw[..e].split(|b| *b == b'\n') {
+                    fold(&String::from_utf8_lossy(line), &mut in_block);
+                }
+                cut = raw[e..].to_vec();
+                seen += n;
+            }
+            // The bytes before a start inside a line go to the line the read
+            // drops; its fold above took their markers whole.
             skip |= seg.skip;
             let n = len.saturating_sub(from).min(budget);
             let buf = seg.file.read(from, n)?;
@@ -298,7 +356,14 @@ impl Stream {
                 let mut raw = std::mem::take(&mut carry);
                 raw.extend_from_slice(&buf[at..at + p]);
                 carry_at = None;
-                self.push(&raw, &mut key, i, from + (at + p + 1) as u64, false);
+                self.push(
+                    &raw,
+                    &mut key,
+                    i,
+                    from + (at + p + 1) as u64,
+                    false,
+                    &mut in_block,
+                );
                 at += p + 1;
                 if tail && self.lines.len() > keep {
                     self.lines.pop_front();
@@ -311,7 +376,7 @@ impl Stream {
             // A line longer than a whole read gives its start, and the rest
             // is skipped, so a poll never stalls on it.
             if !full && !eof && at == 0 && n == READ_MAX && !skip && carry.is_empty() {
-                self.push(&buf, &mut key, i, from + n, true);
+                self.push(&buf, &mut key, i, from + n, true, &mut in_block);
                 at = buf.len();
                 skip = true;
             }
@@ -338,14 +403,22 @@ impl Stream {
         Ok(())
     }
 
-    fn push(&mut self, raw: &[u8], key: &mut String, seg: usize, end: u64, skip: bool) {
+    fn push(
+        &mut self,
+        raw: &[u8],
+        key: &mut String,
+        seg: usize,
+        end: u64,
+        skip: bool,
+        in_block: &mut bool,
+    ) {
         let s = String::from_utf8_lossy(raw);
         let s = s.strip_suffix('\r').unwrap_or(&s);
         let (time, text) = match (s.get(..20), s.get(20..21)) {
             (Some(t), Some(" ")) if from_iso(t).is_some() => (Some(t.to_string()), &s[21..]),
             _ => (None, s),
         };
-        if text.trim().is_empty() {
+        if fold(text, in_block) || text.trim().is_empty() {
             return;
         }
         if let Some(t) = &time {
@@ -568,7 +641,29 @@ impl EventsArgs {
     }
 }
 
-pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_events`: the events, oldest first, the cursor just
+/// past them, the logs whose middle may be missing, and whether more can be
+/// read now.
+#[derive(Serialize)]
+pub(crate) struct EventsAnswer {
+    events: Vec<Event>,
+    next: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gaps: Option<Vec<&'static str>>,
+    more: bool,
+}
+
+impl From<EventsAnswer> for Map<String, Value> {
+    fn from(answer: EventsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<EventsAnswer, ToolError> {
     let (limit, after) = (asked.limit, &asked.after);
 
     let mut streams = Vec::new();
@@ -592,22 +687,17 @@ pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<Map<String, Value>
         }
     };
     let next = [streams[0].after(taken[0])?, streams[1].after(taken[1])?];
-    let events: Vec<Value> = picked
+    let events: Vec<Event> = picked
         .iter()
-        .map(|(s, i)| {
-            serde_json::to_value(event(&streams[*s], &streams[*s].lines[*i]))
-                .expect("an event serialises")
-        })
+        .map(|(s, i)| event(&streams[*s], &streams[*s].lines[*i]))
         .collect();
-    let mut out = Map::new();
-    out.insert("events".into(), Value::Array(events));
-    out.insert("next".into(), json!(format_cursor(&next)));
     let gaps: Vec<&str> = streams.iter().filter(|s| s.gap).map(|s| s.log).collect();
-    if !gaps.is_empty() {
-        out.insert("gaps".into(), json!(gaps));
-    }
-    out.insert("more".into(), json!(more));
-    Ok(out)
+    Ok(EventsAnswer {
+        events,
+        next: format_cursor(&next),
+        gaps: (!gaps.is_empty()).then_some(gaps),
+        more,
+    })
 }
 
 pub fn tool() -> Value {

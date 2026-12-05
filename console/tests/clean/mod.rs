@@ -16,6 +16,7 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{link_exe, write_exe};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
@@ -110,7 +111,6 @@ echo "/dev/x 60000000 1 $answer 1% /""#;
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -840,7 +840,7 @@ impl Host {
     }
 
     fn git_cmd(&self, dir: &str, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        let mut c = Command::new(GIT_BIN);
         c.arg("-C")
             .arg(dir)
             .args(args)

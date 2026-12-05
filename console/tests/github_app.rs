@@ -1,0 +1,564 @@
+//! `tehasbot github-token`, `tehas github check` and `console ids record` end
+//! to end: the GitHub App's installation token, made from a signed JWT and
+//! kept until 10 minutes are left (console/ops/src/github.rs). openssl and
+//! curl are stubs: no key is read, no network is asked. The rules of the
+//! token's parts are beside the code.
+
+mod common;
+
+use common::*;
+use serde_json::Value;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tehas_core::home::{State, TokenDir};
+use tehas_core::time::now;
+
+/// dgst signs with a fixed signature, unless SIGN_FAILS; the stub records
+/// the key it was given.
+const OPENSSL: &str = r#"case "$1" in
+dgst) cat >/dev/null; [ -z "${SIGN_FAILS:-}" ] || exit 1; printf "signature" ;;
+esac"#;
+
+/// Its config on standard input, where the bearer goes, is kept in
+/// `calls/auth`, apart from the arguments the stub records. The token
+/// exchange answers a token that runs out in an hour, its word counted in
+/// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; the
+/// repository list names acme/widget, or a full page of others first when
+/// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
+const CURL: &str = r#"case " $* " in *" -K - "*) cat >>"$T/calls/auth" ;; esac
+[ -z "${CURL_FAILS:-}" ] || exit 22
+case "$*" in
+*access_tokens*) if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
+  n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
+  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)"; fi ;;
+*/repos/*/installation*) printf "{\"id\":174742089}" ;;
+*/app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
+# The log holds each argument from its last space on, a trimmed view the
+# test reads for the page's query alone; this match is what holds the
+# request to GitHub's path, as it sees all of curl's arguments.
+*installation/repositories*page=2*) printf '%s\n' "${*##* }" >>"$T/calls/pages"
+  printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}" ;;
+*installation/repositories*) if [ -n "${REPOS_PAGED:-}" ]; then
+  printf "{\"repositories\":[%s]}" "$(seq -f "{\"full_name\":\"acme/r%g\"}" 1 100 | paste -sd,)"
+  else printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}"; fi ;;
+esac"#;
+
+/// gh as the real one stands on a first install: signed out without
+/// GH_TOKEN, exit 4. The token it was given goes to `$T/gh-token`.
+const GH_SIGNED_OUT: &str = r#"[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
+printf "%s\n" "$GH_TOKEN" >>"$T/gh-token""#;
+
+const APP: &[&str] = &["TEHAS_REPO=acme/widget", "TEHAS_GITHUB_APP_ID=5452597"];
+
+fn host(name: &str) -> World {
+    let w = World::new(&format!("github-app-{name}"));
+    w.stub("openssl", OPENSSL);
+    w.stub("curl", CURL);
+    reset(&w);
+    w
+}
+
+/// No state but the app's installation and login, the app's key in place
+/// with mode 600, no token kept, and nothing called yet.
+fn reset(w: &World) {
+    w.clear_calls();
+    for gone in [
+        w.at().state_dir(),
+        w.t().join("home/.config"),
+        w.t().join("mints"),
+    ] {
+        let _ = fs::remove_dir_all(&gone);
+        let _ = fs::remove_file(&gone);
+    }
+    fs::create_dir_all(w.t().join("home/.config/tehas")).unwrap();
+    fs::write(key(w), "a key\n").unwrap();
+    fs::set_permissions(key(w), fs::Permissions::from_mode(0o600)).unwrap();
+    w.set_env(&[]);
+    let dir = app_dir(w);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("installation"), "acme 174742089\n").unwrap();
+    fs::write(w.at().state(State::BotLogin), "tehas-app-bot[bot]\n").unwrap();
+    w.instance(APP);
+}
+
+fn app_dir(w: &World) -> PathBuf {
+    w.at().token_dir(TokenDir::App)
+}
+
+fn kept_file(w: &World) -> PathBuf {
+    app_dir(w).join("token")
+}
+
+fn kept(w: &World) -> String {
+    fs::read_to_string(kept_file(w))
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+fn key(w: &World) -> PathBuf {
+    w.t().join("home/.config/tehas/github-app.pem")
+}
+
+/// A kept token, `word`, that runs out `left` seconds from now.
+fn keep(w: &World, left: i64, word: &str) {
+    fs::write(kept_file(w), format!("{word}\n")).unwrap();
+    fs::write(
+        app_dir(w).join("token.expires"),
+        format!("{}\n", now() + left),
+    )
+    .unwrap();
+}
+
+fn token_cmd(words: &str) -> String {
+    format!(
+        "{} github-token {words}",
+        root().join("bin/tehasbot").display()
+    )
+}
+
+fn token(w: &World, words: &str) -> Run {
+    w.sh(&token_cmd(words))
+}
+
+fn mints(w: &World) -> usize {
+    w.calls("curl")
+        .lines()
+        .filter(|l| l.contains("access_tokens"))
+        .count()
+}
+
+/// The claims of the first JWT that matter here: the app it names and its
+/// times, read with serde_json from the payload of the bearer the curl stub
+/// kept on `calls/auth`.
+fn jwt_claims(w: &World) -> (String, i64, i64) {
+    let auth = w.calls("auth");
+    let bearer = auth
+        .lines()
+        .next()
+        .expect("a bearer line")
+        .split("Bearer ")
+        .nth(1)
+        .expect("the bearer");
+    let payload = bearer.split('.').nth(1).expect("the payload part");
+    let claims: Value =
+        serde_json::from_slice(&b64url_decode(payload)).expect("the payload is JSON");
+    let iss = claims["iss"].as_str().expect("the issuer").to_string();
+    let iat = claims["iat"].as_i64().expect("the issue time");
+    let exp = claims["exp"].as_i64().expect("the expiry");
+    (iss, iat, exp)
+}
+
+/// base64url, the way a JSON Web Token writes a part, back to bytes.
+/// `tehas_core::file` owns the other direction.
+fn b64url_decode(word: &str) -> Vec<u8> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = Vec::new();
+    let mut value = 0u32;
+    let mut bits = 0;
+    for c in word.bytes() {
+        let six = LETTERS
+            .iter()
+            .position(|&l| l == c)
+            .expect("not a base64url letter") as u32;
+        value = (value << 6) | six;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((value >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// The settings loaded as a login shell loads them, then `console ids record`.
+fn ids_record(w: &World) -> Run {
+    let r = root();
+    w.sh(&format!(
+        ". '{0}/lib/config.sh' && . '{0}/lib/github-app.sh' && tehas_load && \"$TEHAS_CONSOLE\" ids record",
+        r.display()
+    ))
+}
+
+#[test]
+fn the_key_is_tehas_github_app_key_from_the_environment_else_the_installed_one() {
+    let w = host("key");
+    token(&w, "");
+    has(
+        &w.calls("openssl"),
+        &format!("dgst -sha256 -sign {}", key(&w).display()),
+    );
+    reset(&w);
+    let elsewhere = w.t().join("elsewhere.pem");
+    fs::write(&elsewhere, "another key\n").unwrap();
+    w.set_env(&[&format!("TEHAS_GITHUB_APP_KEY={}", elsewhere.display())]);
+    token(&w, "");
+    w.set_env(&[]);
+    has(
+        &w.calls("openssl"),
+        &format!("dgst -sha256 -sign {}", elsewhere.display()),
+    );
+}
+
+#[test]
+fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
+    let w = host("fresh");
+    let r = token(&w, "");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ghs_fresh");
+    assert_eq!(kept(&w), r.out);
+    let mode = fs::metadata(kept_file(&w)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let curl = w.calls("curl");
+    has(&curl, "-X POST");
+    has(&curl, "/app/installations/174742089/access_tokens");
+    has(&curl, &format!("{}app/", github_words::API));
+    // One JWT for the mint and one for GET /app, which says whether the app
+    // was renamed since its login was kept.
+    assert_eq!(w.calls("auth").lines().count(), 2);
+
+    // The JWT goes to curl on standard input, never on its command line.
+    has(&w.calls("auth"), "header = \"Authorization: Bearer ");
+    lacks(&curl, "Bearer");
+    lacks(&curl, "Authorization");
+    lacks(&w.calls("openssl"), "Bearer");
+
+    // The JWT names the app and lasts at most ten minutes.
+    let (iss, iat, exp) = jwt_claims(&w);
+    assert_eq!(iss, "5452597");
+    assert!(exp - iat <= 600, "the JWT lasts {exp} - {iat} seconds");
+    assert!(iat <= now(), "the JWT is issued later than now");
+}
+
+#[test]
+fn a_kept_token_with_more_than_10_minutes_left_is_printed_and_nothing_is_asked() {
+    let w = host("kept");
+    keep(&w, 3000, "ghs_kept");
+    let r = token(&w, "");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(r.out, "ghs_kept");
+    assert_eq!(w.calls("curl"), "");
+}
+
+#[test]
+fn a_kept_token_with_less_than_10_minutes_left_is_made_again() {
+    let w = host("again");
+    keep(&w, 300, "ghs_kept");
+    let r = token(&w, "");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ghs_fresh");
+    assert_eq!(mints(&w), 1);
+}
+
+#[test]
+fn an_exchange_that_fails_prints_no_token_keeps_the_old_one_and_says_why() {
+    let w = host("fails");
+    keep(&w, 300, "ghs_kept");
+    w.set_env(&["CURL_FAILS=1"]);
+    let r = token(&w, "");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    lacks(&r.out, "ghs_");
+    has(
+        &r.out,
+        "GitHub did not give the app a token for installation 174742089",
+    );
+    assert_eq!(kept(&w), "ghs_kept");
+}
+
+#[test]
+fn an_answer_with_no_token_or_no_expiry_is_a_failure_and_nothing_is_kept() {
+    let w = host("answer");
+    for answer in [
+        r#"{"message":"Bad credentials"}"#,
+        r#"{"token":"ghs_x"}"#,
+        r#"{"token":"ghs_x","expires_at":"soon"}"#,
+        "not json",
+    ] {
+        reset(&w);
+        w.set_env(&[&format!("CURL_ANSWER={answer}")]);
+        let r = token(&w, "");
+        assert_eq!(r.rc, 1, "{answer}: {}", r.out);
+        has(&r.out, "held no token and expiry");
+        assert!(!kept_file(&w).exists(), "{answer}");
+    }
+}
+
+#[test]
+fn no_readable_key_asks_nothing_of_github() {
+    let w = host("nokey");
+    fs::remove_file(key(&w)).unwrap();
+    let r = token(&w, "");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        &format!(
+            "the GitHub App's key is not readable at {}",
+            key(&w).display()
+        ),
+    );
+    assert_eq!(w.calls("curl"), "");
+}
+
+#[test]
+fn a_key_that_cannot_sign_asks_nothing_of_github() {
+    let w = host("nosign");
+    w.set_env(&["SIGN_FAILS=1"]);
+    let r = token(&w, "");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not be signed");
+    assert_eq!(w.calls("curl"), "");
+}
+
+#[test]
+fn an_instance_with_no_app_is_exit_78_and_asks_nothing() {
+    let w = host("noapp");
+    w.instance(&["TEHAS_REPO=acme/widget"]);
+    let r = token(&w, "");
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert_eq!(w.calls("curl"), "");
+}
+
+#[test]
+fn check_says_the_expiry_and_the_reach_and_never_prints_the_token() {
+    let w = host("check");
+    let r = token(&w, "--check");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "acting as tehas-app-bot[bot]");
+    has(&r.out, "token good until 20");
+    has(&r.out, "it reaches acme/widget");
+    lacks(&r.out, "ghs_");
+    has(
+        &w.calls("auth"),
+        "header = \"Authorization: Bearer ghs_fresh",
+    );
+    lacks(&w.calls("curl"), "ghs_");
+}
+
+#[test]
+fn tehas_github_check_is_the_same_check_under_its_public_name() {
+    let w = host("public");
+    let r = w.tehas("github", &["check"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "acting as tehas-app-bot[bot]");
+    has(&r.out, "it reaches acme/widget");
+    lacks(&r.out, "ghs_");
+}
+
+#[test]
+fn check_of_an_installation_that_does_not_reach_the_repository_is_exit_1() {
+    let w = host("other");
+    w.instance(&["TEHAS_REPO=acme/other", "TEHAS_GITHUB_APP_ID=5452597"]);
+    let r = token(&w, "--check");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "does not reach acme/other");
+}
+
+#[test]
+fn check_reads_every_page_of_the_repositories_and_stops_at_one_not_full() {
+    let w = host("pages");
+    w.set_env(&["REPOS_PAGED=1"]);
+    let r = token(&w, "--check");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "it reaches acme/widget");
+    // The query alone is counted; the stub's page-2 match over all of
+    // curl's arguments holds the request to GitHub's path.
+    has(&w.calls("pages"), "?per_page=100&page=2");
+
+    reset(&w);
+    token(&w, "--check");
+    lacks(&w.calls("curl"), "page=2");
+}
+
+#[test]
+fn an_argument_it_does_not_know_is_exit_64() {
+    let w = host("usage");
+    assert_eq!(token(&w, "--print").rc, 64);
+    assert_eq!(token(&w, "--check extra").rc, 64);
+}
+
+#[test]
+fn two_commands_at_once_make_one_token() {
+    let w = host("two");
+    let cmd = token_cmd("");
+    w.sh(&format!("{cmd} >\"$T/a\" & {cmd} >\"$T/b\" & wait"));
+    assert_eq!(mints(&w), 1);
+    let a = fs::read_to_string(w.t().join("a")).unwrap();
+    assert_eq!(a, fs::read_to_string(w.t().join("b")).unwrap());
+}
+
+// On a first install the shim is not in place yet, so gh has no token unless
+// the record makes one from the app's key (#1714).
+#[test]
+fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
+    let w = host("ids");
+    w.gh_stub(GH_SIGNED_OUT);
+    let mut lines = APP.to_vec();
+    lines.push("TEHAS_ALLOWED_LABELERS=alice");
+    w.instance(&lines);
+    let r = ids_record(&w);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // The app's own account is among the logins whose ids are recorded.
+    let mut ids: Vec<String> = fs::read_to_string(w.at().state(State::AccountIds))
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids.join("\n"),
+        format!(
+            "code-host alice {}\ncode-host tehas-app-bot[bot] {}",
+            uid("alice"),
+            uid("tehas-app-bot")
+        )
+    );
+    let given = fs::read_to_string(w.t().join("gh-token")).unwrap();
+    let mut given: Vec<&str> = given.lines().collect();
+    given.sort();
+    given.dedup();
+    assert_eq!(given, ["ghs_fresh1"]);
+    assert_eq!(kept(&w), "ghs_fresh1");
+    // The token goes to gh in its environment, never on its command line.
+    let gh = w.gh();
+    let mut asked: Vec<&str> = gh.lines().collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            github_words::user_id("alice"),
+            github_words::user_id("tehas-app-bot[bot]")
+        ]
+    );
+    lacks(&r.out, "ghs_fresh1");
+}
+
+#[test]
+fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothing() {
+    let w = host("ids-nokey");
+    w.gh_stub(GH_SIGNED_OUT);
+    let mut lines = APP.to_vec();
+    lines.push("TEHAS_ALLOWED_LABELERS=alice");
+    fs::remove_file(key(&w)).unwrap();
+    w.instance(&lines);
+    let r = ids_record(&w);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        &format!(
+            "the GitHub App's key is not readable at {}",
+            key(&w).display()
+        ),
+    );
+    has(
+        &r.out,
+        "tehas: ids record: no GitHub token for the app, so no user id was recorded",
+    );
+    assert_eq!(format!("{}{}", w.gh(), w.calls("curl")), "");
+    assert!(!w.at().state(State::AccountIds).exists());
+
+    reset(&w);
+    w.set_env(&["CURL_FAILS=1"]);
+    w.instance(&lines);
+    let r = ids_record(&w);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "tehas: ids record: no GitHub token for the app");
+    assert_eq!(w.gh(), "");
+}
+
+/// The body of each mint curl was asked for, in order: the word after
+/// `--data` on its line, or the empty word for a mint that sent none.
+fn mint_bodies(w: &World) -> Vec<String> {
+    w.calls("curl")
+        .lines()
+        .filter(|l| l.contains("access_tokens"))
+        .map(|l| {
+            l.split_once("--data ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect()
+}
+
+// #3338: every token is narrowed. The host's own token, the one the gh
+// shim, the dispatcher, the cycle supervisor and the console ask for with
+// no flag, names TEHAS_REPO alone with the manifest's permissions.
+#[test]
+fn the_hosts_own_token_is_narrowed_to_the_product_and_the_manifests_permissions() {
+    let w = host("narrowed");
+    let r = token(&w, "");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        mint_bodies(&w),
+        [
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
+        ]
+    );
+}
+
+#[test]
+fn each_flag_mints_its_callers_body_and_none_mints_without_one() {
+    let w = host("each-flag");
+    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
+    for words in ["", "--cycle", "--session", "--access", "--release"] {
+        let r = token(&w, words);
+        assert_eq!(r.rc, 0, "{words}: {}", r.out);
+    }
+    assert_eq!(
+        mint_bodies(&w),
+        [
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"metadata":"read"}}"#,
+            r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#,
+        ]
+    );
+}
+
+#[test]
+fn the_gates_token_is_kept_apart_from_the_hosts() {
+    let w = host("access");
+    let r = token(&w, "--access");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let kept = w.at().token_dir(TokenDir::Access).join("token");
+    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    assert!(!kept_file(&w).exists());
+}
+
+#[test]
+fn the_release_reads_token_looks_up_its_own_owner_and_leaves_the_apps_lookup() {
+    let w = host("release");
+    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&w.calls("curl"), "/repos/tehas-co/releases/installation");
+    let dir = w.at().token_dir(TokenDir::Release);
+    assert_eq!(
+        fs::read_to_string(dir.join("token")).unwrap().trim_end(),
+        r.out
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("installation")).unwrap(),
+        "tehas-co 174742089\n"
+    );
+    assert_eq!(
+        fs::read_to_string(app_dir(&w).join("installation")).unwrap(),
+        "acme 174742089\n"
+    );
+    assert!(!kept_file(&w).exists());
+}
+
+#[test]
+fn the_access_and_release_flags_name_one_token_at_a_time() {
+    let w = host("two-flags");
+    for words in [
+        "--access --release",
+        "--release --cycle",
+        "--session --access",
+    ] {
+        assert_eq!(token(&w, words).rc, 64, "{words}");
+    }
+    assert_eq!(mints(&w), 0);
+}

@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 
 #[path = "../docker_args/mod.rs"]
 mod docker_args;
@@ -33,7 +33,6 @@ pub use docker_args::*;
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -210,17 +209,23 @@ const NOW_TEXT_JQ: &str = r#"[.[] | objects | select(.v == 1 and (.unstable // f
   | map(select(. != "" and (startswith("pi-rukas:driver-event") | not))) | last // ""
 "#;
 
-/// The cycle clock, which the watch asks through TEHAS_WATCH_CLOCK. By
-/// default it counts on with the wall clock from the mark of tehas work's own
-/// start. `$T/clock.now` is one reading per call of `clock now`, in order, and
-/// `$T/clock.check` the word `clock check` answers with. Any other verb goes to
-/// the real program beside it.
+/// The cycle clock, which the watch asks through TEHAS_WATCH_CLOCK. With no
+/// files it counts on with the wall clock from the mark of tehas work's own
+/// start. `$T/clock.now` is one reading per call of `clock now`, in order,
+/// and a call past the last reading fails the stub rather than answer empty;
+/// the check of such a case is measured on those same readings, never on
+/// the wall clock: a case that names the cycle clock decides the verdict by
+/// itself, however loaded the runner is (#3476). `$T/clock.check` is the word
+/// `clock check` answers with whatever else is in the files. Any other verb
+/// goes to the real program beside it.
 const CLOCK: &str = r#"case "$1 $2" in
   "clock mark") date +%s >"$3"; date +%s >"$T/clock.start" ;;
   "clock now")
     if [ -e "$T/clock.now" ]; then
       n=$(cat "$T/clock.n" 2>/dev/null || echo 0); n=$((n + 1))
-      echo "$n" >"$T/clock.n"; sed -n "${n}p" "$T/clock.now"
+      reading=$(sed -n "${n}p" "$T/clock.now")
+      [ -n "$reading" ] || { echo "clock stub: no reading number $n" >&2; exit 3; }
+      echo "$n" >"$T/clock.n"; echo "$reading"
     else
       date +%s
     fi ;;
@@ -232,7 +237,16 @@ const CLOCK: &str = r#"case "$1 $2" in
       case $prev in --limit) limit=$a ;; --stall) stall=$a ;; --since) since=$a ;; esac
       prev=$a
     done
-    now=$(date +%s); start=$(cat "$T/clock.start" 2>/dev/null || echo "$now")
+    if [ -e "$T/clock.now" ]; then
+      # The readings a case gives are the cycle clock: the check is measured
+      # on that same clock, on the last reading `clock now` printed, so the
+      # wall clock never answers for a cycle whose clock a case has named.
+      n=$(cat "$T/clock.n" 2>/dev/null || echo 1)
+      now=$(sed -n "${n}p" "$T/clock.now")
+      start=$(sed -n '1p' "$T/clock.now")
+    else
+      now=$(date +%s); start=$(cat "$T/clock.start" 2>/dev/null || echo "$now")
+    fi
     [ $((now - start)) -le "$limit" ] || { echo over; exit 2; }
     [ $((now - since)) -lt "$stall" ] || { echo stalled; exit 1; }
     echo ok ;;
@@ -315,17 +329,61 @@ says() { says2 "$1" "${2:-}"; }
 progress() { printf "%s\n" "$1" >&2; }
 "#;
 
+#[allow(dead_code)] // each test file uses a part of this module
+/// The word the judged reads are called with.
+const GH_API: &str = "api graphql";
+
 /// The answers of the stub gh (stub_github). `fx/issue.json` is issue #7,
 /// `fx/events.json` its events (none is an issue nobody labelled),
 /// `fx/events-fail` a failed read of them, `fx/comment-fails` a comment GitHub
-/// refuses.
+/// refuses. The judged read of `console label allowed` asks the timeline, not
+/// the REST events: the repository's labels from `fx/marks.json` first, then
+/// the issue's label events from `fx/timeline.json`, what `labelled_by`
+/// writes (none is an issue nobody labelled).
 const GH: &str = r#"case "$1 $2" in
   "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
   "api repos/acme/widget/issues/7/events?per_page=100")
     [ ! -e "$T/fx/events-fail" ] || exit 1
     cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
+  "@GQL@")
+    case "$*" in
+      *"labels(first: 100"*) cat "$T/fx/marks.json" ;;
+      *"-F n0=7 -F use0=true"*"issueOrPullRequest(number: \$n0)"*)
+        echo '{"data":{"repository":{"s0":{"__typename":"PullRequest","number":7}}}}' ;;
+      *"number=7"*) [ ! -e "$T/fx/events-fail" ] || exit 1
+        cat "$T/fx/timeline.json" ;;
+    esac ;;
   "issue comment") [ ! -e "$T/fx/comment-fails" ] || exit 1 ;;
 esac"#;
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The timeline call of the judged read, as the arm of `number=7` tells
+/// it from the labels call.
+pub fn timeline_call() -> String {
+    format!("{GH_API} -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT -f types[]=RENAMED_TITLE_EVENT -f query=")
+}
+
+/// The repository's labels as GitHub answers them, the issue's timeline
+/// as GitHub answers it of the label events `labelled_by` gives, and one
+/// such event: the same fixtures the console's judged-read tests read,
+/// by their byte-for-byte goldens.
+/// Issue `@N@` as GitHub's REST read answers it, open and never touched.
+const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
+
+const MARKS_ANSWER: &str = include_str!("../../../tests/fixtures/marks-answer.json");
+const TIMELINE_ANSWER: &str = include_str!("../../../tests/fixtures/timeline-answer.json");
+const EVENT_TEMPLATE: &str = include_str!("../../../tests/fixtures/labelled-event.json");
+
+fn marks_answer() -> String {
+    MARKS_ANSWER
+        .trim_end()
+        .replace("@LABEL_ID@", "LA_ready")
+        .replace("@LABEL@", "tehas:ready")
+}
+
+fn timeline_answer(nodes: &str) -> String {
+    TIMELINE_ANSWER.trim_end().replace("@NODES@", nodes)
+}
 
 /// The stub curl (stub_github): it hands out `fx/net/<address, with _ for
 /// every other character>`; `<name>.rc` is an exit status to fail with. The
@@ -663,7 +721,7 @@ impl World {
         fs::write(w.upstream.join(".pi/verify-cmd"), "scripts/verify.sh\n").unwrap();
         git(&["add", "-f", "--", ".pi/verify-cmd"], &w.upstream);
         w.commit_upstream("first", None);
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .args(["clone", "-q"])
             .arg(&w.upstream)
             .arg(&w.checkout)
@@ -821,10 +879,17 @@ impl World {
     }
 
     /// gh answers for the issue and its events from fixtures, and curl hands
-    /// out what `net` wrote (stub_github).
+    /// out what `net` wrote (stub_github). The judged read of
+    /// `console label allowed` finds the one ready label and no label event
+    /// until `labelled_by` writes one.
     pub fn stub_github(&self) {
-        self.gh_stub(GH);
+        self.gh_stub(&GH.replace("@GQL@", GH_API));
         self.stub("curl", CURL);
+        // The console asks GitHub only through the instance's shim; it execs
+        // the gh of PATH, which is the stub above.
+        tehas_core::testing::install_gh_shim(&self.home).unwrap();
+        self.fx("marks.json", marks_answer());
+        self.fx("timeline.json", timeline_answer(""));
     }
 
     /// Something GitHub would hand out at `url`.
@@ -839,7 +904,7 @@ impl World {
 
     /// The stub docker, with `before` ahead of its ordinary body.
     fn docker_stub(&self, before: &str) {
-        self.stub("docker", &format!("{before}{DOCKER}"));
+        self.stub(DOCKER_BIN, &format!("{before}{DOCKER}"));
     }
 
     /// The same docker, but the run of the cycle's container, the one given a
@@ -1287,6 +1352,10 @@ impl World {
         self.rm("container.sh");
         self.store_home();
         fs::create_dir_all(self.fx.join("net")).unwrap();
+        // The wipe above took the judged-read answers with it; the ready
+        // label stands again, with no label event until `labelled_by`.
+        self.fx("marks.json", marks_answer());
+        self.fx("timeline.json", timeline_answer(""));
         self.slice_good();
         self.reads_image("1");
         self.env_ok();
@@ -1310,14 +1379,17 @@ impl World {
     // --- GitHub ------------------------------------------------------------
 
     /// The answer for issue 7 as REST gives it: open, with `body`, the
-    /// author's association (OWNER for "") and a title when one is given.
+    /// author's association (OWNER for "") and a title when one is given
+    /// (the fixture's own otherwise).
     pub fn issue_is(&self, body: &str, association: &str, title: &str) {
         let who = if association.is_empty() {
             "OWNER"
         } else {
             association
         };
-        let mut v = json!({"number": 7, "state": "open", "body": body, "author_association": who});
+        let mut v: Value = serde_json::from_str(&ISSUE.replace("@N@", "7")).unwrap();
+        v["body"] = json!(body);
+        v["author_association"] = json!(who);
         if !title.is_empty() {
             v["title"] = json!(title);
         }
@@ -1331,6 +1403,24 @@ impl World {
             {"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": who}, "created_at": "2026-10-11T00:00:00Z"}
         ]);
         self.fx("events.json", format!("{v}\n"));
+        // The judged read of `console label allowed` asks the timeline, not
+        // these events: the ready label applied by `who`, the actor carrying
+        // the site's user id as state/account-ids records it.
+        let at = "2026-10-11T00:00:00Z";
+        let node = EVENT_TEMPLATE
+            .trim_end()
+            .replace("@ID@", &uid(who).to_string())
+            .replace(
+                "@DIGITS@",
+                &at.chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .collect::<String>(),
+            )
+            .replace("@LOGIN@", who)
+            .replace("@LABEL_ID@", "LA_ready")
+            .replace("@LABEL@", "tehas:ready")
+            .replace("@AT@", at);
+        self.fx("timeline.json", format!("{}\n", timeline_answer(&node)));
     }
 
     /// How many times a start asked GitHub for the issue itself.
@@ -1453,7 +1543,9 @@ impl World {
 
     /// The real store and the attachment checker in the home's libexec, a
     /// fresh database, no answers of store_answers and the account ids
-    /// install.sh records (t_store_home).
+    /// install.sh records (t_store_home). The pins of tehas labels hold the
+    /// ready label to the one id the judged read answers for it, as
+    /// `console label allowed` judges the label of a run by hand on.
     pub fn store_home(&self) {
         let libexec = self.home.join("libexec");
         fs::create_dir_all(&libexec).unwrap();
@@ -1465,6 +1557,10 @@ impl World {
         place(&self.t.join("attach-bin"), &libexec.join("attach"));
         let ids: String = LOGINS.iter().map(|l| format!("{l} {}\n", uid(l))).collect();
         self.home_file(Home::new(&self.home).state(State::AccountIds), ids);
+        self.home_file(
+            Home::new(&self.home).state(State::LabelPins),
+            "tehas:ready\tLA_ready\n",
+        );
     }
 
     /// The store of a run answers a call whose arguments begin with `args`
@@ -1488,14 +1584,35 @@ impl World {
     /// body hash of "Words." unless `extra` gives one, tehas:ready for a
     /// label and a millwright (t_approve).
     pub fn approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
-        let (n, at) = (n.to_string(), at.to_string());
-        let mut a = vec!["approval-record", &n, "--at", &at, "--by", by, "--how", how];
+        let (ns, ats) = (n.to_string(), at.to_string());
+        let mut a = vec![
+            "approval-record",
+            &ns,
+            "--at",
+            &ats,
+            "--by",
+            by,
+            "--how",
+            how,
+        ];
         if matches!(how, "approved" | "millwright") {
             a.extend(["--label", "tehas:ready"]);
         }
         let sum = wsum();
         if !extra.contains(&"--body-sha") {
             a.extend(["--body-sha", &sum]);
+        }
+        // The dispatcher claims a person's approval from its event, so the
+        // row holds the event's proof; a retry row rests on a root, which
+        // the claim reads from the store, so the seed stands one a minute
+        // before it.
+        if how == "approved" && !extra.contains(&"--event-id") {
+            a.extend(["--event-id", "LE_1", "--label-id", "LA_1"]);
+        }
+        let root = (at - 60).to_string();
+        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+            self.approve(n, by, "approved", at - 60, &[]);
+            a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
         self.store_ok(&a);
@@ -1645,6 +1762,7 @@ impl World {
         }
         let file = self.t.join("record-input.json");
         fs::write(&file, input.to_string()).unwrap();
+        let at_num = at;
         let (s, at, file) = (n.to_string(), at.to_string(), file.to_string_lossy());
         let by = text_of(&j["by"]);
         let sum = text_of(&j["body_sha256"]);
@@ -1677,6 +1795,16 @@ impl World {
             .map_or("a".repeat(40), String::from);
         if how == "refresh" {
             a.extend(["--refresh-pr", &pr, "--refresh-head", &head]);
+        }
+        // The row holds the proof the claim gives it; a retry row rests on a
+        // root, which the claim reads from the store.
+        if how == "approved" {
+            a.extend(["--event-id", "LE_1", "--label-id", "LA_1"]);
+        }
+        let root = (at_num - 60).to_string();
+        if how == "outage-retry" {
+            self.approve(n, &by, "approved", at_num - 60, &[]);
+            a.extend(["--rests-issue-at", &root]);
         }
         self.store_ok(&a);
         self.started(n, &[]);
@@ -1767,7 +1895,7 @@ impl Drop for World {
 }
 
 fn git(args: &[&str], dir: &Path) {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .args(args)
         .current_dir(dir)
         .output()
@@ -1778,7 +1906,7 @@ fn git(args: &[&str], dir: &Path) {
 #[allow(dead_code)] // each test file uses a part of this module
 /// What git says in `dir`, its last newline gone; a panic when it fails.
 pub fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(GIT_BIN)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1793,7 +1921,7 @@ pub fn git_out(dir: &Path, args: &[&str]) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// The exit status of git in `dir`.
 pub fn git_rc(dir: &Path, args: &[&str]) -> i32 {
-    Command::new("git")
+    Command::new(GIT_BIN)
         .arg("-C")
         .arg(dir)
         .args(args)

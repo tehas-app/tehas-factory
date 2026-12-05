@@ -281,6 +281,7 @@ fn a13_when_the_open_sessions_cannot_be_read_again_after_a_planning_write_no_iss
     // #9's session is over: its issue no longer asks, so the poll ends it, and
     // reads the open sessions again before #7 could start.
     w.open_read_fails_again();
+    w.question_taken_off(9);
     w.poll();
     assert!(w.row(&["plan-show", "9"])["planning"]["ended_at"].is_number());
 }

@@ -18,15 +18,13 @@
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{iso, shape};
-use crate::read::build::rest_events;
 use crate::read::host::plan_start_file;
-use crate::settings::account;
 use crate::text::{link_list, plan_sum};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use tehas_core::events::{plan_credit, Events};
+use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::mask::mask;
@@ -943,7 +941,35 @@ impl Writer {
         filed.sort_unstable();
         filed.dedup();
         let what = filed.join(", ");
-        if let (Some(title), Some(body)) = (
+        // A start kept for a write is credited again before `plan_update`
+        // keeps the record or edits the issue: what stood when the plan was
+        // written down for the poll must stand at the write too. A start
+        // that credits nothing goes with the record beside it; the issue
+        // keeps the text an earlier poll wrote and the session asks.
+        let mut refused = false;
+        if let Some(x) = out.get("start") {
+            if let Err(reason) = self.plan_start_credit(n, text(x, "by")) {
+                self.plan_start_drop(n);
+                log.push(format!("planning #{n} asks: {reason}"));
+                refused = true;
+            }
+        }
+        if refused {
+            out = kept.clone();
+            // The write goes with the start it was kept on: what the issue
+            // keeps is the text an earlier poll wrote, and the next poll
+            // finds a document that asks, not one that waits to write.
+            if let Some(o) = out.as_object_mut() {
+                o.remove("start");
+                o.remove("update");
+            }
+            if !self.outcome_said(n, &out) {
+                log.push(format!(
+                    "WARN: the outcome of #{n} could not be kept after its plan start was refused; the next poll tries again"
+                ));
+                return false;
+            }
+        } else if let (Some(title), Some(body)) = (
             out.pointer("/update/title").and_then(Value::as_str),
             out.pointer("/update/body").and_then(Value::as_str),
         ) {
@@ -1076,16 +1102,10 @@ impl Writer {
         if self.host.refused_labels.iter().any(|l| l == "tehas:plan") {
             return Err("the label tehas:plan is not the one pinned in state/labels".into());
         }
-        let repo = self.repo.clone();
-        let Events::Read(events) = Events::parse(&rest_events(&mut self.calls, &repo, n)) else {
-            return Err("the issue's label events could not be read".into());
-        };
         let by = text(p, "by").to_string();
-        let (allowed, mill) = (self.host.allowed.clone(), self.host.millwright.clone());
-        plan_credit(&events, &by, &|l| allowed.iter().any(|a| a == l), &|l| {
-            !mill.is_empty() && account(l) == mill
-        })
-        .ok_or_else(|| format!("no allowed person's `tehas:plan` names '{by}'"))?;
+        // The poll's own judged read of the label events: a REST read of
+        // them, which names no ids, grants nothing.
+        let credited = self.plan_start_credit(n, &by)?;
         // The issue on the tickets port, its whole text among them: a cut
         // text would give `made` and the sum below the wrong base.
         let t = match (super::ticket(n), self.ports.as_mut()) {
@@ -1141,16 +1161,42 @@ impl Writer {
         let sum = plan_sum(&json!({"title": title, "body": masked}));
         let update = json!({"title": plan.title, "body": body});
         let next = json!({"session": out.get("session"), "text": plan.text, "question": null,
-            "update": update, "start": {"by": by, "sum": sum}});
+            "update": update,
+            "start": {"by": by, "sum": sum, "event": credited.event_id()}});
         if !self.outcome_said(n, &next) {
             return Err("the plan could not be kept for the next poll".into());
         }
         Ok(next)
     }
 
+    /// The person's plan application a plan's start rests on, as the
+    /// poll's judged read of the label events stands now: credited, of the
+    /// account the session records, and whole. `plan_clear` asks it before
+    /// it keeps an outcome; a retry asks it again before it keeps the
+    /// record or writes.
+    fn plan_start_credit(&self, n: u64, by: &str) -> Result<Credited, String> {
+        let credited = self
+            .credits
+            .as_ref()
+            .and_then(|c| match c.last_application(n, GrantLabel::Plan) {
+                Credit::Credited(c) => Some(c),
+                Credit::Not(_) => None,
+            })
+            .filter(|c| !by.is_empty() && c.by() == by)
+            .ok_or_else(|| format!("no allowed person's `tehas:plan` names '{by}'"))?;
+        // Whole: the veto of the ready label in `plan_clear` asks the same
+        // judged read, and a label list that was not read whole could be
+        // missing that label. A start rests on a list the poll saw all of.
+        if !self.credits.as_ref().is_some_and(|c| c.labels_whole(n)) {
+            return Err("the issue's labels could not be read whole".into());
+        }
+        Ok(credited)
+    }
+
     /// The record that lets the bot's tehas:ready start this one issue: the
-    /// account it is credited to and the sum of the text it binds. Only the
-    /// tehas user's, as a turn's other files are.
+    /// account it is credited to, the sum of the text it binds and the id
+    /// of the label event it rests on. Only the tehas user's, as a turn's
+    /// other files are.
     fn plan_start_keep(&self, n: u64, start: &Value) -> bool {
         let file = plan_start_file(&self.home, n);
         let kept = file
@@ -1170,6 +1216,15 @@ impl Writer {
     /// The record is spent: its start began, or it was refused.
     pub(super) fn plan_start_drop(&self, n: u64) {
         let _ = std::fs::remove_file(plan_start_file(&self.home, n));
+    }
+
+    /// Whether the record of a planned start still names the one application
+    /// its start was kept on: the event the decision read is what the file
+    /// holds. A record that names none, or another, starts nothing.
+    pub(super) fn planned_start_stands(&self, n: u64, event: &str) -> bool {
+        crate::read::host::plan_start(&self.home, n)
+            .and_then(|f| f.get("event").and_then(Value::as_str).map(str::to_string))
+            .is_some_and(|e| e == event)
     }
 
     /// plan_update: a drafted plan the operator chose, or one that needed no
@@ -1574,7 +1629,7 @@ impl Writer {
 
     /// The issue's state as the tickets port answers it, None when it did
     /// not answer.
-    fn issue_state(&mut self, n: u64) -> Option<tehas_ports::TicketState> {
+    pub(super) fn issue_state(&mut self, n: u64) -> Option<tehas_ports::TicketState> {
         let key = super::ticket(n)?;
         let h = self.ports.as_mut()?;
         h.tickets
@@ -1583,6 +1638,24 @@ impl Writer {
             .1
             .ok()
             .map(|d| d.state)
+    }
+
+    /// Whether issue `n`, read closed by the poll, still reads closed now.
+    /// Open now, or no answer, it says so with `kept`, what is kept.
+    pub(super) fn closed_still(&mut self, n: u64, kept: &str, log: &mut Vec<String>) -> bool {
+        match self.issue_state(n) {
+            Some(tehas_ports::TicketState::Closed(_)) => true,
+            Some(tehas_ports::TicketState::Open) => {
+                log.push(format!("skip #{n}: its issue reads open now, so {kept}"));
+                false
+            }
+            None => {
+                log.push(format!(
+                    "WARN: the state of #{n} could not be read, so {kept}; the next poll tries again"
+                ));
+                false
+            }
+        }
     }
 
     /// plan_close: the session ended on record, and its files gone.

@@ -17,9 +17,8 @@ use common::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Once;
 use tehas_core::home::Live;
 use tehas_core::testdir::TestDir;
@@ -40,10 +39,6 @@ fn schema_file() -> PathBuf {
     api("status.schema.json")
 }
 
-fn read(p: &Path) -> String {
-    fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-}
-
 fn sample_file(name: &str) -> String {
     maybe_write();
     read(&api(&format!("status.{name}.json")))
@@ -51,24 +46,6 @@ fn sample_file(name: &str) -> String {
 
 fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
-}
-
-/// jq with these arguments of `input`, its standard output.
-fn jq_args(args: &[&str], input: &str) -> String {
-    let mut child = Command::new("jq")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// The sample as the console makes it, as committed.
@@ -79,7 +56,11 @@ fn sample(name: &str) -> String {
         .arg(NOW)
         .output()
         .unwrap();
-    jq_args(&["."], &String::from_utf8_lossy(&out.stdout))
+    // The newline jq_checked trims: the file's text ends with it.
+    format!(
+        "{}\n",
+        jq_checked(&["."], &String::from_utf8_lossy(&out.stdout))
+    )
 }
 
 /// The samples are written again once per run when TEHAS_SAMPLES_WRITE asks.
@@ -96,7 +77,7 @@ fn maybe_write() {
 
 /// The lines test/schema.jq prints for `value` against the schema at `schema`.
 fn check_with(schema: &Path, value: &str) -> String {
-    jq_args(
+    jq_checked(
         &[
             "-r",
             "--slurpfile",
@@ -107,8 +88,6 @@ fn check_with(schema: &Path, value: &str) -> String {
         ],
         value,
     )
-    .trim_end_matches('\n')
-    .to_string()
 }
 
 fn check(value: &str) -> String {
@@ -195,6 +174,12 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         if from.exists() {
             fs::copy(from, to).unwrap();
         }
+        let to = w.live_file("status.json");
+        let _ = fs::remove_file(&to);
+        let from = fixtures().join(format!("{name}.status.json"));
+        if from.exists() {
+            fs::copy(from, to).unwrap();
+        }
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);
@@ -204,6 +189,63 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file() {
+    // The queue's own file beside the health file is read and parsed by one
+    // fallible step (#4029): an unreadable file, one that is not valid JSON
+    // and one that is not there all leave the lists, their links and the
+    // resources word out, with no word said and the same answer as before.
+    let w = World::new("contract-queue-file");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("busy.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let previews = fixtures().join("busy.previews.json");
+    if previews.exists() {
+        fs::copy(previews, w.live_file("previews.json")).unwrap();
+    }
+    let queue = w.live_file("status.json");
+    let _ = fs::remove_file(&queue);
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    fs::write(&queue, "").unwrap();
+    let empty = w.summary(&["--json"]);
+    assert_eq!(corrupt.rc, none.rc, "{}", corrupt.out);
+    assert_eq!(empty.rc, none.rc, "{}", empty.out);
+    // The clock may tick between the runs; the object is otherwise the same.
+    let clockless = "del(.age, .stale, .demand.oldestWait?)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq(clockless, &empty.out), jq(clockless, &none.out));
+    let names = [
+        "queued",
+        "awaiting",
+        "stopped",
+        "completed",
+        "links",
+        "noResources",
+    ];
+    let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
+    let absent = "[false,false,false,false,false,false]";
+    assert_eq!(
+        jq(&fields, &corrupt.out),
+        absent,
+        "the corrupt file gave fields"
+    );
+    assert_eq!(
+        jq(&fields, &none.out),
+        absent,
+        "busy without a queue file gave fields"
+    );
+    // With the fixture file the fields are there, so the runs above answer
+    // for a file that cannot be read, not for a fixture that holds nothing.
+    fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
+    let full = w.summary(&["--json"]);
+    assert_eq!(jq(&fields, &full.out), "[true,true,true,true,true,true]");
 }
 
 #[test]
@@ -251,10 +293,15 @@ fn the_manual_names_every_field_of_the_schema() {
     let mut unnamed = String::new();
     for path in schema_paths() {
         // paused has a row for each of its fields and none of its own; limit,
-        // order, running and planning have one row that names their fields.
+        // order, running, planning, last and starts have one row that names
+        // their fields.
         let word = match path.split_once('.') {
             _ if path == "paused" => continue,
-            Some((head, _)) if ["limit", "order", "running", "planning"].contains(&head) => head,
+            Some((head, _))
+                if ["limit", "order", "running", "planning", "last", "starts"].contains(&head) =>
+            {
+                head
+            }
             _ => path.as_str(),
         };
         if !manual.contains(&format!("| `{word}` |")) {
@@ -263,6 +310,39 @@ fn the_manual_names_every_field_of_the_schema() {
         }
     }
     assert_eq!(unnamed, "");
+}
+
+#[test]
+fn the_manual_names_every_hold_why_word() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|line| line.starts_with("| `hold.why` |"))
+        .expect("api.md has no hold.why row");
+    let mut missing = String::new();
+    for why in tehas_core::hold::Why::ALL {
+        let word = format!("`{}`", why.as_str());
+        if !row.contains(&word) {
+            missing.push(' ');
+            missing.push_str(why.as_str());
+        }
+    }
+    assert_eq!(missing, "");
+}
+
+#[test]
+fn the_manual_names_every_word_a_start_how_carries() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|l| l.starts_with("| `starts` |"))
+        .expect("api.md has a starts row");
+    for how in tehas_core::read_only::HOWS {
+        assert!(
+            row.contains(&format!("`{how}`")),
+            "the starts row omits {how}"
+        );
+    }
 }
 
 #[test]

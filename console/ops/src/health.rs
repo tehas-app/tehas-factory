@@ -102,6 +102,8 @@ struct Given {
     mcp: Option<String>,
     /// TEHAS_MANAGER_VERSION: the program that manages this factory.
     manager: Option<String>,
+    /// TEHAS_MANAGER_NAME: what that program calls itself.
+    manager_name: Option<String>,
     /// TEHAS_TEST_FEATURES when it is set or this is a lab build
     /// (tehas_core::features::test_features).
     test_features: Option<Tested>,
@@ -109,13 +111,14 @@ struct Given {
 
 /// What the run reads of its environment, read once here so a case names its
 /// own and not the host's: where it looks for the MCP server (`TEHAS_MCP`,
-/// `TEHAS_HOST_ADDR` and the port), the manager's version and
+/// `TEHAS_HOST_ADDR` and the port), the manager's version and name, and
 /// TEHAS_TEST_FEATURES.
 struct Settings {
     on: String,
     addr: String,
     port: u16,
     manager: Option<String>,
+    manager_name: Option<String>,
     tested: Option<Tested>,
 }
 
@@ -127,6 +130,7 @@ impl Settings {
             addr: var("TEHAS_HOST_ADDR"),
             port: crate::mcp::PORT,
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
+            manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
         }
     }
@@ -378,6 +382,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         poll_idle: idle.map(|v| v.to_string()),
         mcp: Some(mcp_check(&mcp).dump()),
         manager: settings.manager.clone(),
+        manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
     })
 }
@@ -571,6 +576,7 @@ mod run_tests {
                     addr: String::new(),
                     port: 0,
                     manager: None,
+                    manager_name: None,
                     tested: None,
                 },
             }
@@ -873,6 +879,7 @@ mod run_tests {
             addr: "127.0.0.1".into(),
             port,
             manager: None,
+            manager_name: None,
             tested: None,
         };
         assert_eq!(s.run(), 0);
@@ -938,7 +945,7 @@ pub fn main(given: &[String]) -> u8 {
     }
     let usage = || {
         eprintln!(
-            "console health: usage: run <home> | report <home> [--sessions <json>] [--units <text>] [--backup <json>] [--poll-over <json> --poll-budget <spec> [--poll-idle <json>]] [--mcp <json>] [--manager <version>]"
+            "console health: usage: run <home> | report <home> [--sessions <json>] [--units <text>] [--backup <json>] [--poll-over <json> --poll-budget <spec> [--poll-idle <json>]] [--mcp <json>] [--manager <version>] [--manager-name <name>]"
         );
         2
     };
@@ -964,6 +971,7 @@ pub fn main(given: &[String]) -> u8 {
             "--poll-idle" => g.poll_idle = Some(v),
             "--mcp" => g.mcp = Some(v),
             "--manager" => g.manager = Some(v),
+            "--manager-name" => g.manager_name = Some(v),
             _ => return usage(),
         }
     }
@@ -1103,10 +1111,21 @@ fn rukas(live: &Path) -> J {
     }
 }
 
-/// `{version}` of the program that manages this factory. None for a factory
-/// with none, and for a value that is no version: either way health and the
-/// footer say nothing of a manager.
-fn manager(given: Option<&str>) -> Option<J> {
+/// `{version}` of the program that manages this factory, with the `name`
+/// it wrote itself when it is a name. None for a factory with none, and for
+/// a value that is no version: either way health and the footer say nothing
+/// of a manager. A name that is no name is left out and the version stays.
+/// Whether `n` is a name a manager may write for itself: 1 to 40 bytes of
+/// letters, digits, dot, dash and underscore. `update report` asks the same
+/// question of the setting, so a malformed name is not left out quietly.
+pub(crate) fn name_shape(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn manager(given: Option<&str>, name: Option<&str>) -> Option<J> {
     let v = given?;
     let rest = v.strip_prefix('v')?;
     let (core, pre) = rest.split_once('-').unwrap_or((rest, ""));
@@ -1114,7 +1133,13 @@ fn manager(given: Option<&str>) -> Option<J> {
     let digits = |p: &&str| (1..=6).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     let pre_ok = pre.len() <= 32 && pre.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
     let shaped = parts.len() == 3 && parts.iter().all(digits) && pre_ok && !v.ends_with('-');
-    shaped.then(|| obj(vec![("version", J::str(v))]))
+    shaped.then(|| {
+        let mut fields = vec![("version", J::str(v))];
+        if let Some(n) = name.filter(|n| name_shape(n)) {
+            fields.push(("name", J::str(n)));
+        }
+        obj(fields)
+    })
 }
 
 /// TEHAS_TEST_FEATURES in this environment, as `Given` holds it.
@@ -1241,6 +1266,9 @@ fn slice(live: &Path, now: i64) -> J {
         hold::KEY_AWAIT_ROOM,
         hold::KEY_LIMIT_ROOM,
         hold::KEY_REFRESH_ROOM,
+        hold::KEY_MAX_CYCLES,
+        hold::KEY_SLICE_CONTAINERS,
+        hold::KEY_CEILING_BYTES,
     ] {
         if !d.get(k).is_null() {
             f.push((k.to_string(), d.get(k).clone()));
@@ -1532,6 +1560,11 @@ fn brief(c: &J) -> J {
             f.push((k, c.get(k).clone()));
         }
     }
+    for k in ["statusText", "console"] {
+        if matches!(c.get(k), J::Str(_)) {
+            f.push((k, c.get(k).clone()));
+        }
+    }
     obj(f)
 }
 
@@ -1696,7 +1729,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let plans = plans(home, &sessions);
     let limit = limit(home, now);
     let order = order(home);
-    let manager_check = manager(g.manager.as_deref());
+    let manager_check = manager(g.manager.as_deref(), g.manager_name.as_deref());
     let (test_check, test_line) = test_features(g.test_features.as_ref()).unzip();
     // The host's own record of a sandbox that cannot push: what the poll holds
     // starts on, and what a person has to fix.
@@ -1707,21 +1740,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let messages_unreadable = host_messages.is_none();
 
     let flag = pause_flag(home);
-    let bool_or_false = |v: &J| match v {
-        J::Bool(b) => *b,
-        _ => false,
-    };
-    let label = match (queue.at(&["pause", "label"]), queue.get("paused")) {
-        (J::Bool(b), _) => *b,
-        (_, J::Bool(b)) => *b,
-        _ => false,
-    };
-    let lifted = bool_or_false(queue.at(&["pause", "lifted"]));
-    let pause = obj(vec![
-        ("flag", flag.clone()),
-        ("label", J::Bool(label)),
-        ("lifted", J::Bool(lifted)),
-    ]);
+    let pause = obj(vec![("flag", flag.clone())]);
 
     // systemd did not answer: no list, and no warning raised from one.
     let units = g.units.as_deref().map(units);
@@ -1842,7 +1861,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let no_resources = !slice.is_null()
         && slice.get(hold::KEY_WHY).as_str() == Some(hold::Why::Resources.as_str());
     let old_queue = queue_age.is_some_and(|a| a > QUEUE_MAX_AGE);
-    let paused = !flag.is_null() || label || lifted;
+    let paused = !flag.is_null();
     let limit_holds = in_list(limit.get("state"), &["expired", "unreadable"]);
     let over_budget = !poll_cost.is_null() && !poll_cost.get("over").is_empty();
     let old_backup = backup_known
@@ -2122,10 +2141,20 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ])
     };
 
+    // The last start's entry of the view, in a running cycle's shape: null
+    // when nothing has run yet. The status answer copies it beside its
+    // running rows (#3897).
+    let last_check = if last.is_null() {
+        J::Null
+    } else {
+        brief(&last)
+    };
+
     let mut checks = vec![
         ("queue", queue_check),
         ("cycle", cycle),
         ("cycles", cycles),
+        ("last", last_check),
         ("plans", plans),
         ("failed", failed_list),
         ("disk", disk_check),
@@ -2191,6 +2220,15 @@ mod tests {
             r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[]}"#,
         );
         h
+    }
+
+    /// A fixture beside the status tests' fixtures, as the bytes it holds.
+    fn fixture(name: &str) -> String {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
+        fs::read_to_string(format!("{dir}/{name}")).expect(name)
     }
 
     /// A file of the layout a test writes: a name of `state/` or `live/`, or
@@ -2403,6 +2441,39 @@ mod tests {
         assert!(c[1].get("round").is_null());
     }
 
+    /// The line of a running cycle and the file of its console reach the
+    /// health file (#3897), and `checks.last` is the last start in a running
+    /// cycle's shape, null when nothing has run.
+    #[test]
+    fn a_published_cycle_keeps_its_words_and_the_checks_name_the_last_start() {
+        let h = home("last-words");
+        h.write(Live::Running, &fixture("last-words.running.json"));
+        let r = h.report(&Given::default());
+        let c = r.at(&["checks", "cycles"]).items();
+        assert_eq!(c[0].get("statusText").text(), "Testing.");
+        assert_eq!(c[0].get("console").text(), "console-8.txt");
+        let l = r.at(&["checks", "last"]);
+        assert_eq!(
+            [
+                l.get("issue").text(),
+                l.get("status").text(),
+                l.get("statusText").text(),
+                l.get("console").text(),
+                l.get("time").text(),
+            ],
+            [
+                "7",
+                "merged",
+                "Merged.",
+                "console-7.txt",
+                "1970-01-01T00:03:20Z"
+            ]
+        );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
+        let r = h.report(&Given::default());
+        assert!(r.at(&["checks", "last"]).is_null());
+    }
+
     /// The start's attempt, how and account go into the health file, so
     /// `tehas status` prints the cycle's id with them (T11.5); a value of
     /// another shape is left out, and a cycle run by hand has no `by`.
@@ -2510,13 +2581,15 @@ mod tests {
             r.at(&["checks", "github"]).dump(),
             r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
-        github_fails::note(&h.0, NOW - 700, "ERROR: gh issue list failed: HTTP 502");
-        github_fails::note(&h.0, NOW - 300, "ERROR: gh api graphql failed: HTTP 502");
-        github_fails::note(
-            &h.0,
-            NOW - 60,
-            "WARN status: gh issue list failed: HTTP 502",
-        );
+        // The kind comes from the answer, not from a logged line: the
+        // record keeps the class the ports gave it.
+        let server = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        github_fails::note_outcome(&h.0, NOW - 700, &server);
+        github_fails::note_outcome(&h.0, NOW - 300, &server);
+        github_fails::note_outcome(&h.0, NOW - 60, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             r.get("status").text(),
@@ -2524,11 +2597,7 @@ mod tests {
             "two are below the threshold"
         );
         assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
-        github_fails::note(
-            &h.0,
-            NOW - 20,
-            "ERROR: gh api graphql failed: HTTP 504 (tried 2 times)",
-        );
+        github_fails::note_outcome(&h.0, NOW - 20, &server);
         let r = h.report(&Given::default());
         assert_eq!(
             said(&r),
@@ -2544,7 +2613,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_flag_or_label_warns() {
+    fn a_pause_flag_warns_and_a_stale_snapshot_answer_does_not() {
         let h = home("pause");
         h.write(
             State::Pause,
@@ -2554,7 +2623,7 @@ mod tests {
         assert_eq!(said(&r), ("warn".into(), "The factory is paused.".into()));
         assert_eq!(
             r.at(&["checks", "pause"]).dump(),
-            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"},"label":false,"lifted":false}"#
+            r#"{"flag":{"at":"2026-10-17T13:00:00Z","reason":"weekend"}}"#
         );
         h.write(State::Pause, "not a flag");
         let r = h.report(&Given::default());
@@ -2563,11 +2632,15 @@ mod tests {
             r#"{"at":null,"reason":null}"#
         );
         fs::remove_file(h.at().state(State::Pause)).unwrap();
+        // An old snapshot still holding a true label or lifted is not a
+        // pause: nothing reads those names.
         h.write(
             Live::Status,
-            r#"{"generatedAt":"2026-10-17T14:00:10Z","pause":{"label":false,"lifted":true}}"#,
+            r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[],"paused":true,"pause":{"flag":null,"label":true,"lifted":true}}"#,
         );
-        assert_eq!(h.report(&Given::default()).get("status").text(), "warn");
+        let r = h.report(&Given::default());
+        assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
+        assert_eq!(r.at(&["checks", "pause"]).dump(), r#"{"flag":null}"#);
     }
 
     /// The fault of a sandbox that cannot push, read straight off
@@ -2765,11 +2838,10 @@ mod tests {
     }
 
     /// The report of a poll, at `at`, as the dispatcher's own type writes it:
-    /// the bytes of `Report::to_value` with the poll's time stamped on them,
+    /// the bytes of `Report::written` with the poll's time stamped on them,
     /// which is exactly what tehas-dispatch publishes as live/dispatch.json.
     fn poll_report(h: &Home, at: &str, r: &hold::Report) {
-        let mut v = r.to_value();
-        v[hold::KEY_TIME] = serde_json::json!(at);
+        let v = serde_json::json!(r.written(Some(at)));
         h.write(Live::Dispatch, &v.to_string());
     }
 
@@ -2877,6 +2949,9 @@ mod tests {
             refresh_room: Some(1),
             endpoint: Some("backup".into()),
             held: Vec::new(),
+            max_cycles: Some(2),
+            slice_containers: Some(4),
+            ceiling_mb: Some(5120),
         };
         poll_report(&h, "2026-10-17T14:00:00Z", &r);
         let got = h.report(&Given::default());
@@ -2901,6 +2976,9 @@ mod tests {
             (hold::KEY_AWAIT_ROOM, 3.0),
             (hold::KEY_LIMIT_ROOM, 0.0),
             (hold::KEY_REFRESH_ROOM, 1.0),
+            (hold::KEY_MAX_CYCLES, 2.0),
+            (hold::KEY_SLICE_CONTAINERS, 4.0),
+            (hold::KEY_CEILING_BYTES, 5120.0 * 1_048_576.0),
         ] {
             assert_eq!(slice.get(key).as_f64(), Some(want), "{key}");
         }
@@ -3236,6 +3314,47 @@ mod tests {
                 "{none:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_manager_name_joins_the_version_and_a_bad_one_is_left_out() {
+        let h = home("manager-name");
+        let with = |v: Option<&str>, n: Option<&str>| {
+            h.report(&Given {
+                manager: v.map(str::to_string),
+                manager_name: n.map(str::to_string),
+                ..Given::default()
+            })
+        };
+        let r = with(Some("v0.9.0"), Some("industry"));
+        assert_eq!(r.at(&["checks", "manager", "name"]).text(), "industry");
+        assert_eq!(r.at(&["checks", "manager", "version"]).text(), "v0.9.0");
+        // No name keeps the block as it was.
+        let r = with(Some("v0.9.0"), None);
+        let J::Obj(m) = r.at(&["checks", "manager"]) else {
+            panic!("no manager")
+        };
+        assert!(!m.iter().any(|(k, _)| k == "name"), "{m:?}");
+        // A name that is no name is left out and the version stays.
+        let long = "x".repeat(41);
+        for bad in ["", "a b", "<b>", "ünîcode", long.as_str()] {
+            let r = with(Some("v0.9.0"), Some(bad));
+            let J::Obj(m) = r.at(&["checks", "manager"]) else {
+                panic!("no manager")
+            };
+            assert!(!m.iter().any(|(k, _)| k == "name"), "{bad:?}");
+            assert_eq!(
+                r.at(&["checks", "manager", "version"]).text(),
+                "v0.9.0",
+                "{bad:?}"
+            );
+        }
+        // A name without a version stays out too: the check is the version's.
+        let r = with(None, Some("industry"));
+        let J::Obj(checks) = r.get("checks") else {
+            panic!("no checks")
+        };
+        assert!(!checks.iter().any(|(k, _)| k == "manager"), "name alone");
     }
 
     #[test]

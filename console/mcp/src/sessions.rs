@@ -5,14 +5,15 @@
 
 use crate::args::{Arg, Args};
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
+use crate::spec::Spec;
 use crate::tools::{self, Dirs, Links, ToolError};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use tehas_core::queue_lists::{AWAITING, COMPLETED, QUEUED, RUNNING, STOPPED};
-use tehas_ports::{BlueprintNo, ChangeNo, Cite, Cites, Ref};
+use tehas_ports::{Actor, BlueprintNo, Caller, ChangeNo, Cite, CodeHost, Ref, Scope};
 
 // The words an answer may give for an outcome or a kind, and the words the
 // filters of `factory_sessions` accept. The outcomes are the core's one
@@ -361,12 +362,24 @@ pub fn tools() -> Vec<Value> {
 /// Where a person opens an issue and its pull request, as the code host
 /// links them (`Cites::link`). With no code host for the repository, or a
 /// number that is no item's, nothing is linked.
-pub struct Linker(Option<Box<dyn Cites + Send>>);
+pub struct Linker(Option<Box<dyn CodeHost + Send>>);
+
+/// Who the server reads as: the factory's account at read scope, which the
+/// site gives no write handle. A link is made with no request.
+const READER: Actor = Actor::Ours(Scope::Read);
+
+/// The name the server's handles are metered under.
+const CALLER: Caller = Caller::new("mcp");
 
 impl Linker {
-    /// The links of the repository `repo` names, made by `links`.
+    /// The links of the repository `repo` names: the code host's read
+    /// handle of the site `links` makes. A site that makes none links
+    /// nothing.
     pub fn of(links: Links, repo: Option<&str>) -> Linker {
-        Linker(repo.and_then(links))
+        Linker(
+            repo.and_then(links)
+                .and_then(|site| site.code_host(&READER, CALLER).ok()),
+        )
     }
 
     fn link(&self, what: Cite) -> Option<String> {
@@ -512,10 +525,6 @@ fn one_of(args: &Args, key: &str, allowed: &[&str]) -> Result<Option<String>, To
     }
 }
 
-fn spec(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
-}
-
 fn open(dirs: &Dirs) -> Result<Snapshot, ToolError> {
     Snapshot::open(&dirs.sessions, tools::now())
 }
@@ -587,7 +596,31 @@ impl ListArgs {
     }
 }
 
-pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_sessions`: the window, its page of summaries and
+/// where the next page begins. A summary's keys are the contract's, named by
+/// `tehas_core::snapshot`, so its rows stay documents copied field by field.
+#[derive(Serialize)]
+pub(crate) struct ListAnswer {
+    days: i64,
+    stale: bool,
+    sessions: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Value>,
+    #[serde(rename = "leftOut", skip_serializing_if = "Option::is_none")]
+    left_out: Option<u64>,
+}
+
+impl From<ListAnswer> for Map<String, Value> {
+    fn from(answer: ListAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolError> {
     let ListArgs {
         outcome,
         kind,
@@ -617,8 +650,12 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
             }
         }
         let (i, p) = session_links(&links, s);
-        insert_opt(&mut o, "issueUrl", i);
-        insert_opt(&mut o, "prUrl", p);
+        if let Some(v) = i {
+            o.insert("issueUrl".into(), json!(v));
+        }
+        if let Some(v) = p {
+            o.insert("prUrl".into(), json!(v));
+        }
         Value::Object(o)
     };
     let mut passed = before.is_none();
@@ -668,30 +705,13 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<Map<String, Value>, 
         .then(|| found.last().map(|s| s["id"].clone()))
         .flatten();
 
-    let mut out = Map::new();
-    out.insert("days".into(), json!(snap.days));
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("sessions".into(), Value::Array(found));
-    if let Some(n) = next {
-        out.insert("next".into(), n);
-    }
-    if left_out > 0 {
-        out.insert("leftOut".into(), json!(left_out));
-    }
-    Ok(out)
-}
-
-fn insert_opt(o: &mut Map<String, Value>, key: &str, v: Option<String>) {
-    if let Some(v) = v {
-        o.insert(key.into(), json!(v));
-    }
-}
-
-/// As `insert_opt`, for a value the answer carries as it is.
-fn put(o: &mut Map<String, Value>, key: &str, v: Option<Value>) {
-    if let Some(v) = v {
-        o.insert(key.into(), v);
-    }
+    Ok(ListAnswer {
+        days: snap.days,
+        stale: snap.stale,
+        sessions: found,
+        next,
+        left_out: (left_out > 0).then_some(left_out),
+    })
 }
 
 /// What `factory_session` takes: the id of one session.
@@ -713,7 +733,26 @@ impl OneArgs {
     }
 }
 
-pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_session`: the window and the one session. The
+/// session's keys are the contract's, named by `tehas_core::snapshot`, so it
+/// stays a document copied field by field.
+#[derive(Serialize)]
+pub(crate) struct SessionAnswer {
+    stale: bool,
+    session: Value,
+}
+
+impl From<SessionAnswer> for Map<String, Value> {
+    fn from(answer: SessionAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolError> {
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
@@ -757,17 +796,21 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<Map<String, Value>, To
         .collect();
     s.insert("logs".into(), Value::Array(logs));
     let (i, p) = session_links(&linker(dirs)?, &raw);
-    insert_opt(&mut s, "issueUrl", i);
-    insert_opt(&mut s, "prUrl", p);
+    if let Some(v) = i {
+        s.insert("issueUrl".into(), json!(v));
+    }
+    if let Some(v) = p {
+        s.insert("prUrl".into(), json!(v));
+    }
     let s = Value::Object(s);
     crate::conform::check(&s, &session_schema()).map_err(|why| ToolError::File {
         file: crate::snapshot::FILE.into(),
         why: format!("has session {id} that does not match the schema: {why}"),
     })?;
-    let mut out = Map::new();
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("session".into(), s);
-    Ok(out)
+    Ok(SessionAnswer {
+        stale: snap.stale,
+        session: s,
+    })
 }
 
 #[derive(Default)]
@@ -802,7 +845,56 @@ impl FailuresArgs {
     }
 }
 
-pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<Map<String, Value>, ToolError> {
+/// One cause of the failures, with the issues it names.
+#[derive(Serialize)]
+struct CauseAnswer {
+    cause: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    n: u64,
+    issues: Vec<String>,
+}
+
+/// One version pair, or one image, of the failures answer.
+#[derive(Serialize)]
+struct VersionAnswer {
+    #[serde(rename = "tehasVersion", skip_serializing_if = "Option::is_none")]
+    tehas_version: Option<String>,
+    #[serde(rename = "rukasVersion", skip_serializing_if = "Option::is_none")]
+    rukas_version: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    image: String,
+    #[serde(rename = "imageBuilt", skip_serializing_if = "Option::is_none")]
+    image_built: Option<String>,
+    runs: u64,
+    outcomes: BTreeMap<String, u64>,
+    #[serde(rename = "outcomesUnknown")]
+    outcomes_unknown: u64,
+    #[serde(rename = "failureKinds")]
+    failure_kinds: BTreeMap<String, u64>,
+    causes: Vec<CauseAnswer>,
+}
+
+/// The answer of `factory_failures`: the window and the groups, newest story
+/// first, each its own counts.
+#[derive(Serialize)]
+pub(crate) struct FailuresAnswer {
+    days: i64,
+    stale: bool,
+    versions: Vec<VersionAnswer>,
+}
+
+impl From<FailuresAnswer> for Map<String, Value> {
+    fn from(answer: FailuresAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ToolError> {
     let (by_image, only) = (asked.by_image, &asked.only);
     let snap = open(dirs)?;
     let links = linker(dirs)?;
@@ -846,45 +938,43 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<Map<String, 
     }
     let mut ordered: Vec<_> = pairs.into_iter().collect();
     ordered.sort_by_key(|((t, r, _), p)| (t.is_none() || r.is_none(), std::cmp::Reverse(p.runs)));
-    let versions: Vec<Value> = ordered
+    let versions: Vec<VersionAnswer> = ordered
         .into_iter()
         .map(|((tehas, rukas, image), p)| {
             let mut causes: Vec<_> = p.causes.into_iter().collect();
             causes.sort_by_key(|a| std::cmp::Reverse(a.1.n));
-            let causes: Vec<Value> = causes
+            let causes = causes
                 .into_iter()
                 .take(TOP_CAUSES)
                 .map(|((cause, kind), c)| {
                     let issues: Vec<String> =
                         c.issues.iter().filter_map(|i| links.issue(*i)).collect();
-                    let mut o = Map::new();
-                    o.insert("cause".into(), json!(cause));
-                    insert_opt(&mut o, "kind", kind);
-                    o.insert("n".into(), json!(c.n));
-                    o.insert("issues".into(), json!(issues));
-                    Value::Object(o)
+                    CauseAnswer {
+                        cause,
+                        kind,
+                        n: c.n,
+                        issues,
+                    }
                 })
                 .collect();
-            let mut o = Map::new();
-            insert_opt(&mut o, "tehasVersion", tehas);
-            insert_opt(&mut o, "rukasVersion", rukas);
-            if !image.is_empty() {
-                o.insert("image".into(), json!(image));
-                insert_opt(&mut o, "imageBuilt", p.built);
+            VersionAnswer {
+                tehas_version: tehas,
+                rukas_version: rukas,
+                image_built: if image.is_empty() { None } else { p.built },
+                image,
+                runs: p.runs,
+                outcomes: p.outcomes,
+                outcomes_unknown: p.outcomes_unknown,
+                failure_kinds: p.kinds,
+                causes,
             }
-            o.insert("runs".into(), json!(p.runs));
-            o.insert("outcomes".into(), json!(p.outcomes));
-            o.insert("outcomesUnknown".into(), json!(p.outcomes_unknown));
-            o.insert("failureKinds".into(), json!(p.kinds));
-            o.insert("causes".into(), Value::Array(causes));
-            Value::Object(o)
         })
         .collect();
-    let mut out = Map::new();
-    out.insert("days".into(), json!(snap.days));
-    out.insert("stale".into(), json!(snap.stale));
-    out.insert("versions".into(), Value::Array(versions));
-    Ok(out)
+    Ok(FailuresAnswer {
+        days: snap.days,
+        stale: snap.stale,
+        versions,
+    })
 }
 
 /// The stage lists of the dashboard, in the order `factory_issues` gives them.
@@ -910,9 +1000,14 @@ pub const ATTEMPT_KEYS: [&str; 11] = [
     "parkReason",
 ];
 
-pub(crate) fn issue_spec() -> Value {
-    let mut s = Map::new();
-    for k in [
+pub(crate) fn issue_spec() -> Spec {
+    // `id` and `prUrl` are named by the schema and written here, so they are
+    // named in the allowlist too: `pick` never sees either, as both come from
+    // outside the record.
+    let attempt = Spec::keys(&ATTEMPT_KEYS)
+        .with("id", Spec::Keep)
+        .with("prUrl", Spec::Keep);
+    Spec::keys(&[
         "issue",
         "issueUrl",
         "stage",
@@ -920,17 +1015,9 @@ pub(crate) fn issue_spec() -> Value {
         "firstSeen",
         "lastSeen",
         "outcome",
-    ] {
-        s.insert(k.into(), json!(true));
-    }
-    s.insert("running".into(), json!({"step": true, "status": true}));
-    let mut attempt = spec(&ATTEMPT_KEYS);
-    // Named by the schema and written here, so they are named in the allowlist
-    // too: `pick` never sees either, as both come from outside the record.
-    attempt["id"] = json!(true);
-    attempt["prUrl"] = json!(true);
-    s.insert("attempts".into(), json!([attempt]));
-    Value::Object(s)
+    ])
+    .with("running", Spec::keys(&["step", "status"]))
+    .with("attempts", Spec::each(attempt))
 }
 
 /// What `factory_issue` takes: the issue's number.
@@ -946,12 +1033,85 @@ impl IssueArgs {
     }
 }
 
+/// The running cycle of the issue answer: its step and status, as the running
+/// file writes them and the status vocabulary reads them.
+#[derive(Serialize)]
+struct RunningAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+}
+
 /// One issue's story: the stage the dashboard lists it under, the cycle that
 /// owns it now, and its runs of the snapshot's window. The caller does not
-/// join `factory_issues`, `factory_sessions` and `factory_session`.
-pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>, ToolError> {
+/// join `factory_issues`, `factory_sessions` and `factory_session`. The
+/// attempt rows are the contract's fields, so they stay documents.
+#[derive(Serialize)]
+pub(crate) struct IssueAnswer {
+    issue: i64,
+    #[serde(rename = "issueUrl", skip_serializing_if = "Option::is_none")]
+    issue_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningAnswer>,
+    attempts: Vec<AttemptAnswer>,
+    #[serde(rename = "firstSeen", skip_serializing_if = "Option::is_none")]
+    first_seen: Option<Scalar>,
+    #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
+    last_seen: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+}
+
+/// One run of an issue's story: the fields of `ATTEMPT_KEYS` as the snapshot
+/// gives them, its `id`, and `prUrl`, the link of its pull request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttemptAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    how: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_cause: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    park_reason: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr_url: Option<Scalar>,
+}
+
+impl From<IssueAnswer> for Map<String, Value> {
+    fn from(answer: IssueAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolError> {
     let issue = asked.issue;
-    let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
     let snap = open(dirs)?;
@@ -1007,44 +1167,31 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>
     // the two the answer writes: `prUrl`, whose link the snapshot does not
     // hold, is named here too so one of a hand-written line is no more served
     // than `pick` once served it, until the link replaces it.
-    let mut attempts: Vec<Value> = snap
+    let mut attempts: Vec<AttemptAnswer> = snap
         .sessions()
         .filter(|s| s.count("issue") == Some(issue))
         .map(|s| {
-            let mut o = Map::new();
-            for k in ATTEMPT_KEYS.into_iter().chain(["id", "prUrl"]) {
-                if let Some(f) = s.field(k) {
-                    o.insert(k.to_string(), json_of(f));
-                }
+            let f = |k: &str| s.field(k).cloned();
+            let link = s.count("change").and_then(|p| links.pr(p));
+            AttemptAnswer {
+                kind: f("kind"),
+                attempt: f("attempt"),
+                how: f("how"),
+                started: f("started"),
+                ended: f("ended"),
+                seconds: f("seconds"),
+                outcome: f("outcome"),
+                failed_step: f("failedStep"),
+                failure_kind: f("failureKind"),
+                failure_cause: f("failureCause"),
+                park_reason: f("parkReason"),
+                id: f("id"),
+                pr_url: link.map(Scalar::Text).or_else(|| f("prUrl")),
             }
-            insert_opt(&mut o, "prUrl", s.count("change").and_then(|p| links.pr(p)));
-            Value::Object(o)
         })
         .collect();
     // The snapshot is newest first; the story reads oldest first.
     attempts.reverse();
-
-    let mut out = Map::new();
-    out.insert("issue".into(), json!(issue));
-    insert_opt(&mut out, "issueUrl", links.issue(issue));
-    if let Some(s) = stage {
-        out.insert("stage".into(), json!(s));
-    }
-    put(
-        &mut out,
-        "title",
-        tools::title(title.as_ref().map(&json_of)),
-    );
-    if let Some(c) = running_cycle {
-        let mut r = Map::new();
-        put(&mut r, "step", c.step.0.as_ref().map(&json_of));
-        put(&mut r, "status", c.status.0.as_ref().map(&json_of));
-        tools::cycle_status_in(&mut r);
-        if !r.is_empty() {
-            out.insert("running".into(), Value::Object(r));
-        }
-    }
-    out.insert("attempts".into(), Value::Array(attempts.clone()));
     if stage.is_none() && attempts.is_empty() {
         // The dashboard lists it nowhere and it has not run in the window.
         return Err(bad(&format!(
@@ -1052,14 +1199,73 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<Map<String, Value>
             snap.days
         )));
     }
-    // The named keys copied as they are: an attempt holds only scalars, so
-    // the key is the value or nothing, which is all `pick` with `true` made.
-    if let Some(first) = attempts.first() {
-        put(&mut out, "firstSeen", first.get("started").cloned());
-        if let Some(last) = attempts.last() {
-            put(&mut out, "lastSeen", last.get("started").cloned());
-            put(&mut out, "outcome", last.get("outcome").cloned());
+    // The named fields copied as they are: an attempt holds only scalars, so
+    // the field is the value or nothing, which is all `pick` with `true` made.
+    let first_seen = attempts.first().and_then(|f| f.started.clone());
+    let (last_seen, outcome) = match attempts.last() {
+        Some(last) => (last.started.clone(), last.outcome.clone()),
+        None => (None, None),
+    };
+    let running = running_cycle.map(|c| {
+        let status = c.status.0.clone().map(|f| match f {
+            Scalar::Text(w) => Scalar::Text(tehas_core::outcome::status(&w).to_string()),
+            other => other,
+        });
+        RunningAnswer {
+            step: c.step.0.clone(),
+            status,
         }
+    });
+    let running = running.filter(|r| r.step.is_some() || r.status.is_some());
+    Ok(IssueAnswer {
+        issue,
+        issue_url: links.issue(issue),
+        stage,
+        title: tools::title(title.as_ref().and_then(Scalar::text)),
+        running,
+        attempts,
+        first_seen,
+        last_seen,
+        outcome,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AttemptAnswer, ATTEMPT_KEYS};
+    use crate::snapshot::Scalar;
+
+    // The run of a story names the keys of `ATTEMPT_KEYS` with `id` and
+    // `prUrl`, which the spec of `factory_issue` names too: a field the
+    // struct adds or drops would be served or lost with no spec to say so.
+    #[test]
+    fn an_attempt_names_the_attempt_keys() {
+        let w = || Some(Scalar::Flag(true));
+        let full = AttemptAnswer {
+            kind: w(),
+            attempt: w(),
+            how: w(),
+            started: w(),
+            ended: w(),
+            seconds: w(),
+            outcome: w(),
+            failed_step: w(),
+            failure_kind: w(),
+            failure_cause: w(),
+            park_reason: w(),
+            id: w(),
+            pr_url: w(),
+        };
+        let served = serde_json::to_value(full).expect("an attempt serialises");
+        let mut keys: Vec<&str> = served
+            .as_object()
+            .expect("an attempt is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut want: Vec<&str> = ATTEMPT_KEYS.into_iter().chain(["id", "prUrl"]).collect();
+        keys.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(keys, want);
     }
-    Ok(out)
 }

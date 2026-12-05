@@ -115,8 +115,10 @@
 //!                                     `gh pr create --draft`. The workspace and
 //!                                     its branch never move. It prints the URL,
 //!                                     or one line on standard error and exits 1
-//!                                     for a refusal that changed nothing
-//!                                     (src/finish.rs)
+//!                                     for a refusal that changed nothing, or
+//!                                     78 when TEHAS_ALLOWED_LABELERS names no
+//!                                     account or the ids under --home cannot
+//!                                     be read (src/finish.rs)
 //!   tehas-cycle caps unsupported <flags> <names> [<features>]
 //!                                     the image's --capabilities answer on
 //!                                     standard input, as every caps verb
@@ -230,7 +232,9 @@
 //! read, said on standard error, or run could not exec, or `clock check` said
 //! `stalled`, or `finish` refused, or a caps or runner verb said no as above;
 //! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
-//! it does not know; 78 run without an absolute TEHAS_HOME.
+//! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
+//! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
+//! cannot be read.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -527,20 +531,27 @@ fn writes(
 
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
-fn finish_ports(home: &Path, repo: &str) -> tehas_ports::Got<finish::Ports> {
+fn finish_ports(
+    home: &Path,
+    repo: &str,
+    accounts: tehas_core::accounts::Accounts,
+) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let (login, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", finish::cmd::BOUND);
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
         b.grace = finish::cmd::GRACE;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+    // The list of open pull requests is vouched by the run's own accounts,
+    // the ids under --home, never by TEHAS_HOME's.
+    let site =
+        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone());
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
         writes: site.code_host_writes(&by, c)?,
-        accounts: tehas_core::accounts::Accounts::from_env(),
+        accounts,
         bot_id: id,
     })
 }
@@ -557,7 +568,7 @@ fn host_site(
 ) -> tehas_github::GitHubSite {
     let (login, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new("gh", bound);
+        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), bound);
         b.grace = grace;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
@@ -630,6 +641,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         driver: None,
         console: String::new(),
         writes,
+        handles,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -820,7 +832,10 @@ fn outcome_verb(result: &str, n: &str) {
 /// setting but that one, and it is refused when the host has none. The poll
 /// step of part 2 has it, as every command that works on a workspace has. The
 /// poll's environment also gives `TEHAS_BOT_LOGIN` and `TEHAS_ALLOWED_LABELERS`,
-/// whose open pull requests count; a run with no allowed account is refused.
+/// whose open pull requests count; a run with no allowed account, or with
+/// ids under `--home` that cannot be read, exits 78 before any call. The ids
+/// under `--home` are the one source: the run's own count and the code host's
+/// list of pull requests both read them, never TEHAS_HOME's.
 fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
     let mut home = None;
     let mut repo = None;
@@ -867,11 +882,21 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             .map(str::to_string)
             .collect(),
     };
+    // A list of no allowed account, or ids under --home that cannot be read,
+    // is a missing setting: refused with 78 before any handle is made or any
+    // call asked (AGENTS.md hard rule 2).
+    let accounts = match finish::plan::accounts_of(&plan, &setting("TEHAS_MILLWRIGHT_LOGIN")) {
+        Ok(a) => a,
+        Err(why) => {
+            finish::say(n, &why);
+            std::process::exit(78);
+        }
+    };
     let mut host = match finish::Live::new() {
         Ok(host) => host,
         Err(e) => fail(e),
     };
-    let mut ports = match finish_ports(&plan.home, &plan.repo) {
+    let mut ports = match finish_ports(&plan.home, &plan.repo, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
     };

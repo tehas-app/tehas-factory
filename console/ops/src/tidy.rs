@@ -6,7 +6,7 @@
 //!   console tidy run [--dry-run]
 //!     tehas-dispatch runs this once a poll, after the rest of the poll, and
 //!     passes on --dry-run, which says what would change and changes nothing.
-//!     It reads TEHAS_REPO, TEHAS_CONTROL_ISSUE, TEHAS_HOME and TEHAS_TIDY_WAIT
+//!     It reads TEHAS_REPO, TEHAS_HOME and TEHAS_TIDY_WAIT
 //!     from the environment tehas_load left. Each gh call may take
 //!     TEHAS_TIDY_WAIT seconds [60], the read through the tickets port too.
 //!     A read that failed on a bad minute (a 5xx, a bare 403, or its bound)
@@ -42,33 +42,53 @@ use std::path::Path;
 use std::time::Duration;
 use tehas_core::call::Ran;
 use tehas_core::cycle_notes::Note;
-use tehas_core::forge::{Bounded, Failed, GhRunner};
+use tehas_core::forge::{Bounded, GhRunner, Retried};
 use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
 use tehas_core::retry::{retry_with, Budget};
 use tehas_core::time;
-use tehas_ports::{TicketKey, Tickets};
+use tehas_ports::{Act, Mark, Outcome, State, TicketKey, Tickets};
 
-/// The state labels that say work is in progress or waiting: all that is ever
+/// The marks that say work is in progress or waiting: all that is ever
 /// taken off, whatever the search sent back. A new one is added here on purpose:
 /// a test below reads `host/labels.tsv` and refuses a label of the table that is
 /// neither here nor in its list of the labels a closed issue keeps.
-const STATES: [&str; 9] = [
-    "tehas:running",
-    "tehas:awaiting-merge",
-    "tehas:question",
-    "tehas:planning",
-    "tehas:refreshing",
-    "tehas:blocked",
-    "tehas:ready",
-    "tehas:plan",
-    "tehas:refine",
+const STATES: [Mark; 9] = [
+    Mark::State(State::Running),
+    Mark::State(State::AwaitingMerge),
+    Mark::State(State::Question),
+    Mark::State(State::Planning),
+    Mark::State(State::Refreshing),
+    Mark::Act(Act::Block),
+    Mark::Act(Act::Approve),
+    Mark::Act(Act::Plan),
+    Mark::Act(Act::Refine),
 ];
 
-/// The label tidy gives and never takes off. It is not in the search: one that
-/// named it would take the label of a merge off the closed issues of a merge.
-const SHIPPED: &str = shipped::SHIPPED;
+/// The labels of one poll, as the site spells the marks.
+struct Labels {
+    /// The labels of `STATES`, in its order. A mark the site does not spell
+    /// is left out, so no empty name reaches the search or an edit.
+    states: Vec<String>,
+    /// The label of a merge, which tidy gives and never takes off. It is not
+    /// in the search: one that named it would take the label of a merge off
+    /// the closed issues of a merge.
+    shipped: String,
+}
+
+impl Labels {
+    fn of(name: &dyn Fn(&Mark) -> String) -> Labels {
+        Labels {
+            states: STATES
+                .iter()
+                .map(name)
+                .filter(|label| !label.is_empty())
+                .collect(),
+            shipped: name(&shipped::MARK),
+        }
+    }
+}
 
 /// A search's answer past this many bytes is refused rather than parsed.
 const BIGGEST: usize = 8 * 1024 * 1024;
@@ -82,21 +102,34 @@ const MOST_ISSUES: usize = 1000;
 const WAIT: u64 = 60;
 const GRACE: Duration = Duration::from_secs(1);
 
-const USAGE: &str = "\
+/// The help, with the label of a merge as the site spells it.
+fn usage(shipped: &str) -> String {
+    format!(
+        "\
 Usage:
   console tidy run             take the state labels off closed issues, and put
-                               tehas:shipped on the ones a merged pull request closed
+                               {shipped} on the ones a merged pull request closed
   console tidy run --dry-run   say what it would change, change nothing
   console tidy run -h|--help   print this text and exit 0
-";
+"
+    )
+}
 
 /// The tickets handle on a repository, asking through the runner given:
 /// the console's main makes it, the one place that names the adapter.
 pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Box<dyn Tickets>;
 
-pub fn main(given: &[String], tickets: &MakeTickets) -> u8 {
+/// `name` is a mark as the site spells it: the console's main gives the
+/// adapter's. `word` is the program a run asks with: the console's main gives
+/// the adapter's own word for it.
+pub fn main(
+    given: &[String],
+    tickets: &MakeTickets,
+    name: &dyn Fn(&Mark) -> String,
+    word: &str,
+) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run(rest, tickets),
+        Some((verb, rest)) if verb == "run" => run(rest, tickets, name, word),
         _ => {
             eprintln!("console tidy: usage: run [--dry-run]");
             2
@@ -104,15 +137,19 @@ pub fn main(given: &[String], tickets: &MakeTickets) -> u8 {
     }
 }
 
-fn run(given: &[String], tickets: &MakeTickets) -> u8 {
+fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, word: &str) -> u8 {
+    let labels = Labels::of(name);
     let dry = match arguments(given) {
         Ok(Some(dry)) => dry,
         Ok(None) => {
-            tehas_core::out!("{USAGE}");
+            tehas_core::out!("{}", usage(&labels.shipped));
             return 0;
         }
         Err(word) => {
-            eprint!("tehas tidy: unknown argument: {word}\n{USAGE}");
+            eprint!(
+                "tehas tidy: unknown argument: {word}\n{}",
+                usage(&labels.shipped)
+            );
             return 64;
         }
     };
@@ -123,11 +160,20 @@ fn run(given: &[String], tickets: &MakeTickets) -> u8 {
             return 78;
         }
     };
-    let program =
-        crate::forge::gh_program(Some(&settings.home), &env::var("PATH").unwrap_or_default());
+    let program = match crate::forge::gh_program(
+        Some(&settings.home),
+        &env::var("PATH").unwrap_or_default(),
+        word,
+    ) {
+        Ok(program) => program,
+        Err(why) => {
+            eprintln!("tehas: {why}");
+            return 78;
+        }
+    };
     // With no gh to run, the search is what fails, and the log says so.
     let bounded = || Bounded {
-        program: program.clone().unwrap_or_else(|| "gh".to_string()),
+        program: program.clone().unwrap_or_else(|| word.to_string()),
         bound: Duration::from_secs(settings.wait),
         grace: GRACE,
         token: None,
@@ -151,6 +197,7 @@ fn run(given: &[String], tickets: &MakeTickets) -> u8 {
     };
     tidy(
         &settings,
+        &labels,
         dry,
         &mut gh,
         &mut *closers,
@@ -213,66 +260,6 @@ fn read(
     Err(tehas_core::text::trim(&why))
 }
 
-/// A runner that tries a read again on a bad minute under the rule of
-/// `read`, for the tickets handle: the adapter tries nothing twice of its
-/// own. What gh answered beside the last failure goes to the adapter.
-struct Retried<R> {
-    inner: R,
-    budget: Budget,
-    sleep: fn(u64),
-}
-
-impl<R: GhRunner> GhRunner for Retried<R> {
-    fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        self.run_answer(args).map_err(|f| f.why)
-    }
-
-    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
-        self.inner.run_input(args, input)
-    }
-
-    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
-        let Retried {
-            inner,
-            budget,
-            sleep,
-        } = self;
-        let mut last = None;
-        let outcome = retry_with(
-            &mut || match inner.run_answer(args) {
-                Ok(out) => Ran {
-                    status: Some(0),
-                    out,
-                    err: String::new(),
-                    truncated: false,
-                    unread: false,
-                },
-                Err(f) => {
-                    let ran = Ran {
-                        status: (!f.why.contains("ran out of its")).then_some(1),
-                        out: String::new(),
-                        err: f.why.clone(),
-                        truncated: false,
-                        unread: false,
-                    };
-                    last = Some(f);
-                    ran
-                }
-            },
-            budget,
-            clock,
-            &mut |secs| (*sleep)(secs),
-        );
-        if outcome.ran.ok() {
-            return Ok(outcome.ran.out);
-        }
-        Err(last.unwrap_or(Failed {
-            why: outcome.ran.err,
-            answer: None,
-        }))
-    }
-}
-
 /// `--dry-run` or not, None for help, and the first word `run` does not know.
 fn arguments(given: &[String]) -> Result<Option<bool>, &str> {
     let help = |word: &str| word == "-h" || word == "--help";
@@ -287,14 +274,13 @@ fn arguments(given: &[String]) -> Result<Option<bool>, &str> {
 
 struct Settings {
     repo: String,
-    control: u64,
     wait: u64,
     home: String,
 }
 
-/// What `tehas_require TEHAS_REPO TEHAS_CONTROL_ISSUE` says of the two settings,
-/// and the rule of the bound. `lib/config.sh` loaded them; a run with none of
-/// them stops here before it calls anything.
+/// The settings tidy reads, and the rule of the bound. `lib/config.sh`
+/// loaded them; a run without `TEHAS_REPO` stops here before it calls
+/// anything.
 fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let file = format!(
         "{}/instance.env",
@@ -313,17 +299,6 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
             "TEHAS_REPO is not valid: expected owner/name (see {file})"
         ));
     }
-    let control = set("TEHAS_CONTROL_ISSUE")?;
-    let Some(control) = number(&control) else {
-        let why = if control.starts_with('0') || !control.bytes().all(|b| b.is_ascii_digit()) {
-            "expected a positive whole number"
-        } else {
-            "expected at most 9 digits"
-        };
-        return Err(format!(
-            "TEHAS_CONTROL_ISSUE is not valid: {why} (see {file})"
-        ));
-    };
     let wait = match get("TEHAS_TIDY_WAIT").filter(|w| !w.is_empty()) {
         None => WAIT,
         Some(w) => tehas_core::grammar::digits(&w, 5, false)
@@ -333,23 +308,15 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let home = get("TEHAS_HOME")
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| format!("{}/tehas", get("HOME").unwrap_or_default()));
-    Ok(Settings {
-        repo,
-        control,
-        wait,
-        home,
-    })
-}
-
-/// A control issue's number: one to nine digits with no leading zero.
-fn number(word: &str) -> Option<u64> {
-    u64::try_from(tehas_core::grammar::digits(word, 9, false)?).ok()
+    Ok(Settings { repo, wait, home })
 }
 
 /// The two passes of one poll: `running` says whose cycle holds its lock, and
 /// `say` is the log. The status is the command's exit.
+#[allow(clippy::too_many_arguments)]
 fn tidy(
     settings: &Settings,
+    labels: &Labels,
     dry: bool,
     gh: &mut dyn GhRunner,
     tickets: &mut dyn Tickets,
@@ -358,13 +325,20 @@ fn tidy(
     sleep: &mut dyn FnMut(u64),
 ) -> u8 {
     let repo = settings.repo.as_str();
-    let search = search();
+    let search = search(labels);
+    let shipped = labels.shipped.as_str();
     let page = PAGE.to_string();
     let mut budget = Budget::new();
     let home = Path::new(&settings.home);
-    let mut failed = |line: String| {
+    let mut failed = |line: String, outcome: Option<&Outcome>| {
         say(&line);
-        github_fails::note(home, time::now(), &line);
+        match outcome {
+            // A read through the ports knows its own class: record it, as
+            // the status snapshot does.
+            Some(outcome) => github_fails::note_outcome(home, time::now(), outcome),
+            // The search runs gh: its kind is still read from the words.
+            None => github_fails::note(home, time::now(), &line),
+        }
     };
     let found = read(
         gh,
@@ -388,9 +362,10 @@ fn tidy(
     let found = match found {
         Ok(found) => found,
         Err(why) => {
-            failed(format!(
-                "WARN: tidy: the search for closed issues with state labels failed{why}"
-            ));
+            failed(
+                format!("WARN: tidy: the search for closed issues with state labels failed{why}"),
+                None,
+            );
             return 1;
         }
     };
@@ -402,7 +377,7 @@ fn tidy(
     };
     // The locked issues go after the plan's page is counted: an issue that waits
     // keeps its place among the page, and the read is not asked about it.
-    let rows: Vec<Row> = plan(&items, &[settings.control], PAGE)
+    let rows: Vec<Row> = plan(&items, PAGE, labels)
         .into_iter()
         .filter(|row| !running(row.number))
         .collect();
@@ -415,10 +390,14 @@ fn tidy(
     };
     let merged = match merged {
         Ok(m) => Some(m),
-        Err(why) => {
-            failed(format!(
-                "WARN: tidy: the read of what closed these issues failed{why}, {SHIPPED} was not added for {asked} issues"
-            ));
+        Err(outcome) => {
+            failed(
+                format!(
+                    "WARN: tidy: the read of what closed these issues failed: {}, {shipped} was not added for {asked} issues",
+                    outcome.line()
+                ),
+                Some(&outcome),
+            );
             None
         }
     };
@@ -432,28 +411,28 @@ fn tidy(
         let ship = row.ask && merged.as_ref().is_some_and(|m| m.contains(&n));
         if row.ask && merged.is_some() && !ship {
             say(&format!(
-                "WARN: tidy #{n}: no merged pull request was read as the closer, {SHIPPED} was not added"
+                "WARN: tidy #{n}: no merged pull request was read as the closer, {shipped} was not added"
             ));
         }
         if dry {
             say(&format!("tidy #{n}: would remove {off}"));
             if ship {
-                say(&format!("tidy #{n}: would add {SHIPPED}"));
+                say(&format!("tidy #{n}: would add {shipped}"));
             }
             continue;
         }
         let number = n.to_string();
         let mut args = vec!["issue", "edit", number.as_str(), "--repo", repo];
         for label in &row.off {
-            args.extend(["--remove-label", label]);
+            args.extend(["--remove-label", label.as_str()]);
         }
         if ship {
-            args.extend(["--add-label", SHIPPED]);
+            args.extend(["--add-label", shipped]);
         }
         if gh.run(&args).is_ok() {
             say(&format!("tidy #{n}: removed {off}"));
             if ship {
-                say(&format!("tidy #{n}: added {SHIPPED}"));
+                say(&format!("tidy #{n}: added {shipped}"));
             }
         } else {
             say(&format!("WARN: tidy #{n}: could not remove {off}"));
@@ -465,15 +444,20 @@ fn tidy(
 
 /// The state labels as one term of a search: GitHub reads labels joined by
 /// commas as any of them.
-fn search() -> String {
-    let quoted: Vec<String> = STATES.iter().map(|state| format!("\"{state}\"")).collect();
+fn search(labels: &Labels) -> String {
+    let quoted: Vec<String> = labels
+        .states
+        .iter()
+        .map(|state| format!("\"{state}\""))
+        .collect();
     format!("label:{}", quoted.join(","))
 }
 
 /// The issues of the one read of the poll that a merged pull request closed,
-/// by the rule `tehasbot status` reads with. Err with the port's outcome, as
-/// `: <words>`, when any one issue did not read: the read fails whole.
-fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> {
+/// by the rule `tehasbot status` reads with. Err with the port's own outcome
+/// when any one issue did not read: the read fails whole, and the record of
+/// failed calls keeps the kind that outcome names.
+fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, Outcome> {
     let asked: Vec<TicketKey> = rows
         .iter()
         .filter(|row| row.ask)
@@ -481,7 +465,7 @@ fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, String> 
         .collect();
     let mut merged = Vec::new();
     for (key, got) in tickets.several_with_closers(&asked) {
-        let with = got.map_err(|o| format!(": {}", o.line()))?;
+        let with = got?;
         if let TicketKey::Number(n) = key {
             if shipped::by_merge(with.closer.as_ref(), &with.merged) {
                 merged.push(n.get());
@@ -509,20 +493,20 @@ fn answer_of(found: &str) -> Option<Vec<Value>> {
 #[derive(Debug, PartialEq)]
 struct Row {
     number: u64,
-    /// In the order of `STATES`. Every name is one of them, so it is safe to
-    /// pass to the edit and to write to the log.
-    off: Vec<&'static str>,
+    /// In the order of `STATES`. Every name is the label of one of them, so
+    /// it is safe to pass to the edit and to write to the log.
+    off: Vec<String>,
     /// Whether the read of the poll is asked about it.
     ask: bool,
 }
 
 /// What the poll does, one row per issue. Never on the list: an open issue or
-/// one the answer gives no state for, a control issue, an issue with no state
-/// label, and the second naming of an issue. The read is asked about an issue
+/// one the answer gives no state for, an issue with no state label, and the
+/// second naming of an issue. The read is asked about an issue
 /// that lacks the label and is among the first `page` such issues: past the
 /// ceiling of a search GitHub answers nothing at all, so the rest keep their
 /// labels for a later poll.
-fn plan(items: &[Value], controls: &[u64], page: usize) -> Vec<Row> {
+fn plan(items: &[Value], page: usize, labels: &Labels) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut asked = 0;
     let mut seen: Vec<u64> = Vec::new();
@@ -533,22 +517,23 @@ fn plan(items: &[Value], controls: &[u64], page: usize) -> Vec<Row> {
         let Some(number) = issue_of(item) else {
             continue;
         };
-        if controls.contains(&number) || seen.contains(&number) {
+        if seen.contains(&number) {
             continue;
         }
         seen.push(number);
         // The names come from GitHub: one that is no state label reaches neither
         // the edit nor the log, where it could carry a line of its own.
         let names = names(item);
-        let off: Vec<&'static str> = STATES
+        let off: Vec<String> = labels
+            .states
             .iter()
-            .copied()
-            .filter(|state| names.contains(state))
+            .filter(|state| names.contains(&state.as_str()))
+            .cloned()
             .collect();
         if off.is_empty() {
             continue;
         }
-        let ask = !names.contains(&SHIPPED) && asked < page;
+        let ask = !names.contains(&labels.shipped.as_str()) && asked < page;
         if ask {
             asked += 1;
         }
@@ -589,8 +574,44 @@ mod tests {
     use std::collections::HashMap;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{
-        Actor, At, Caller, ChangeNo, ChangeState, CloseReason, Closer, CommitId, Site,
+        Actor, At, Caller, ChangeNo, ChangeState, Choice, CloseReason, Closer, CommitId, Site,
     };
+
+    const RUNNING: Mark = Mark::State(State::Running);
+    const AWAITING: Mark = Mark::State(State::AwaitingMerge);
+    const QUESTION: Mark = Mark::State(State::Question);
+    const READY: Mark = Mark::Act(Act::Approve);
+    const PLAN: Mark = Mark::Act(Act::Plan);
+    const REFINE: Mark = Mark::Act(Act::Refine);
+    const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
+
+    /// A mark's label as `host/labels.tsv` names it, as GitHub's site spells
+    /// it: what the tests' gh is given and answers. `""` for a mark the table
+    /// has no row of.
+    fn label(m: &Mark) -> String {
+        let word = match m {
+            Mark::Act(a) => format!("Act::{a:?}"),
+            Mark::State(s) => format!("State::{s:?}"),
+            Mark::Choice(c) => format!("Choice::{c:?}"),
+            Mark::Epic => "Mark::Epic".to_string(),
+            _ => return String::new(),
+        };
+        THE_TABLE
+            .lines()
+            .find_map(|l| {
+                let cols: Vec<&str> = l.split('\t').collect();
+                (cols.last() == Some(&word.as_str())).then(|| cols[0].to_string())
+            })
+            .unwrap_or_default()
+    }
+
+    fn labels() -> Labels {
+        Labels::of(&label)
+    }
+
+    fn shipped() -> String {
+        label(&shipped::MARK)
+    }
 
     /// The search's answer for the issues given, each `{"number":n,"state":…,
     /// "labels":[…]}` of the caller's own making.
@@ -609,14 +630,21 @@ mod tests {
         )
     }
 
+    /// An issue of the answer carrying the labels of `marks`.
+    fn marked(n: u64, state: &str, marks: &[Mark]) -> String {
+        let names: Vec<String> = marks.iter().map(label).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        issue(n, state, &names)
+    }
+
     /// The plan of an answer written out by a case: nothing when the answer is
     /// no list of issues at all.
-    fn planned(found: &str, controls: &[u64], page: usize) -> Option<Vec<Row>> {
-        answer_of(found).map(|items| plan(&items, controls, page))
+    fn planned(found: &str, page: usize) -> Option<Vec<Row>> {
+        answer_of(found).map(|items| plan(&items, page, &labels()))
     }
 
     fn rows(items: &[String], page: usize) -> Vec<Row> {
-        planned(&found(items), &[], page).unwrap_or_default()
+        planned(&found(items), page).unwrap_or_default()
     }
 
     fn numbers(rows: &[Row]) -> Vec<u64> {
@@ -626,33 +654,41 @@ mod tests {
     /// The table every label of tehas is created from.
     const THE_TABLE: &str = include_str!("../../../host/labels.tsv");
 
-    /// The labels of the table a closed issue keeps, each with why. Together
-    /// with `STATES` they are the whole table, and no name is in both.
-    const KEPT: [(&str, &str); 11] = [
-        (SHIPPED, "the mark of a merge, given by tidy itself"),
-        ("tehas:pause", "a setting of the control issue, not of work"),
+    /// The marks of the table a closed issue keeps, each with why. Together
+    /// with `STATES` they are the whole table, and no label is in both.
+    const KEPT: [(Mark, &str); 10] = [
+        (shipped::MARK, "the mark of a merge, given by tidy itself"),
         (
-            "needs-human-attention",
+            NEEDS_PERSON,
             "a person's to take off once they have read the handoff",
         ),
         (
-            "tehas:replaced",
+            Mark::State(State::Replaced),
             "a record: the issue a refine filed in its place",
         ),
-        ("tehas:refined", "a record: later parts are planned by hand"),
         (
-            "tehas:millwright-escalated",
+            Mark::State(State::Refined),
+            "a record: later parts are planned by hand",
+        ),
+        (
+            Mark::State(State::Escalated),
             "a record: the millwright left it to a person",
         ),
-        ("tehas:lean", "a choice of driver, not a state of work"),
-        ("tehas:classic", "a choice of driver, not a state of work"),
-        ("epic", "a kind of issue, not a state of work"),
         (
-            "tehas:finish",
+            Mark::Choice(Choice::Lean),
+            "a choice of driver, not a state of work",
+        ),
+        (
+            Mark::Choice(Choice::Classic),
+            "a choice of driver, not a state of work",
+        ),
+        (Mark::Epic, "a kind of issue, not a state of work"),
+        (
+            Mark::Act(Act::Finish),
             "a request a person applies; the finish reads it, not tidy",
         ),
         (
-            tehas_core::kinds::Kind::Improvement.label(),
+            Mark::State(State::Proposal),
             "a mark the factory puts on a proposal it files",
         ),
     ];
@@ -688,45 +724,64 @@ mod tests {
         faults
     }
 
-    fn kept() -> Vec<&'static str> {
-        KEPT.iter().map(|(name, _)| *name).collect()
+    /// The labels of marks, a mark with no row of the table as `""`, so the
+    /// split names it as not in the table.
+    fn names(marks: &[Mark]) -> Vec<String> {
+        marks.iter().map(label).collect()
+    }
+
+    fn states() -> Vec<String> {
+        names(&STATES)
+    }
+
+    fn kept() -> Vec<String> {
+        KEPT.iter().map(|(mark, _)| label(mark)).collect()
+    }
+
+    fn split(table: &str, states: &[String], kept: &[String]) -> Vec<String> {
+        let states: Vec<&str> = states.iter().map(String::as_str).collect();
+        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+        split_faults(table, &states, &kept)
     }
 
     #[test]
     fn every_label_of_the_table_is_a_state_or_kept_and_never_both() {
-        assert_eq!(
-            split_faults(THE_TABLE, &STATES, &kept()),
-            Vec::<String>::new()
-        );
-        assert!(!STATES.contains(&"needs-human-attention"));
+        assert_eq!(split(THE_TABLE, &states(), &kept()), Vec::<String>::new());
+        assert!(!STATES.contains(&NEEDS_PERSON));
         assert!(KEPT.iter().all(|(_, why)| !why.is_empty()));
+        // Every state has its label, so none is left out of the search.
+        assert_eq!(labels().states, states());
     }
 
     #[test]
     fn a_new_label_in_the_table_with_no_side_is_refused() {
+        // A label the table does not have yet, so no mark names it: the
+        // point is a new row of tehas's own, spelt as a person would add it.
         let table = format!("{THE_TABLE}tehas:waiting\tffffff\tTehas: a new state\n");
         assert_eq!(
-            split_faults(&table, &STATES, &kept()),
+            split(&table, &states(), &kept()),
             ["tehas:waiting: neither a state nor kept"]
         );
     }
 
     #[test]
     fn a_state_the_table_lost_or_a_name_on_both_sides_is_refused() {
+        let refine = label(&REFINE);
         let table: String = THE_TABLE
             .lines()
-            .filter(|line| !line.starts_with("tehas:refine\t"))
+            .filter(|line| !line.starts_with(&format!("{refine}\t")))
             .map(|line| format!("{line}\n"))
             .collect();
         assert_eq!(
-            split_faults(&table, &STATES, &kept()),
-            ["tehas:refine: not in the table"]
+            split(&table, &states(), &kept()),
+            [format!("{refine}: not in the table")]
         );
+        let ready = label(&READY);
         let mut both = kept();
-        both.push("tehas:ready");
+        both.push(ready.clone());
         assert_eq!(
-            split_faults(THE_TABLE, &STATES, &both),
-            ["tehas:ready: both a state and kept"]
+            split(THE_TABLE, &states(), &both),
+            [format!("{ready}: both a state and kept")]
         );
     }
 
@@ -734,65 +789,55 @@ mod tests {
     fn the_search_is_the_states_and_never_the_label_of_a_merge() {
         // Moved from test/tidy_test.sh with `console tidy states`: a search that
         // named the label would take it off the closed issues of a merge.
-        assert_eq!(SHIPPED, "tehas:shipped");
-        assert!(!STATES.contains(&SHIPPED));
-        let term = search();
+        assert_eq!(shipped::SHIPPED, shipped());
+        assert!(!STATES.contains(&shipped::MARK));
+        let term = search(&labels());
         let term = term.strip_prefix("label:").unwrap();
         let named: Vec<&str> = term.split(',').map(|n| n.trim_matches('"')).collect();
-        assert_eq!(named, STATES);
+        assert_eq!(named, states());
     }
 
     #[test]
     fn a_closed_issue_loses_its_state_label_and_keeps_everything_else() {
         let rows = rows(
-            &[issue(
+            &[marked(
                 194,
                 "CLOSED",
-                &["tehas:awaiting-merge", "needs-human-attention", SHIPPED],
+                &[AWAITING, NEEDS_PERSON, shipped::MARK],
             )],
             100,
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].number, 194);
-        assert_eq!(rows[0].off, ["tehas:awaiting-merge"]);
+        assert_eq!(rows[0].off, [label(&AWAITING)]);
         // It carries the label already, so it is not read for it again.
         assert!(!rows[0].ask);
     }
 
     #[test]
     fn every_state_label_comes_off_in_one_line_and_a_persons_labels_stay() {
-        let rows = rows(
-            &[issue(
-                5,
-                "CLOSED",
-                &[
-                    "tehas:running",
-                    "tehas:question",
-                    "tehas:planning",
-                    "tehas:refreshing",
-                    "tehas:blocked",
-                    "tehas:ready",
-                    "tehas:plan",
-                    "tehas:refine",
-                    "epic",
-                    "bug",
-                ],
-            )],
-            100,
-        );
+        let mut on: Vec<String> = STATES
+            .iter()
+            .filter(|m| **m != AWAITING)
+            .chain([&Mark::Epic])
+            .map(label)
+            .collect();
+        on.push("bug".to_string());
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        let rows = rows(&[issue(5, "CLOSED", &on)], 100);
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].off.join(" "),
-            "tehas:running tehas:question tehas:planning tehas:refreshing tehas:blocked tehas:ready tehas:plan tehas:refine"
-        );
+        assert_eq!(rows[0].off, on[..8]);
     }
 
     #[test]
     fn an_issue_that_is_not_closed_is_never_on_the_plan() {
         let items = [
-            issue(8, "OPEN", &["tehas:awaiting-merge"]),
-            issue(10, "closed", &["tehas:question"]),
-            "{\"number\":9,\"labels\":[{\"name\":\"tehas:question\"}]}".to_string(),
+            marked(8, "OPEN", &[AWAITING]),
+            marked(10, "closed", &[QUESTION]),
+            format!(
+                "{{\"number\":9,\"labels\":[{{\"name\":\"{}\"}}]}}",
+                label(&QUESTION)
+            ),
         ];
         assert_eq!(rows(&items, 100), Vec::new());
     }
@@ -800,30 +845,30 @@ mod tests {
     #[test]
     fn a_closed_issue_with_no_state_label_is_not_on_the_plan() {
         let items = [
-            issue(10, "CLOSED", &[SHIPPED, "needs-human-attention"]),
+            marked(10, "CLOSED", &[shipped::MARK, NEEDS_PERSON]),
             "{\"number\":20,\"state\":\"CLOSED\"}".to_string(),
-            "{\"number\":21,\"state\":\"CLOSED\",\"labels\":[\"tehas:plan\"]}".to_string(),
+            format!(
+                "{{\"number\":21,\"state\":\"CLOSED\",\"labels\":[\"{}\"]}}",
+                label(&PLAN)
+            ),
         ];
         assert_eq!(rows(&items, 100), Vec::new());
     }
 
     #[test]
-    fn the_control_issue_is_left_out_of_the_plan() {
-        let items = [
-            issue(1, "CLOSED", &["tehas:running"]),
-            issue(23, "CLOSED", &["tehas:running"]),
-        ];
-        assert_eq!(numbers(&planned(&found(&items), &[1], 100).unwrap()), [23]);
+    fn every_closed_issue_with_a_state_label_is_on_the_plan() {
+        let items = [closed_with(1, &RUNNING), closed_with(23, &RUNNING)];
+        assert_eq!(numbers(&rows(&items, 100)), [1, 23]);
     }
 
     #[test]
     fn a_name_that_is_no_state_label_is_neither_taken_off_nor_written() {
-        let items = [
-            "{\"number\":55,\"state\":\"CLOSED\",\"labels\":[{\"name\":\"tehas:running\"},\
-             {\"name\":\"fake\\nWARN: tidy #999: forged line\"}]}"
-                .to_string(),
-        ];
-        assert_eq!(rows(&items, 100)[0].off, ["tehas:running"]);
+        let running = label(&RUNNING);
+        let items = [format!(
+            "{{\"number\":55,\"state\":\"CLOSED\",\"labels\":[{{\"name\":\"{running}\"}},\
+             {{\"name\":\"fake\\nWARN: tidy #999: forged line\"}}]}}"
+        )];
+        assert_eq!(rows(&items, 100)[0].off, [running]);
     }
 
     /// A plugin phase's label: the tidy never takes one off, never searches
@@ -832,23 +877,24 @@ mod tests {
     fn a_plugin_phase_label_is_never_taken_off_or_searched_for() {
         use tehas_core::label_pins::PLUGIN_PHASE;
         let phase = format!("{PLUGIN_PHASE}x");
-        assert!(STATES.iter().all(|s| !s.starts_with(PLUGIN_PHASE)));
-        assert!(!search().contains(PLUGIN_PHASE));
+        let state = label(&STATES[0]);
+        let shipped = shipped();
+        assert!(states().iter().all(|s| !s.starts_with(PLUGIN_PHASE)));
+        assert!(!search(&labels()).contains(PLUGIN_PHASE));
         let items = [
-            issue(60, "CLOSED", &[STATES[0], &phase]),
+            issue(60, "CLOSED", &[&state, &phase]),
             issue(61, "CLOSED", &[&phase]),
         ];
         let rows = rows(&items, 100);
         assert_eq!(numbers(&rows), [60]);
-        assert_eq!(rows[0].off, [STATES[0]]);
+        assert_eq!(rows[0].off, [state.as_str()]);
         let mut gh = Stub::new(&items);
         let (rc, log) = poll(&mut gh, &closed(&[60, 61], &[]), false, &[]);
         assert_eq!(rc, 0);
         assert_eq!(
             gh.edits(),
             [format!(
-                "issue edit 60 --repo acme/widget --remove-label {} --add-label {SHIPPED}",
-                STATES[0]
+                "issue edit 60 --repo acme/widget --remove-label {state} --add-label {shipped}"
             )]
         );
         assert!(log.iter().all(|l| !l.contains(PLUGIN_PHASE)), "{log:?}");
@@ -861,10 +907,7 @@ mod tests {
 
     #[test]
     fn an_issue_named_twice_is_planned_once() {
-        let items = [
-            issue(7, "CLOSED", &["tehas:running"]),
-            issue(7, "CLOSED", &["tehas:running"]),
-        ];
+        let items = [closed_with(7, &RUNNING), closed_with(7, &RUNNING)];
         let rows = rows(&items, 100);
         assert_eq!(numbers(&rows), [7]);
         assert!(rows[0].ask);
@@ -873,9 +916,9 @@ mod tests {
     #[test]
     fn the_candidates_past_the_page_are_left_to_a_later_poll() {
         let items = [
-            issue(1, "CLOSED", &["tehas:running"]),
-            issue(2, "CLOSED", &["tehas:running"]),
-            issue(3, "CLOSED", &["tehas:running"]),
+            closed_with(1, &RUNNING),
+            closed_with(2, &RUNNING),
+            closed_with(3, &RUNNING),
         ];
         let rows = rows(&items, 2);
         assert_eq!(numbers(&rows), [1, 2, 3]);
@@ -888,16 +931,16 @@ mod tests {
     #[test]
     fn an_issue_that_carries_the_label_takes_no_room_of_the_read() {
         let items = [
-            issue(1, "CLOSED", &["tehas:running", SHIPPED]),
-            issue(2, "CLOSED", &["tehas:running"]),
-            issue(3, "CLOSED", &["tehas:running"]),
+            marked(1, "CLOSED", &[RUNNING, shipped::MARK]),
+            closed_with(2, &RUNNING),
+            closed_with(3, &RUNNING),
         ];
         let rows = rows(&items, 2);
         assert_eq!(
             rows.iter().map(|r| r.ask).collect::<Vec<_>>(),
             [false, true, true]
         );
-        assert_eq!(rows[0].off, ["tehas:running"]);
+        assert_eq!(rows[0].off, [label(&RUNNING)]);
     }
 
     #[test]
@@ -922,9 +965,7 @@ mod tests {
     #[test]
     fn an_answer_past_its_ceiling_is_no_list() {
         assert!(answer_of(&format!("[{}]", " ".repeat(BIGGEST))).is_none());
-        let many: Vec<String> = (1..=1001)
-            .map(|n| issue(n, "CLOSED", &["tehas:running"]))
-            .collect();
+        let many: Vec<String> = (1..=1001).map(|n| closed_with(n, &RUNNING)).collect();
         assert!(answer_of(&found(&many)).is_none());
         assert_eq!(
             answer_of(&found(&many[..1000])).map(|l| l.len()),
@@ -945,15 +986,15 @@ mod tests {
         assert_eq!(arguments(&given(&["--dryrun"])), Err("--dryrun"));
         assert_eq!(arguments(&given(&["--dry-run", "--help"])), Err("--help"));
         assert_eq!(arguments(&given(&["--help", "x"])), Err("x"));
-        assert_eq!(run(&given(&["--dryrun"]), &no_tickets), 64);
+        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label, "prog"), 64);
     }
 
     #[test]
     fn a_verb_that_is_not_run_is_usage() {
-        assert_eq!(main(&given(&[]), &no_tickets), 2);
+        assert_eq!(main(&given(&[]), &no_tickets, &label, "prog"), 2);
         // The verbs of the bash that made these calls itself are gone.
         for verb in ["states", "plan", "issues"] {
-            assert_eq!(main(&given(&[verb]), &no_tickets), 2);
+            assert_eq!(main(&given(&[verb]), &no_tickets, &label, "prog"), 2);
         }
     }
 
@@ -970,24 +1011,29 @@ mod tests {
         read(names).err().expect("settings that must be refused")
     }
 
-    const GOOD: [(&str, &str); 2] = [("TEHAS_REPO", "acme/widget"), ("TEHAS_CONTROL_ISSUE", "1")];
+    const GOOD: [(&str, &str); 1] = [("TEHAS_REPO", "acme/widget")];
 
     #[test]
     fn the_settings_default_as_the_shell_defaulted_them() {
-        let s = read(&[GOOD[0], GOOD[1], ("HOME", "/h")]).unwrap();
+        let s = read(&[GOOD[0], ("HOME", "/h")]).unwrap();
         assert_eq!(s.repo, "acme/widget");
-        assert_eq!(s.control, 1);
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/h/tehas");
-        let s = read(&[
-            GOOD[0],
-            GOOD[1],
-            ("TEHAS_TIDY_WAIT", ""),
-            ("TEHAS_HOME", "/t"),
-        ])
-        .unwrap();
+        let s = read(&[GOOD[0], ("TEHAS_TIDY_WAIT", ""), ("TEHAS_HOME", "/t")]).unwrap();
         assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/t");
+    }
+
+    #[test]
+    fn the_settings_ask_for_nothing_but_the_repository() {
+        let s = read(&[("TEHAS_REPO", "acme/widget")]).unwrap();
+        assert_eq!(s.repo, "acme/widget");
+        let s = read(&[
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_CONTROL_ISSUE", "soon"),
+        ])
+        .unwrap();
+        assert_eq!(s.repo, "acme/widget");
     }
 
     #[test]
@@ -1002,23 +1048,9 @@ mod tests {
             fails(&[dir, ("TEHAS_REPO", "widget")]),
             "TEHAS_REPO is not valid: expected owner/name (see /i/instance.env)"
         );
-        assert_eq!(
-            fails(&[dir, GOOD[0]]),
-            "TEHAS_CONTROL_ISSUE is not set (see /i/instance.env)"
-        );
-        for bad in ["0", "09", "1.0", "-1", "1e2"] {
-            assert_eq!(
-                fails(&[dir, GOOD[0], ("TEHAS_CONTROL_ISSUE", bad)]),
-                "TEHAS_CONTROL_ISSUE is not valid: expected a positive whole number (see /i/instance.env)"
-            );
-        }
-        assert_eq!(
-            fails(&[dir, GOOD[0], ("TEHAS_CONTROL_ISSUE", "1234567890")]),
-            "TEHAS_CONTROL_ISSUE is not valid: expected at most 9 digits (see /i/instance.env)"
-        );
         for bad in ["0", "007", "soon", "100000", "-1"] {
             assert_eq!(
-                fails(&[GOOD[0], GOOD[1], ("TEHAS_TIDY_WAIT", bad)]),
+                fails(&[GOOD[0], ("TEHAS_TIDY_WAIT", bad)]),
                 format!("TEHAS_TIDY_WAIT is not a number of seconds: {bad}")
             );
         }
@@ -1111,6 +1143,7 @@ mod tests {
         let lines = RefCell::new(Vec::new());
         let rc = tidy(
             &settings,
+            &labels(),
             dry,
             gh,
             &mut *tickets,
@@ -1121,15 +1154,18 @@ mod tests {
         (rc, lines.into_inner())
     }
 
-    fn closed_with(n: u64, label: &str) -> String {
-        issue(n, "CLOSED", &[label])
+    fn closed_with(n: u64, mark: &Mark) -> String {
+        marked(n, "CLOSED", std::slice::from_ref(mark))
     }
 
     #[test]
     fn the_search_and_the_read_are_the_calls_a_poll_makes() {
-        let mut gh = Stub::new(&[closed_with(12, "tehas:running")]);
+        let mut gh = Stub::new(&[closed_with(12, &RUNNING)]);
         let site = closed(&[12], &[]);
         poll(&mut gh, &site, false, &[]);
+        // Spelt out on purpose: the labels GitHub is asked for, the nine
+        // state labels a person sees, held to what tidy searched before its
+        // states were marks.
         let term = "label:\"tehas:running\",\"tehas:awaiting-merge\",\"tehas:question\",\"tehas:planning\",\"tehas:refreshing\",\"tehas:blocked\",\"tehas:ready\",\"tehas:plan\",\"tehas:refine\"";
         assert_eq!(
             gh.calls[0],
@@ -1144,26 +1180,28 @@ mod tests {
 
     #[test]
     fn a_merged_closer_earns_the_label_in_the_one_edit_of_the_issue() {
+        let (ready, running, plan) = (label(&READY), label(&RUNNING), label(&PLAN));
+        let shipped = shipped();
         let mut gh = Stub::new(&[
-            issue(30, "CLOSED", &["tehas:ready", "tehas:running"]),
-            closed_with(31, "tehas:plan"),
+            marked(30, "CLOSED", &[READY, RUNNING]),
+            closed_with(31, &PLAN),
         ]);
         let (rc, log) = poll(&mut gh, &closed(&[30], &[31]), false, &[]);
         assert_eq!(rc, 0);
         assert_eq!(
             gh.edits(),
             [
-                "issue edit 30 --repo acme/widget --remove-label tehas:running --remove-label tehas:ready --add-label tehas:shipped",
-                "issue edit 31 --repo acme/widget --remove-label tehas:plan",
+                format!("issue edit 30 --repo acme/widget --remove-label {running} --remove-label {ready} --add-label {shipped}"),
+                format!("issue edit 31 --repo acme/widget --remove-label {plan}"),
             ]
         );
         assert_eq!(
             log,
             [
-                "tidy #30: removed tehas:running tehas:ready",
-                "tidy #30: added tehas:shipped",
-                "WARN: tidy #31: no merged pull request was read as the closer, tehas:shipped was not added",
-                "tidy #31: removed tehas:plan",
+                format!("tidy #30: removed {running} {ready}"),
+                format!("tidy #30: added {shipped}"),
+                format!("WARN: tidy #31: no merged pull request was read as the closer, {shipped} was not added"),
+                format!("tidy #31: removed {plan}"),
             ]
         );
     }
@@ -1184,21 +1222,22 @@ mod tests {
             .ticket(50, |t| t.closed_by(CloseReason::Done, commit))
             .change(change_of(50), "work/50", |c| c.closes(50).state(merged));
         let site = FakeSite::new(&w);
-        let state = STATES[1];
-        let mut gh = Stub::new(&[closed_with(50, state)]);
+        let state = label(&STATES[1]);
+        let shipped = shipped();
+        let mut gh = Stub::new(&[closed_with(50, &STATES[1])]);
         let (rc, log) = poll(&mut gh, &site, false, &[]);
         assert_eq!(rc, 0);
         assert_eq!(
             gh.edits(),
             [format!(
-                "issue edit 50 --repo acme/widget --remove-label {state} --add-label {SHIPPED}"
+                "issue edit 50 --repo acme/widget --remove-label {state} --add-label {shipped}"
             )]
         );
         assert_eq!(
             log,
             [
                 format!("tidy #50: removed {state}"),
-                format!("tidy #50: added {SHIPPED}"),
+                format!("tidy #50: added {shipped}"),
             ]
         );
         let mut status = site
@@ -1223,8 +1262,9 @@ mod tests {
                 t.closed_by(CloseReason::Done, Closer::Change { no, merged: false })
             })
             .change(change_of(51) + 1, "work/51", |c| c.closes(51).state(merged));
-        let state = STATES[1];
-        let mut gh = Stub::new(&[closed_with(51, state)]);
+        let state = label(&STATES[1]);
+        let shipped = shipped();
+        let mut gh = Stub::new(&[closed_with(51, &STATES[1])]);
         let (rc, log) = poll(&mut gh, &FakeSite::new(&w), false, &[]);
         assert_eq!(rc, 0);
         assert_eq!(
@@ -1236,21 +1276,22 @@ mod tests {
         assert_eq!(
             log[0],
             format!(
-                "WARN: tidy #51: no merged pull request was read as the closer, {SHIPPED} was not added"
+                "WARN: tidy #51: no merged pull request was read as the closer, {shipped} was not added"
             )
         );
     }
 
     #[test]
     fn a_read_that_found_nothing_is_an_answer_and_says_so_per_issue() {
-        let mut gh = Stub::new(&[closed_with(47, "tehas:question")]);
+        let (question, shipped) = (label(&QUESTION), shipped());
+        let mut gh = Stub::new(&[closed_with(47, &QUESTION)]);
         let (rc, log) = poll(&mut gh, &closed(&[], &[47]), false, &[]);
         assert_eq!(rc, 0);
         assert_eq!(
             log,
             [
-                "WARN: tidy #47: no merged pull request was read as the closer, tehas:shipped was not added",
-                "tidy #47: removed tehas:question",
+                format!("WARN: tidy #47: no merged pull request was read as the closer, {shipped} was not added"),
+                format!("tidy #47: removed {question}"),
             ]
         );
     }
@@ -1280,25 +1321,23 @@ mod tests {
                 ": not found, or not visible to this actor",
             ),
         ] {
-            let mut gh = Stub::new(&[
-                closed_with(40, "tehas:question"),
-                closed_with(41, "tehas:plan"),
-            ]);
+            let (question, plan, shipped) = (label(&QUESTION), label(&PLAN), shipped());
+            let mut gh = Stub::new(&[closed_with(40, &QUESTION), closed_with(41, &PLAN)]);
             let (rc, log) = poll(&mut gh, &site, false, &[]);
             assert_eq!(rc, 0);
             assert_eq!(
                 gh.edits(),
                 [
-                    "issue edit 40 --repo acme/widget --remove-label tehas:question",
-                    "issue edit 41 --repo acme/widget --remove-label tehas:plan",
+                    format!("issue edit 40 --repo acme/widget --remove-label {question}"),
+                    format!("issue edit 41 --repo acme/widget --remove-label {plan}"),
                 ]
             );
             assert_eq!(
                 log,
                 [
-                    format!("WARN: tidy: the read of what closed these issues failed{why}, tehas:shipped was not added for 2 issues").as_str(),
-                    "tidy #40: removed tehas:question",
-                    "tidy #41: removed tehas:plan",
+                    format!("WARN: tidy: the read of what closed these issues failed{why}, {shipped} was not added for 2 issues"),
+                    format!("tidy #40: removed {question}"),
+                    format!("tidy #41: removed {plan}"),
                 ]
             );
         }
@@ -1316,9 +1355,10 @@ mod tests {
             Fault::Unreachable,
         );
         let mut tickets = site.tickets(&Actor::Operator, Caller::new("tidy")).unwrap();
-        let mut gh = Stub::new(&[closed_with(40, STATES[2])]);
+        let mut gh = Stub::new(&[closed_with(40, &STATES[2])]);
         tidy(
             &settings,
+            &labels(),
             false,
             &mut gh,
             &mut *tickets,
@@ -1333,7 +1373,8 @@ mod tests {
 
     #[test]
     fn a_read_on_a_bad_minute_is_asked_again_and_says_so_when_it_stays_bad() {
-        let mut gh = Stub::new(&[closed_with(40, "tehas:awaiting-merge")]);
+        let (awaiting, shipped) = (label(&AWAITING), shipped());
+        let mut gh = Stub::new(&[closed_with(40, &AWAITING)]);
         gh.search_first = Some(Err(": HTTP 502".to_string()));
         let (rc, log) = poll(&mut gh, &closed(&[40], &[]), false, &[]);
         assert_eq!(rc, 0);
@@ -1345,8 +1386,8 @@ mod tests {
         assert_eq!(
             log,
             [
-                "tidy #40: removed tehas:awaiting-merge",
-                "tidy #40: added tehas:shipped",
+                format!("tidy #40: removed {awaiting}"),
+                format!("tidy #40: added {shipped}"),
             ]
         );
 
@@ -1360,72 +1401,9 @@ mod tests {
         );
     }
 
-    /// gh for the tickets handle: the answers in order, then the last
-    /// again, each call counted.
-    struct Answers {
-        answers: Vec<Result<String, Failed>>,
-        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl GhRunner for Answers {
-        fn run(&mut self, args: &[&str]) -> Result<String, String> {
-            self.run_answer(args).map_err(|f| f.why)
-        }
-
-        fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
-            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.answers[n.min(self.answers.len() - 1)].clone()
-        }
-    }
-
-    fn retried(
-        answers: Vec<Result<String, Failed>>,
-    ) -> (
-        Retried<Answers>,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let r = Retried {
-            inner: Answers {
-                answers,
-                calls: calls.clone(),
-            },
-            budget: Budget::new(),
-            sleep: |_| {},
-        };
-        (r, calls)
-    }
-
-    fn failed(why: &str, answer: Option<&str>) -> Result<String, Failed> {
-        Err(Failed {
-            why: why.to_string(),
-            answer: answer.map(str::to_string),
-        })
-    }
-
-    #[test]
-    fn the_read_of_the_closers_is_asked_again_on_a_bad_minute() {
-        let bound = "gh ran out of its 1s bound";
-        let (mut r, calls) = retried(vec![failed(bound, None), Ok("{}".to_string())]);
-        assert_eq!(r.run_answer(&[]), Ok("{}".to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        let (mut r, calls) = retried(vec![failed(bound, None)]);
-        assert_eq!(r.run(&[]), Err(bound.to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_failure_that_is_no_bad_minute_is_asked_once_and_keeps_its_answer() {
-        let answer = "{\"data\":{\"repository\":{\"i3\":null}}}";
-        let (mut r, calls) = retried(vec![failed(": exit 1", Some(answer))]);
-        assert_eq!(r.run_answer(&[]), failed(": exit 1", Some(answer)));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
     #[test]
     fn nothing_to_ask_about_makes_no_read() {
-        let mut gh = Stub::new(&[issue(44, "CLOSED", &["tehas:plan", SHIPPED])]);
+        let mut gh = Stub::new(&[marked(44, "CLOSED", &[PLAN, shipped::MARK])]);
         let site = closed(&[], &[]);
         let (rc, _) = poll(&mut gh, &site, false, &[]);
         assert_eq!(rc, 0);
@@ -1436,46 +1414,41 @@ mod tests {
     #[test]
     fn a_locked_issue_waits_and_is_not_asked_about() {
         // 11 is not on the site: a read that asked about it would fail whole.
-        let mut gh = Stub::new(&[
-            closed_with(11, "tehas:running"),
-            closed_with(12, "tehas:running"),
-        ]);
+        let mut gh = Stub::new(&[closed_with(11, &RUNNING), closed_with(12, &RUNNING)]);
         let (rc, log) = poll(&mut gh, &closed(&[12], &[]), false, &[11]);
         assert_eq!(rc, 0);
         assert_eq!(gh.edits().len(), 1);
         assert_eq!(
             gh.edits()[0],
             format!(
-                "issue edit 12 --repo acme/widget --remove-label {} --add-label {SHIPPED}",
-                STATES[0]
+                "issue edit 12 --repo acme/widget --remove-label {} --add-label {}",
+                label(&STATES[0]),
+                shipped()
             )
         );
         assert!(!log.iter().any(|l| l.contains("#11")));
     }
 
     #[test]
-    fn the_control_issue_is_neither_edited_nor_asked_about() {
-        // 1 is not on the site: a read that asked about it would fail whole.
-        let mut gh = Stub::new(&[
-            closed_with(1, "tehas:running"),
-            closed_with(23, "tehas:running"),
-        ]);
-        poll(&mut gh, &closed(&[23], &[]), false, &[]);
-        assert_eq!(
-            gh.edits(),
-            [format!(
-                "issue edit 23 --repo acme/widget --remove-label {} --add-label {SHIPPED}",
-                STATES[0]
-            )]
-        );
+    fn the_former_control_issue_is_edited_and_asked_about_like_any_other() {
+        // The instance's TEHAS_CONTROL_ISSUE names 1, which tidy no longer
+        // needs: the poll edits and asks about it as it does about 23.
+        let mut gh = Stub::new(&[closed_with(1, &RUNNING), closed_with(23, &RUNNING)]);
+        let edit = |n: u64| {
+            format!(
+                "issue edit {n} --repo acme/widget --remove-label {} --add-label {}",
+                label(&STATES[0]),
+                shipped()
+            )
+        };
+        poll(&mut gh, &closed(&[1, 23], &[]), false, &[]);
+        assert_eq!(gh.edits(), [edit(1), edit(23)]);
     }
 
     #[test]
     fn a_dry_run_reads_as_a_poll_does_and_edits_nothing() {
-        let mut gh = Stub::new(&[
-            closed_with(194, "tehas:plan"),
-            closed_with(195, "tehas:ready"),
-        ]);
+        let (plan, ready, shipped) = (label(&PLAN), label(&READY), shipped());
+        let mut gh = Stub::new(&[closed_with(194, &PLAN), closed_with(195, &READY)]);
         let site = closed(&[194], &[195]);
         let (rc, log) = poll(&mut gh, &site, true, &[]);
         assert_eq!(rc, 0);
@@ -1484,25 +1457,23 @@ mod tests {
         assert_eq!(
             log,
             [
-                "tidy #194: would remove tehas:plan",
-                "tidy #194: would add tehas:shipped",
-                "WARN: tidy #195: no merged pull request was read as the closer, tehas:shipped was not added",
-                "tidy #195: would remove tehas:ready",
+                format!("tidy #194: would remove {plan}"),
+                format!("tidy #194: would add {shipped}"),
+                format!("WARN: tidy #195: no merged pull request was read as the closer, {shipped} was not added"),
+                format!("tidy #195: would remove {ready}"),
             ]
         );
     }
 
     #[test]
     fn an_edit_that_fails_is_logged_and_the_next_issue_is_still_tidied() {
-        let mut gh = Stub::new(&[
-            closed_with(20, "tehas:question"),
-            closed_with(21, "tehas:ready"),
-        ]);
+        let (question, ready) = (label(&QUESTION), label(&READY));
+        let mut gh = Stub::new(&[closed_with(20, &QUESTION), closed_with(21, &READY)]);
         gh.refuses = vec![20];
         let (rc, log) = poll(&mut gh, &closed(&[], &[20, 21]), false, &[]);
         assert_eq!(rc, 1);
-        assert!(log.contains(&"WARN: tidy #20: could not remove tehas:question".to_string()));
-        assert!(log.contains(&"tidy #21: removed tehas:ready".to_string()));
+        assert!(log.contains(&format!("WARN: tidy #20: could not remove {question}")));
+        assert!(log.contains(&format!("tidy #21: removed {ready}")));
         assert_eq!(gh.edits().len(), 2);
     }
 

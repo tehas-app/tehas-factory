@@ -16,16 +16,13 @@
 //! only a comment the factory's own account wrote, known by its id.
 
 use super::named::Named;
-use super::{unsent, unsupported};
+use super::{project, unsent, unsupported};
 use crate::{gh, markers, GitHub};
 use serde_json::Value;
 use tehas_ports::{
     BlueprintNo, BlueprintWrites, Body, CommentId, Did, Got, Lost, Marker, MarkerEdit,
-    NewBlueprint, Outcome, Pool, Posted, Refusal, Revision, Sent, Unread, WebLink,
+    NewBlueprint, Outcome, Posted, Refusal, Revision, Sent, Unread, WebLink,
 };
-
-/// What `GhRunner::run_input`'s default answers: the runner sends nothing.
-const NO_INPUT: &str = "this runner takes no input";
 
 impl BlueprintWrites for GitHub {
     /// A new issue, `POST` of its title and body.
@@ -243,21 +240,7 @@ impl GitHub {
     /// go. A name that is no `owner/name` of GitHub's characters is
     /// `Refused(Invalid)`: it would aim the request somewhere else.
     pub(super) fn issues(&self) -> Got<String> {
-        let (owner, name) = self
-            .repo
-            .split_once('/')
-            .ok_or(Outcome::Refused(Refusal::Invalid))?;
-        let ok = |s: &str, max: usize, extra: &[u8]| {
-            !s.is_empty()
-                && s.len() <= max
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
-        };
-        if ok(owner, 39, b"") && ok(name, 100, b"._") && name != "." && name != ".." {
-            Ok(format!("repos/{owner}/{name}"))
-        } else {
-            Err(Outcome::Refused(Refusal::Invalid))
-        }
+        project(&self.repo)
     }
 
     /// One write, its JSON on gh's standard input, sent once, after
@@ -268,23 +251,8 @@ impl GitHub {
     pub(super) fn send(&mut self, method: &str, path: &str, input: &str) -> Got<String> {
         self.confirm_here()?;
         let args = ["api", "-X", method, path, "--input", "-"];
-        let e = match self.call_input("the write", &args, input) {
-            Ok(out) => return Ok(out),
-            Err(e) => e,
-        };
-        if e.why == NO_INPUT {
-            return Err(Outcome::Refused(Refusal::Unsupported));
-        }
-        if e.why.contains("HTTP 422") {
-            return Err(Outcome::Refused(Refusal::Invalid));
-        }
-        Err(match self.outcome(&e) {
-            Outcome::Spent { until, .. } => Outcome::Spent {
-                pool: Pool::Writes,
-                until,
-            },
-            other => other,
-        })
+        self.call_input("the write", &args, input)
+            .map_err(|e| self.written(&e))
     }
 
     /// The issue `no` and its revision, read before a write or to settle
@@ -355,7 +323,10 @@ fn unmarked(texts: &[&str]) -> Did {
 pub(super) struct Issue {
     pub(super) no: BlueprintNo,
     pub(super) title: String,
+    /// Empty for a null body or an answer without one.
     pub(super) body: String,
+    /// The answer has a body, null or not.
+    pub(super) body_given: bool,
     pub(super) link: WebLink,
 }
 
@@ -375,6 +346,7 @@ pub(super) fn read_issue(out: &str, repo: Named) -> Got<Issue> {
         .get("html_url")
         .and_then(Value::as_str)
         .ok_or(malformed.clone())?;
+    let body_given = v.get("body").is_some();
     let body = match v.get("body") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -396,6 +368,7 @@ pub(super) fn read_issue(out: &str, repo: Named) -> Got<Issue> {
         no,
         title,
         body,
+        body_given,
         link,
     })
 }

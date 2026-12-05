@@ -1,5 +1,6 @@
 //! The tickets port's reads, `Tickets`. Answered: one ticket to a depth
-//! (`ticket`), the tickets a filter takes (`list`), a ticket's digest
+//! (`ticket`), the tickets a filter takes (`list`), the newest of them
+//! (`recent`), how many a filter takes (`count`), a ticket's digest
 //! (`several`), with its closer (`several_with_closers`), the tickets
 //! closed since a time (`closed_since`), its history of every kind
 //! (`history`), its notes (`notes`, the issue's comments: an issue and its
@@ -46,16 +47,18 @@ impl Tickets for GitHub {
         GitHub::list(self, filter, bound)
     }
 
-    fn recent(&mut self, _: &Filter, _: NonZeroU32) -> Got<Took<TicketDigest>> {
-        unsupported()
+    /// The newest of the repository's issues, a search question.
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        GitHub::recent(self, filter, first)
     }
 
     fn recently_closed(&mut self, _: NonZeroU32) -> Got<Took<ClosedTicket>> {
         unsupported()
     }
 
-    fn count(&mut self, _: &Filter) -> Got<u64> {
-        unsupported()
+    /// The search's own figure of the tickets the filter takes.
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        GitHub::count(self, filter)
     }
 
     /// One REST read of each issue, in the order asked, and one GraphQL
@@ -102,9 +105,15 @@ impl Tickets for GitHub {
         GitHub::parts(self, key)
     }
 
-    /// The closed issues GitHub saw change since then, a question a page.
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
-        GitHub::closed_since(self, since, bound)
+    /// The closed issues GitHub saw change since then, a question a page;
+    /// the marks of the filter narrow the read at the site.
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        GitHub::closed_since(self, filter, since, bound)
     }
 
     fn search(

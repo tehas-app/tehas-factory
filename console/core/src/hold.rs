@@ -5,14 +5,17 @@
 //! word is added in one place.
 //!
 //! The words each name one reason a poll starts nothing, and the `hold` says
-//! it in a line. A report with no hold has no why, and `to_value` writes the
+//! it in a line. A report with no hold has no why, and `written` writes the
 //! empty string for it: every reader of the file asks `jq -r .why` and a key
 //! that is missing would answer null where an empty word is expected.
 //!
 //! The time is the poll's, not the report's: [`KEY_TIME`] is named here
-//! because a reader looks the field up, and `to_value` never writes it, so
-//! the fixtures of the dispatcher stay byte-for-byte the same for two polls
-//! that decide the same thing.
+//! because a reader looks the field up, and `written` writes it only when
+//! the poll stamps one, so the fixtures of the dispatcher stay byte-for-byte
+//! the same for two polls that decide the same thing.
+
+use crate::loose;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// `why`: the one word of the hold, empty when nothing holds.
 pub const KEY_WHY: &str = "why";
@@ -36,6 +39,14 @@ pub const KEY_AWAIT_ROOM: &str = "awaitRoom";
 pub const KEY_LIMIT_ROOM: &str = "limitRoom";
 /// `refreshRoom`: slots free in the refresh lane.
 pub const KEY_REFRESH_ROOM: &str = "refreshRoom";
+/// `maxCycles`: TEHAS_MAX_CYCLES as the poll read it.
+pub const KEY_MAX_CYCLES: &str = "maxCycles";
+/// `sliceContainers`: TEHAS_SLICE_CONTAINERS as the poll read it.
+pub const KEY_SLICE_CONTAINERS: &str = "sliceContainers";
+/// `ceilingBytes`: one container's memory ceiling in bytes, the slice's
+/// memory over TEHAS_SLICE_CONTAINERS in whole MiB; left out when the slice
+/// could not be used.
+pub const KEY_CEILING_BYTES: &str = "ceilingBytes";
 /// `endpoint`: which model endpoint the subagent provider is on. The mesh
 /// read (`tehas-mesh-feed`) asks only that endpoint for the factory's draw.
 pub const KEY_ENDPOINT: &str = "endpoint";
@@ -57,8 +68,9 @@ pub const HELD_PARKED_EDIT: &str = "edit the body, or split the issue with `teha
 /// The most characters `held[].text` keeps: it quotes a park's reason.
 pub const HELD_TEXT_MAX: usize = 200;
 
-/// One ready issue the poll held on its own, whatever room there was.
-#[derive(Clone, Debug, PartialEq)]
+/// One ready issue the poll held on its own, whatever room there was. It is
+/// written as the file holds it: issue, why, text, clear.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Held {
     pub issue: u64,
     /// One word for the reason, such as [`HELD_PARKED`].
@@ -70,23 +82,23 @@ pub struct Held {
 }
 
 impl Held {
-    /// The entry as the file holds it: issue, why, text, clear.
-    pub fn to_value(&self) -> serde_json::Value {
-        serde_json::json!({
-            "issue": self.issue,
-            "why": self.why,
-            "text": self.text,
-            "clear": self.clear,
-        })
-    }
-
     /// An entry of the file back, None for one that is not the four keys of
     /// their types: a reader drops it rather than guess.
-    pub fn parse(v: &serde_json::Value) -> Option<(u64, String, String, String)> {
-        let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
-        let issue = v.get("issue")?.as_u64().filter(|n| *n > 0)?;
-        Some((issue, s("why")?, s("text")?, s("clear")?))
+    pub fn parse<'de, D: Deserializer<'de>>(entry: D) -> Option<(u64, String, String, String)> {
+        let e: Entry = loose::object(entry).ok()?;
+        (e.issue > 0).then_some((e.issue, e.why, e.text, e.clear))
     }
+}
+
+/// A held entry as the file holds it: the four keys, each of its type. A
+/// key of another type, or one that is missing, is no entry; other keys are
+/// not read.
+#[derive(Deserialize)]
+struct Entry {
+    issue: u64,
+    why: String,
+    text: String,
+    clear: String,
 }
 
 /// The reason a poll starts nothing, as `why` writes it. A word is stable
@@ -168,7 +180,7 @@ impl Why {
 }
 
 /// The report of one poll: what held it, and the numbers it decided by. The
-/// fields the poll may not know are Options, and `to_value` leaves them out
+/// fields the poll may not know are Options, and `written` leaves them out
 /// rather than write a null, so a reader asks whether a key is there.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
@@ -188,7 +200,7 @@ pub struct Report {
     pub reserve: String,
     /// The slots free of the poll's own ceiling.
     pub free: i64,
-    /// Room left under the cap on unreviewed work; `to_value` writes null.
+    /// Room left under the cap on unreviewed work; `written` writes null.
     pub await_room: Option<i64>,
     /// Room left under the limit; left out when the limit did not answer.
     pub limit_room: Option<i64>,
@@ -198,53 +210,78 @@ pub struct Report {
     pub endpoint: Option<String>,
     /// The ready issues held one by one; left out of the file when none.
     pub held: Vec<Held>,
+    /// TEHAS_MAX_CYCLES; left out when the poll did not say.
+    pub max_cycles: Option<i64>,
+    /// TEHAS_SLICE_CONTAINERS; left out when the poll did not say.
+    pub slice_containers: Option<u64>,
+    /// One container's ceiling in MiB, written in bytes; left out when the
+    /// slice was not usable.
+    pub ceiling_mb: Option<u64>,
 }
 
 impl Report {
     /// The report as the file holds it: every key of a poll that got this
-    /// far, the optional ones only when the poll knew them. No `time` - the
-    /// poll stamps its own when it writes the file.
-    pub fn to_value(&self) -> serde_json::Value {
-        let mut m = serde_json::Map::new();
-        m.insert(
-            KEY_WHY.into(),
-            serde_json::Value::from(self.why.map_or("", |w| w.as_str())),
-        );
-        m.insert(KEY_HOLD.into(), serde_json::Value::from(self.hold.as_str()));
-        m.insert(KEY_COUNT.into(), serde_json::Value::from(self.count));
-        m.insert(KEY_ROOM.into(), serde_json::Value::from(self.room));
-        m.insert(
-            KEY_COMMITTED.into(),
-            serde_json::Value::from(self.committed),
-        );
-        m.insert(KEY_MAX.into(), serde_json::Value::from(self.max));
-        m.insert(
-            KEY_RESERVE.into(),
-            serde_json::Value::from(self.reserve.as_str()),
-        );
-        m.insert(KEY_FREE.into(), serde_json::Value::from(self.free));
-        m.insert(
-            KEY_AWAIT_ROOM.into(),
-            self.await_room
-                .map_or(serde_json::Value::Null, serde_json::Value::from),
-        );
-        if let Some(n) = self.limit_room {
-            m.insert(KEY_LIMIT_ROOM.into(), serde_json::Value::from(n));
+    /// far, the optional ones only when the poll knew them, and the poll's
+    /// own `time` when it stamps one.
+    pub fn written<'a>(&'a self, time: Option<&'a str>) -> Written<'a> {
+        Written {
+            why: self.why.map_or("", |w| w.as_str()),
+            hold: &self.hold,
+            count: self.count,
+            room: self.room,
+            committed: self.committed,
+            max: self.max,
+            reserve: &self.reserve,
+            free: self.free,
+            await_room: self.await_room,
+            limit_room: self.limit_room,
+            refresh_room: self.refresh_room,
+            endpoint: self.endpoint.as_deref(),
+            time,
+            held: &self.held,
+            max_cycles: self.max_cycles,
+            slice_containers: self.slice_containers,
+            ceiling_bytes: self.ceiling_mb.map(crate::slice::bytes_of_mib),
         }
-        if let Some(n) = self.refresh_room {
-            m.insert(KEY_REFRESH_ROOM.into(), serde_json::Value::from(n));
-        }
-        if let Some(e) = &self.endpoint {
-            m.insert(KEY_ENDPOINT.into(), serde_json::Value::from(e.as_str()));
-        }
-        if !self.held.is_empty() {
-            m.insert(
-                KEY_HELD.into(),
-                self.held.iter().map(Held::to_value).collect(),
-            );
-        }
-        serde_json::Value::Object(m)
     }
+}
+
+/// A [`Report`] as `live/dispatch.json` holds it, under the `KEY_` names.
+/// `awaitRoom` is null when the poll did not know it; the other keys a poll
+/// may not know are left out.
+#[derive(Debug, Serialize)]
+pub struct Written<'a> {
+    why: &'static str,
+    hold: &'a str,
+    count: i64,
+    room: u64,
+    committed: u64,
+    max: u64,
+    reserve: &'a str,
+    free: i64,
+    #[serde(rename = "awaitRoom")]
+    await_room: Option<i64>,
+    #[serde(rename = "limitRoom", skip_serializing_if = "Option::is_none")]
+    limit_room: Option<i64>,
+    #[serde(rename = "refreshRoom", skip_serializing_if = "Option::is_none")]
+    refresh_room: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<&'a str>,
+    #[serde(skip_serializing_if = "none_held")]
+    held: &'a [Held],
+    #[serde(rename = "maxCycles", skip_serializing_if = "Option::is_none")]
+    max_cycles: Option<i64>,
+    #[serde(rename = "sliceContainers", skip_serializing_if = "Option::is_none")]
+    slice_containers: Option<u64>,
+    #[serde(rename = "ceilingBytes", skip_serializing_if = "Option::is_none")]
+    ceiling_bytes: Option<u64>,
+}
+
+/// Whether the poll held no issue one by one: then `held` is left out.
+fn none_held(held: &&[Held]) -> bool {
+    held.is_empty()
 }
 
 #[cfg(test)]
@@ -301,9 +338,85 @@ mod tests {
         assert_eq!(KEY_TIME, "time");
     }
 
+    /// The bytes of live/dispatch.json as the poll writes them: the report,
+    /// stamped with the poll's time when it has one.
+    fn written(r: &Report, time: Option<&str>) -> String {
+        json!(r.written(time)).to_string()
+    }
+
+    fn full() -> Report {
+        Report {
+            why: Some(Why::Lane),
+            hold: "holding: the \"refresh\" lane\tkeeps its room".into(),
+            count: -1,
+            room: 3,
+            committed: 1024,
+            max: u64::MAX,
+            reserve: "2g".into(),
+            free: 0,
+            await_room: Some(-2),
+            limit_room: Some(0),
+            refresh_room: Some(1),
+            endpoint: Some("backup".into()),
+            held: vec![
+                Held {
+                    issue: 7,
+                    why: HELD_PARKED,
+                    text: "parked on `gate`".into(),
+                    clear: HELD_PARKED_CLEAR.into(),
+                },
+                Held {
+                    issue: 9,
+                    why: HELD_PARKED,
+                    text: "\u{e9}t\u{e9}".into(),
+                    clear: "split it".into(),
+                },
+            ],
+            ..Report::default()
+        }
+    }
+
+    #[test]
+    fn the_file_keeps_its_bytes() {
+        assert_eq!(
+            written(&Report::default(), None),
+            "{\"awaitRoom\":null,\"committed\":0,\"count\":0,\"free\":0,\"hold\":\"\",\"max\":0,\"reserve\":\"\",\"room\":0,\"why\":\"\"}"
+        );
+        assert_eq!(
+            written(&Report::default(), Some("2026-12-01T10:00:00Z")),
+            "{\"awaitRoom\":null,\"committed\":0,\"count\":0,\"free\":0,\"hold\":\"\",\"max\":0,\"reserve\":\"\",\"room\":0,\"time\":\"2026-12-01T10:00:00Z\",\"why\":\"\"}"
+        );
+        assert_eq!(written(&full(), None), "{\"awaitRoom\":-2,\"committed\":1024,\"count\":-1,\"endpoint\":\"backup\",\"free\":0,\"held\":[{\"clear\":\"edit the body, or reply to the park comment with the word of one of its retries\",\"issue\":7,\"text\":\"parked on `gate`\",\"why\":\"parked\"},{\"clear\":\"split it\",\"issue\":9,\"text\":\"été\",\"why\":\"parked\"}],\"hold\":\"holding: the \\\"refresh\\\" lane\\tkeeps its room\",\"limitRoom\":0,\"max\":18446744073709551615,\"refreshRoom\":1,\"reserve\":\"2g\",\"room\":3,\"why\":\"lane\"}");
+        assert_eq!(written(&full(), Some("2026-12-01T10:00:00Z")), "{\"awaitRoom\":-2,\"committed\":1024,\"count\":-1,\"endpoint\":\"backup\",\"free\":0,\"held\":[{\"clear\":\"edit the body, or reply to the park comment with the word of one of its retries\",\"issue\":7,\"text\":\"parked on `gate`\",\"why\":\"parked\"},{\"clear\":\"split it\",\"issue\":9,\"text\":\"été\",\"why\":\"parked\"}],\"hold\":\"holding: the \\\"refresh\\\" lane\\tkeeps its room\",\"limitRoom\":0,\"max\":18446744073709551615,\"refreshRoom\":1,\"reserve\":\"2g\",\"room\":3,\"time\":\"2026-12-01T10:00:00Z\",\"why\":\"lane\"}");
+    }
+
+    #[test]
+    fn a_held_entry_is_read_only_of_its_four_keys() {
+        // A held entry as the reader of the answer takes it: the issue, or None.
+        let entry = |v: &serde_json::Value| Held::parse(v).map(|h| h.0);
+        let ok = json!({"issue": 7, "why": "parked", "text": "t", "clear": "c", "more": [1]});
+        assert_eq!(entry(&ok), Some(7));
+        for bad in [
+            json!(null),
+            json!([7, "parked", "t", "c"]),
+            json!({"issue": 7.0, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": -1, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": "7", "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": 7, "why": null, "text": "t", "clear": "c"}),
+            json!({"issue": 7, "text": "t", "clear": "c"}),
+            json!({"issue": 0, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": true, "why": "parked", "text": "t", "clear": "c"}),
+            json!({"issue": 7, "why": "parked", "text": "t", "clear": null}),
+            json!({"issue": 7, "why": "parked", "text": ["t"], "clear": "c"}),
+            json!("7"),
+        ] {
+            assert_eq!(entry(&bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn a_report_with_no_why_writes_the_empty_word() {
-        let v = Report::default().to_value();
+        let v = json!(Report::default().written(None));
         assert_eq!(v[KEY_WHY], json!(""));
         assert_eq!(v[KEY_HOLD], json!(""));
         assert_eq!(v[KEY_AWAIT_ROOM], json!(null));
@@ -314,6 +427,9 @@ mod tests {
             KEY_ENDPOINT,
             KEY_TIME,
             KEY_HELD,
+            KEY_MAX_CYCLES,
+            KEY_SLICE_CONTAINERS,
+            KEY_CEILING_BYTES,
         ] {
             assert!(v.get(k).is_none(), "{k}");
         }
@@ -340,8 +456,14 @@ mod tests {
                 text: "its last cycle parked on `gate` and the body has not changed since".into(),
                 clear: "edit the body, or reply to the park comment with the word of one of its retries".into(),
             }],
+            max_cycles: Some(2),
+            slice_containers: Some(4),
+            ceiling_mb: Some(6144),
         };
-        let v = r.to_value();
+        let v = json!(r.written(None));
+        assert_eq!(v[KEY_MAX_CYCLES], json!(2));
+        assert_eq!(v[KEY_SLICE_CONTAINERS], json!(4));
+        assert_eq!(v[KEY_CEILING_BYTES], json!(6144_u64 * 1024 * 1024));
         assert_eq!(v[KEY_WHY], json!("count"));
         assert_eq!(v[KEY_COUNT], json!(2));
         assert_eq!(v[KEY_ROOM], json!(3));

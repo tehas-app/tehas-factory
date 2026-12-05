@@ -2,7 +2,8 @@
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
-//! settings and roles, host/labels.tsv for labels, api/*.schema.json for
+//! settings and roles, host/labels.tsv for labels beside the frozen names of
+//! api/frozen-2.x.txt, api/*.schema.json for
 //! the fields of the `--json` objects, and the MCP server's own tool table
 //! (mcp::tools::surface) for the `tool` lines, their `arg` lines and the
 //! `answer` lines its output schemas name. What a feature still being built
@@ -44,6 +45,7 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
 /// The field itself is public, what is under it is not.
 const OPEN_FIELDS: &[&str] = &[
     "status.running[].progress",
+    "status.last.progress",
     "history.runs[].progress",
     "export.runs[].progress",
 ];
@@ -169,6 +171,16 @@ fn labels(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The frozen public names: `api/frozen-2.x.txt` holds one surface line
+/// per name, with its why and when it goes in the second column. A public
+/// name is never removed within 2.x: a made table losing its row keeps the
+/// line here until the name goes in 3.0.
+fn frozen(text: &str, out: &mut BTreeSet<String>) {
+    for line in rows(text) {
+        out.insert(line.split('\t').next().unwrap_or_default().to_string());
+    }
+}
+
 /// `field <path>` for every property a schema names, an array's items as `[]`.
 fn fields(path: &str, schema: &Value, out: &mut BTreeSet<String>) {
     if let Some(props) = schema["properties"].as_object() {
@@ -218,6 +230,7 @@ fn surface() -> BTreeSet<String> {
     commands(&read("api/commands.txt"), &mut out);
     settings(&read("api/settings-rules.json"), &mut out);
     labels(&read("host/labels.tsv"), &mut out);
+    frozen(&read("api/frozen-2.x.txt"), &mut out);
     for tool in mcp::tools::surface() {
         out.insert(format!("tool {}", tool.name));
         for arg in &tool.args {
@@ -278,9 +291,13 @@ fn every_public_name_is_in_the_baseline() {
 
 #[test]
 fn the_surface_holds_exactly_the_served_tools() {
-    // The table and the list of called names are one owner's two views.
+    // The table and the list of called names are one owner's two views. The
+    // five ticket and git tools are listed by rpc.rs beside the table, so
+    // the served set is the table's names and their modules' NAMES.
     let served: BTreeSet<String> = mcp::tools::called()
         .iter()
+        .chain(mcp::tickets::NAMES.iter())
+        .chain(mcp::git::NAMES.iter())
         .map(|n| format!("tool {n}"))
         .collect();
     let table: BTreeSet<String> = mcp::tools::surface()
@@ -289,16 +306,43 @@ fn the_surface_holds_exactly_the_served_tools() {
         .collect();
     assert_eq!(
         table, served,
-        "the tool table and CALLED name different tools"
+        "the tool table and the served names name different tools"
     );
     // The number is pinned like the commands': a tool added or dropped must
     // be felt here and in api/surface-2.0.txt, not only noticed by a client.
-    assert_eq!(served.len(), 15, "the server serves fifteen tools");
+    assert_eq!(served.len(), 20, "the server serves twenty tools");
     let on_surface: BTreeSet<String> = surface()
         .into_iter()
         .filter(|n| n.starts_with("tool ") && !n.contains(" arg ") && !n.contains(" answer "))
         .collect();
     assert_eq!(on_surface, served);
+}
+
+#[test]
+fn the_ticket_and_git_tools_are_listed_without_answer_lines() {
+    // They copy their answer shapes and carry no output schema of their own:
+    // the departure written down in docs/architecture.md, "Departures and
+    // floors". The guard holds it: no answer line of theirs is on the
+    // surface, so none is in the baseline either.
+    let listed: Vec<&str> = mcp::tickets::NAMES
+        .iter()
+        .chain(mcp::git::NAMES.iter())
+        .copied()
+        .collect();
+    let answered: Vec<String> = surface()
+        .into_iter()
+        .filter(|n| {
+            n.starts_with("tool ")
+                && n.contains(" answer ")
+                && listed
+                    .iter()
+                    .any(|t| n.starts_with(&format!("tool {t} answer")))
+        })
+        .collect();
+    assert!(
+        answered.is_empty(),
+        "a schemaless tool names answer fields: {answered:?}"
+    );
 }
 
 #[test]
@@ -500,4 +544,168 @@ fn the_reads_leave_out_what_is_not_public() {
         got,
         ["role OPS", "setting TEHAS_HOME", "setting TEHAS_REPO"]
     );
+}
+
+#[test]
+fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    for line in rows(&read("api/frozen-2.x.txt")) {
+        let name = line.split('\t').next().unwrap_or_default();
+        assert!(
+            listed.contains(name),
+            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
+        );
+    }
+}
+
+/// The names of the settings of `pub const TABLE` in rules.rs, as the shell
+/// read them: a row names its setting by a `TEHAS_` string after the opener,
+/// on its line or alone on the next.
+fn table_setting_names() -> BTreeSet<String> {
+    let text = read("console/core/src/settings/rules.rs");
+    let (_, rest) = text
+        .split_once("pub const TABLE: &[Setting] = &[\n")
+        .expect("no TABLE in rules.rs");
+    let body = rest.split_once("\n];").map_or(rest, |(b, _)| b);
+    let mut out = BTreeSet::new();
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
+        let t = line.trim();
+        for opener in ["always(", "given(", "given_or(", "required(", "row("] {
+            let Some(rest) = t.strip_prefix(opener) else {
+                continue;
+            };
+            if let Some(name) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
+                if is_tehas_name(name) {
+                    out.insert(name.to_string());
+                }
+            } else if rest.trim().is_empty() {
+                if let Some(next) = lines.peek() {
+                    let n = next.trim().trim_matches(',').trim_matches('"');
+                    if is_tehas_name(n) {
+                        out.insert(n.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The `TEHAS_` names of `KEPT` in load.rs: settings the load keeps out of
+/// the caller's shell, whose manual rows the shell test let pass unnamed.
+fn kept_setting_names() -> BTreeSet<String> {
+    let text = read("console/core/src/settings/load.rs");
+    let (_, rest) = text
+        .split_once("pub(super) const KEPT: &[&str] = &[\n")
+        .expect("no KEPT in load.rs");
+    let body = rest.split_once("\n];").map_or(rest, |(b, _)| b);
+    body.lines()
+        .map(str::trim)
+        .filter_map(|l| l.strip_prefix('"').and_then(|r| r.split('"').next()))
+        .filter(|n| is_tehas_name(n))
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_tehas_name(s: &str) -> bool {
+    s.strip_prefix("TEHAS_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+    })
+}
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+}
+
+/// The names at the front of the first cell of the Instance settings table
+/// of host/docs/tools.md, as the shell read them: backticked words at the
+/// front of a row, letters and underscores only, a trailing comma off, a
+/// `<ROLE>` suffix for the PI_ENSEMBLE_ family, and the short `_NAME` of
+/// the analytics row for its whole name.
+fn manual_setting_rows() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut on = false;
+    for line in read("host/docs/tools.md").lines() {
+        if line.trim_end() == "## Instance settings" {
+            on = true;
+            continue;
+        }
+        if on && line.starts_with("## ") {
+            break;
+        }
+        if !on || !line.starts_with("| ") {
+            continue;
+        }
+        for field in line.split('`').skip(1).step_by(2) {
+            let core = field.strip_suffix(',').unwrap_or(field);
+            let ok = if let Some((head, _)) = core.split_once('<') {
+                core.ends_with('>')
+                    && !head.is_empty()
+                    && head.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
+            } else {
+                !core.is_empty() && core.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
+            };
+            if !ok {
+                break;
+            }
+            let name = if core == "_NAME" {
+                "TEHAS_SITE_ANALYTICS_NAME".to_string()
+            } else {
+                core.to_string()
+            };
+            let kept = if let Some(rest) = name.strip_prefix("TEHAS_") {
+                is_name(rest)
+            } else if let Some(rest) = name.strip_prefix("PI_ENSEMBLE_") {
+                match rest.split_once('<') {
+                    Some((head, tail)) => tail.ends_with('>') && is_name(head),
+                    None => is_name(rest),
+                }
+            } else {
+                false
+            };
+            if kept {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_row_of_the_manual_names_a_read_setting() {
+    // The case the shell test held before api/frozen-2.x.txt had its one
+    // reader: a row of the manual's Instance settings table names a setting
+    // the loader, the host, the frozen list or pi-rukas stands behind, and
+    // every frozen setting has such a row telling the operator it is
+    // ignored and goes in 3.0.
+    let table = table_setting_names();
+    let kept = kept_setting_names();
+    let frozen: BTreeSet<String> = rows(&read("api/frozen-2.x.txt"))
+        .filter_map(|l| l.strip_prefix("setting "))
+        .map(|s| s.split('\t').next().unwrap_or(s).to_string())
+        .collect();
+    let manual = manual_setting_rows();
+    for name in &manual {
+        assert!(
+            table.contains(name)
+                || kept.contains(name)
+                || frozen.contains(name)
+                || name.starts_with("PI_ENSEMBLE_")
+                || ["TEHAS_DISK_WAIT", "TEHAS_ISSUE_TYPES", "TEHAS_CYCLE_LOGIN"]
+                    .contains(&name.as_str()),
+            "no setting behind the row of {name}",
+        );
+    }
+    for name in &frozen {
+        assert!(
+            manual.contains(name),
+            "the frozen setting {name} has no row in the manual's table",
+        );
+    }
 }

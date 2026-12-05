@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::path::Path;
+use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 
 /// The cursors below name these seconds, so a case says what it means.
@@ -17,7 +17,7 @@ const T0: i64 = 1760700000;
 fn host(name: &str) -> World {
     let w = World::new(&format!("history-{name}"));
     w.gh_stub("");
-    w.stub("git", "");
+    w.stub(GIT_BIN, "");
     w
 }
 
@@ -82,7 +82,7 @@ fn one_cycle_the_object_its_fields_and_their_types() {
     );
     assert_eq!(jq(".api", &r.out), "1");
     assert_eq!(w.gh(), "");
-    assert_eq!(w.calls("git"), "");
+    assert_eq!(w.calls(GIT_BIN), "");
 }
 
 #[test]
@@ -668,11 +668,7 @@ fn without_a_repository_to_name_its_pull_requests_it_is_exit_78_and_reads_nothin
         T0,
         r#"{"kind":"work","rc":0,"status":"merged","pr":"https://github.com/acme/widget/pull/9"}"#,
     );
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_CONTROL_ISSUE=1",
-        "TEHAS_ALLOWED_LABELERS=alice",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     w.store_answers(
         "history-show",
         0,
@@ -697,23 +693,6 @@ fn without_a_console_there_is_nothing_to_run_exit_78() {
         &r.out,
         &format!("no console at {}", w.t().join("no-console").display()),
     );
-}
-
-/// Every path under `dir`, relative to it, in byte order.
-fn tree(dir: &Path) -> Vec<String> {
-    fn go(base: &Path, d: &Path, acc: &mut Vec<String>) {
-        for e in fs::read_dir(d).unwrap() {
-            let p = e.unwrap().path();
-            acc.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
-            if p.is_dir() && !p.is_symlink() {
-                go(base, &p, acc);
-            }
-        }
-    }
-    let mut acc = vec![];
-    go(dir, dir, &mut acc);
-    acc.sort();
-    acc
 }
 
 #[test]

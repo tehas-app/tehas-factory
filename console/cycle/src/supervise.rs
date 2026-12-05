@@ -32,6 +32,7 @@ use crate::host::{self, Start};
 use crate::start::attempt_shaped;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
+use std::num::NonZeroU64;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -44,6 +45,9 @@ use tehas_core::raise::{EndAnswer, StartRow, Writer};
 use tehas_core::verb::{End, Verb};
 use tehas_core::{cycle_notes, time};
 use tehas_ports::events::Dispatcher;
+use tehas_ports::{
+    Blueprint, BlueprintNo, Depth, Got, Item, Mark, Outcome, Passing, State, TicketKey,
+};
 
 /// What tehasbot cycle gives this.
 pub struct Given {
@@ -71,42 +75,31 @@ pub enum Number {
     Unreadable,
 }
 
-pub fn number(answer: &str) -> Number {
-    let values = crate::loose::values::<Value>(answer).unwrap_or_default();
-    let [one] = values.as_slice() else {
-        return Number::Unreadable;
-    };
-    if !one.is_object() {
-        return Number::Unreadable;
-    }
-    if !matches!(one.get("pull_request"), None | Some(Value::Null)) {
-        return Number::Pr;
-    }
-    let state = match one.get("state") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => "",
-        Some(Value::String(s)) => s,
-        _ => return Number::Unreadable,
-    };
-    match state.to_ascii_lowercase().as_str() {
-        "open" => Number::Open,
-        "closed" => Number::Closed,
-        _ => Number::Unreadable,
+/// The read of a number that is a blueprint takes none of its comments.
+const CUT0: Depth = Depth::Cut { notes: 0 };
+
+/// What a number is, from its blueprint read: a number that is no blueprint
+/// is asked of the tickets port with `item`, which tells a pull request.
+pub fn number(read: &Got<Blueprint>, item: impl FnOnce() -> Got<Item>) -> Number {
+    match read {
+        Ok(b) if b.open => Number::Open,
+        Ok(_) => Number::Closed,
+        Err(Outcome::NotFound) => match item() {
+            Ok(Item::Change(_)) => Number::Pr,
+            _ => Number::Unreadable,
+        },
+        Err(_) => Number::Unreadable,
     }
 }
+
+/// The label a handoff leaves for a person.
+const ATTENTION: &str = "needs-human-attention";
 
 /// An issue a handoff left with needs-human-attention starts again only on a
 /// person's answer: --restart tells the runner so, and the cycle takes the
 /// label off before the runner starts.
-fn wants_restart(answer: &str) -> bool {
-    let Some(v) = crate::loose::first_value::<Value>(answer) else {
-        return false;
-    };
-    let is_it = |l: &Value| l.get("name").and_then(Value::as_str) == Some("needs-human-attention");
-    match v.get("labels") {
-        Some(Value::Array(a)) => a.iter().any(is_it),
-        Some(Value::Object(o)) => o.values().any(is_it),
-        _ => false,
-    }
+fn wants_restart(marks: &[Mark]) -> bool {
+    marks.contains(&Mark::State(State::NeedsPerson))
 }
 
 /// The attempt of a start the store took after it timed out: one on record since
@@ -163,10 +156,78 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
 /// The start on record, or the status to exit with.
 fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value, i32> {
     let n = issue.to_string();
+    // A person's approval starts a cycle only while the person it rests on
+    // stands on the list the unit's environment holds now: the row's own
+    // account, or for a derived row the root's, as gives.rs reads a base.
+    // The store checks the proof, which it keeps; the list lives here, in
+    // the settings. The store re-reads the newest unused row in its own
+    // transaction, so the start names the row this check read: the row the
+    // list was checked against is the row that starts.
+    let hand = by_hand();
+    let mut approval_at = None;
+    if !hand {
+        match host::store_try(home, 3, &Verb::ApprovalCurrent { issue }) {
+            Ok(v) => {
+                let row = &v["approval"];
+                approval_at = row["at"].as_i64().map(|t| t.to_string());
+                // The start always names the row checked here. With no row
+                // the store would take whatever unused row it finds in its
+                // own transaction, one whose account nothing checked.
+                if approval_at.is_none() {
+                    log(&format!(
+                        "refuse #{n}: there is no approval on record to start on"
+                    ));
+                    return Err(77);
+                }
+                let list = std::env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+                let Some(root) = crate::gives::root(row, &v["rests_on"]) else {
+                    log(&format!(
+                        "refuse #{n}: the approval on record rests on no approval of a person"
+                    ));
+                    return Err(77);
+                };
+                // A row, or the root it rests on, whose proof is an approval
+                // comment starts a cycle only while the instance has comment
+                // approval on now, read as gives.rs reads it: a row recorded
+                // while it was on is no approval once it is off.
+                let comment_approval = tehas_core::settings::rules::switch(
+                    &std::env::var("TEHAS_COMMENT_APPROVAL").unwrap_or_default(),
+                )
+                .unwrap_or(false);
+                let comment =
+                    |r: &Value| r["proof"].as_str() == Some(tehas_core::approval::PROOF_COMMENT);
+                if (comment(row) || comment(root)) && !comment_approval {
+                    log(&format!(
+                        "refuse #{n}: the approval on record is a comment, and comment approval is off"
+                    ));
+                    return Err(77);
+                }
+                let by = root["by"].as_str().unwrap_or_default();
+                if !crate::gives::stands(root["how"].as_str().unwrap_or_default(), by, &list) {
+                    let whose = match std::ptr::eq(root, row) {
+                        true => "is by",
+                        false => "rests on one by",
+                    };
+                    log(&format!(
+                        "refuse #{n}: the approval on record {whose} {by}, not on the list of accounts that may label"
+                    ));
+                    return Err(77);
+                }
+            }
+            Err(r) => {
+                log(&format!(
+                    "refuse #{n}: the approval on record could not be read ({})",
+                    r.word
+                ));
+                return Err(75);
+            }
+        }
+    }
     let call = Verb::CycleStart {
         issue,
         rukas: rukas_commit(),
-        by_hand: by_hand(),
+        by_hand: hand,
+        approval_at,
     };
     // A busy store committed nothing, so the start is asked again. A store that
     // timed out may have committed it. It is then ended as refused and nothing
@@ -285,51 +346,76 @@ fn end_refused(home: &Path, issue: u64, attempt: &str, rc: u8, events: &Dispatch
 /// not at the unit's RuntimeMaxSec with the issue's lock held.
 const ASK_BOUND: Duration = Duration::from_secs(60);
 
-/// The answer for the number, or why there is none. A call that only failed
-/// is tried again rather than refusing a cycle that was already authorized.
-fn ask_github(repo: &str, n: &str) -> Result<String, String> {
+/// The wait between two tries of a call to GitHub, TEHAS_CYCLE_RETRY_WAIT.
+fn retry_wait() -> Duration {
     let wait: u64 = std::env::var("TEHAS_CYCLE_RETRY_WAIT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
-    let args = ["api".to_string(), format!("repos/{repo}/issues/{n}")];
-    ask("gh", &args, ASK_BOUND, Duration::from_secs(wait), None)
+    Duration::from_secs(wait)
+}
+
+/// `read`'s answer, tried three times while the fault is the site's, `wait`
+/// between: a read that only failed is tried again rather than refusing a
+/// cycle that was already authorized. Err is the words of the last fault.
+fn tried<T>(wait: Duration, read: &mut dyn FnMut() -> Got<T>) -> Result<Got<T>, String> {
+    let mut why = String::new();
+    for attempt in 1..=3 {
+        match read() {
+            Err(e) if e.sites_fault() => why = said(&e),
+            got => return Ok(got),
+        }
+        if attempt < 3 {
+            std::thread::sleep(wait);
+        }
+    }
+    Err(why)
+}
+
+/// A fault in the ports' words, a time-out as the bound of a try.
+fn said(e: &Outcome) -> String {
+    match e {
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => format!("no answer within {}s", ASK_BOUND.as_secs()),
+        _ => e.line().to_string(),
+    }
 }
 
 /// A 404 says the label is off already, which is what this wants.
 fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
-    let wait: u64 = std::env::var("TEHAS_CYCLE_RETRY_WAIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5);
     let args = [
         "api".to_string(),
         "-X".to_string(),
         "DELETE".to_string(),
-        format!("repos/{repo}/issues/{n}/labels/needs-human-attention"),
+        format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
     ];
     ask(
         "gh",
         &args,
         ASK_BOUND,
-        Duration::from_secs(wait),
-        Some("Not Found"),
+        retry_wait(),
+        Some(tehas_core::forge::says_not_found),
     )
 }
 
 /// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream says `done_if` is taken as done.
+/// failure whose error stream `done_if` accepts is taken as done.
 fn ask(
     program: &str,
     args: &[String],
     bound: Duration,
     wait: Duration,
-    done_if: Option<&str>,
+    done_if: Option<fn(&str) -> bool>,
 ) -> Result<String, String> {
     let mut why = String::new();
     for attempt in 1..=3 {
         let r = run_full(program, args, None, bound, GRACE, &[]);
-        if r.ok() || done_if.is_some_and(|w| r.status.is_some() && r.err.contains(w)) {
+        // A call stopped by a signal or killed at its bound proves nothing,
+        // whatever its error stream holds (Q6 place 8).
+        let exited = r.status.is_some_and(|c| (0..128).contains(&c));
+        if r.ok() || done_if.is_some_and(|f| exited && f(&r.err)) {
             return Ok(r.out);
         }
         why = match r.status {
@@ -443,32 +529,79 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         _ => String::new(),
     };
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
-    let issue = match ask_github(&repo, &n) {
-        Ok(issue) => issue,
-        Err(why) => {
-            log(&format!(
-                "refuse #{n}: GitHub could not be asked what the number is (3 tries, the last: {why})"
-            ));
-            end_refused(home, g.issue, &attempt, 65, events);
-            return 65;
-        }
+    let refuse = |why: String| {
+        log(&why);
+        end_refused(home, g.issue, &attempt, 65, events);
+        65
     };
-    match number(&issue) {
+    let (Some(no), Some(key)) = (BlueprintNo::new(g.issue), NonZeroU64::new(g.issue)) else {
+        return refuse(format!(
+            "refuse #{n}: GitHub's answer for it could not be read"
+        ));
+    };
+    let unasked = |why: String| {
+        refuse(format!(
+            "refuse #{n}: GitHub could not be asked what the number is ({why})"
+        ))
+    };
+    let mut h = match (g.handles)(home, &repo, ASK_BOUND, GRACE) {
+        Ok(h) => h,
+        Err(e) => return unasked(said(&e)),
+    };
+    let read = match tried(retry_wait(), &mut || h.blueprints.blueprint(no, CUT0)) {
+        Ok(read) => read,
+        Err(why) => return unasked(format!("3 tries, the last: {why}")),
+    };
+    match number(&read, || h.tickets.what_is(key)) {
         Number::Open => {}
         kind => {
-            log(&match kind {
+            return refuse(match kind {
                 Number::Pr => {
                     format!("refuse #{n}: it is a pull request, not an issue the factory works on")
                 }
                 Number::Closed => format!("refuse #{n}: the issue is closed"),
                 _ => format!("refuse #{n}: GitHub's answer for it could not be read"),
             });
-            end_refused(home, g.issue, &attempt, 65, events);
-            return 65;
         }
     }
+    let ticket = TicketKey::Number(key);
+    let marks = match tried(retry_wait(), &mut || h.tickets.ticket(&ticket, CUT0, None)) {
+        Ok(Ok(t)) => t.digest.marks,
+        Ok(Err(e)) => {
+            return refuse(format!(
+                "refuse #{n}: GitHub's answer for its labels could not be read ({})",
+                said(&e)
+            ))
+        }
+        Err(why) => {
+            return refuse(format!(
+                "refuse #{n}: GitHub could not be asked for its labels (3 tries, the last: {why})"
+            ))
+        }
+    };
     let started = time::now();
-    let restart = wants_restart(&issue);
+    let restart = wants_restart(&marks);
+    // The attention label comes off only on a start that answered it: one
+    // whose decision saw it on a list read whole, one made by hand, or a
+    // park retry. The answer, the reply, the outage retry and the refresh
+    // read the hold when they decided to start, and the outage retry and
+    // the refresh continue a cycle already granted: the check covers new
+    // starts only. One found only here is a hold this start did not answer
+    // (N4).
+    let how = text("how");
+    let answered = answer.get("attention") == Some(&Value::Bool(true))
+        || how == "hand"
+        || matches!(
+            how.as_str(),
+            "answer" | "reply" | "outage-retry" | "refresh"
+        );
+    if restart && !answered {
+        log(&format!(
+            "refuse #{n}: {ATTENTION} is on it, and the decision that started it did not see it there: a person answers it, then approves again"
+        ));
+        end_refused(home, g.issue, &attempt, 65, events);
+        return 65;
+    }
     let at = Home::new(home);
     // The notes of an earlier cycle, killed outright before it could report. A
     // freeze left by one would pause this cycle the moment it starts.
@@ -540,6 +673,10 @@ mod tests {
         vec!["-c".to_string(), script.to_string()]
     }
 
+    /// The words real gh writes when a label is not there; the tests below
+    /// answer with them, kept in one place.
+    const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
+
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {
         let began = std::time::Instant::now();
@@ -578,6 +715,35 @@ mod tests {
         assert_eq!(got, Ok("{}".to_string()));
     }
 
+    /// Q6 place 8: a removal killed by a signal is no removal done, though
+    /// its error stream says what `says_not_found` accepts, in the words
+    /// real gh writes: each try is made, and it fails.
+    #[test]
+    fn a_killed_call_that_says_not_found_is_not_done() {
+        for signal in ["KILL", "TERM"] {
+            let d = TestDir::new("supervise-ask-killed");
+            let calls = d.join("calls");
+            let script = stand_in(
+                &d,
+                &format!(
+                    "echo x >>'{}'\necho '{words}' >&2\nkill -{signal} $$\n",
+                    calls.display(),
+                    words = GH_NOT_FOUND_WORDS
+                ),
+            );
+            let args = strings(&["sh", &script], &["api"]);
+            let got = ask(
+                "sh",
+                &args,
+                ASK_BOUND,
+                Duration::ZERO,
+                Some(tehas_core::forge::says_not_found),
+            );
+            assert!(got.is_err(), "{signal}: {got:?}");
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
+        }
+    }
+
     #[test]
     fn a_failure_that_says_it_is_done_is_done_at_the_first_try() {
         let d = TestDir::new("supervise-ask-gone");
@@ -585,49 +751,125 @@ mod tests {
         let script = stand_in(
             &d,
             &format!(
-                "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
-                calls.display()
+                "echo x >>'{}'\necho '{words}' >&2\nexit 1\n",
+                calls.display(),
+                words = GH_NOT_FOUND_WORDS
             ),
         );
         let args = strings(&["sh", &script], &["api"]);
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
         assert!(got.is_ok(), "{got:?}");
         assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
         let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
         assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
     }
 
+    /// The words inside another reason are no 404: the label may still be
+    /// on, so the removal is not done and each try is made. The one reading
+    /// of a 404, `says_not_found`, decides, not the presence of the words.
     #[test]
-    fn a_number_is_what_github_answers_for_it() {
-        for (answer, want) in [
-            (r#"{"number":7,"state":"open"}"#, Number::Open),
-            (r#"{"number":7,"state":"OPEN"}"#, Number::Open),
-            (r#"{"number":7,"state":"closed"}"#, Number::Closed),
-            (r#"{"number":7,"state":"CLOSED"}"#, Number::Closed),
-            (r#"{"state":"open","pull_request":{"url":"x"}}"#, Number::Pr),
-            (r#"{"state":"closed","pull_request":{}}"#, Number::Pr),
-            (r#"{"state":"open","pull_request":null}"#, Number::Open),
-            (r#"{"state":"merged"}"#, Number::Unreadable),
-            (r#"{"state":7}"#, Number::Unreadable),
-            (r#"{}"#, Number::Unreadable),
-            ("[]", Number::Unreadable),
-            ("", Number::Unreadable),
-            ("not json", Number::Unreadable),
-            (r#"{"state":"open"}{"state":"open"}"#, Number::Unreadable),
-        ] {
-            assert_eq!(number(answer), want, "{answer}");
-        }
+    fn a_failure_that_mentions_not_found_in_a_sentence_is_not_done() {
+        let d = TestDir::new("supervise-ask-not-found-word");
+        let calls = d.join("calls");
+        let script = stand_in(
+            &d,
+            &format!(
+                "echo x >>'{}'\necho 'gh: could not reach the api; it said Not Found' >&2\nexit 1\n",
+                calls.display()
+            ),
+        );
+        let args = strings(&["sh", &script], &["api"]);
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n");
+    }
+
+    /// The site of #7, open or closed, or #7 a pull request.
+    fn number_of(w: &tehas_ports::fake::World) -> Number {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let site = tehas_ports::fake::FakeSite::new(w);
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
+        let read = site
+            .blueprints(&by, c)
+            .unwrap()
+            .blueprint(BlueprintNo::new(7).unwrap(), CUT0);
+        number(&read, || {
+            site.tickets(&by, c)
+                .unwrap()
+                .what_is(NonZeroU64::new(7).unwrap())
+        })
     }
 
     #[test]
-    fn a_restart_is_a_label_of_the_issue() {
-        assert!(wants_restart(
-            r#"{"labels":[{"name":"x"},{"name":"needs-human-attention"}]}"#
-        ));
-        assert!(!wants_restart(r#"{"labels":[{"name":"x"}]}"#));
-        assert!(!wants_restart(r#"{"labels":null}"#));
-        assert!(!wants_restart(r#"{}"#));
-        assert!(!wants_restart("not json"));
+    fn a_number_is_what_github_answers_for_it() {
+        use tehas_ports::fake::World;
+        use tehas_ports::{CloseReason, Unread};
+        let open = World::new().ticket(7, |t| t);
+        assert_eq!(number_of(&open), Number::Open);
+        let closed = World::new().ticket(7, |t| t.closed(CloseReason::Done));
+        assert_eq!(number_of(&closed), Number::Closed);
+        assert_eq!(
+            number_of(&World::new().change(7, "feature/x", |c| c)),
+            Number::Pr
+        );
+        assert_eq!(number_of(&World::new()), Number::Unreadable);
+        let unread = Err(Outcome::Unread(Unread::Malformed));
+        assert_eq!(number(&unread, || unreachable!()), Number::Unreadable);
+    }
+
+    #[test]
+    fn a_restart_is_a_mark_of_the_issue() {
+        use tehas_ports::{Mark, State};
+        let attention = Mark::State(State::NeedsPerson);
+        assert!(wants_restart(&[Mark::State(State::Running), attention]));
+        assert!(!wants_restart(&[Mark::State(State::Running)]));
+        assert!(!wants_restart(&[]));
+    }
+
+    #[test]
+    fn the_number_is_asked_three_times_on_a_sites_fault_and_once_on_its_answer() {
+        use tehas_ports::{Passing, Refusal, Sent};
+        let fault = |why| Outcome::Unavailable {
+            why,
+            sent: Sent::No,
+        };
+        let mut asked = 0;
+        let got: Result<Got<u8>, String> = tried(Duration::ZERO, &mut || {
+            asked += 1;
+            if asked < 3 {
+                Err(fault(Passing::Timeout))
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!((got, asked), (Ok(Ok(7)), 3));
+        let mut asked = 0;
+        let got = tried(Duration::ZERO, &mut || {
+            asked += 1;
+            Err::<u8, _>(fault(Passing::Timeout))
+        });
+        assert_eq!((got, asked), (Err("no answer within 60s".to_string()), 3));
+        let got = tried(Duration::ZERO, &mut || Err::<u8, _>(fault(Passing::Server)));
+        assert_eq!(got, Err(fault(Passing::Server).line().to_string()));
+        let mut asked = 0;
+        let refused = Outcome::Refused(Refusal::Invalid);
+        let got = tried(Duration::ZERO, &mut || {
+            asked += 1;
+            Err::<u8, _>(refused.clone())
+        });
+        assert_eq!((got, asked), (Ok(Err(refused)), 1));
     }
 
     /// A stand-in for docker or gh: `sh <script>`, so no test runs a file it
@@ -713,7 +955,7 @@ mod tests {
             Duration::ZERO,
             None,
         );
-        assert_eq!(number(&got.unwrap()), Number::Open);
+        assert_eq!(got.unwrap().trim(), r#"{"state":"open"}"#);
     }
 
     #[test]

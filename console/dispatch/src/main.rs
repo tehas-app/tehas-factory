@@ -162,7 +162,7 @@ fn assignee(home: &Path, repo: &str) -> Option<Result<tehas_ports::AccountId, St
     let (bot, id) = tehas_core::accounts::bot(home);
     let make: tehas_github::MakeRunner = Arc::new(move |_| {
         Ok(Box::new(tehas_core::forge::Bounded::new(
-            "gh",
+            tehas_github::host_gh(),
             std::time::Duration::from_secs(30),
         )) as Box<dyn tehas_core::forge::GhRunner>)
     });

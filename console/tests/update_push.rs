@@ -6,7 +6,7 @@
 #[path = "update/mod.rs"]
 mod common;
 
-use common::{git, has, lacks, which, Host};
+use common::{git, has, lacks, which, Host, GIT_BIN};
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::{Home, State};
@@ -30,7 +30,7 @@ impl Push {
         // was given and is refused while $T/push-refused holds what the remote
         // says.
         h.stub(
-            "git",
+            GIT_BIN,
             &format!(
                 r#"case "$*" in
   *'push --dry-run origin HEAD:refs/heads/tehas-preflight')
@@ -39,11 +39,15 @@ impl Push {
     echo 'To https://github.com/acme/widget.git'; exit 0 ;;
 esac
 exec '{}' "$@""#,
-                which("git")
+                which(GIT_BIN)
             ),
         );
         h.instance();
         h.platform(0, "");
+        // The stub of install.sh does not run the carry: the once marker
+        // stands, so the --pending case passes the carry's gate.
+        fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+        fs::write(Home::new(&h.home).state(State::PauseCarried), "").unwrap();
         let bin = h.home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         write_exe(
@@ -121,10 +125,10 @@ fn an_update_proves_the_cycle_token_pushes_then_says_the_drained_factory_is_read
         "github-token --login\ngithub-token --cycle"
     );
     has(
-        &p.h.calls("git"),
+        &p.h.calls(GIT_BIN),
         &format!("-C {} -c credential.helper= -c", p.product.display()),
     );
-    lacks(&p.h.calls("git"), "ghs_cycle");
+    lacks(&p.h.calls(GIT_BIN), "ghs_cycle");
 }
 
 #[test]

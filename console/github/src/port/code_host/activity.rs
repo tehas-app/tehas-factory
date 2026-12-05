@@ -45,11 +45,21 @@ fn events_question(back: bool) -> String {
         format!("... on ClosedEvent {{ {by} }}"),
         format!("... on ReopenedEvent {{ {by} }}"),
     ];
-    format!("query($owner: String!, $name: String!, $number: Int!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ number events: timelineItems({page}) {{ pageInfo {{ {info} }} nodes {{ __typename {} }} }} }} }} }}", nodes.join(" "))
+    let name = if back { "PullEventsLast" } else { "PullEvents" };
+    format!("query {name}($owner: String!, $name: String!, $number: Int!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ number events: timelineItems({page}) {{ pageInfo {{ {info} }} nodes {{ __typename {} }} }} }} }} }}", nodes.join(" "))
 }
 
 /// The ref of one branch, exactly: no other branch answers for it.
-const BRANCH: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid } } } }";
+const BRANCH: &str = "query Branch($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid } } } }";
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![
+        events_question(false),
+        events_question(true),
+        BRANCH.to_string(),
+    ]
+}
 
 #[derive(Deserialize)]
 struct Data<T> {

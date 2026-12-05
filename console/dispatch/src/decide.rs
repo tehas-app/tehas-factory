@@ -5,16 +5,16 @@
 use crate::settings::{account, Settings};
 use crate::slice::gib;
 use crate::snapshot::{
-    Check, Comment, CommentId, HostStart, Issues, Labels, LimitState, Listed, OrderState,
-    PauseFlag, PlanStart, Snapshot, Text, Until, Work, WorkIssue,
+    Check, Comment, CommentId, HostStart, Issues, Labels, LimitState, Listed, OrderState, Parts,
+    PauseFlag, PlanStart, Raw, Snapshot, Until, View, ViewRead, Work, WorkIssue,
 };
 use crate::text;
 use serde_json::{json, Map, Value};
+use tehas_core::credit::{Credit, Credited, Credits, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
-    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_actor, label_state,
-    pause_holds, plan_credit, sole_application, standing_actor, standing_past_bot, EditRecord,
-    Event, Events, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
+    edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, EditRecord, Event,
+    Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
 };
 use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::kinds::Kind;
@@ -23,6 +23,7 @@ mod action;
 mod clean;
 mod epic;
 mod flow;
+pub mod known;
 mod note;
 mod plan;
 pub(crate) mod retry;
@@ -30,8 +31,8 @@ mod starts;
 
 pub(crate) use crate::snapshot::{base_approver, base_stands, named_blockers, record_base, shape};
 pub use action::{
-    Action, CommentRef, CycleStart, LabelChange, NoteKind, QuietDue, RefreshOf, RetryTick, Spend,
-    StartExtra, Turn,
+    Action, CommentRef, CreditKind, CreditRef, CycleStart, LabelChange, NoteKind, QuietDue,
+    RefreshOf, RetryTick, Spend, StartExtra, Turn,
 };
 pub(crate) use clean::{iso, quiet_due, quiet_why, Due, QUIET_ASKS};
 pub(crate) use flow::in_flow;
@@ -73,6 +74,76 @@ pub(crate) fn driver_labels(default: Driver) -> &'static [&'static str] {
 /// Spelled once so the read that batchs its reads and the rule that waits on
 /// it cannot drift apart.
 pub(crate) const BLOCKED: &str = "tehas:blocked";
+
+/// The label a person applies to approve a start.
+pub(crate) const READY: &str = "tehas:ready";
+/// The label a handoff or a hold leaves for a person.
+const ATTENTION: &str = "needs-human-attention";
+
+/// The moment a credited application was made, as the rules compare times.
+fn when(c: &Credited) -> String {
+    tehas_core::time::iso(c.at())
+}
+
+/// Whether a refusal is about the account: the label of someone who may
+/// not approve, of no one, or of a login the vouch renamed for an id it
+/// lacks (`login#`). Its line names the account, and a ready label of it
+/// comes off.
+pub(crate) fn account_refusal(why: Refused, by: &str) -> bool {
+    matches!(
+        why,
+        Refused::NotAllowed | Refused::Factory | Refused::Millwright | Refused::NoEvent
+    ) || (why == Refused::NoId && (by.is_empty() || by.contains('#')))
+}
+
+/// What the comment approval says of an issue's start: start it on the
+/// comment, wait for a later poll since a read failed, or leave the start to
+/// the label.
+enum CommentStart {
+    Go(String, String, String),
+    Wait,
+    No,
+}
+
+/// What a refusal that is not about the account says.
+pub(crate) fn refusal_words(why: Refused) -> &'static str {
+    match why {
+        Refused::NoPin => "no label is pinned in state/labels",
+        Refused::PinsUnreadable => "the label pins in state/labels cannot be read",
+        Refused::MarksUnread => "the repository's labels could not be read",
+        Refused::LabelGone => "the label is not among the repository's labels",
+        Refused::LabelNotPinned => "the label is not the one pinned in state/labels",
+        Refused::PinChangedBetweenReads => "the label changed while the poll read it",
+        Refused::PinChangedAtBoard => "the label changed while the board read it",
+        Refused::HistoryUnread => "its label history could not be read",
+        Refused::HistoryCut => "its label history was cut",
+        Refused::NoId => "its label event carries no id",
+        Refused::OtherLabel => "its label event is of another label",
+        Refused::TakenOff => "it was taken off since it was applied",
+        Refused::Unordered => "an event of the label has no time",
+        Refused::Ambiguous => "two events of the label share its newest second",
+        Refused::Transferred => "the issue was moved here since the label was applied",
+        Refused::NotCarried => "the issue does not carry it",
+        Refused::NotJudged => "its label events were not judged this poll",
+        Refused::CarriedUnknown => "its labels were not read whole",
+        Refused::ReadyAlsoOn => "it carries tehas:ready too",
+        Refused::Spent => "a start used the application up",
+        Refused::TransferUnread => "whether the issue was moved could not be read",
+        Refused::ConsumedUnread => "whether a start used it up could not be read",
+        Refused::NoEvent => "no event of it is in its history",
+        Refused::NotAllowed | Refused::Factory | Refused::Millwright => {
+            "the account that applied it may not approve"
+        }
+        Refused::CommentUnread => "its comments could not be read",
+        Refused::CommentCapped => "this poll read the comments of as many issues as it may",
+        Refused::CommentMarkUnread => {
+            "whether its approval comment started a cycle could not be read"
+        }
+        Refused::CommentEdited => "its approval comment was edited after it was written",
+        Refused::CommentUsed => "its approval comment started a cycle already",
+        Refused::CommentAuthor => "the account that wrote its approval comment may not approve",
+    }
+}
 
 /// The kind of a proposal the factory files. With TEHAS_ISSUE_TYPES
 /// mapping improvement, an issue of that type carries it in the snapshot.
@@ -236,6 +307,57 @@ pub struct Decision {
     /// between issues it read: state/starts.json, without its time. A dry run
     /// writes none.
     pub starts: tehas_core::starts::Record,
+    /// The issues this poll could not read: nothing of them is started,
+    /// stopped, removed, finished or written to, the finish steps' included.
+    pub unread: Vec<u64>,
+    /// Issues a read of which failed during the decision, each with the line
+    /// of why: `decide_held` holds them and decides again.
+    pub unread_found: Vec<(u64, String)>,
+}
+
+impl Decision {
+    /// Whether the poll applies the action at `i`. A decision that ended in
+    /// an error applies only the ending actions that carry a reason read
+    /// this poll: nothing starts, and nothing is written to the code host.
+    pub fn may_apply(&self, i: usize) -> bool {
+        self.exit == 0 || self.actions.get(i).is_some_and(Action::ends_with_reason)
+    }
+}
+
+/// The most issues one poll holds for a read that failed during its
+/// decision. Past it the failure is no longer one issue's, and the poll
+/// ends.
+pub const HELD_MAX: usize = 5;
+
+/// `decide`, holding each issue a read of which failed during the decision
+/// and deciding again, as a poll reads what a decision needs and decides
+/// again. `held` keeps the issues held so far across the poll's decisions.
+/// Past `HELD_MAX` issues the decision that found one more stands, and it
+/// ends the poll.
+pub fn decide_held(
+    s: &Snapshot,
+    c: &Settings,
+    credits: &Credits,
+    dry: bool,
+    held: &mut Vec<(u64, String)>,
+) -> Decision {
+    let mut s = s.clone();
+    loop {
+        for (n, why) in held.iter() {
+            s.known.insert(*n, known::Known::Unread(why.clone()));
+        }
+        let d = decide(&s, c, credits, dry);
+        let found: Vec<(u64, String)> = d
+            .unread_found
+            .iter()
+            .filter(|(n, _)| !held.iter().any(|(h, _)| h == n))
+            .cloned()
+            .collect();
+        if found.is_empty() || held.len() + found.len() > HELD_MAX {
+            return d;
+        }
+        held.extend(found);
+    }
 }
 
 /// One step of a poll's plan.
@@ -362,9 +484,10 @@ const MILLWRIGHT_HELD: [&str; 3] = [
 struct Poll<'a> {
     s: &'a Snapshot,
     c: &'a Settings,
+    /// Who credits each approval, judged from the ports' reads.
+    credits: &'a Credits,
     dry: bool,
     d: Decision,
-    control_skipped: bool,
     work_refused: Vec<u64>,
     starts: Vec<(u64, Start)>,
     /// image_ok's answer, asked once a poll: the hold, empty for none.
@@ -392,16 +515,18 @@ struct Poll<'a> {
     cand_seen: Vec<u64>,
     /// The hold of a poll with no room for a new cycle.
     room_hold: String,
+    /// The issues whose text could not be read, said once a poll.
+    text_unread: Vec<u64>,
 }
 
 /// The decisions of one poll, a dry run when `dry`.
-pub fn decide(s: &Snapshot, c: &Settings, dry: bool) -> Decision {
+pub fn decide(s: &Snapshot, c: &Settings, credits: &Credits, dry: bool) -> Decision {
     let mut p = Poll {
         s,
         c,
+        credits,
         dry,
         d: Decision::default(),
-        control_skipped: false,
         work_refused: Vec::new(),
         starts: Vec::new(),
         image_hold: None,
@@ -416,12 +541,15 @@ pub fn decide(s: &Snapshot, c: &Settings, dry: bool) -> Decision {
         cand_order: Vec::new(),
         cand_seen: Vec::new(),
         room_hold: String::new(),
+        text_unread: Vec::new(),
     };
     p.d.exit = match p.run() {
         Ok(()) => 0,
         Err(End(rc)) => rc,
     };
     p.d.starts = p.starts_record();
+    p.d.unread = p.unread_all();
+    p.net();
     p.d
 }
 
@@ -429,6 +557,12 @@ pub fn decide(s: &Snapshot, c: &Settings, dry: bool) -> Decision {
 /// list holds it exactly.
 pub(crate) fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x == l)
+}
+
+/// The line that ends a poll on a failed read of issue `n`, one form for
+/// every step: `step` says what the read was for.
+fn issue_unread(n: u64, step: &str) -> String {
+    format!("ERROR: the issue #{n} could not be read {step}")
 }
 
 fn or_unknown(who: &str) -> &str {
@@ -443,6 +577,15 @@ impl<'a> Poll<'a> {
     fn log(&mut self, line: impl Into<String>) {
         self.d.plan.push(PlanStep::Say(self.d.log.len()));
         self.d.log.push(line.into());
+    }
+
+    /// The issue waits: its text as the site holds it could not be read.
+    /// `line` says so, and only the first such line of an issue is logged.
+    fn text_waits(&mut self, n: u64, line: Option<String>) {
+        if !self.text_unread.contains(&n) {
+            self.text_unread.push(n);
+            self.log(line.unwrap_or_else(|| format!("wait #{n}: its text could not be read")));
+        }
     }
 
     fn fail(&mut self, line: impl Into<String>, rc: i32) -> End {
@@ -471,7 +614,28 @@ impl<'a> Poll<'a> {
             .issues
             .get(&n)
             .and_then(|i| i.comments_failed.clone());
-        self.unreadable(&format!("comments of #{n}"), call.as_deref())
+        let end = self.unreadable(&format!("comments of #{n}"), call.as_deref());
+        self.held(n, end)
+    }
+
+    /// The end of a poll on the body edit history of `n` that was not read:
+    /// `n` is held, unless the question of several issues failed whole.
+    fn edit_history_unread(&mut self, n: u64, h: &History) -> End {
+        let end = self.unreadable(&format!("edit history of #{n}"), h.line());
+        if h.whole() {
+            return end;
+        }
+        self.held(n, end)
+    }
+
+    /// `end`, the end of a poll on a read of issue `n` that failed, with
+    /// `n` found unread, its line the why: `decide_held` holds it and
+    /// decides again.
+    fn held(&mut self, n: u64, end: End) -> End {
+        let why = self.d.log.last().cloned().unwrap_or_default();
+        let why = why.strip_prefix("ERROR: ").unwrap_or(&why).to_string();
+        self.d.unread_found.push((n, why));
+        end
     }
 
     /// An action, in its place among the poll's lines.
@@ -495,6 +659,85 @@ impl<'a> Poll<'a> {
         if !self.d.needs.contains(&what) {
             self.d.needs.push(what);
         }
+    }
+
+    /// What this poll knows of issue `n`, for a step that ends something.
+    fn known(&self, n: u64) -> known::Known {
+        self.s
+            .known
+            .get(&n)
+            .cloned()
+            .unwrap_or(known::Known::Missing)
+    }
+
+    /// The view of issue `n` for a rule that spends what is owed of it: the
+    /// page's, or, for an issue the page left out, that of an issue read
+    /// closed by itself this poll, closed with no labels. None for one
+    /// missing: nothing owed of it is spent. A loop skips an unread issue
+    /// before it asks.
+    fn owed_view(&self, n: u64) -> Option<View> {
+        if let Some(v) = self.s.issues.get(&n).and_then(|i| i.view.clone()) {
+            return Some(v);
+        }
+        match self.known(n) {
+            known::Known::Closed(_) => Some(View::Read(ViewRead {
+                state: Some("CLOSED".into()),
+                labels: Vec::new(),
+                title: None,
+                body: None,
+                raw: Raw::Missing,
+            })),
+            _ => None,
+        }
+    }
+
+    /// The issue could not be read this poll.
+    fn unread(&self, n: u64) -> bool {
+        matches!(self.s.known.get(&n), Some(known::Known::Unread(_)))
+    }
+
+    fn unread_all(&self) -> Vec<u64> {
+        self.s
+            .known
+            .iter()
+            .filter(|(_, k)| matches!(k, known::Known::Unread(_)))
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    /// Each unread issue, said once at the top of the clean-up.
+    fn say_unread(&mut self) {
+        let lines: Vec<String> = self
+            .s
+            .known
+            .iter()
+            .filter_map(|(n, k)| match k {
+                known::Known::Unread(why) => Some(format!("skip #{n}: it could not be read this poll ({why}): nothing of it is started, stopped, removed, finished or written to")),
+                _ => None,
+            })
+            .collect();
+        for l in lines {
+            self.log(l);
+        }
+    }
+
+    /// The net: a decision that names an unread issue in an action is
+    /// replaced by the end of the poll, with no action.
+    fn net(&mut self) {
+        let Some(n) = self
+            .d
+            .actions
+            .iter()
+            .filter_map(Action::issue)
+            .find(|n| self.unread(*n))
+        else {
+            return;
+        };
+        self.d.actions.clear();
+        self.d.plan.retain(|p| !matches!(p, PlanStep::Act(_)));
+        self.d.picked.clear();
+        self.log(format!("ERROR: the decision named #{n}, which could not be read this poll, so the poll acts on nothing"));
+        self.d.exit = 1;
     }
 
     /// The cycles that hold their lock, less those this poll stops.
@@ -524,12 +767,64 @@ impl<'a> Poll<'a> {
         true
     }
 
+    /// Whether the newest event of `label` on `n` credits an approval. A
+    /// label that grants nothing credits nothing.
+    fn standing(&self, n: u64, label: &str) -> Credit {
+        match GrantLabel::named(label) {
+            Some(l) => self.credits.standing(n, l),
+            None => Credit::Not(Refused::NotJudged),
+        }
+    }
+
+    /// Whether the millwright applied `label` on `n`: its newest event is
+    /// the millwright's application, which credits no person.
+    fn millwright_applied(&self, n: u64, label: &str) -> bool {
+        self.standing(n, label) == Credit::Not(Refused::Millwright)
+    }
+
+    /// Whether the factory's own ready on `n` is the millwright's: the
+    /// millwright is the factory's login unless a second app is named.
+    fn millwright_is_bot(&self, n: u64) -> bool {
+        self.credits
+            .millwright_applier(n, GrantLabel::Ready)
+            .is_some()
+    }
+
+    /// When `label` was last applied to `n`, as credit reads its newest
+    /// event; empty when that is not an application it can name.
+    fn applied_at(&self, n: u64, label: &str) -> String {
+        GrantLabel::named(label)
+            .and_then(|l| self.credits.applier(n, l))
+            .map(|(_, at)| tehas_core::time::iso(at))
+            .unwrap_or_default()
+    }
+
+    /// The account a refusal of `label` on `n` names: who applied it, as
+    /// credit reads it, or the newest event's account in `ev`.
+    fn refused_by(&self, n: u64, label: &str, ev: &[Event]) -> String {
+        GrantLabel::named(label)
+            .and_then(|l| self.credits.applier(n, l))
+            .map(|(who, _)| who)
+            .unwrap_or_else(|| label_state(ev, label).actor().to_string())
+    }
+
     fn plan_open(&self, n: u64) -> bool {
         matches!(&self.s.plan_open, Ok(v) if v.contains(&n)) && !self.plan_closed.contains(&n)
     }
 
-    /// An issue's label events, or the end of the poll.
+    /// An issue's label events, or the end of the poll with the issue
+    /// found unread.
     fn events(&mut self, n: u64) -> Step<Vec<Event>> {
+        self.events_of(n).map_err(|end| self.held(n, end))
+    }
+
+    /// A pull request's label events, or the end of the poll.
+    pub(super) fn change_events(&mut self, pr: u64) -> Step<Vec<Event>> {
+        self.events_of(pr)
+    }
+
+    /// The label events of `n`, or the end of the poll.
+    fn events_of(&mut self, n: u64) -> Step<Vec<Event>> {
         let e = self
             .s
             .issues
@@ -538,23 +833,20 @@ impl<'a> Poll<'a> {
             .unwrap_or(Events::Failed);
         match e {
             Events::Read(v) => Ok(v),
-            Events::Failed => {
-                let repo = self.c.repo.clone();
-                Err(self.fail(
-                    format!("ERROR: gh api repos/{repo}/issues/{n}/events?per_page=100 failed"),
-                    1,
-                ))
-            }
+            Events::Failed => Err(self.fail(
+                format!("ERROR: the label events of #{n} could not be read"),
+                1,
+            )),
             Events::Unreadable => {
                 Err(self.fail(format!("ERROR: unreadable label events of #{n}"), 1))
             }
         }
     }
 
-    fn list(&mut self, l: &Issues) -> Step<Vec<Listed>> {
+    fn list(&mut self, l: &Issues, what: &str) -> Step<Vec<Listed>> {
         match &l.0 {
             Some(v) => Ok(v.clone()),
-            None => Err(self.fail("ERROR: gh issue list failed", 1)),
+            None => Err(self.fail(format!("ERROR: the list of {what} could not be read"), 1)),
         }
     }
 
@@ -563,7 +855,7 @@ impl<'a> Poll<'a> {
         let s = self.s;
         let c = self.c;
         let Some(actual) = s.repo.clone() else {
-            return Err(self.fail("ERROR: gh repo view failed", 1));
+            return Err(self.fail("ERROR: the name of the repository could not be read", 1));
         };
         if actual.to_lowercase() != c.repo.to_lowercase() {
             let actual = or_unknown(&actual).to_string();
@@ -624,16 +916,12 @@ impl<'a> Poll<'a> {
             let demand = self.demand();
             self.d.demand = Some(demand);
         }
-        let (holds, news) = match pause {
-            Some(h) => (Some(h), false),
-            None => self.pause_label()?,
-        };
         self.clean_up(&bot)?;
         self.d.plan.push(PlanStep::SweepLocks);
-        // 1b. The pause switches end the poll here.
-        if let Some(h) = holds {
+        // 1b. The pause switch ends the poll here.
+        if let Some(h) = pause {
             self.d.paused = true;
-            if self.dry || news {
+            if self.dry {
                 self.log(format!("paused: {h}"));
             }
             return Ok(());
@@ -681,49 +969,6 @@ impl<'a> Poll<'a> {
         }
     }
 
-    /// 1. The label on the control issue, and who took it off.
-    fn pause_label(&mut self) -> Step<(Option<String>, bool)> {
-        let control = self.c.control;
-        let Some(labels) = self.s.control_labels.clone() else {
-            return Err(self.fail("ERROR: gh issue view failed", 1));
-        };
-        if has(&labels, "tehas:pause") {
-            return Ok((Some(format!("issue #{control} carries tehas:pause")), false));
-        }
-        let events = match self.s.control_events.clone().unwrap_or(Events::Failed) {
-            Events::Read(v) => v,
-            Events::Failed => {
-                let repo = self.c.repo.clone();
-                return Err(self.fail(
-                    format!(
-                        "ERROR: gh api repos/{repo}/issues/{control}/events?per_page=100 failed"
-                    ),
-                    1,
-                ));
-            }
-            Events::Unreadable => {
-                return Err(self.fail(format!("ERROR: unreadable label events of #{control}"), 1))
-            }
-        };
-        let c = self.c;
-        Ok(match pause_holds(&events, &|l| c.allowed(l)) {
-            Some((kind, by)) if kind == "unlabeled" => (
-                Some(format!(
-                    "tehas:pause was taken off #{control} by '{}', who may not authorise work here; the factory stays paused until an allowed account applies tehas:pause and takes it off again",
-                    or_unknown(&by)
-                )),
-                true,
-            ),
-            Some(_) => (
-                Some(format!(
-                    "tehas:pause is not on #{control}, but its last tehas:pause event only applied it: nothing has taken the pause off"
-                )),
-                true,
-            ),
-            None => (None, false),
-        })
-    }
-
     /// report_demand: the open issues that would start with room, and when
     /// the oldest was accepted. A read that fails removes the file.
     fn demand(&mut self) -> Demand {
@@ -735,19 +980,27 @@ impl<'a> Poll<'a> {
         let mut counted: Vec<u64> = Vec::new();
         for i in list.iter().filter(|i| !has(&i.labels, "tehas:running")) {
             let Some(n) = i.number else { continue };
-            if n == self.c.control || self.running(n) {
+            if self.running(n) {
                 continue;
             }
             let planning = self.plan_open(n);
-            let ev = match self.s.issues.get(&n).map(|x| &x.events) {
-                Some(Events::Read(v)) => v,
+            match self.s.issues.get(&n).map(|x| &x.events) {
+                Some(Events::Read(_)) => {}
                 _ if planning => continue,
                 _ => return Demand::Unread,
-            };
-            let (by, at) = standing_actor(ev, "tehas:ready");
-            if !self.c.allowed(&by) && !self.c.is_millwright(&by) && !self.planned(n, &by) {
-                continue;
             }
+            // A person's ready, the millwright's, or the bot's on a plan's
+            // record: each waits for room.
+            let at = match self.standing(n, READY) {
+                Credit::Credited(c) => when(&c),
+                Credit::Not(Refused::Millwright) => self.applied_at(n, READY),
+                Credit::Not(Refused::Factory)
+                    if self.plan_recorded(n) || self.millwright_is_bot(n) =>
+                {
+                    self.applied_at(n, READY)
+                }
+                Credit::Not(_) => continue,
+            };
             if planning {
                 self.d.demand_planning.push((n, at));
                 continue;
@@ -828,8 +1081,7 @@ impl<'a> Poll<'a> {
                 continue;
             };
             let labels = &i.labels;
-            if n == self.c.control
-                || self.plan_open(n)
+            if self.plan_open(n)
                 || self.running(n)
                 || has(labels, "tehas:running")
                 || has(labels, "tehas:awaiting-merge")
@@ -862,7 +1114,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || seen.contains(&n)
@@ -875,7 +1126,7 @@ impl<'a> Poll<'a> {
             let Events::Read(ev) = &issue.events else {
                 continue;
             };
-            if !self.order_stands(&label_state(ev, BLOCKED)) {
+            if !self.order_stands(n, BLOCKED, &label_state(ev, BLOCKED)) {
                 continue;
             }
             let Some(nodes) = issue.comments.as_ref().and_then(|c| c.listed()) else {
@@ -904,7 +1155,6 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
-                || n == self.c.control
                 || self.plan_open(n)
                 || self.running(n)
                 || self.d.picked.contains(&n)
@@ -976,8 +1226,8 @@ impl<'a> Poll<'a> {
     /// The ready list, read once a poll: the open issues labelled tehas:ready,
     /// and those labelled tehas:blocked in no other flow, by number.
     fn ready(&mut self) -> Step<Vec<Listed>> {
-        let ready = self.list(&self.s.ready.clone())?;
-        let blocked = self.list(&self.s.blocked.clone())?;
+        let ready = self.list(&self.s.ready.clone(), "issues marked as ready")?;
+        let blocked = self.list(&self.s.blocked.clone(), "issues marked as blocked")?;
         let mut all: Vec<Listed> = ready;
         all.extend(blocked.into_iter().filter(|i| !in_flow(&i.labels)));
         match &self.s.host_starts {
@@ -1018,7 +1268,11 @@ impl<'a> Poll<'a> {
     fn host_ok(&mut self, n: u64, h: &HostStart) -> Option<String> {
         let at = h.at.map(iso)?;
         let t = self.text(n);
-        let body = h.body_sha256.as_deref() == Some(&text::body_sum(t.body_text()));
+        let Some(raw) = t.raw.text() else {
+            self.text_waits(n, None);
+            return None;
+        };
+        let body = h.body_sha256.as_deref() == Some(&text::body_sum(raw));
         let title = match h.title_sha256.as_deref() {
             Some(sum) => text::title_sum(t.title.as_deref()).as_deref() == Some(sum),
             None => true,
@@ -1109,6 +1363,7 @@ impl<'a> Poll<'a> {
             Err(why) => slice_hold = format!("holding: {why}"),
         }
         let slice_ok = slice_hold.is_empty() && mem_why != "unreadable";
+        let ceiling = slice_hold.is_empty().then_some(ceiling_mb);
         let limit_ok = !matches!(limit_state, LimitState::Expired | LimitState::Unreadable);
         let limit_plan_ok = limit_ok && !limit_plan_off;
         for line in s.endpoint_log.clone() {
@@ -1246,7 +1501,9 @@ impl<'a> Poll<'a> {
                     limit_plan_ok,
                 });
             };
-            awaiting = self.list(&list)?.len() as i64;
+            // An unread issue may await merge: it counts.
+            awaiting =
+                (self.list(&list, "issues awaiting merge")?.len() + self.unread_all().len()) as i64;
             let room = c.max_awaiting - awaiting - count;
             await_room = Some(room);
             if room <= 0 {
@@ -1358,6 +1615,9 @@ impl<'a> Poll<'a> {
                 refresh_room: lane,
                 endpoint: (!s.endpoint.is_empty()).then(|| s.endpoint.clone()),
                 held: Vec::new(),
+                max_cycles: Some(concurrency),
+                slice_containers: tehas_core::slice::num(&c.slice_containers),
+                ceiling_mb: ceiling,
             });
             self.d.plan.push(PlanStep::Report);
         }
@@ -1500,7 +1760,7 @@ impl<'a> Poll<'a> {
             ));
             return Ok(false);
         }
-        if self.order_stands(&state) {
+        if self.order_stands(n, label, &state) {
             return Ok(true);
         }
         self.deny("ignore", n, label, state.actor());
@@ -1509,14 +1769,37 @@ impl<'a> Poll<'a> {
 
     /// Whether an order label's last event, as `order_label` reads it, lets
     /// the label stand: an application by an allowed account or the millwright,
-    /// or one of nobody. The pins leave a refused application with nobody's
-    /// account (`crate::pins`): it starts nothing, but a hold that may not be
-    /// a person's still holds, so a refused pin never lets an issue start
-    /// sooner.
-    fn order_stands(&self, state: &LabelState) -> bool {
+    /// one of nobody, or one whose label the pins refuse. A refused pin starts
+    /// nothing, but a hold that may not be a person's still holds, so a
+    /// refused pin never lets an issue start sooner.
+    fn order_stands(&self, n: u64, label: &str, state: &LabelState) -> bool {
         let by = state.actor();
         state.event() == "labeled"
-            && (by == NOBODY || self.c.allowed(by) || self.c.is_millwright(by))
+            && (by == NOBODY
+                || self.c.allowed(by)
+                || self.c.is_millwright(by)
+                || self.pin_refused(n, label))
+    }
+
+    /// Whether the pins or the repository's labels refuse the newest
+    /// application of `label` on `n`.
+    fn pin_refused(&self, n: u64, label: &str) -> bool {
+        let Some(l) = GrantLabel::named(label) else {
+            return false;
+        };
+        matches!(
+            self.credits.last_application(n, l),
+            Credit::Not(
+                Refused::NoPin
+                    | Refused::PinsUnreadable
+                    | Refused::MarksUnread
+                    | Refused::LabelGone
+                    | Refused::LabelNotPinned
+                    | Refused::PinChangedBetweenReads
+                    | Refused::PinChangedAtBoard
+                    | Refused::OtherLabel
+            )
+        )
     }
 
     /// driver: the driver of a start, read of who applied a driver label
@@ -1577,9 +1860,22 @@ impl<'a> Poll<'a> {
         } else {
             Driver::Lean
         });
-        let (who, _) = standing_actor(&ev, label);
-        if !self.c.allowed(&who) {
-            return Ok(stranger(or_unknown(&who).to_string(), false, label));
+        // Only a refusal of the account is a stranger's choice: any other
+        // is a read that fell short, and the choice waits for a whole one.
+        // A start does not use a driver label up: it grants nothing.
+        let standing = GrantLabel::named(label).map_or(Credit::Not(Refused::NotJudged), |l| {
+            self.credits.driver_standing(n, l)
+        });
+        if let Credit::Not(why) = standing {
+            let who = self.refused_by(n, label, &ev);
+            if account_refusal(why, &who) {
+                return Ok(stranger(or_unknown(&who).to_string(), false, label));
+            }
+            self.log(format!(
+                "wait #{n}: {}, so {label} chooses no driver this poll",
+                refusal_words(why)
+            ));
+            return Ok(Choice::Wait);
         }
         if !retry {
             return Ok(chosen);
@@ -1610,11 +1906,12 @@ impl<'a> Poll<'a> {
         if self.c.driver_default != Driver::Lean {
             return Choice::Run(Driver::Classic);
         }
-        let Some(body) = self.body(n) else {
-            self.log(format!(
+        let Raw::Text(body) = self.text(n).raw else {
+            let line = format!(
                 "wait #{n}: its text could not be read, and TEHAS_DRIVER=lean chooses the driver by its {} block",
                 text::SPEC_INFO
-            ));
+            );
+            self.text_waits(n, Some(line));
             return Choice::Wait;
         };
         if text::has_spec(&body) {
@@ -1630,31 +1927,6 @@ impl<'a> Poll<'a> {
             ));
             Choice::Run(Driver::Classic)
         }
-    }
-
-    /// The body a start reads its text from: the issue's own, as the page of
-    /// the queue gave it. `edit` is the record an approval binds and `work`
-    /// the REST issue; the read of the queue puts the same text in both, and a
-    /// start that is not a retry has no record to follow, so the issue's own
-    /// answer is asked of. Nothing when the body was not read at all, or was
-    /// read as no string: a rule of the poll may not read either as a body of
-    /// no text, which is how `size_ok` and `image_ok` hold the same field.
-    fn body(&self, n: u64) -> Option<String> {
-        let i = self.s.issues.get(&n)?;
-        // A body that is there and no string answers `Some(None)`: the poll
-        // ends rather than reading it as a body of no text.
-        let read = |t: &Text| match t {
-            Text::None => None,
-            Text::Some(b) => Some(Some(b.clone())),
-            Text::Unreadable => Some(None),
-        };
-        i.edit
-            .as_ref()
-            .and_then(|e| read(&e.body))
-            .or_else(|| match i.work.as_ref()? {
-                Work::Issue(w) => read(&w.body),
-                Work::Unreadable => None,
-            })?
     }
 
     /// The labels that ask for a start come off, and the issue says why once:
@@ -1699,8 +1971,15 @@ impl<'a> Poll<'a> {
     /// that asks for a cycle is asked this question, so `ask` is the label
     /// that asked it and always sits on the issue here.
     fn spec_ok(&mut self, n: u64, ask: &str, labels: &[String]) -> Step<bool> {
-        let Some(body) = self.body(n) else {
-            return Err(self.fail(format!("ERROR: the text of #{n} could not be read"), 1));
+        let body = match self.text(n).raw {
+            Raw::Text(b) => b,
+            Raw::Missing => {
+                self.text_waits(n, None);
+                return Ok(false);
+            }
+            Raw::Unreadable => {
+                return Err(self.fail(format!("ERROR: the text of #{n} could not be read"), 1))
+            }
         };
         if text::has_spec(&body) {
             return Ok(true);
@@ -1726,12 +2005,12 @@ impl<'a> Poll<'a> {
             return None;
         };
         let state = label_state(ev, label);
-        // The application before the removal, which `standing_actor` no
+        // The application before the removal, which a standing credit no
         // longer names.
-        (state.event() == "unlabeled"
-            && !self.c.allowed(state.actor())
-            && self.c.allowed(&label_actor(ev, label).0))
-        .then(|| or_unknown(state.actor()).to_string())
+        let applied = GrantLabel::named(label)
+            .is_some_and(|l| matches!(self.credits.last_application(n, l), Credit::Credited(_)));
+        (state.event() == "unlabeled" && !self.c.allowed(state.actor()) && applied)
+            .then(|| or_unknown(state.actor()).to_string())
     }
 
     /// lean_deny: the log line of a choice of driver that does not count.
@@ -1787,14 +2066,14 @@ impl<'a> Poll<'a> {
             Some(who) => Some(who),
             None => {
                 let Some(edit) = self.s.issues.get(&n).and_then(|i| i.edit.clone()) else {
-                    return Err(self.unreadable(&format!("edit record of #{n}"), None));
+                    let end = self.unreadable(&format!("edit record of #{n}"), None);
+                    return Err(self.held(n, end));
                 };
                 let held = edit_holds_of(&edit, since, approver, &|w| c.allowed(w));
-                // A history the poll asked for and GitHub did not give ends
-                // the poll, as an unread comment does.
+                // A history the poll asked for and GitHub did not give holds
+                // the issue, as an unread comment does.
                 if held.is_some() && edit_history_unread_of(&edit, &|w| c.allowed(w)) {
-                    let line = edit.history.line();
-                    return Err(self.unreadable(&format!("edit history of #{n}"), line));
+                    return Err(self.edit_history_unread(n, &edit.history));
                 }
                 held
             }
@@ -1806,6 +2085,84 @@ impl<'a> Poll<'a> {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// The comment approval, when the setting is on: the account and time
+    /// of the newest comment that names the sum of the issue's title and
+    /// text as written, with the id the start marks used, from this poll's
+    /// credits.
+    /// Wait when the comments or the marks of the used ones could not be
+    /// read: the issue waits with its label on, and the log says so. No when
+    /// no comment approves and the label is judged as any other: the setting
+    /// off, the label itself crediting, no comment naming the sum, or a
+    /// comment state holding it back. A state a person can answer is said
+    /// once on the issue.
+    fn comment_start(&mut self, n: u64) -> CommentStart {
+        if !self.c.comment_approval {
+            return CommentStart::No;
+        }
+        match self.credits.start_credit(n) {
+            Credit::Credited(c) if c.proof() == tehas_core::credit::Proof::Comment => {
+                CommentStart::Go(c.by().to_string(), when(&c), c.event_id().to_string())
+            }
+            // A read that failed decides nothing: the issue waits with its
+            // label on, as a label whose events could not be read waits.
+            Credit::Not(
+                why
+                @ (Refused::CommentUnread | Refused::CommentMarkUnread | Refused::CommentCapped),
+            ) => {
+                self.comment_said(n, why);
+                CommentStart::Wait
+            }
+            Credit::Not(why) => {
+                self.comment_said(n, why);
+                CommentStart::No
+            }
+            Credit::Credited(_) => CommentStart::No,
+        }
+    }
+
+    /// One line of the log for a comment that does not approve, none for a
+    /// label refusal the label's own line says, and, where
+    /// a person's next step answers it, a comment written once for the
+    /// issue and the state. It ends on the one line a new comment must
+    /// hold, `Start #<n> on <sum>` with the issue's own sum filled in: the
+    /// author's account is what gates the start, not the sum.
+    fn comment_said(&mut self, n: u64, why: Refused) {
+        let (key, ask) = match why {
+            Refused::CommentEdited => (
+                "edited",
+                "An edited approval comment approves nothing, and tehas will not start this issue on one. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, write a new comment that holds only this line and nothing else: {line}",
+            ),
+            Refused::CommentUsed => (
+                "used",
+                "Tehas started a cycle on this issue's approval comment already, and a used comment approves nothing again. The sum in the line at the end is of the issue's title and text as they stand now. To start the issue again with a comment, write a new comment that holds only this line and nothing else: {line}",
+            ),
+            Refused::CommentAuthor => (
+                "author",
+                "Tehas will not start this issue on that approval comment: the account that wrote it may not approve. Only an account on the list of accounts that may approve can, and never the factory's bot or millwright. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, an account on the list writes a new comment that holds only this line and nothing else: {line}",
+            ),
+            // A read of the comments that failed is said here alone. Any
+            // other refusal is the label's, and the label's own line says it.
+            Refused::CommentUnread | Refused::CommentMarkUnread | Refused::CommentCapped => {
+                self.log(format!("wait #{n}: {}", refusal_words(why)));
+                return;
+            }
+            _ => return,
+        };
+        self.log(format!("skip #{n}: {}", refusal_words(why)));
+        // The sum of the text as written: with none read, there is no line
+        // to give, and no reply.
+        let Some(sum) = text::approval_sum(&self.text(n)) else {
+            return;
+        };
+        if !self.dry {
+            self.act(Action::SayOnce {
+                issue: n,
+                key: format!("approval-comment-{key}"),
+                say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
+            });
+        }
     }
 
     /// approval: who applied the label, and whether it approves the issue.
@@ -1822,15 +2179,27 @@ impl<'a> Poll<'a> {
             ));
             return Ok(Err(None));
         }
-        let (who, at) = standing_actor(&ev, label);
-        if !self.c.allowed(&who) {
-            // The millwright's labels are answered on the epic path alone.
-            let granted = matches!(label, "tehas:ready" | "tehas:plan" | "tehas:refine");
-            if !granted || !self.c.is_millwright(&who) {
-                self.deny("skip", n, label, &who);
+        let (who, at) = match self.standing(n, label) {
+            Credit::Credited(c) => (c.by().to_string(), when(&c)),
+            Credit::Not(why) => {
+                let who = self.refused_by(n, label, &ev);
+                if !account_refusal(why, &who) {
+                    self.log(format!(
+                        "skip #{n}: {label} grants nothing: {}",
+                        refusal_words(why)
+                    ));
+                    return Ok(Err(None));
+                }
+                // The millwright's labels are answered on the epic path alone.
+                // The bot's own label is never the millwright's, whatever
+                // the settings name.
+                let granted = matches!(label, "tehas:ready" | "tehas:plan" | "tehas:refine");
+                if !granted || why != Refused::Millwright {
+                    self.deny("skip", n, label, &who);
+                }
+                return Ok(Err(Some(who)));
             }
-            return Ok(Err(Some(who)));
-        }
+        };
         if self.unchanged_since(
             n,
             &at,
@@ -1846,14 +2215,16 @@ impl<'a> Poll<'a> {
 
     /// The bot applied `tehas:ready` here, and the issue has the record of a
     /// plan's start. Nothing more: `plan_start` judges what that is worth.
-    fn planned(&self, n: u64, who: &str) -> bool {
-        !who.is_empty()
-            && account(who) == account(&self.d.bot)
-            && self
-                .s
-                .issues
-                .get(&n)
-                .is_some_and(|i| i.plan_start.is_some())
+    fn planned(&self, n: u64) -> bool {
+        matches!(self.standing(n, READY), Credit::Not(Refused::Factory)) && self.plan_recorded(n)
+    }
+
+    /// The issue has the record of a plan's start.
+    fn plan_recorded(&self, n: u64) -> bool {
+        self.s
+            .issues
+            .get(&n)
+            .is_some_and(|i| i.plan_start.is_some())
     }
 
     /// plan_start: a tehas:ready from the bot never approves anything, except
@@ -1867,23 +2238,43 @@ impl<'a> Poll<'a> {
         if ask != "tehas:ready" {
             return Ok(Planned::No);
         }
-        let ev = self.events(n)?;
-        let (who, at) = standing_actor(&ev, ask);
-        if !self.planned(n, &who) {
+        self.events(n)?;
+        if !self.planned(n) {
             return Ok(Planned::No);
         }
-        let (by, sum) = match self.s.issues[&n].plan_start.clone() {
-            Some(PlanStart::Record { by, sum }) => (by, sum),
-            _ => (String::new(), None),
+        let (who, at) = self
+            .credits
+            .applier(n, GrantLabel::Ready)
+            .map(|(who, at)| (who, tehas_core::time::iso(at)))
+            .unwrap_or_default();
+        let (by, sum, event) = match self.s.issues[&n].plan_start.clone() {
+            Some(PlanStart::Record { by, sum, event }) => (by, sum, event),
+            _ => (String::new(), None, None),
         };
         let by = by.as_str();
-        let c = self.c;
-        let credit = plan_credit(&ev, by, &|l| c.allowed(l), &|l| c.is_millwright(l));
+        // The person's plan label, credited, by the account the record names.
+        let credit = match self.credits.last_application(n, GrantLabel::Plan) {
+            Credit::Credited(c) if !by.is_empty() && c.by() == by => Some(c),
+            _ => None,
+        };
         let Some(since) = credit else {
             return Ok(self.plan_refused(n, "no allowed person's `tehas:plan` is on record for it"));
         };
-        let bot = account(&self.d.bot).to_string();
-        if !sole_application(&ev, ask, &since, &|l| account(l) == bot) {
+        // The record names the one application its start was kept on. A
+        // record that names none, or another, starts nothing: one who
+        // labelled again after the plan was written applies the ready
+        // label themselves. The snapshot read the file as the poll read
+        // it; the writer's edge reads it again before it writes.
+        if event.as_deref() != Some(since.event_id()) {
+            return Ok(self.plan_refused(
+                n,
+                "its record of the start names no application that stands",
+            ));
+        }
+        if !self
+            .credits
+            .factory_sole_since(n, GrantLabel::Ready, &since)
+        {
             return Ok(self.plan_refused(
                 n,
                 "`tehas:ready` was taken off or applied again since the plan was written",
@@ -1895,7 +2286,11 @@ impl<'a> Poll<'a> {
         }
         // The time cannot see a change made before the label went on.
         let t = self.text(n);
-        let plan = text::plan_sum_of(t.title.as_deref().unwrap_or(""), t.body_text());
+        let Some(raw) = t.raw.text() else {
+            self.text_waits(n, None);
+            return Ok(Planned::Refused);
+        };
+        let plan = text::plan_sum_of(t.title.as_deref().unwrap_or(""), raw);
         if sum.as_deref() != Some(plan.as_str()) {
             return Ok(self.plan_refused(n, "its title or text is not the plan tehas wrote"));
         }
@@ -2020,8 +2415,7 @@ impl<'a> Poll<'a> {
             return Ok(false);
         }
         let Some(w) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
-            let repo = self.c.repo.clone();
-            return Err(self.fail(format!("ERROR: gh api repos/{repo}/issues/{n} failed"), 1));
+            return Err(self.fail(issue_unread(n, "to see that it is still open"), 1));
         };
         let kind = match w {
             Work::Unreadable => "unreadable",
@@ -2113,6 +2507,11 @@ impl<'a> Poll<'a> {
         }
     }
 
+    /// The text of the answer work_ok read, as the site holds it.
+    fn work_raw(&self, n: u64) -> Raw {
+        self.work(n).map(|w| w.raw.clone()).unwrap_or_default()
+    }
+
     /// The edit record unchanged_since read, the text an approval binds.
     fn text(&self, n: u64) -> EditRecord {
         self.s
@@ -2163,15 +2562,11 @@ impl<'a> Poll<'a> {
     /// TEHAS_MILLWRIGHT_EPICS and a person's tehas:ready, the millwright
     /// takes the sub-issues.
     fn epic_next(&self, n: u64, ask: &str) -> &'static str {
-        let by = match self.s.issues.get(&n).map(|i| &i.events) {
-            Some(Events::Read(ev)) => standing_actor(ev, ask).0,
-            _ => String::new(),
-        };
-        if ask == "tehas:ready"
-            && self.c.millwright_epics
-            && !self.c.millwright.is_empty()
-            && self.c.allowed(&by)
-        {
+        let by = matches!(
+            self.s.issues.get(&n).map(|i| &i.events),
+            Some(Events::Read(_))
+        ) && matches!(self.standing(n, ask), Credit::Credited(_));
+        if ask == "tehas:ready" && self.c.millwright_epics && !self.c.millwright.is_empty() && by {
             "Its open sub-issues are approved for the millwright, which plans each one that needs it and applies `tehas:ready` to it. To take that back, close this issue or put `needs-human-attention` on it."
         } else {
             "Apply `tehas:ready` to one of its sub-issues instead."
@@ -2194,15 +2589,17 @@ impl<'a> Poll<'a> {
         let Labels::Names(names) = &w.labels else {
             return None;
         };
-        let held = has(names, "needs-human-attention");
+        let held = has(names, ATTENTION);
         if held {
             return None;
         }
-        let Events::Read(ev) = &i.events else {
+        let Events::Read(_) = &i.events else {
             return None;
         };
-        let (by, at) = standing_past_bot(ev, "tehas:ready", &self.c.bot_login);
-        (self.c.allowed(&by) && !at.is_empty()).then_some((by, at))
+        match self.credits.standing_past_bot(p, GrantLabel::Ready) {
+            Credit::Credited(c) => Some((c.by().to_string(), when(&c))),
+            Credit::Not(_) => None,
+        }
     }
 
     /// epic_part: whether the millwright's label on `n` stands on a person's
@@ -2219,14 +2616,21 @@ impl<'a> Poll<'a> {
         let Some((by, at)) = self.epic_stands(p) else {
             return Ok(EpicPart::None);
         };
-        let labels: Vec<String> = self
-            .work(n)
-            .map(|w| w.labels.names().to_vec())
-            .unwrap_or_default();
         let refuse = |why: String| {
             Ok(EpicPart::Refused(format!(
                 "its epic #{p} is approved, but {why}"
             )))
+        };
+        // The parent names it, and it names the parent: both ends of the
+        // link, each from its own read.
+        match self.work(p).map(|w| &w.parts) {
+            Some(Parts::Listed(parts)) if parts.contains(&n) => {}
+            Some(Parts::Listed(_)) => return refuse(format!("#{p} does not list it as a part")),
+            _ => return refuse(format!("the parts of #{p} could not be read")),
+        }
+        let labels: Vec<String> = match self.work(n).map(|w| &w.labels) {
+            Some(Labels::Names(names)) => names.clone(),
+            _ => return refuse("its labels could not be read".into()),
         };
         if let Some(l) = MILLWRIGHT_HELD.into_iter().find(|l| has(&labels, l)) {
             return refuse(format!("it carries `{l}`"));
@@ -2264,8 +2668,7 @@ impl<'a> Poll<'a> {
         // Every edit counts, not only the last.
         if let Some(who) = edited.then(|| edit_holds_of(&t, "", "", &ours)).flatten() {
             if edit_history_unread_of(&t, &ours) {
-                let line = t.history.line();
-                return Err(self.unreadable(&format!("edit history of #{n}"), line));
+                return Err(self.edit_history_unread(n, &t.history));
             }
             return refuse(format!("its text was changed by {who}"));
         }
@@ -2321,14 +2724,17 @@ impl<'a> Poll<'a> {
         let Some(max) = self.c.size_max_files else {
             return Ok(true);
         };
-        let body = match self.work(n).map(|w| &w.body) {
-            None | Some(Text::None) => "",
-            Some(Text::Some(b)) => b,
-            Some(Text::Unreadable) => {
+        let body = match self.work_raw(n) {
+            Raw::Text(b) => b,
+            Raw::Missing => {
+                self.text_waits(n, None);
+                return Ok(false);
+            }
+            Raw::Unreadable => {
                 return Err(self.fail(format!("ERROR: the size of #{n} could not be read"), 1))
             }
         };
-        let files = text::size_files(body, self.c.size_max_bytes, self.c.size_max_lines) as u64;
+        let files = text::size_files(&body, self.c.size_max_bytes, self.c.size_max_lines) as u64;
         if files <= max {
             return Ok(true);
         }
@@ -2355,10 +2761,13 @@ impl<'a> Poll<'a> {
         if !self.c.work_images {
             return Ok(true);
         }
-        let linked = match self.work(n).map(|w| &w.body) {
-            None | Some(Text::None) => false,
-            Some(Text::Some(b)) => text::links(b) > 0,
-            Some(Text::Unreadable) => {
+        let linked = match self.work_raw(n) {
+            Raw::Text(b) => text::links(&b) > 0,
+            Raw::Missing => {
+                self.text_waits(n, None);
+                return Ok(false);
+            }
+            Raw::Unreadable => {
                 return Err(self.fail(
                     format!("ERROR: the text of #{n} could not be read for its links"),
                     1,
@@ -2404,6 +2813,10 @@ impl<'a> Poll<'a> {
     /// image_missing_ok: a text that promises a file and links none waits for
     /// its owner, with nothing on the issue changed.
     fn image_missing_ok(&mut self, n: u64) -> bool {
+        if self.work_raw(n).text().is_none() {
+            self.text_waits(n, None);
+            return false;
+        }
         let Some(word) = self.work(n).and_then(|w| text::promise_of(&w.strings)) else {
             return true;
         };
@@ -2442,7 +2855,15 @@ impl<'a> Poll<'a> {
         if p.reason == "provider-outage" || !p.fresh || !hex {
             return Ok(false);
         }
-        if text::body_sum(self.text(n).body_text()) != sum {
+        // A sum of a form not on record holds on either text; one of the raw
+        // text only on that.
+        let t = self.text(n);
+        let Some(raw) = t.raw.text() else {
+            self.text_waits(n, None);
+            return Ok(true);
+        };
+        let read = !p.raw_form && text::body_sum(t.body_text()) == sum;
+        if text::body_sum(raw) != sum && !read {
             return Ok(false);
         }
         // As `read -r` leaves it: only its first line counts, trimmed of
@@ -2652,7 +3073,7 @@ impl<'a> Poll<'a> {
             if self.d.picked.len() as i64 >= want_all {
                 break;
             }
-            if self.d.picked.contains(&n) {
+            if self.d.picked.contains(&n) || self.unread(n) {
                 continue;
             }
             if kind == 'r' {
@@ -2676,7 +3097,7 @@ impl<'a> Poll<'a> {
             }
             if kind == 'x' && only {
                 self.cand_seen.push(n);
-                if !self.running(n) && n != self.c.control {
+                if !self.running(n) {
                     self.log(format!("wait #{n}: not in the start order (--only)"));
                 }
                 continue;
@@ -2696,15 +3117,6 @@ impl<'a> Poll<'a> {
                 ));
                 continue;
             }
-            if n == self.c.control {
-                if !self.control_skipped {
-                    self.log(format!(
-                        "skip #{n}: the control issue is never worked on (`tehas:ready`)"
-                    ));
-                    self.control_skipped = true;
-                }
-                continue;
-            }
             if self.running(n) {
                 self.log(format!("wait #{n}: its cycle is still running"));
                 continue;
@@ -2713,6 +3125,15 @@ impl<'a> Poll<'a> {
                 continue;
             }
             let host = self.host_start(n);
+            // Blocked counts only from a whole list of labels with no ready.
+            if host.is_none()
+                && self.credits.start_credit(n) == Credit::Not(Refused::CarriedUnknown)
+            {
+                self.log(format!(
+                    "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
+                ));
+                continue;
+            }
             let ask = if host.is_some() {
                 HOST
             } else if has(&labels, "tehas:ready") {
@@ -2722,6 +3143,7 @@ impl<'a> Poll<'a> {
             };
             let mut epic: Option<EpicGrant> = None;
             let mut planned = false;
+            let mut comment_id: Option<String> = None;
             let (who, at) = if let Some(h) = &host {
                 match self.host_ok(n, h) {
                     Some(at) => (HOST.to_string(), at),
@@ -2734,36 +3156,43 @@ impl<'a> Poll<'a> {
                         planned = true;
                         (who, at)
                     }
-                    Planned::No => match self.approval(n, ask)? {
-                        Ok(a) => a,
-                        Err(Some(refused))
-                            if ask == "tehas:ready"
-                                && !refused.is_empty()
-                                && self.c.is_millwright(&refused) =>
-                        {
-                            let ev = self.events(n)?;
-                            let (_, at) = standing_actor(&ev, "tehas:ready");
-                            match self.epic_ready(n, &refused, &at)? {
-                                Some(Some(g)) => {
-                                    let by = g.by.clone();
-                                    epic = Some(g);
-                                    (by, at)
-                                }
-                                Some(None) => continue,
-                                None => {
-                                    self.deny("skip", n, "tehas:ready", &refused);
-                                    self.clear_unauthorised(n, "tehas:ready", &refused);
-                                    continue;
+                    Planned::No => match self.comment_start(n) {
+                        CommentStart::Go(who, at, id) => {
+                            comment_id = Some(id);
+                            (who, at)
+                        }
+                        CommentStart::Wait => continue,
+                        CommentStart::No => match self.approval(n, ask)? {
+                            Ok(a) => a,
+                            Err(Some(refused))
+                                if ask == "tehas:ready"
+                                    && !refused.is_empty()
+                                    && self.millwright_applied(n, ask) =>
+                            {
+                                self.events(n)?;
+                                let at = self.applied_at(n, READY);
+                                match self.epic_ready(n, &refused, &at)? {
+                                    Some(Some(g)) => {
+                                        let by = g.by.clone();
+                                        epic = Some(g);
+                                        (by, at)
+                                    }
+                                    Some(None) => continue,
+                                    None => {
+                                        self.deny("skip", n, "tehas:ready", &refused);
+                                        self.clear_unauthorised(n, "tehas:ready", &refused);
+                                        continue;
+                                    }
                                 }
                             }
-                        }
-                        Err(Some(refused)) => {
-                            if ask == "tehas:ready" {
-                                self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
+                            Err(Some(refused)) => {
+                                if ask == "tehas:ready" {
+                                    self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        Err(None) => continue,
+                            Err(None) => continue,
+                        },
                     },
                 }
             };
@@ -2807,6 +3236,9 @@ impl<'a> Poll<'a> {
                 }
                 d => d,
             };
+            if !self.raw_ok(n) {
+                continue;
+            }
             self.d.picked.push(n);
             ready_picked += 1;
             // A host start takes off a `tehas:ready` that is on the issue too,
@@ -2857,6 +3289,16 @@ impl<'a> Poll<'a> {
                 st.how = "`tehas:plan` label, on a plan with no open points".into();
                 st.extra.approved_label = Some("tehas:plan".into());
             }
+            if comment_id.is_some() {
+                st.verb = "approved by comment".into();
+                st.how = format!("approval comment at {}", st.given_at);
+            }
+            if ask != HOST {
+                st.extra.credit = self.credit_ref(n, planned, epic.as_ref().map(|g| g.epic));
+            }
+            // A hold this decision saw on a list read whole is one the
+            // person's approval answers: the cycle may take it off (N4).
+            st.extra.attention = has(&labels, ATTENTION) && self.credits.labels_whole(n);
             driver.bind(&mut st.extra, &mut st.remove, &labels);
             self.starts.push((n, st));
         }
@@ -2887,6 +3329,34 @@ impl<'a> Poll<'a> {
         Ok(())
     }
 
+    /// The credit a person's label start rests on, as the claim finds it
+    /// again: the plan's on a planned start, the epic's on an epic's, else
+    /// the issue's own start credit. None when it credits nothing, and the
+    /// claim then starts nothing.
+    fn credit_ref(&self, n: u64, planned: bool, epic: Option<u64>) -> Option<CreditRef> {
+        let (kind, issue, credit) = match (planned, epic) {
+            (true, _) => (
+                CreditKind::Plan,
+                n,
+                self.credits.last_application(n, GrantLabel::Plan),
+            ),
+            (false, Some(p)) => (
+                CreditKind::Epic,
+                p,
+                self.credits.standing_past_bot(p, GrantLabel::Ready),
+            ),
+            (false, None) => (CreditKind::Start, n, self.credits.start_credit(n)),
+        };
+        match credit {
+            Credit::Credited(c) => Some(CreditRef {
+                kind,
+                issue,
+                event_id: c.event_id().to_string(),
+            }),
+            Credit::Not(_) => None,
+        }
+    }
+
     /// What every start passes first, before any label changes: systemd's
     /// answer for the first issue's unit (units_ok) and the code index
     /// (index_gate), which names the cycles still running after this poll's
@@ -2897,13 +3367,26 @@ impl<'a> Poll<'a> {
         self.act(Action::IndexGate { running });
     }
 
+    /// The start's own read of the text it records: none, and the issue
+    /// waits before anything of the start is sent.
+    pub(super) fn raw_ok(&mut self, n: u64) -> bool {
+        if self.text(n).raw.text().is_some() {
+            return true;
+        }
+        self.text_waits(n, None);
+        false
+    }
+
     /// The start of a cycle as an action: what start_cycles records and
     /// changes.
     fn act_start(&mut self, n: u64, st: Start) {
         // What the approval binds: the sums and links of the text this poll
         // read, which the record is written from.
         let t = self.text(n);
-        let body = t.body_text();
+        let Some(body) = t.raw.text() else {
+            self.text_waits(n, None);
+            return;
+        };
         let log = if st.given_how == HOST {
             format!("start #{n} ({})", st.verb)
         } else {
@@ -2997,6 +3480,91 @@ fn blockers(body: &str) -> Option<Vec<u64>> {
 }
 
 #[cfg(test)]
+mod apply_tests {
+    use super::*;
+
+    /// A decision that ended in an error applies only its ending actions
+    /// that carry a reason: no label change, no comment, no start.
+    #[test]
+    fn a_decision_that_ended_in_an_error_applies_only_its_reasoned_ending_actions() {
+        let mut d = Decision {
+            actions: vec![
+                Action::StopDone {
+                    issue: 9,
+                    why: match known::read(9, "closed") {
+                        Some(known::Known::Closed(r)) => known::Reason::IssueClosed(r),
+                        _ => unreachable!("closed is a read"),
+                    },
+                },
+                Action::Label(LabelChange::new(9, &[], "f")),
+                Action::Say {
+                    issue: 9,
+                    say: "x".into(),
+                    markers: Vec::new(),
+                },
+            ],
+            ..Decision::default()
+        };
+        assert!(
+            (0..3).all(|i| d.may_apply(i)),
+            "a whole decision applies all"
+        );
+        d.exit = 1;
+        let applied: Vec<usize> = (0..3).filter(|&i| d.may_apply(i)).collect();
+        assert_eq!(applied, vec![0]);
+    }
+
+    /// Of a decision that ended in an error, a start and a planning post
+    /// decided before it are not applied; a sweep and a reap, each with its
+    /// reason, are.
+    ///
+    /// A pinning test: way (2) was built in 4b249d9fd, already on the base
+    /// of the branch, so this cannot fail before its commit.
+    #[test]
+    fn a_start_and_a_planning_post_decided_before_an_error_are_not_applied() {
+        let start = CycleStart {
+            issue: 8,
+            by: "alice".into(),
+            how: String::new(),
+            at: String::new(),
+            given: "approved".into(),
+            remove: Vec::new(),
+            verb: String::new(),
+            log: String::new(),
+            text: false,
+            body_sha256: String::new(),
+            title_sha256: None,
+            links: Vec::new(),
+            extra: StartExtra::default(),
+        };
+        let aged = match known::read(9, "open") {
+            Some(known::Known::Open(read)) => known::Reason::Aged { read, days: 8 },
+            _ => unreachable!("open is a read"),
+        };
+        let d = Decision {
+            actions: vec![
+                Action::Start(Box::new(start)),
+                Action::PlanPost(8),
+                Action::Sweep {
+                    issue: 9,
+                    log: "x".into(),
+                    why: aged,
+                },
+                Action::Reap {
+                    name: "tehas-work-9".into(),
+                    why: "x".into(),
+                    lock: 9,
+                },
+            ],
+            exit: 1,
+            ..Decision::default()
+        };
+        let applied: Vec<usize> = (0..4).filter(|&i| d.may_apply(i)).collect();
+        assert_eq!(applied, vec![2, 3]);
+    }
+}
+
+#[cfg(test)]
 mod label_tests {
     use super::IMPROVEMENT;
 
@@ -3014,7 +3582,8 @@ mod millwright_tests {
     const SUM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn person(by: &str) -> Value {
-        json!({"at": "2026-10-01T00:00:00Z", "by": by, "how": "approved", "body_sha256": SUM, "links": []})
+        json!({"at": "2026-10-01T00:00:00Z", "by": by, "how": "approved", "body_sha256": SUM,
+            "links": [], "proof": "event"})
     }
 
     fn by_millwright(rests_on: Value) -> Value {
@@ -3030,22 +3599,22 @@ mod millwright_tests {
     #[test]
     fn a_base_is_the_persons_approval_a_record_rests_on() {
         let want = json!({"at": "2026-10-01T00:00:00Z", "by": "alice", "how": "approved", "body_sha256": SUM});
-        assert_eq!(record_base(&person("alice")), Some(want.clone()));
+        assert_eq!(record_base(&person("alice"), true), Some(want.clone()));
         assert_eq!(
-            record_base(&by_millwright(person("alice"))),
+            record_base(&by_millwright(person("alice")), true),
             Some(want.clone())
         );
-        assert_eq!(record_base(&by_refresh()), Some(want));
+        assert_eq!(record_base(&by_refresh(), true), Some(want));
     }
 
     #[test]
     fn a_millwrights_record_that_rests_on_no_person_is_no_base() {
-        assert_eq!(record_base(&by_millwright(Value::Null)), None);
+        assert_eq!(record_base(&by_millwright(Value::Null), true), None);
         let twice = by_millwright(by_millwright(person("alice")));
-        assert_eq!(record_base(&twice), None);
+        assert_eq!(record_base(&twice, true), None);
         let mut own = person("alice");
         own["how"] = json!("millwright");
-        assert_eq!(record_base(&own), None);
+        assert_eq!(record_base(&own, true), None);
     }
 
     /// #1967: the host's approval is a base the millwright and a finish may rest
@@ -3055,11 +3624,17 @@ mod millwright_tests {
         let c = crate::Settings::parse(&json!({"TEHAS_ALLOWED_LABELERS": "alice"}));
         let mut host = person("host");
         host["how"] = json!("host");
-        let base = record_base(&by_millwright(host)).unwrap();
+        let base = record_base(&by_millwright(host), true).unwrap();
         assert_eq!(base["how"], "host");
         assert!(base_stands(&c, &base));
-        assert!(base_stands(&c, &record_base(&person("alice")).unwrap()));
-        assert!(!base_stands(&c, &record_base(&person("host")).unwrap()));
+        assert!(base_stands(
+            &c,
+            &record_base(&person("alice"), true).unwrap()
+        ));
+        assert!(!base_stands(
+            &c,
+            &record_base(&person("host"), true).unwrap()
+        ));
     }
 
     /// #2571: the host's approval names no account, so a change in its second
@@ -3068,7 +3643,7 @@ mod millwright_tests {
     fn the_hosts_approval_has_no_approver_to_excuse_a_change_in_its_second() {
         let mut host = person("host");
         host["how"] = json!("host");
-        let base = record_base(&host).unwrap();
+        let base = record_base(&host, true).unwrap();
         assert_eq!(base_approver(&base), "");
         let at = base["at"].as_str().unwrap();
         assert!(tehas_core::events::changed_after(
@@ -3077,7 +3652,7 @@ mod millwright_tests {
             at,
             base_approver(&base)
         ));
-        let own = record_base(&person("host")).unwrap();
+        let own = record_base(&person("host"), true).unwrap();
         assert_eq!(base_approver(&own), "host");
         assert!(!tehas_core::events::changed_after(
             at,
@@ -3089,7 +3664,7 @@ mod millwright_tests {
 
     #[test]
     fn an_approval_whose_account_has_a_newline_on_the_end_is_no_base() {
-        assert_eq!(record_base(&person("alice\n")), None);
+        assert_eq!(record_base(&person("alice\n"), true), None);
     }
 }
 

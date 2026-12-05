@@ -19,7 +19,6 @@ pub fn code_of(text: &str) -> &'static str {
         ("not in the start order", code::NOT_IN_ORDER),
         ("its cycle is still running", code::RUNNING),
         ("a planning session is open", code::PLANNING),
-        ("the control issue is never worked on", code::CONTROL),
         ("a closed issue is never taken", code::CLOSED),
         ("it is a pull request", code::NOT_ISSUE),
         ("a blocked-by link holds it", code::BLOCKED_LINK),
@@ -50,6 +49,12 @@ pub fn code_of(text: &str) -> &'static str {
             "its retry after a provider outage is not started",
             code::PARKED,
         ),
+        (
+            // The read row is of another cycle: the parked cycle's own row
+            // is what the retry must rest on.
+            "its approval names a different cycle",
+            code::PARKED,
+        ),
         ("its last cycle parked", code::PARKED),
         ("its park on record", code::PARKED),
         ("changed since the host approved it", code::TEXT_CHANGED),
@@ -73,6 +78,10 @@ pub fn code_of(text: &str) -> &'static str {
         ("carries tehas:refreshing", code::REFRESH_LANE),
         ("GitHub has not said yet", code::UNREADABLE),
         ("could not be read", code::UNREADABLE),
+        ("were not read whole", code::UNREADABLE),
+        // Credit refused the label event for its pin, ids or times.
+        ("grants nothing", code::NO_APPROVAL),
+        ("chooses no driver this poll", code::NO_APPROVAL),
     ];
     ARMS.iter()
         .find(|(words, _)| text.contains(words))

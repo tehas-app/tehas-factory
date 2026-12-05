@@ -1,0 +1,1007 @@
+//! The poll's read of who credits each approval: the board's history of
+//! each open issue, the issue's own history read whole where the board's
+//! was cut, and the repository's marks read again after those reads, all
+//! judged once by `tehas_core::credit`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+use std::path::Path;
+
+use tehas_core::accounts;
+use tehas_core::credit::{
+    self, Account, Approvers, Approves, Consumed, CreditRead, Credits, IssueRead, PinState,
+};
+use tehas_ports::{
+    Blueprints, Got, HappenedKind, Mark, MarkHeld, OpenWork, Outcome, TicketEvent, TicketKey,
+    Tickets, Took, Unread, Whole, Window, ALL_MAX,
+};
+
+use crate::settings::Settings;
+
+/// The issues a poll reads the whole history of, past which the rest wait
+/// for a later poll.
+pub const OWN_READS_MAX: usize = 20;
+
+/// The reads the credit takes beyond the board's answer.
+pub trait Reads {
+    /// An issue's history of marks and retitles, whole.
+    fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>>;
+    /// The repository's marks.
+    fn marks(&mut self) -> Got<Whole<MarkHeld>>;
+}
+
+/// An issue's history of marks and retitles, read whole: the kinds and the
+/// bound the credit reads histories with, spelled once here. The page's read
+/// of an issue it does not trust whole asks this, so the judge's read and
+/// the page's answer are the one read of the port.
+pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+    // Retitled beside the marks: the read takes the timeline, whose
+    // events carry their ids.
+    let kinds = [
+        HappenedKind::Marked,
+        HappenedKind::Unmarked,
+        HappenedKind::Retitled,
+    ];
+    Tickets::history(
+        t,
+        &TicketKey::Number(n),
+        Window::Whole(ALL_MAX),
+        Some(&kinds),
+    )
+}
+
+impl Reads for dyn Tickets + '_ {
+    fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+        whole_history(self, n)
+    }
+
+    fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+        Tickets::marks(self, ALL_MAX)
+    }
+}
+
+/// An issue's history as the board or its own read gave it.
+type History = Got<Took<TicketEvent>>;
+
+/// The issues a poll reads the comments of for the comment approval, past
+/// which no further issue can be approved by comment this poll.
+pub const OWN_COMMENTS_MAX: usize = OWN_READS_MAX;
+
+/// What the comment approval asks of each issue the board carries ready or
+/// blocked, up to [`OWN_COMMENTS_MAX`] of them: its comments whole, the
+/// sum its approval comment must name, and the comment ids the store says
+/// are already used, with the issue's newest start. `sums` gives the sum
+/// of an issue's title and text as written, as the poll reads them now, None when either could not be read: an issue
+/// with no sum is not read at all. `used` is None when the store's mark of
+/// the used comments could not be read, which no comment then crosses; an
+/// issue the mark simply does not name is read as having used none. An
+/// issue whose comments could not be read is carried as a failed read: it
+/// approves nothing and waits. Past the cap, each issue left unread gets a
+/// line for the log and is carried as capped: it waits too.
+pub fn approves(
+    bp: &mut dyn Blueprints,
+    work: &OpenWork,
+    mark_name: &dyn Fn(&Mark) -> String,
+    sums: &dyn Fn(u64) -> Option<String>,
+    used: Option<&super::store::Used>,
+) -> (BTreeMap<u64, Approves>, Vec<String>) {
+    use tehas_ports::BlueprintNo;
+    let mut map = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut read = 0;
+    for (key, item) in work.items.items() {
+        let (TicketKey::Number(n), Ok(item)) = (key, item) else {
+            continue;
+        };
+        let wants = item
+            .ticket
+            .digest
+            .marks
+            .iter()
+            .any(|m| is_start_mark(&mark_name(m)));
+        if !wants {
+            continue;
+        }
+        let Some(sum) = sums(n.get()) else {
+            continue;
+        };
+        if read == OWN_COMMENTS_MAX {
+            lines.push(format!(
+                "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
+            ));
+            // Carried as capped, so it waits with its label on rather than
+            // being judged on its label alone.
+            map.insert(
+                n.get(),
+                Approves {
+                    comments: Ok(tehas_ports::Whole::new(Vec::new())),
+                    sum,
+                    used: None,
+                    last_start: None,
+                    capped: true,
+                },
+            );
+            continue;
+        }
+        read += 1;
+        let Some(no) = BlueprintNo::new(n.get()) else {
+            continue;
+        };
+        let comments = bp.comments(no, ALL_MAX);
+        map.insert(
+            n.get(),
+            Approves {
+                comments,
+                sum,
+                used: used.map(|u| u.ids.get(&n.get()).cloned().unwrap_or_default()),
+                last_start: used.and_then(|u| u.starts.get(&n.get()).copied()),
+                capped: false,
+            },
+        );
+    }
+    (map, lines)
+}
+
+/// Whether a mark names an issue the poll would start on: the ready label,
+/// or the blocked that stands beside it. The comment approval reads the
+/// comments of these issues and of no others.
+fn is_start_mark(name: &str) -> bool {
+    matches!(
+        credit::GrantLabel::named(name),
+        Some(credit::GrantLabel::Ready | credit::GrantLabel::Blocked)
+    )
+}
+
+/// What the snapshot read that the credit takes: the board's open work,
+/// the issues whose board history the poll does not trust whole, the whole
+/// histories it already read of those issues, and the repository's marks as
+/// read before the histories.
+pub struct Inputs {
+    pub work: OpenWork,
+    pub cut: BTreeSet<u64>,
+    /// The whole histories the snapshot already read of the issues it cut
+    /// short, as [`whole_history`] gives them: the judge takes these rather
+    /// than read again.
+    pub answers: BTreeMap<u64, Got<Took<TicketEvent>>>,
+    pub marks_before: Got<Whole<MarkHeld>>,
+}
+
+/// What the read gives the poll: the credits, and a line for each issue
+/// that waits.
+pub struct Judged {
+    pub credits: Credits,
+    pub lines: Vec<String>,
+}
+
+/// Who may approve, as the settings and `state/account-ids` say: the ids
+/// recorded for the allowed logins, the bot and the millwright. The
+/// millwright is always an app, the factory's own or the one
+/// TEHAS_MILLWRIGHT_APP names, so its id is looked up as the bot's is. A
+/// file that cannot be read allows no one.
+pub fn approvers(home: &Path, c: &Settings) -> Approvers {
+    let listed = accounts::listed(&c.allowed.join(" "), "");
+    let (ids, accts) = match accounts::settled(home) {
+        Ok(p) => (p.ids.clone(), accounts::Accounts::new(listed, p.ids)),
+        Err(u) => (
+            Default::default(),
+            accounts::Accounts::unreadable(listed, &u),
+        ),
+    };
+    let account = |login: &str, key: String| Account {
+        login: login.to_string(),
+        id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+    };
+    Approvers {
+        allowed: accts.listed_ids(),
+        bot: account(&c.bot_login, accounts::bot_key(&c.bot_login)),
+        millwright: (!c.millwright.is_empty())
+            .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
+    }
+}
+
+/// The credits of a poll that read nothing to judge: none.
+pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
+    let unread: Got<Whole<MarkHeld>> = Err(Outcome::Unread(Unread::Cut));
+    credit::judge(CreditRead {
+        pins,
+        marks_before: &unread,
+        marks_after: &unread,
+        approvers,
+        mark_name: &|_| String::new(),
+        issues: &[],
+    })
+}
+
+/// Judge the open work. `cut` names the issues whose board history the
+/// poll does not trust whole beside those the board says it cut: each is
+/// read again on its own, up to [`OWN_READS_MAX`], unless `answers` holds
+/// the whole history the snapshot already read of it, which judges instead
+/// and spends no own read. The marks are read again
+/// when the judge judged one of those histories, by its own read or by
+/// the answer the page already read: with neither, the second answer
+/// could only repeat the queue's, so a poll that judges no such history
+/// asks once (#3821).
+/// `consumed` is the store's mark of how far a start
+/// used up each issue's applications, None when it could not be read.
+/// `approves` is what the poll read of each issue's comments for the
+/// comment approval, for the issues it read them for; None when the
+/// setting is off.
+#[allow(clippy::too_many_arguments)]
+pub fn judge<R: Reads + ?Sized>(
+    reads: &mut R,
+    work: &OpenWork,
+    cut: &BTreeSet<u64>,
+    answers: &BTreeMap<u64, Got<Took<TicketEvent>>>,
+    marks_before: &Got<Whole<MarkHeld>>,
+    pins: &PinState,
+    approvers: &Approvers,
+    mark_name: &dyn Fn(&Mark) -> String,
+    consumed: Option<&BTreeMap<u64, i64>>,
+    approves: Option<&BTreeMap<u64, Approves>>,
+) -> Judged {
+    let mut lines = Vec::new();
+    let mut own = 0;
+    let mut answered = 0;
+    let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
+    for (key, item) in work.items.items() {
+        let (TicketKey::Number(n), Ok(item)) = (key, item) else {
+            continue;
+        };
+        let t = &item.ticket;
+        let history = if !t.history.more && !cut.contains(&n.get()) {
+            Ok(t.history.clone())
+        } else if let Some(got) = answers.get(&n.get()) {
+            // The page read this history of the port already: the same
+            // answer judges, and it spends no own read of the cap. The
+            // read was the page's, not this judge's, and it lies further
+            // in the past than an own read: the marks still ask for their
+            // second answer, so a pin moved since the page can be seen.
+            let got = got.clone();
+            answered += 1;
+            if let Err(o) = &got {
+                lines.push(format!(
+                    "tehas: #{n} waits: its label history could not be read: {}",
+                    o.line()
+                ));
+            }
+            got
+        } else if own == OWN_READS_MAX {
+            lines.push(format!(
+                "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
+            ));
+            Err(Outcome::Unread(Unread::Cut))
+        } else {
+            own += 1;
+            let got = reads.history(*n);
+            if let Err(o) = &got {
+                lines.push(format!(
+                    "tehas: #{n} waits: its label history could not be read: {}",
+                    o.line()
+                ));
+            }
+            got
+        };
+        items.push((
+            n.get(),
+            t.digest.marks.as_slice(),
+            t.digest.marks_held.as_slice(),
+            history,
+        ));
+    }
+    let marks_after = if own > 0 || answered > 0 {
+        reads.marks()
+    } else {
+        marks_before.clone()
+    };
+    let issues: Vec<IssueRead> = items
+        .iter()
+        .map(|(n, carried, held, history)| IssueRead {
+            number: *n,
+            carried: Some(carried),
+            history,
+            consumed: match consumed {
+                None => Consumed::Unread,
+                Some(m) => m.get(n).map_or(Consumed::Never, |t| Consumed::Through(*t)),
+            },
+            approve: approves.and_then(|m| m.get(n)),
+            board: (!held.is_empty()).then_some(held),
+        })
+        .collect();
+    let credits = credit::judge(CreditRead {
+        pins,
+        marks_before,
+        marks_after: &marks_after,
+        approvers,
+        mark_name,
+        issues: &issues,
+    });
+    Judged { credits, lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::board::fake::{label, work};
+    use std::collections::BTreeMap;
+    use tehas_core::credit::{Credit, GrantLabel, Why};
+    use tehas_core::label_pins::Record;
+    use tehas_ports::fake::World;
+    use tehas_ports::{
+        Account as PortAccount, AccountId, AccountKind, Act, At, EventId, Happened, Login, MarkId,
+        Realm,
+    };
+
+    const READY_ID: &str = "LA_ready";
+
+    /// Answers the histories from the world and the marks from `marks`
+    /// in turn, and writes down each call.
+    struct Stub {
+        world: World,
+        marks: Vec<Got<Whole<MarkHeld>>>,
+        calls: Vec<String>,
+    }
+
+    impl Reads for Stub {
+        fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+            use tehas_ports::{Actor, Caller, Scope, Site};
+            self.calls.push(format!("history {n}"));
+            let site = tehas_ports::fake::FakeSite::new(&self.world);
+            let mut t = site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let t: &mut dyn Tickets = &mut *t;
+            Reads::history(t, n)
+        }
+
+        fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+            self.calls.push("marks".to_string());
+            self.marks.remove(0)
+        }
+    }
+
+    fn held(id: &str) -> Got<Whole<MarkHeld>> {
+        Ok(Whole::new(vec![MarkHeld::new(
+            Mark::Act(Act::Approve),
+            MarkId::new(id),
+        )]))
+    }
+
+    /// Ann's ready, with every id a proof needs.
+    fn ready_by_ann() -> TicketEvent {
+        let mut a = PortAccount::new(Realm::CodeHost, Login::new("ann"), AccountKind::Person);
+        a.id = Some(AccountId::new("101"));
+        let mut e = TicketEvent::new(Happened::Marked(Mark::Act(Act::Approve)));
+        e.by = Some(a);
+        e.at = Some(At::new(1_000));
+        e.event_id = Some(EventId::new("LE_one"));
+        e.mark_id = Some(MarkId::new(READY_ID));
+        e
+    }
+
+    /// Open issues 1 to `n`, each carrying ready with ann's event. The
+    /// board answers ready with the pinned id, as a site answers every
+    /// label it carries with one: the judge's board check runs, and a
+    /// test that wants another id seeds it, or clears it to have the
+    /// answer refused (#4050).
+    fn world(n: u64) -> World {
+        let w = (1..=n).fold(World::new(), |w, i| {
+            w.ticket(i, |t| {
+                t.title("t")
+                    .mark(Mark::Act(Act::Approve))
+                    .seeded(ready_by_ann())
+            })
+        });
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
+        w
+    }
+
+    fn approvers() -> Approvers {
+        Approvers {
+            allowed: ["101".to_string()].into(),
+            bot: Account {
+                login: "tehas-bot".to_string(),
+                id: Some("9".to_string()),
+            },
+            millwright: None,
+        }
+    }
+
+    fn pins() -> PinState {
+        let pins: BTreeMap<String, String> =
+            [(label(&Mark::Act(Act::Approve)), READY_ID.to_string())]
+                .into_iter()
+                .collect();
+        PinState::of(&Ok(Record::Kept(pins)))
+    }
+
+    fn judged(n: u64, cut: &[u64], after: Got<Whole<MarkHeld>>) -> (Judged, Vec<String>) {
+        judged_used(n, cut, after, Some(&BTreeMap::new()))
+    }
+
+    fn judged_used(
+        n: u64,
+        cut: &[u64],
+        after: Got<Whole<MarkHeld>>,
+        consumed: Option<&BTreeMap<u64, i64>>,
+    ) -> (Judged, Vec<String>) {
+        let w = world(n);
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![after],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &cut.iter().copied().collect(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            consumed,
+            None,
+        );
+        (j, stub.calls)
+    }
+
+    /// A whole history the page read of the port already judges without a
+    /// second read of the history: the answers are consulted before the
+    /// own reads, and an answer spends no slot of the cap. The credit
+    /// stands on it, as on an own read. An issue the map does not hold is
+    /// read as before, and its failure said as before. The marks still ask
+    /// their second answer.
+    #[test]
+    fn a_history_the_page_already_read_judges_without_a_second_read() {
+        struct Counting {
+            calls: Vec<String>,
+        }
+        impl Reads for Counting {
+            fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>> {
+                self.calls.push(format!("history {n}"));
+                Err(Outcome::Unread(Unread::Cut))
+            }
+            fn marks(&mut self) -> Got<Whole<MarkHeld>> {
+                self.calls.push("marks".to_string());
+                held(READY_ID)
+            }
+        }
+        // #7 and #8 are the issues the page cut short; the rest are whole.
+        let w = world(8);
+        let open = work(&w);
+        let cut: BTreeSet<u64> = [7u64, 8].into_iter().collect();
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(7u64, Ok(took))].into_iter().collect();
+        let mut reads = Counting { calls: Vec::new() };
+        let j = judge(
+            &mut reads,
+            &open,
+            &cut,
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert!(
+            !j.lines.iter().any(|l| l.contains("#7 waits")),
+            "the answer judges without a line: {:?}",
+            j.lines
+        );
+        assert!(
+            j.lines.iter().any(|l| l.contains("#8 waits")),
+            "the unread issue says it waits: {:?}",
+            j.lines
+        );
+        // One own read, for #8 alone, and the marks read after it: the
+        // answer spent no slot of the cap.
+        assert_eq!(reads.calls, ["history 8".to_string(), "marks".to_string()]);
+        // And the answer carries the credit itself, not just the silence:
+        // ann's application through the answer's history credits #7, as it
+        // would from an own read, while #8 waits unread.
+        assert_eq!(
+            why(j.credits.standing(7, GrantLabel::Ready)),
+            None,
+            "#7 stands"
+        );
+        assert_eq!(
+            why(j.credits.start_credit(7)),
+            None,
+            "the answer's application credits a start"
+        );
+        assert_eq!(
+            why(j.credits.standing(8, GrantLabel::Ready)),
+            Some(Why::HistoryUnread),
+            "#8 waits unread"
+        );
+    }
+
+    /// The answers are judged by the same rules as an own read: who
+    /// applied and what the newest event is decide the same way through
+    /// the answers, so a sequence of two accounts is not judged more
+    /// softly for having come from the page.
+    #[test]
+    fn an_answered_history_is_judged_by_the_same_rules_as_an_own_read() {
+        let mallory = |what: Happened, at: i64, event: &str| {
+            let mut m =
+                PortAccount::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Person);
+            m.id = Some(AccountId::new("666"));
+            let mut e = TicketEvent::new(what);
+            e.by = Some(m);
+            e.at = Some(At::new(at));
+            e.event_id = Some(EventId::new(event));
+            e.mark_id = Some(MarkId::new(READY_ID));
+            e
+        };
+        // ann applied, mallory took it off: the newest event is a removal.
+        let mut took = Took::default();
+        took.items = vec![
+            ready_by_ann(),
+            mallory(Happened::Unmarked(Mark::Act(Act::Approve)), 2_000, "LE_two"),
+        ];
+        let (j, calls) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::TakenOff)
+        );
+        assert_eq!(
+            calls,
+            ["marks"],
+            "the answered history pays a marks read only"
+        );
+        // And one account the rules do not allow applied the label: the
+        // answers path refuses it as an own read would.
+        let mut took = Took::default();
+        took.items = vec![mallory(
+            Happened::Marked(Mark::Act(Act::Approve)),
+            2_000,
+            "LE_two",
+        )];
+        let (j, _) = judged_answered(1, &[1], took, held(READY_ID));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::NotAllowed)
+        );
+    }
+
+    /// Judge issue 1 with the whole history `took` answered by the page,
+    /// the marks queue answering `after` once.
+    fn judged_answered(
+        n: u64,
+        cut: &[u64],
+        took: Took<TicketEvent>,
+        after: Got<Whole<MarkHeld>>,
+    ) -> (Judged, Vec<String>) {
+        let w = world(n);
+        let open = work(&w);
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![after],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &cut.iter().copied().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        (j, stub.calls)
+    }
+
+    fn why(c: Credit) -> Option<Why> {
+        match c {
+            Credit::Credited(_) => None,
+            Credit::Not(w) => Some(w),
+        }
+    }
+
+    /// The store's mark of a start spends what it used up, issue by issue,
+    /// and a mark that could not be read credits nothing.
+    #[test]
+    fn the_stores_consumed_mark_spends_the_application_it_used() {
+        let used: BTreeMap<u64, i64> = [(1, 1_000), (2, 999)].into_iter().collect();
+        let (j, _) = judged_used(3, &[], held(READY_ID), Some(&used));
+        assert_eq!(why(j.credits.start_credit(1)), Some(Why::Spent));
+        assert_eq!(why(j.credits.start_credit(2)), None);
+        assert_eq!(why(j.credits.start_credit(3)), None);
+        assert_eq!(j.credits.used_through(3), Some(1_000));
+        let (j, _) = judged_used(1, &[], held(READY_ID), None);
+        assert_eq!(why(j.credits.start_credit(1)), Some(Why::ConsumedUnread));
+    }
+
+    #[test]
+    fn the_board_history_credits_a_whole_read() {
+        let (j, calls) = judged(1, &[], held(READY_ID));
+        assert_eq!(why(j.credits.standing(1, GrantLabel::Ready)), None);
+        assert!(calls.is_empty());
+        assert!(j.lines.is_empty());
+    }
+
+    /// Judge `w`'s issue 1 idle, the marks and the pins standing on
+    /// `READY_ID`: what the board's own ids make of the ready label.
+    fn idle_standing(w: World) -> (Option<Why>, Vec<String>) {
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &Default::default(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&Default::default()),
+            None,
+        );
+        (why(j.credits.standing(1, GrantLabel::Ready)), stub.calls)
+    }
+
+    /// The board's own ids refuse too: a ready label the board saw under
+    /// another id than the pin was recreated between the board read and
+    /// the pins, and the idle judge credits nothing (#4020). The poll
+    /// stays idle: the ids come with the queue's board answer, no further
+    /// call.
+    #[test]
+    fn the_idle_judge_refuses_where_the_board_saw_another_id() {
+        let w = world(1);
+        w.board_id(&Mark::Act(Act::Approve), "LA_board");
+        let (why, calls) = idle_standing(w);
+        assert_eq!(why, Some(Why::PinChangedAtBoard));
+        assert!(calls.is_empty(), "the board's ids ask for no read");
+    }
+
+    #[test]
+    fn the_idle_judge_credits_where_the_board_saw_the_pinned_id() {
+        let w = world(1);
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
+        let (why, calls) = idle_standing(w);
+        assert_eq!(why, None);
+        assert!(calls.is_empty());
+    }
+
+    /// A mark the board answers with no id: the fake's board read refuses
+    /// the ticket for its own key, as the site's board read does. The read
+    /// fails per item, not whole: the page stands (#4050).
+    #[test]
+    fn try_open_work_refuses_a_cleared_board_id_for_its_item_alone() {
+        use tehas_ports::{Outcome, Unread};
+        let w = world(1);
+        w.unseed_board_id(&Mark::Act(Act::Approve));
+        let got = crate::read::board::fake::try_open_work(&w)
+            .expect("the page stands, the refusal is the item's own");
+        let (_, item) = got
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(1))
+            .expect("the page names the ticket");
+        assert_eq!(
+            item.as_ref().err(),
+            Some(&Outcome::Unread(Unread::Malformed)),
+            "the board read refuses the item for its own key, not the page"
+        );
+    }
+
+    /// The same shape on the credit path: the board's answer carries a
+    /// refused item beside creditable ones, refused for its own key. The
+    /// judge skips that item, so no credit stands for it, and the
+    /// creditable ones are judged as if it were not there (#4050).
+    #[test]
+    fn the_judge_credits_nothing_for_an_item_the_queue_refused() {
+        let w = world(2);
+        let mut open = work(&w);
+        let refused = TicketKey::Number(3.try_into().unwrap());
+        let mut items = open.items.into_items();
+        items.push((refused, Err(Outcome::Unread(Unread::Malformed))));
+        open.items = Whole::new(items);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &Default::default(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&Default::default()),
+            None,
+        );
+        for n in 1..=2 {
+            assert_eq!(
+                why(j.credits.standing(n, GrantLabel::Ready)),
+                None,
+                "the refused item does not stop the creditable ones: #{n}"
+            );
+        }
+        assert_eq!(
+            why(j.credits.standing(3, GrantLabel::Ready)),
+            Some(Why::NotJudged),
+            "an item the queue refused is not judged, so it credits nothing"
+        );
+        assert!(stub.calls.is_empty(), "a refused item asks for no read");
+    }
+
+    /// An idle judge makes no read of its own: with no history read between
+    /// them, a second marks answer could only repeat the queue's, so the
+    /// poll does not ask twice (#3821). The verdict stands on the queue's
+    /// read: the marks the stub would have given second are never taken.
+    #[test]
+    fn an_idle_judge_reads_the_marks_no_second_time() {
+        let (j, calls) = judged(2, &[], held("LA_made_again"));
+        assert_eq!(calls, Vec::<String>::new());
+        for n in 1..=2 {
+            assert_eq!(why(j.credits.standing(n, GrantLabel::Ready)), None, "#{n}");
+        }
+    }
+
+    /// The two reads differ only where the judge reads history of its own:
+    /// beside a cut issue, a second answer that moved the pin grants
+    /// nothing, and one that could not be read says so.
+    #[test]
+    fn marks_that_differ_between_the_two_reads_grant_nothing() {
+        let (j, _) = judged(1, &[1], held("LA_made_again"));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::PinChangedBetweenReads)
+        );
+        let (j, _) = judged(1, &[1], Err(Outcome::Unread(Unread::Cut)));
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::MarksUnread)
+        );
+    }
+
+    /// A pin that moved between the reads is refused through the answers
+    /// path too: a poll whose cut issues were all answered by the page
+    /// still reads the marks a second time, so the two reads can differ.
+    /// The answered history is the page's read further in the past than
+    /// an own one, which makes the second answer all the more needed.
+    #[test]
+    fn the_answered_history_refuses_a_pin_moved_between_the_reads() {
+        let w = world(1);
+        let open = work(&w);
+        let mut took = Took::default();
+        took.items = vec![ready_by_ann()];
+        let answers: BTreeMap<u64, Got<Took<TicketEvent>>> =
+            [(1u64, Ok(took))].into_iter().collect();
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held("LA_made_again")],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &[1].into_iter().collect(),
+            &answers,
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(
+            why(j.credits.standing(1, GrantLabel::Ready)),
+            Some(Why::PinChangedBetweenReads)
+        );
+        assert_eq!(
+            stub.calls,
+            ["marks"],
+            "the answered history pays a marks read, not a history read"
+        );
+    }
+
+    #[test]
+    fn the_second_marks_read_comes_after_the_history_reads() {
+        let (j, calls) = judged(3, &[1, 3], held(READY_ID));
+        assert_eq!(calls, ["history 1", "history 3", "marks"]);
+        for n in 1..=3 {
+            assert_eq!(why(j.credits.standing(n, GrantLabel::Ready)), None, "#{n}");
+        }
+    }
+
+    /// An issue whose board history was cut is read again on its own with
+    /// its retitles beside the marks, so the read takes the timeline and the
+    /// ids of its label events stand.
+    #[test]
+    fn two_retitles_do_not_lose_the_ids() {
+        let retitled = |from: &str, to: &str, at: i64| {
+            let mut e = TicketEvent::new(Happened::Retitled {
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+            e.by = ready_by_ann().by;
+            e.at = Some(At::new(at));
+            e
+        };
+        let w = World::new().ticket(1, |t| {
+            t.title("t")
+                .mark(Mark::Act(Act::Approve))
+                .seeded(retitled("a", "b", 900))
+                .seeded(retitled("b", "c", 950))
+                .seeded(ready_by_ann())
+        });
+        w.board_id(&Mark::Act(Act::Approve), READY_ID);
+        let open = work(&w);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &[1].into_iter().collect(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(stub.calls, ["history 1", "marks"]);
+        match j.credits.standing(1, GrantLabel::Ready) {
+            Credit::Credited(c) => assert_eq!(c.event_id(), "LE_one"),
+            Credit::Not(w) => panic!("{w:?}"),
+        }
+    }
+
+    #[test]
+    fn past_the_cap_an_issue_waits_with_one_line() {
+        let n = OWN_READS_MAX as u64 + 1;
+        let cut: Vec<u64> = (1..=n).collect();
+        let (j, calls) = judged(n, &cut, held(READY_ID));
+        assert_eq!(calls.len(), OWN_READS_MAX + 1);
+        assert_eq!(calls.last().map(String::as_str), Some("marks"));
+        assert_eq!(
+            j.lines,
+            [format!(
+                "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
+            )]
+        );
+        assert_eq!(
+            why(j.credits.standing(n, GrantLabel::Ready)),
+            Some(Why::HistoryUnread)
+        );
+        assert_eq!(why(j.credits.standing(n - 1, GrantLabel::Ready)), None);
+    }
+
+    /// Past the cap of comment reads, each issue left unread is said in
+    /// one line and carried as capped: it is not approved by comment this
+    /// poll, and it waits with its label on.
+    #[test]
+    fn past_the_comment_cap_an_issue_is_said_in_one_line_and_waits() {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let n = OWN_COMMENTS_MAX as u64 + 1;
+        let w = world(n);
+        let open = work(&w);
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        let mut bp = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let (map, lines) = approves(&mut *bp, &open, &label, &|_| Some("s".to_string()), None);
+        assert_eq!(map.len(), OWN_COMMENTS_MAX + 1);
+        assert!(map[&n].capped);
+        assert!(map.values().filter(|a| a.capped).count() == 1);
+        assert_eq!(
+            lines,
+            [format!(
+                "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
+            )]
+        );
+    }
+
+    /// The approvers `approvers` reads from `settings` and the text of
+    /// `state/account-ids`.
+    fn approvers_of(name: &str, settings: &Settings, ids: &str) -> Approvers {
+        let d = tehas_core::testdir::TestDir::new(name);
+        let file = d.path().join(tehas_core::accounts::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, ids).unwrap();
+        super::approvers(d.path(), settings)
+    }
+
+    fn millwright(a: &Approvers) -> Option<(&str, Option<&str>)> {
+        a.millwright
+            .as_ref()
+            .map(|m| (m.login.as_str(), m.id.as_deref()))
+    }
+
+    #[test]
+    fn approvers_are_the_recorded_ids_of_the_allowed_logins() {
+        let settings = Settings::parse(&serde_json::json!({
+            "TEHAS_REPO": "acme/widget",
+            "TEHAS_BOT_LOGIN": "tehas-bot[bot]",
+            "TEHAS_ALLOWED_LABELERS": "alice bob",
+            "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+        }));
+        let a = approvers_of(
+            "credit-approvers",
+            &settings,
+            "code-host alice 101\ncode-host mill[bot] 303\ncode-host tehas-bot[bot] 9\n",
+        );
+        // bob has no recorded id: not allowed.
+        assert_eq!(a.allowed, ["101".to_string()].into());
+        assert_eq!(a.bot.id.as_deref(), Some("9"));
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+        let a = approvers_of("credit-approvers-bad", &settings, "not a line\n");
+        assert!(a.allowed.is_empty());
+    }
+
+    /// On a default host the load gives the app's login to the bot and the
+    /// millwright alike, and `tehas ids record` keys it `<slug>[bot]`.
+    #[test]
+    fn the_millwright_that_is_the_bot_has_the_bots_id() {
+        let a = approvers_of(
+            "credit-approvers-default",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "factory-bot[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice",
+            })),
+            "code-host alice 101\ncode-host factory-bot[bot] 9\n",
+        );
+        assert_eq!(a.bot.id.as_deref(), Some("9"));
+        assert_eq!(millwright(&a), Some(("factory-bot", Some("9"))));
+    }
+
+    /// TEHAS_MILLWRIGHT_APP names a second app: the load gives it to
+    /// TEHAS_MILLWRIGHT_LOGIN, and its id is recorded under that login.
+    #[test]
+    fn a_second_app_millwright_has_its_recorded_id() {
+        let a = approvers_of(
+            "credit-approvers-app",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_APP": "mill[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice",
+            })),
+            "code-host alice 101\ncode-host factory-bot[bot] 9\ncode-host mill[bot] 303\n",
+        );
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+    }
+
+    /// A person whose login is the app's slug is recorded bare beside the
+    /// app: the millwright keeps the app's id, not the person's.
+    #[test]
+    fn a_person_named_as_the_millwright_app_lends_it_no_id() {
+        let a = approvers_of(
+            "credit-approvers-person",
+            &Settings::parse(&serde_json::json!({
+                "TEHAS_BOT_LOGIN": "factory-bot[bot]",
+                "TEHAS_MILLWRIGHT_APP": "mill[bot]",
+                "TEHAS_MILLWRIGHT_LOGIN": "mill[bot]",
+                "TEHAS_ALLOWED_LABELERS": "alice mill",
+            })),
+            "code-host alice 101\ncode-host mill 4040\ncode-host mill[bot] 303\ncode-host factory-bot[bot] 9\n",
+        );
+        assert_eq!(millwright(&a), Some(("mill", Some("303"))));
+        assert_eq!(a.allowed, ["101".to_string(), "4040".to_string()].into());
+    }
+}

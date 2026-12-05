@@ -6,6 +6,9 @@
 //! at its revision. A failure sample is gh's error stream, given to the
 //! adapter as `Bounded` would give it. No test calls GitHub.
 
+mod raw_body;
+
+use raw_body::{marked, with_body};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -17,8 +20,9 @@ use tehas_github::markers;
 use tehas_github::GitHub;
 use tehas_ports::laws::{self, markers::Text};
 use tehas_ports::{
-    AccountKind, At, BlueprintNo, BlueprintWrites, Blueprints, Bound, Depth, Got, Lost, Marker,
-    MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Revision, Sent, Took, Unread, Window,
+    AccountKind, At, Blueprint, BlueprintNo, BlueprintWrites, Blueprints, Bound, Depth, Got, Lost,
+    Marker, MarkerEdit, MarkerKind, Outcome, Passing, Pool, Refusal, Relation, Revision, Sent,
+    Took, Unread, Window,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -126,12 +130,15 @@ impl Site {
                 .cloned()
                 .unwrap_or(serde_json::json!({"lastEditedAt": null, "editor": null}))
         };
-        if let Some(ids) = q.split("nodes(ids: [").nth(1) {
-            let ids = &ids[..ids.find(']').ok_or("no ids")?];
+        if q.contains("nodes(ids: $ids)") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
             let nodes: Vec<Value> = ids
-                .split(", ")
+                .into_iter()
                 .map(|id| {
-                    let id = id.trim_matches('"');
                     let mut e = edit_of(id);
                     e["__typename"] = "IssueComment".into();
                     e["id"] = id.into();
@@ -345,13 +352,14 @@ fn page(n: u64, p: usize) -> String {
 
 /// The GraphQL question of issue `n`'s last body edit, as the runner sees it.
 fn body_edit(n: u64) -> String {
-    format!("api graphql -F owner=acme -F name=widget -F number={n} -f query=query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}")
+    format!("api graphql -F owner=acme -F name=widget -F number={n} -f query=query BodyEdit($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}")
 }
 
-/// The GraphQL question of the last edits of the comments `ids`.
+/// The GraphQL question of the last edits of the comments `ids`, each id
+/// a variable of the list `$ids`.
 fn comment_edits(ids: &[&str]) -> String {
-    let ids: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
-    format!("api graphql -F owner=acme -F name=widget -f query=query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: [{}]) {{ __typename ...on IssueComment {{ id lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}", ids.join(", "))
+    let ids: Vec<String> = ids.iter().map(|i| format!("-f ids[]={i} ")).collect();
+    format!("api graphql -F owner=acme -F name=widget {}-f query=query CommentEdits($owner: String!, $name: String!, $ids: [ID!]!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: $ids) {{ __typename ...on IssueComment {{ id lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}", ids.concat())
 }
 
 /// The node id of the sample's third comment, the one whose `updated_at`
@@ -667,19 +675,126 @@ fn more_comments_than_all_takes_is_cut_with_no_page_read() {
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
+/// Issue 9 whose own count of comments says `count` while its list holds
+/// `held`, as GitHub's REST counter can drift from the list.
+fn drifted(count: usize, held: usize) -> Site {
+    let mut site = issue_9(held);
+    site.issues.get_mut(&9).unwrap()["comments"] = count.into();
+    site
+}
+
+fn ids_of(comments: &[tehas_ports::Comment]) -> Vec<String> {
+    comments.iter().map(|c| c.id.as_str().to_string()).collect()
+}
+
+/// The ids `with_comments` gives comments `from..to` of an issue.
+fn made_ids(from: usize, to: usize) -> Vec<String> {
+    (from..to)
+        .map(|i| (2_501_240_000 + i as u64).to_string())
+        .collect()
+}
+
 #[test]
-fn comments_that_do_not_add_up_to_the_issues_count_are_inconsistent() {
-    // A comment came or went between the issue's read and its pages.
-    for count in [2, 4] {
-        let mut site = Site::default().seven();
-        site.issues.get_mut(&7).unwrap()["comments"] = count.into();
-        let (mut gh, _, _) = adapter(site);
-        assert_eq!(
-            gh.blueprint(no(7), Depth::All),
-            Err(Outcome::Unread(Unread::Inconsistent)),
-            "{count}"
-        );
-    }
+fn the_list_is_read_whole_when_the_issues_count_says_fewer() {
+    // The counter says 9, the list holds 20: the read is the list's.
+    let (mut gh, _, calls) = adapter(drifted(9, 20));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 20));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let whole = gh.comments(no(9), Bound::new(50).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 20));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(3) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(17, 20));
+    assert!(last.comments.more);
+    let notes = gh
+        .blueprint(no(9), Depth::Cut { notes: 5 })
+        .unwrap()
+        .comments;
+    assert_eq!(ids_of(&notes.items), made_ids(15, 20));
+    assert!(notes.more);
+}
+
+#[test]
+fn the_list_is_read_as_it_is_when_the_issues_count_says_more() {
+    let (mut gh, _, calls) = adapter(drifted(4, 3));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 3));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(3) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(0, 3));
+    assert!(!last.comments.more);
+}
+
+#[test]
+fn comments_are_read_when_the_issues_count_says_none() {
+    // The counter can leave a whole account's comments out, so 0 is no
+    // proof of none: where comments are asked for, page 1 is read.
+    let (mut gh, _, calls) = adapter(drifted(0, 3));
+    let b = gh.blueprint(no(9), Depth::All).unwrap();
+    assert_eq!(ids_of(&b.comments.items), made_ids(0, 3));
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9.to_string(), page(9, 1)]);
+    let whole = gh.comments(no(9), Bound::new(10).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 3));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(2) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(1, 3));
+    assert!(last.comments.more);
+    // At Cut 0 no comment is asked for, so none is read.
+    calls.lock().unwrap().clear();
+    let cut = gh.blueprint(no(9), CUT0).unwrap();
+    assert!(cut.comments.items.is_empty());
+    assert_eq!(*calls.lock().unwrap(), [ISSUE_9]);
+}
+
+#[test]
+fn a_full_page_is_followed_past_the_page_the_issues_count_ends_on() {
+    // The counter says 150, the list holds 230: pages are read until one
+    // is short, and the issue once more after them.
+    let (mut gh, _, calls) = adapter(drifted(150, 230));
+    let whole = gh.comments(no(9), Bound::new(300).unwrap()).unwrap();
+    assert_eq!(ids_of(whole.items()), made_ids(0, 230));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 1),
+            page(9, 2),
+            page(9, 3),
+            ISSUE_9.to_string()
+        ]
+    );
+    calls.lock().unwrap().clear();
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(10) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(220, 230));
+    assert!(last.comments.more);
+    // More than the bound, found only on reading, is cut.
+    assert_eq!(
+        gh.comments(no(9), Bound::new(200).unwrap()).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+}
+
+#[test]
+fn the_newest_comments_are_found_when_the_issues_count_runs_past_the_list() {
+    // The counter says 250, the list holds 150: the page the counter
+    // points at is empty, so the read starts again from the first page.
+    let (mut gh, _, calls) = adapter(drifted(250, 150));
+    let last = gh.blueprint(no(9), Depth::Last { notes: n32(10) }).unwrap();
+    assert_eq!(ids_of(&last.comments.items), made_ids(140, 150));
+    assert!(last.comments.more);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 3),
+            page(9, 1),
+            page(9, 2),
+            ISSUE_9.to_string()
+        ]
+    );
+}
+
+#[test]
+fn comments_that_do_not_agree_with_themselves_are_unread() {
     // A comment twice.
     let mut site = Site::default().seven();
     let c = site.comments.get(&7).unwrap()[0].clone();
@@ -834,6 +949,96 @@ fn an_answer_of_another_issue_or_project_or_one_missing_a_field_is_unread() {
     }
 }
 
+/// What a blueprint read makes of each body: none and a null are both the
+/// empty body, one that is not text is malformed, and a text is read and
+/// kept whole. A null has an empty raw body, and an answer without a body
+/// none. The answers are the recordings of issues 2824 and 2597, each with
+/// its body changed.
+#[test]
+fn a_blueprint_read_of_each_kind_of_body() {
+    struct Answers(String);
+    impl GhRunner for Answers {
+        fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            match args {
+                ["api", "graphql", ..] => Site::default().graphql_answer(args),
+                _ => Ok(self.0.clone()),
+            }
+        }
+    }
+    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/live-parent");
+    let marked = marked();
+    let json = serde_json::to_string(&marked).unwrap();
+    let mut read = Vec::new();
+    for n in [2824, 2597] {
+        let answer = std::fs::read_to_string(at.join(format!("rest-{n}.json"))).unwrap();
+        let of = |out: String| {
+            GitHub::new("tehas-app/tehas-factory", Box::new(Answers(out)))
+                .on_clock(now)
+                .blueprint(no(n), CUT0)
+        };
+        let own: Value = serde_json::from_str(&answer).unwrap();
+        let own = own["body"].as_str().unwrap().to_string();
+        let with = |body| of(with_body(&answer, "", body));
+        let got = [
+            of(answer.clone()),
+            with(Some(&json)),
+            with(Some("null")),
+            with(None),
+            with(Some("7")),
+        ];
+        read.push((n, own, got));
+    }
+    let malformed = Outcome::Unread(Unread::Malformed);
+    let ends = |of: &[Got<Blueprint>; 5]| of.each_ref().map(|b| b.as_ref().err().cloned());
+    let none = [None, None, None, None, Some(malformed)];
+    assert_eq!(
+        read.iter().map(|r| ends(&r.2)).collect::<Vec<_>>(),
+        [none.clone(), none]
+    );
+    let shown = markers::read(&marked, Some(no(2824))).text;
+    assert!(shown.len() > CUT_TEXT && !shown.contains("<!--"));
+    let texts = |f: fn(&Blueprint) -> Option<String>| -> Vec<_> {
+        (read.iter())
+            .map(|(_, _, got)| got.each_ref().map(|b| b.as_ref().ok().and_then(f)))
+            .collect()
+    };
+    let want = |of: [Option<&str>; 3]| -> Vec<_> {
+        (read.iter())
+            .map(|(_, own, _)| {
+                let [text, null, absent] = of.map(|t| t.map(str::to_string));
+                [Some(own.clone()), text, null, absent, None]
+            })
+            .collect()
+    };
+    assert_eq!(
+        texts(|b| Some(b.body.clone())),
+        want([Some(&shown), Some(""), Some("")])
+    );
+    assert_eq!(
+        texts(|b| b.raw.clone()),
+        want([Some(&marked), Some(""), None])
+    );
+    let held: Vec<_> = (read.iter())
+        .map(|(_, _, got)| got[1].as_ref().unwrap().markers.clone())
+        .collect();
+    assert_eq!(held, [[Marker::HoldCleared], [Marker::HoldCleared]]);
+}
+
+/// The raw body is the answer's own, with its marker and line ends, at
+/// every depth, beside the body read without the marker.
+#[test]
+fn a_blueprint_keeps_its_body_as_the_site_holds_it() {
+    let whole = json::<Value>("issue-7.json")["body"].clone();
+    let whole = whole.as_str().map(str::to_string);
+    let shown = markers::read(whole.as_deref().unwrap(), Some(no(7))).text;
+    let got = [CUT0, Depth::All].map(|depth| {
+        let (mut gh, _, _) = adapter(Site::default().seven());
+        let b = gh.blueprint(no(7), depth).unwrap();
+        (b.body, b.raw)
+    });
+    assert_eq!(got, [(shown.clone(), whole.clone()), (shown, whole)]);
+}
+
 #[test]
 fn no_word_of_gh_leaves_the_adapter() {
     let (mut gh, _) = answering(Err(failed("read-forbidden.stderr")));
@@ -901,6 +1106,28 @@ fn a_persons_issue_answers_a_person_with_its_id() {
     assert_eq!(author.login.as_str(), "alice-dev");
     assert_eq!(author.id.unwrap().as_str(), "200002");
     assert_eq!(author.kind, AccountKind::Person);
+}
+
+#[test]
+fn a_blueprint_names_how_its_author_stands_to_the_project() {
+    for (word, want) in [
+        (Some("OWNER"), Some(Relation::Owner)),
+        (Some("MEMBER"), Some(Relation::Member)),
+        (Some("COLLABORATOR"), Some(Relation::Collaborator)),
+        (Some("NONE"), Some(Relation::Outside)),
+        (Some("SOMETHING_NEW"), Some(Relation::Unknown)),
+        (None, None),
+    ] {
+        let mut site = Site::default().issue(9, "Plan", "T.");
+        let issue = site.issues.get_mut(&9).unwrap();
+        match word {
+            Some(w) => issue["author_association"] = serde_json::json!(w),
+            None => drop(issue.as_object_mut().unwrap().remove("author_association")),
+        }
+        let (mut gh, _, _) = adapter(site);
+        let got = gh.blueprint(no(9), CUT0).unwrap().author_relation;
+        assert_eq!(got, want, "{word:?}");
+    }
 }
 
 // A read of many pages, and the read retry.
@@ -1099,6 +1326,46 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
     assert_eq!(editor.login.as_str(), "maint-ainer");
     assert_eq!(editor.kind, AccountKind::Person);
     assert!(question.edited.is_some());
+}
+
+#[test]
+fn a_comment_naming_an_approval_is_asked_for_its_edit_even_at_its_written_time() {
+    // Times are to the second, so an edit in the second the comment was
+    // written leaves updated_at as created_at. A comment that names an
+    // approval of the issue is asked for its last edit all the same.
+    let maintainer = Some(("User", "Maint-Ainer", 300003));
+    let mut site = issue_9(3);
+    site.comments.get_mut(&9).unwrap()[1]["body"] = "Start #9 on 0123abcd.".into();
+    let site = site.edited("IC_kwDOAbCdEf6Vt0001", maintainer, "2026-11-21T00:00:00Z");
+    let (mut gh, _, calls) = adapter(site);
+    let all = gh.blueprint(no(9), Depth::All).unwrap();
+    let c = &all.comments.items[1];
+    assert!(c.edited.is_some());
+    assert_eq!(c.editor.as_ref().unwrap().login.as_str(), "maint-ainer");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ISSUE_9.to_string(),
+            page(9, 1),
+            comment_edits(&["IC_kwDOAbCdEf6Vt0001"])
+        ]
+    );
+    // Comments that name no approval, or another issue's, are not asked.
+    for body in [
+        "Start #8 on 0123abcd.",
+        "Start #9 on 0123abcd, please.",
+        "A comment.",
+    ] {
+        let mut site = issue_9(3);
+        site.comments.get_mut(&9).unwrap()[1]["body"] = body.into();
+        let (mut gh, _, calls) = adapter(site);
+        gh.blueprint(no(9), Depth::All).unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [ISSUE_9.to_string(), page(9, 1)],
+            "{body}"
+        );
+    }
 }
 
 #[test]

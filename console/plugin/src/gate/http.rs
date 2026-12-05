@@ -1,11 +1,12 @@
-//! One HTTP/1.1 request per connection, read with limits, as
-//! console/mcp/src/http.rs reads one: the head at most 8 KB, the whole request
-//! within 10 seconds, a body only with a Content-Length of at most 16 KiB, and
+//! One HTTP/1.1 request per connection, read with limits: the head at most
+//! 8 KB, the whole request within 10 seconds, a body only with a
+//! Content-Length of at most 16 KiB and only when the route takes one, and
 //! every answer closes the connection. The gate's answers are made in
 //! [`super::Gate::answer`]; this file only reads and writes them.
 
+use crate::{read_by, send};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,9 @@ pub const MAX_HEAD: usize = 8192;
 /// drains.
 pub const MAX_BODY: usize = 16 * 1024;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a closing connection waits for the rest of a request it did not
+/// read, so the close does not reset the answer away.
+pub const LINGER: Duration = Duration::from_secs(1);
 /// The slowest a client may read an answer: past [`IO_TIMEOUT`], one more
 /// second for each this many bytes.
 pub const WRITE_RATE: u64 = 128 * 1024;
@@ -136,54 +140,66 @@ impl Response {
     }
 }
 
-fn read_by(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> Option<usize> {
-    let left = deadline.checked_duration_since(Instant::now())?;
-    stream
-        .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-        .ok()?;
-    match stream.read(buf) {
-        Ok(0) | Err(_) => None,
-        Ok(n) => Some(n),
-    }
+/// A request's head as read, and the bytes of its body that came with it.
+pub struct Head {
+    pub request: Request,
+    /// The body's Content-Length, at most [`MAX_BODY`].
+    pub length: usize,
+    early: Vec<u8>,
 }
 
-/// Reads one request's head, and drains a body of at most [`MAX_BODY`].
-/// Err is the status to answer.
-pub fn read(stream: &mut TcpStream, deadline: Instant) -> Result<Request, u16> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    let mut body = loop {
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let body = buf.split_off(end + 4);
-            buf.truncate(end);
-            break body;
-        }
-        if buf.len() > MAX_HEAD {
-            return Err(431);
-        }
-        match read_by(stream, deadline, &mut chunk) {
-            Some(n) => buf.extend_from_slice(&chunk[..n]),
-            None => return Err(408),
-        }
-    };
-    let req = parse_head(&buf).ok_or(400u16)?;
-    if req.has("Transfer-Encoding") {
+/// Reads one request's head, and none of its body. Err is the status to
+/// answer.
+pub fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<Head, u16> {
+    let (head, early) = crate::read_head(stream, deadline, MAX_HEAD)?;
+    let request = parse_head(&head).ok_or(400u16)?;
+    if request.has("Transfer-Encoding") {
         return Err(411);
     }
-    let len = match req.one("Content-Length").map_err(|Twice| 400u16)? {
+    let length = match request.one("Content-Length").map_err(|Twice| 400u16)? {
         None => 0,
         Some(v) => v.parse::<usize>().map_err(|_| 400u16)?,
     };
-    if len > MAX_BODY {
+    if length > MAX_BODY {
         return Err(413);
     }
-    while body.len() < len {
+    Ok(Head {
+        request,
+        length,
+        early,
+    })
+}
+
+/// Drains the body of `head` by `deadline`, one deadline for all of it.
+/// Err is the status to answer: 408 when it does not come in time.
+pub fn read_body(stream: &mut TcpStream, head: Head, deadline: Instant) -> Result<Request, u16> {
+    let mut got = head.early.len();
+    let mut chunk = [0u8; 2048];
+    while got < head.length {
         match read_by(stream, deadline, &mut chunk) {
-            Some(n) => body.extend_from_slice(&chunk[..n]),
+            Some(n) => got += n,
             None => return Err(408),
         }
     }
-    Ok(req)
+    Ok(head.request)
+}
+
+/// Ends the answer and reads what is left of the request, at most
+/// [`MAX_BODY`] bytes within [`LINGER`], and none of it kept. Closing with
+/// unread bytes would send a reset, which can lose the answer in flight.
+pub fn linger(stream: &mut TcpStream) {
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + LINGER;
+    let mut chunk = [0u8; 2048];
+    let mut left = MAX_BODY;
+    while left > 0 {
+        match read_by(stream, deadline, &mut chunk) {
+            Some(n) => left = left.saturating_sub(n),
+            None => return,
+        }
+    }
 }
 
 pub fn parse_head(head: &[u8]) -> Option<Request> {
@@ -231,27 +247,6 @@ pub fn reason(status: u16) -> &'static str {
         503 => "Service Unavailable",
         _ => "Unknown",
     }
-}
-
-fn send(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> bool {
-    while !bytes.is_empty() {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        else {
-            return false;
-        };
-        if stream.set_write_timeout(Some(left)).is_err() {
-            return false;
-        }
-        match stream.write(bytes) {
-            Ok(0) => return false,
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
-        }
-    }
-    true
 }
 
 /// Writes the answer, its body unless `head` (a HEAD request), within

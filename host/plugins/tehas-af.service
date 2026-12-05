@@ -1,0 +1,48 @@
+# Written by bootstrap.sh for the instance @ID@ (@INSTANCE@). Run it again to change this file: an edit here is lost.
+# The adapter host's fetch-only run (plugin spec 10.8): one pass under the
+# adapter host's user, started by its timer or through the rule of the login
+# user @LOGIN@. It takes its job from @VAR@/fetch, which it only reads, and
+# writes what it fetched to @VAR@/staged. No argument comes on a command line.
+[Unit]
+Description=Tehas: the fetch-only run of the adapter host of the instance @ID@
+ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+
+[Service]
+Type=oneshot
+User=tehas-ad-@ID@
+Group=tehas-ad-@ID@
+# The instance's group, for the spool the login user writes.
+SupplementaryGroups=tehas-@ID@
+ExecStart=@HOME@/tehas/libexec/tehas-adapter --fetch-only
+TimeoutStartSec=15min
+UMask=0027
+ProtectHome=tmpfs
+@HOMETMPFS@
+BindReadOnlyPaths=@HOME@/tehas/libexec
+InaccessiblePaths=-@HOME@/.config/tehas -@HOME@/tehas/state -@INSTANCE@
+ProtectSystem=strict
+ReadOnlyPaths=@VAR@/fetch
+ReadWritePaths=@VAR@/staged
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=1G
+CPUQuota=100%
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy

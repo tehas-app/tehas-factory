@@ -7,8 +7,10 @@
 //! recording cannot hold, an answer that disagrees with itself among them,
 //! run against a runner that answers from a list.
 
+mod raw_body;
 mod replay;
 
+use raw_body::{marked, with_body};
 use replay::{adapter_of, PROJECT};
 use serde::Deserialize;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -19,12 +21,16 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Act, Actor, Bound, ChangeNo, Closer, CommitId, Depth, Filter, Got, HappenedKind, Mark,
-    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, TargetId, Ticket, TicketDigest,
+    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, State, TargetId, Ticket, TicketDigest,
     TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
 /// A project of 102 open tickets, for a list of more than a page.
 const BUSY: &str = "acme/busy";
+
+/// The project of five tickets the list samples name, 20 to 25, its
+/// lists as they were before the live recordings took the project's own.
+const FIVE: &str = "acme/five";
 
 fn adapter() -> GitHub {
     adapter_of(PROJECT).0
@@ -123,7 +129,6 @@ struct OfList {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_ticket_answers_as_each_sample_says() {
     for s in samples::<OfTicket>("own/tickets-ticket.json") {
         assert_eq!(s.op, "Tickets::ticket");
@@ -134,7 +139,6 @@ fn a_ticket_answers_as_each_sample_says() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_history_of_any_kind_answers_as_each_sample_says() {
     for s in samples::<OfHistory>("own/tickets-history-kinds.json") {
         assert_eq!(s.op, "Tickets::history");
@@ -164,7 +168,6 @@ fn the_marks_history_answers_the_same_through_the_port() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn the_parts_answer_as_each_sample_says() {
     for s in samples::<OfParts>("own/tickets-parts.json") {
         assert_eq!(s.op, "Tickets::parts");
@@ -180,12 +183,11 @@ fn the_parts_answer_as_each_sample_says() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_list_answers_as_each_sample_says() {
     for s in samples::<OfList>("own/tickets-list.json") {
         assert_eq!(s.op, "Tickets::list");
         assert!(matches!(s.actor, Actor::Ours(_)), "{}", s.fixture);
-        let got = adapter().list(&s.filter, s.bound);
+        let got = adapter_of(FIVE).0.list(&s.filter, s.bound);
         assert_eq!(got, s.answer, "{:?}: {}", s.filter, s.fixture);
     }
 }
@@ -334,9 +336,8 @@ fn a_ticket_costs_the_issues_read_and_one_question_a_page() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_name_no_mark_can_have_is_kept_once_to_report() {
-    let mut gh = adapter();
+    let mut gh = adapter_of(FIVE).0;
     gh.ticket(&key(20), Depth::All, None).unwrap();
     gh.list(&Filter::default(), bound(50)).unwrap();
     assert_eq!(gh.take_left_out(), ["not a label?"]);
@@ -344,7 +345,6 @@ fn a_name_no_mark_can_have_is_kept_once_to_report() {
 }
 
 #[test]
-#[ignore = "beta.4: hand-made fixture, retarget with the beta.4 kit"]
 fn a_list_of_more_than_a_page_is_whole_and_oldest_first() {
     let open = Filter {
         open: Some(true),
@@ -447,7 +447,11 @@ fn pages_that_disagree_are_inconsistent_and_never_a_part_as_the_whole() {
         Ok(2)
     );
     let asked = asked.lock().unwrap();
-    assert!(asked[0].starts_with("api graphql -F owner=acme -F name=widget -F number=7 -f query="));
+    assert!(asked[0].starts_with(
+        "api graphql -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT"
+    ));
+    assert_eq!(asked[0].matches(" -f types[]=").count(), 14, "{}", asked[0]);
+    assert!(asked[0].contains(" -f query=query IssueEvents("));
     assert!(!asked[0].contains("cursor="));
     assert!(asked[1].ends_with(" -f cursor=A"), "{}", asked[1]);
     // A cursor handed back twice.
@@ -609,8 +613,13 @@ fn the_newest_n_are_read_back_until_no_event_of_their_second_can_be_older() {
 #[test]
 fn a_question_gh_gives_no_reason_for_is_settled_by_the_issues_read() {
     let whole = Window::Whole(ALL_MAX);
-    // Not there.
-    let (mut gh, asked) = stub(vec![Err(": gh exited 1"), Err(": HTTP 404")]);
+    // Not there: the repository's own read answers beside the settling
+    // 404, so a visible repository makes it the issue's own (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
     assert_eq!(gh.history(&key(7), whole, None), Err(Outcome::NotFound));
     assert_eq!(asked.lock().unwrap()[1], "api repos/acme/widget/issues/7");
     // A change's number.
@@ -744,7 +753,6 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
     // Not there, a change's number, a failure, an answer that is no issue.
     let pull = r#"{"number":7,"pull_request":{"url":"x"}}"#.to_string();
     for (answer, want) in [
-        (Err(": HTTP 404"), Outcome::NotFound),
         (Ok(pull), Outcome::NotFound),
         (Err(": HTTP 403"), Outcome::Forbidden),
         (Err("HTTP 502"), SERVER),
@@ -755,6 +763,21 @@ fn a_kind_github_keeps_no_event_of_asks_no_question_and_settles_the_issue() {
         assert_eq!(gh.history(&key(7), whole, priority), Err(want), "{shown}");
         assert_eq!(asked.lock().unwrap().len(), 1, "{shown}");
     }
+    // A 404 is a refused read until the repository itself is read: with
+    // a visible repository it stays the issue's own; a token that cannot
+    // see the repository is refused, not absent (#4083).
+    let (mut gh, asked) = stub(vec![
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
+    assert_eq!(gh.history(&key(7), whole, priority), Err(Outcome::NotFound));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.history(&key(7), whole, priority),
+        Err(Outcome::Forbidden)
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 fn sub(n: u64) -> String {
@@ -916,6 +939,33 @@ fn what_stands_beside_a_ticket_is_whole_or_the_ticket_is_unread() {
     );
 }
 
+/// What a ticket read makes of each body: none, or one that is not text,
+/// is malformed, a null is the empty text, and a text is read and kept
+/// whole. The answers are made by hand: this tests our reader, not what
+/// GitHub sends.
+#[test]
+fn a_ticket_read_of_each_kind_of_body() {
+    let read = |body: Option<&str>| {
+        let rest = with_body(REST, "", body);
+        let answers = vec![Ok(rest), beside("", NO_BLOCKERS, NO_MENTIONS)];
+        cut_ticket(answers).0
+    };
+    let marked = marked();
+    let json = serde_json::to_string(&marked).unwrap();
+    let refused = [read(None), read(Some("7"))].map(|t| t.err());
+    assert_eq!(refused, [Some(MALFORMED), Some(MALFORMED)]);
+    let [null, text] = [read(Some("null")).unwrap(), read(Some(&json)).unwrap()];
+    let shown = tehas_github::markers::read(&marked, key(7).same_item()).text;
+    assert!(shown.chars().count() > 200 && !shown.contains("<!--"));
+    let cut: String = shown.chars().take(200).collect();
+    assert_eq!([&null.text, &text.text], ["", &cut]);
+    assert_eq!(
+        [null.markers, text.markers],
+        [vec![], vec![tehas_ports::Marker::HoldCleared]]
+    );
+    assert_eq!([null.raw, text.raw], [Some(String::new()), Some(marked)]);
+}
+
 fn node(n: u64, labels: &str, total: u64) -> String {
     format!(
         r#"{{"number":{n},"title":"T{n}","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{total},"nodes":[{labels}]}},"parent":null}}"#
@@ -949,14 +999,17 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
     let (mut gh, asked) = stub(vec![page(end, &[node(1, bug, 1)])]);
     assert_eq!(gh.list(&filter, bound(5)).map(|w| w.items().len()), Ok(0));
     let asked = asked.lock().unwrap();
-    assert!(asked[0].starts_with("api graphql -F owner=acme -F name=widget -f query="));
+    // The filter is the document's variables, never its text: the one
+    // fixed list question asks it.
     assert!(
-        asked[0].contains(
-            r#"filterBy: {states: [OPEN], labels: ["bug", "tehas:pause"], milestoneNumber: "3"})"#
+        asked[0].starts_with(
+            "api graphql -F owner=acme -F name=widget -f states[]=OPEN -f labels[]=bug -f labels[]=tehas:pause -f milestone=3 -f query=query IssueList("
         ),
         "{}",
         asked[0]
     );
+    assert!(asked[0]
+        .contains("filterBy: {states: $states, labels: $labels, milestoneNumber: $milestone})"));
     assert!(asked[0].contains("orderBy: {field: CREATED_AT, direction: ASC}"));
     let (mut gh, asked) = stub(vec![page(end, &[])]);
     assert_eq!(
@@ -964,7 +1017,15 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
             .map(|w| w.items().len()),
         Ok(0)
     );
-    assert!(!asked.lock().unwrap()[0].contains("filterBy"));
+    // No filter gives no variable of it: the same document asks it.
+    let all = asked.lock().unwrap()[0].clone();
+    assert!(
+        all.starts_with("api graphql -F owner=acme -F name=widget -f query=query IssueList("),
+        "{all}"
+    );
+    assert!(
+        !all.contains("states[]=") && !all.contains("labels[]=") && !all.contains("milestone=")
+    );
 
     let list = |answers| {
         stub(answers)
@@ -1127,4 +1188,283 @@ fn a_ticket_and_a_list_name_the_ticket_each_is_a_part_of() {
     ));
     let (got, _) = cut_ticket(vec![Ok(REST.to_string()), left_out]);
     assert_eq!(got.map(|_| ()), Err(Outcome::Unread(Unread::Malformed)));
+}
+
+/// One page of the search the recent read asks: `nodes` its hits.
+fn search_page(info: &str, nodes: &[String]) -> Result<String, &'static str> {
+    Ok(format!(
+        r#"{{"data":{{"search":{{"pageInfo":{{{info}}},"nodes":[{}]}}}}}}"#,
+        nodes.join(",")
+    ))
+}
+
+/// A hit of that page: issue `n` open with `labels`, last changed at
+/// `updated`.
+fn hit(n: u64, labels: &str, updated: &str) -> String {
+    format!(
+        r#"{{"__typename":"Issue","number":{n},"title":"T{n}","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/{n}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"{updated}","author":null,"issueType":null,"milestone":null,"labels":{{"totalCount":{},"nodes":[{labels}]}},"parent":null}}"#,
+        labels.matches(r#""name""#).count()
+    )
+}
+
+fn first(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+#[test]
+fn the_recent_read_asks_the_search_and_holds_every_hit_to_the_callers_filter() {
+    let end = r#""hasNextPage":false"#;
+    let awaiting = r#"{"name":"tehas:awaiting-merge"}"#;
+    let paused = r#"{"name":"tehas:pause"}"#;
+    let filter = Filter {
+        open: Some(true),
+        carrying_any: vec![Mark::Act(Act::Pause), Mark::State(State::AwaitingMerge)],
+        ..Filter::default()
+    };
+    let (mut gh, asked) = stub(vec![search_page(
+        end,
+        &[
+            hit(2, awaiting, "2026-01-02T00:00:00Z"),
+            hit(1, paused, "2026-01-01T00:00:00Z"),
+            hit(3, r#"{"name":"bug"}"#, "2026-01-03T00:00:00Z"),
+        ],
+    )]);
+    let got = gh.recent(&filter, first(20)).unwrap();
+    let numbers: Vec<u64> = got
+        .items
+        .iter()
+        .map(|d| match &d.key {
+            TicketKey::Number(n) => n.get(),
+            TicketKey::Key(_) => 0,
+        })
+        .collect();
+    // The site's order stands, a hit the caller's filter does not take is
+    // left out, and nothing waits past this page.
+    assert_eq!(numbers, [2, 1]);
+    assert!(!got.more);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains(
+            r#"q=repo:acme/widget is:issue is:open label:"tehas:pause","tehas:awaiting-merge" sort:updated-desc"#
+        ),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains(" -F first=20 -f query=query SearchIssues("),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains("search(type: ISSUE, query: $q, first: $first)"),
+        "{}",
+        asked[0]
+    );
+    // A page GitHub says has more hits leaves the `more` flag set.
+    let (mut gh, _) = stub(vec![search_page(
+        r#""hasNextPage":true"#,
+        &[hit(1, awaiting, "2026-01-01T00:00:00Z")],
+    )]);
+    assert_eq!(gh.recent(&filter, first(20)).map(|t| t.more), Ok(true));
+    // A hit that is no issue, an answer that is no page, a call that fails.
+    let recent = |answers| stub(answers).0.recent(&filter, first(20)).map(|_| ());
+    assert_eq!(
+        recent(vec![search_page(end, &["null".to_string()])]),
+        Err(INCONSISTENT)
+    );
+    assert_eq!(recent(vec![Ok("[]".to_string())]), Err(MALFORMED));
+    assert_eq!(
+        recent(vec![Err("HTTP 502: Bad Gateway")]),
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        })
+    );
+}
+
+#[test]
+fn the_count_is_the_searchs_own_figure() {
+    let filter = Filter {
+        open: Some(false),
+        carrying: vec![Mark::State(State::Shipped)],
+        ..Filter::default()
+    };
+    let (mut gh, asked) = stub(vec![Ok(
+        r#"{"data":{"search":{"issueCount":4000}}}"#.to_string()
+    )]);
+    assert_eq!(gh.count(&filter), Ok(4000));
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked[0].contains(r#"q=repo:acme/widget is:issue is:closed label:"tehas:shipped" "#),
+        "{}",
+        asked[0]
+    );
+    // The figure alone is asked, so no sort rides along.
+    assert!(
+        asked[0].contains("search(type: ISSUE, query: $q, first: 0) { issueCount }"),
+        "{}",
+        asked[0]
+    );
+    assert!(!asked[0].contains("sort:updated-desc"));
+    drop(asked);
+    // A figure the answer does not hold, and a call that fails.
+    assert_eq!(
+        stub(vec![Ok(r#"{"data":{"search":{}}}"#.to_string())])
+            .0
+            .count(&filter),
+        Err(MALFORMED)
+    );
+    assert_eq!(
+        stub(vec![Err("HTTP 502: Bad Gateway")]).0.count(&filter),
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        })
+    );
+    // A kind or a target is no search word: refused before any request.
+    for filter in [
+        Filter {
+            kind: Some(tehas_ports::Kind::named("Bug")),
+            ..Filter::default()
+        },
+        Filter {
+            target: Some(TargetId::new("3")),
+            ..Filter::default()
+        },
+    ] {
+        let (mut gh, asked) = stub(vec![]);
+        assert_eq!(
+            gh.count(&filter),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.recent(&filter, first(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty());
+    }
+}
+
+// A 404 from a token that cannot see the repository is a refused read,
+// not an answer: it must not read as absent until a read of the
+// repository itself says the token can see it (#4083).
+
+/// The one call that asks whether the token sees the repository.
+const REPO: &str = "api repos/acme/widget";
+
+#[test]
+fn a_blind_token_cannot_make_a_ticket_absent_to_several() {
+    // The issue read says 404 and the repository read says 404 too:
+    // the token cannot see the repository, so no answer was had.
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(Outcome::Forbidden))]);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn a_blind_token_cannot_make_a_history_absent_when_it_settles() {
+    let whole = Window::Whole(ALL_MAX);
+    let (mut gh, asked) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+    ]);
+    assert_eq!(gh.history(&key(7), whole, None), Err(Outcome::Forbidden));
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[2], REPO);
+}
+
+#[test]
+fn a_blind_token_cannot_make_mark_events_absent() {
+    let kinds = [HappenedKind::Marked, HappenedKind::Unmarked];
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.history(&key(7), Window::Whole(ALL_MAX), Some(&kinds)),
+        Err(Outcome::Forbidden)
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn an_absent_ticket_in_a_visible_repository_is_still_absent() {
+    // The repository read answers: the token sees it, so the 404 of
+    // the issue is its own.
+    let visible = Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string());
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), visible]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(Outcome::NotFound))]);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, _) = stub(vec![
+        Err(": gh exited 1"),
+        Err(": HTTP 404"),
+        Ok(r#"{"id":7001,"name":"widget","private":false}"#.to_string()),
+    ]);
+    assert_eq!(
+        gh.history(&key(7), Window::Whole(ALL_MAX), None),
+        Err(Outcome::NotFound)
+    );
+}
+
+#[test]
+fn a_repository_read_that_fails_passes_its_own_failure_through() {
+    let (mut gh, _) = stub(vec![Err(": HTTP 404"), Err(": HTTP 502")]);
+    assert_eq!(gh.several(&[key(7)]), [(key(7), Err(SERVER))]);
+}
+
+#[test]
+fn a_blind_token_cannot_make_a_ticket_absent_to_the_ticket_read() {
+    // The depth read's first call is the issue's own REST read: its 404
+    // asks the repository before it may answer an absence. The token
+    // cannot see the repository, so the read is refused, not an answer
+    // that the issue is gone (#4083).
+    let (mut gh, asked) = stub(vec![Err(": HTTP 404"), Err(": HTTP 404")]);
+    assert_eq!(
+        gh.ticket(&key(7), Depth::Cut { notes: 0 }, None),
+        Err(Outcome::Forbidden)
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+}
+
+#[test]
+fn two_absent_tickets_ask_the_repository_once() {
+    let (mut gh, asked) = stub(vec![
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+        Err(": HTTP 404"),
+    ]);
+    assert_eq!(
+        gh.several(&[key(7), key(8)]),
+        [
+            (key(7), Err(Outcome::Forbidden)),
+            (key(8), Err(Outcome::Forbidden))
+        ]
+    );
+    let asked = asked.lock().unwrap();
+    // The probe sits beside the first settling 404, and the kept verdict
+    // answers the second ticket: no second repository call.
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0], "api repos/acme/widget/issues/7");
+    assert_eq!(asked[1], REPO);
+    assert_eq!(asked[2], "api repos/acme/widget/issues/8");
+}
+
+#[test]
+fn a_pull_request_number_is_no_ticket_without_a_repository_read() {
+    // digest_of answers a pull request NotFound itself: the question
+    // had an answer, so no repository probe is asked.
+    let pull = r#"{"number":7,"pull_request":{"url":"x"}}"#.to_string();
+    let (mut gh, asked) = stub(vec![Err(": gh exited 1"), Ok(pull)]);
+    assert_eq!(gh.parts(&key(7)), Err(Outcome::NotFound));
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }

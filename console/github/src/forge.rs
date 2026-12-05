@@ -149,6 +149,21 @@ pub struct GitHub {
     named: Option<(u64, String)>,
     /// A write of this handle confirmed the repository: none asks again.
     confirmed: bool,
+    /// The verdict of the repository's own read, once a 404 has asked for
+    /// it: a token that cannot see the repository must not have its
+    /// refusal answer as absence (#4083). None until a 404 asks.
+    pub(crate) seen: Option<tehas_ports::Outcome>,
+    /// The accounts the site was given: what the list of pull requests is
+    /// vouched by. None vouches by the process's settings.
+    pub(crate) accounts: Option<std::sync::Arc<tehas_core::accounts::Accounts>>,
+}
+
+/// The question of the repository's id and the name GitHub gives it now.
+const REPOSITORY: &str = "query Repository($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }";
+
+/// The documents this module sends of its own.
+pub(crate) fn corpus() -> Vec<String> {
+    vec![REPOSITORY.to_string()]
 }
 
 /// What a handle learned of its repository's database id.
@@ -186,6 +201,8 @@ impl GitHub {
             asked_name: false,
             named: None,
             confirmed: false,
+            seen: None,
+            accounts: None,
         }
     }
 
@@ -220,6 +237,9 @@ impl GitHub {
     /// Ask gh, keeping the reason a failed call gave. `args` are the words
     /// after gh; `call` is what a [`ForgeError`] names.
     pub(crate) fn call(&mut self, call: &str, args: &[&str]) -> Result<String, ForgeError> {
+        if let Some(why) = crate::corpus::refused(args) {
+            return Err(ForgeError::new(call, why));
+        }
         match self.runner.run(args) {
             Ok(out) => {
                 self.learn(args, &out);
@@ -327,8 +347,8 @@ impl GitHub {
     fn ask_name(&mut self) -> tehas_ports::Got<(u64, String)> {
         let (owner, name) = self.repo.split_once('/').unwrap_or((&self.repo, ""));
         let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-        let query = "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }";
-        let args = ["api", "graphql", "-f", &owner, "-f", &name, "-f", query];
+        let query = format!("query={REPOSITORY}");
+        let args = ["api", "graphql", "-f", &owner, "-f", &name, "-f", &query];
         let out = self
             .call("the repository", &args)
             .map_err(|e| crate::port::unsent(self.outcome(&e)))?;
@@ -394,6 +414,9 @@ impl GitHub {
         args: &[&str],
         input: &str,
     ) -> Result<String, ForgeError> {
+        if let Some(why) = crate::corpus::refused(args) {
+            return Err(ForgeError::new(call, why));
+        }
         self.runner
             .run_input(args, input)
             .map_err(|why| ForgeError::new(call, why))
@@ -407,6 +430,9 @@ impl GitHub {
         call: &str,
         args: &[&str],
     ) -> Result<String, (ForgeError, Option<String>)> {
+        if let Some(why) = crate::corpus::refused(args) {
+            return Err((ForgeError::new(call, why), None));
+        }
         match self.runner.run_answer(args) {
             Ok(out) => {
                 self.learn(args, &out);

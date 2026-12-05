@@ -20,7 +20,7 @@ use std::time::Instant;
 use tehas_core::home::{Home, State, TokenDir};
 
 /// The schema this build's store writes.
-const SCHEMA: u64 = 33;
+const SCHEMA: u64 = 35;
 
 /// A host as the shell's reset() leaves it: both homes made at v0.17.0, a
 /// systemctl that lists `$T/units`, and git a stub that does nothing.
@@ -37,7 +37,12 @@ fn host(name: &str) -> World {
 }
 
 /// The token directories a pack leaves out.
-const TOKENS: [TokenDir; 3] = [TokenDir::App, TokenDir::Cycle, TokenDir::Session];
+const TOKENS: [TokenDir; 4] = [
+    TokenDir::App,
+    TokenDir::Cycle,
+    TokenDir::Session,
+    TokenDir::Logins,
+];
 
 /// `state/` of a home.
 fn st(home: impl AsRef<Path>) -> PathBuf {
@@ -841,6 +846,41 @@ fn a_failed_swap_puts_the_old_state_back_and_leaves_nothing_beside_the_home() {
     assert_eq!(whole(&w), before);
     assert_eq!(read(st(dst(&w)).join("old.txt")), "mine\n");
     assert_eq!(check_of(&w, &dst(&w)).integrity, "ok");
+    assert_eq!(incoming(&w), 0);
+}
+
+/// The swap-failure branch runs the token put-back before it answers: each
+/// of this host's tokens that the move into the store had taken comes back
+/// where it was found, and nothing stands beside the home.
+#[test]
+fn a_failed_swap_puts_the_old_state_back_with_the_host_tokens_in_place() {
+    if root() {
+        eprintln!("SKIP: root can move a directory it may not write");
+        return;
+    }
+    let w = host("swap-tokens");
+    rc(&pack(&w, ""), 0);
+    for t in TokenDir::ALL {
+        let dir = Home::new(dst(&w)).token_dir(t);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("token"), format!("{}\n", t.relative())).unwrap();
+    }
+    let live = lv(dst(&w));
+    chmod(&live, 0o555);
+    let r = unpack(&w, &tar_file(&w));
+    chmod(&live, 0o755);
+    rc(&r, 1);
+    has(&r.out, "could not move live aside");
+    // The tokens the move had taken come back with their files; if the
+    // put-back did not run, the scratch would be gone with them.
+    for t in TokenDir::ALL {
+        assert_eq!(
+            read(Home::new(dst(&w)).token_dir(t).join("token")),
+            format!("{}\n", t.relative()),
+            "the {} token is home",
+            t.relative()
+        );
+    }
     assert_eq!(incoming(&w), 0);
 }
 

@@ -14,7 +14,7 @@ use tehas_core::verb::Verb;
 /// brings it, and taken out only with the feature itself. The shipped features
 /// of the registry (core/src/features.rs) follow these; a building one is not
 /// a word of `features`.
-const FEATURES: [&str; 33] = [
+const FEATURES: [&str; 34] = [
     "status",
     "limit",
     "drain",
@@ -48,6 +48,7 @@ const FEATURES: [&str; 33] = [
     "cycle-ids",
     "questions",
     "events",
+    "config-set",
 ];
 
 /// The longest version text read, which `head -c` kept it to.
@@ -55,14 +56,9 @@ const VERSION_MAX: u64 = 200;
 
 /// Whether the arguments ask for `--json`, or 64 with the usage.
 pub fn words(given: &[String]) -> Result<bool, u8> {
-    match given {
-        [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
-        _ => {
-            eprintln!("usage: tehas api [--json]");
-            Err(64)
-        }
-    }
+    crate::commands::json_only(given).inspect_err(|_| {
+        eprintln!("usage: tehas api [--json]");
+    })
 }
 
 /// The first line of what install.sh wrote, cut as `head -c` cuts it.
@@ -86,8 +82,14 @@ fn split_version(v: &str) -> (Option<String>, Option<String>) {
     if parts.len() == 1 && tehas_core::version::is_tag(v) {
         return (Some(v.to_string()), None);
     }
-    let tehas = (parts.len() == 2).then(|| parts[0].to_string());
-    (tehas, parts.last().map(|p| p.to_string()))
+    let tehas = (parts.len() == 2 && !parts[0].is_empty()).then(|| parts[0].to_string());
+    (
+        tehas,
+        parts
+            .last()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string()),
+    )
 }
 
 fn or_null(v: &Option<String>) -> J {
@@ -244,8 +246,8 @@ mod tests {
         assert_eq!(split_version(""), pair("-", "-"));
         assert_eq!(split_version("v1.2"), pair("-", "v1.2"));
         assert_eq!(split_version("a+b+c"), pair("-", "c"));
-        assert_eq!(split_version("v1.2.3+"), pair("v1.2.3", ""));
-        assert_eq!(split_version("+abc"), pair("", "abc"));
+        assert_eq!(split_version("v1.2.3+"), pair("v1.2.3", "-"));
+        assert_eq!(split_version("+abc"), pair("-", "abc"));
     }
 
     #[test]
@@ -258,7 +260,7 @@ mod tests {
             r#"{"api":1,"tehas":"v1.2.3","commit":null,"repo":"acme/widget","features":["status","#
         ));
         assert!(printed.ends_with(
-            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef"}"#
+            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef"}"#
         ));
     }
 

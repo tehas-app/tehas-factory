@@ -194,6 +194,85 @@ compute on the issue.
   --clear` takes the approval back while no cycle has used it. See
   [tehas start](/api#tehas-start).
 
+### Approving with a comment
+
+Optional, off unless `TEHAS_COMMENT_APPROVAL=on`. On, a person on
+`TEHAS_ALLOWED_LABELERS` can approve the start of an issue with a comment,
+when no label event of an allowed account credits the start.
+
+The comment's whole text is the one line `Start #<number> on <sum>`, with the
+issue's number and the sum of its title and text filled in, and nothing else.
+A period at the end is allowed. The words `Start` and `on` may be in any case,
+and only spaces or tabs may stand between the words. Blank lines before or
+after the line and spaces at its end do not matter. The line must not be
+indented: only up to three plain spaces may stand before it. A line that starts
+with a tab, or with four or more spaces, shows as code on GitHub and approves
+nothing. Any other text in the comment, a quote, a second line or a second
+copy of the line, and the comment approves nothing, so a quote or a "do not
+start" never approves. Such a comment gets no reply, and the log says nothing
+of it. Of the comments that are exactly the line, the newest one by an
+account on the list stands. While there is one, a newer copy of the line by
+an account the list does not name is ignored. The start is recorded as that person's, the same as
+a label's.
+
+The issue must carry `tehas:ready` or `tehas:blocked`, the label the factory
+pinned, applied by any account. The poll reads the comments of an issue for
+approval only while it carries one of the two, and the comment then approves
+the start that label asks for. On an issue that carries neither, a comment
+starts nothing, and nothing on the issue says so.
+
+The sum is the SHA-256, in lowercase hex, of the title and the text as one
+compact JSON list, `["<title>","<text>"]`, each without its carriage returns
+and the white space at its ends. The text is the text as written, the hidden
+notes tehas keeps in it included, as GitHub gives it: the same text the start
+records and the cycle checks. A note added to the text after the comment
+changes the sum, and the comment then approves nothing. When tehas refuses an approval comment, one
+that was edited, used already or written by an account the list does not
+name, it replies once on the issue with the line to copy, the issue's number
+and the sum of the title and text as they stand then filled in. A person can
+also work it out with `gh` and `python3`:
+
+```sh
+gh issue view N --repo OWNER/REPO --json title,body | python3 -c '
+import hashlib, json, sys
+ws = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+i = json.load(sys.stdin)
+pair = [(i[k] or "").replace("\r", "").strip(ws) for k in ("title", "body")]
+text = json.dumps(pair, ensure_ascii=False, separators=(",", ":"))
+print(hashlib.sha256(text.encode()).hexdigest())'
+```
+
+For the title `Ship the gate` and the text `The gate runs on every pull.`,
+the sum is `9ca84ab8df3048b54f3f9225aef058e64dff14ed4c759d0bd9df0ce01897acf6`.
+
+- A comment edited after it was written approves nothing. The log says so at
+  each poll, and tehas replies once on the issue. So does a comment by an
+  account the list does not name, when no account on the list wrote the line.
+- A poll reads the comments of at most 20 issues for approval. Each further
+  issue is not approved by comment in that poll, the log says so, and it waits
+  for a later poll.
+- An issue whose comments, or the marks of its used comments, cannot be read
+  waits for a later poll with its label on, and the log says so.
+- A comment that started a cycle never starts one again. Before the cycle
+  starts, tehas posts a comment on the issue that names the comment's id, and
+  the state store keeps that id for as long as it keeps the issue: a copy of
+  the store put back cannot use the comment a second time. When that comment
+  cannot be posted, asked twice, the cycle does not start.
+- Every start of the issue, whatever started it, spends the comments written
+  before it: only a comment written after the issue's last start approves.
+- With the setting off, the poll reads no comments for approval and a comment
+  approves nothing: what starts a cycle is the label, `tehas start` and the
+  millwright's rules, as above.
+
+The record says which of these an approval rests on: a row of how `approved`
+holds the proof `event` when it rests on a label event, and `comment` when it
+rests on an approval comment; a row of how `host`, from `tehas start`, holds
+`host`. The retry row after a provider outage copies the proof of the row it
+rests on. A row of the millwright or of a refresh holds no proof of its own:
+the cycle reads the row it rests on, which must hold one. Only a row whose
+proof stands starts a cycle or is rested on, as above. See
+[the record](/tools-dispatch#tehas-dispatch).
+
 The factory works on open issues only. A closed issue is never taken, and the
 number of a pull request is never taken, open, merged or closed. A label does
 not change that. Before it marks an issue `tehas:running` the dispatcher asks
@@ -207,15 +286,11 @@ that mark off without a word. The queue
 and the dashboard list open issues, so a closed one that still carries a
 factory label is not counted in line or as being worked on.
 
-The control issue, the one `TEHAS_CONTROL_ISSUE` names and the one that carries
-`tehas:pause`, is never worked on. It holds the pause switch and no outcome, so
-a cycle on it would spend a slot and model time on the switch itself. Whoever
-applies `tehas:ready` or `tehas:plan` to it, and whoever answers `retry` to
-its question, starts nothing: no cycle, no planning turn, no retry. The poll
-changes no label of it, and says so once, in one line of `logs/dispatch.log`
-as it says a label from an account that is not allowed: `skip #N: the control
-issue is never worked on`. The dashboard and `tehas status` do not count it in
-line.
+An old control issue is an ordinary open issue: a `tehas:ready` on it asks
+for a start as on any other issue, a `tehas:plan` on it opens a planning
+turn, an answered `retry` on it starts again, and the poll labels it as it
+labels any other. Pause is the host flag alone (see `tehas pause` and `tehas
+resume`).
 
 ## 3. What happens next
 
@@ -238,9 +313,9 @@ Blocked by #12 and #34.
 
 Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when GitHub does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off.
 
-An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue GitHub already answers for, so a GitHub without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a millwright, your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
+An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue GitHub already answers for, so a GitHub without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
-An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. The control issue is never labelled, and a paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still GitHub's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
+An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. A paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still GitHub's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
 
 With `TEHAS_SIZE_MAX_FILES` set on the instance, an issue whose own body names more files than that number is not started either. The dispatcher reads the count off the approved text itself: a path is what stands between two ticks and holds a `/` or ends in `.sh`, `.rs`, `.md`, `.json`, `.toml` or `.yml`, and one path counts once however often it is written. Such an issue is a stack of changes wearing the shape of one issue, and a cycle on it spends its explore and its plan before it parks. The dispatcher takes `tehas:ready` off, puts `needs-human-attention` on, and says the count, the setting and the way out in one comment: narrow the issue to the part one cycle can make, or split it into issues of that size, then apply `tehas:ready` to one of them. The hold belongs to `tehas:ready` alone, so it holds nothing else back: an answered retry, a refresh of the bot's own pull request and a `tehas:plan` session start as they did. Unset, the dispatcher never asks, and a wide issue starts as any other.
 
@@ -283,7 +358,10 @@ once and its claims go without an assignee. Unset, nobody is assigned.
 `tehas:ready` from an allowed labeller starts a fresh cycle whatever else the
 issue carries. tehas's labels of the earlier outcome go when the cycle starts.
 `needs-human-attention` stays until the cycle runs: the cycle starts with
-`--restart`, and pi-rukas takes the label off as it begins. The dashboard
+`--restart`, and pi-rukas takes the label off as it begins. A fresh start
+whose poll did not see the label on a list read whole refuses instead:
+nothing runs, the log says why, and the label waits for an answer and a new
+approval. The dashboard
 counts an issue with `tehas:running` as running, whatever else it carries. On
 an issue whose cycle is still running, the label waits: a fresh cycle starts
 when that one has ended. Remove the label before then to withdraw it.
@@ -305,14 +383,12 @@ issue, not what the close event recorded, so a pull request that merely names
 the issue in its text is on it. `console tidy run` reads what closed the issues it
 tidies and adds the label in the call that strips their state labels, so the
 label says one thing, that a merge closed the issue, whatever the queue's list
-happened to hold. Two commands
-put the label from a merged closer, and both make the one read of
-the query of `console/ops/src/shipped.rs` and go by the same rule:
-`console tidy run` in the edit that takes the state labels off, and
+happened to hold. Two commands put the label from a merged closer, and both
+make the one read of the query of `console/ops/src/shipped.rs` and go by the
+same rule: `console tidy run` in the edit that takes the state labels off, and
 `tehasbot status` from its own read of the list for any issue missing it.
 `console tidy run` is the one that says what it did in
-`~/tehas/logs/dispatch.log`. Neither gives it to the control issue. An issue
-that already carries the label is not
+`~/tehas/logs/dispatch.log`. An issue that already carries the label is not
 labelled again, and one that the read could not answer is never labelled on a
 guess: its state labels still come off and the tidy line says no merged pull
 request was read as the closer, or, when the whole read failed, that the read
@@ -857,7 +933,10 @@ factory is waiting on and names the label.
 The next cycle starts in a fresh workspace, with `--restart` when the issue
 carries `needs-human-attention`. That flag is the answer the label asks for:
 pi-rukas lets the cycle past its check of the label, and the cycle takes the
-label off on the host before its runner starts. Branches and
+label off on the host before its runner starts. The answer, the reply and
+the outage retry pass the check because each read the label on purpose when
+it decided to start. Any other start that did not see it there, other than
+one made by hand, refuses with a log line and the label stays. Branches and
 commits the earlier attempt pushed are kept on GitHub. What it left only on the
 host, such as commits on worktrees that were never pushed, is moved to
 `~/tehas/work/tehas-<issue>.before-retry` and stays there until the retry it
@@ -865,16 +944,23 @@ was kept for ends, whatever its end: merged, handed off or parked. Only the late
 attempt is kept: a second retry replaces it, unless the attempt before cloned
 no workspace, which leaves the older copy beside the new one. Recover what you
 need from a stopped cycle before you retry twice. Nothing is kept for ever: the
-dispatcher's poll removes an issue's kept workspaces at once when the issue is
-closed, since a closed issue never resumes, and otherwise once no cycle has run
-on it for `TEHAS_WORKSPACE_KEEP_DAYS` days (7 by default), three issues a poll
-at most, and logs each removal. With them go
+dispatcher's poll removes an issue's kept workspaces at once when the issue's
+own read that poll says it is closed, since a closed issue never resumes, but
+never in the poll that stops its cycle. Otherwise they go once the issue was
+read open and no cycle has run on it for `TEHAS_WORKSPACE_KEEP_DAYS` days (7 by
+default), three issues a poll at most, and each removal is logged. An issue the
+poll could not read, or did not read, is never taken as closed: what it left
+stays, however old. An issue the poll could not read is held, and that poll's
+log says why it holds it: `skip #N: it could not be read this poll (...)`. An
+issue that was deleted, or moved to another repository, cannot be read again,
+so what it left stays until a person removes it with `tehas stop <issue>`.
+With them go
 what the cycle left outside its workspace: the agents' transcripts in
 `~/.pi/agent/ensemble-runs/issue-<issue>`, the console
 `~/tehas/live/console-<issue>.txt`, and the transcripts of the issue's planning
 session, `~/.pi/agent/ensemble-runs/plan-<issue>`. An issue whose workspace is
 already gone loses those three on their own, on the same rule: the issue's lock
-free and none of them touched for that many days, or the issue closed. The lock has to be a lock file: as
+free and none of them touched for that many days, or the issue read closed. The lock has to be a lock file: as
 with `tehas stop`, one that is a link or a directory says nothing about the
 issue, and the poll removes nothing of it and says so. An issue the poll cannot
 date is kept too, as `tehasbot clean` keeps what it cannot date, and is tried
@@ -985,10 +1071,15 @@ no ask:
   with `<!-- tehas:finish issue=<n> result=stopped by=poll -->`, and the cycle
   waits for an ask with `tehas:finish`. The reply points to [Finishing a
   stopped cycle](#finishing-a-stopped-cycle) for the ask's marked comment.
+- The tries stop too when the approval the cycle rests on holds no proof, or
+  is by an account that no longer may label: the log says `auto-finish #<n>:
+  stopped: the approval its cycle rests on has no proof, or is by an account
+  that no longer may label`. The issue is told once, as with the other stops.
 - An issue that carries `tehas:finish` is the ask's: the ask runs its finish
-  and removes the record, so the finish runs once. A running issue waits. An
-  issue that is closed, carries `tehas:ready`, `tehas:running` or
-  `tehas:awaiting-merge`, or no longer carries `needs-human-attention`, has its
+  and removes the record, so the finish runs once. A running issue waits, and
+  so does one whose own read does not show `needs-human-attention`: a label
+  missing from a read is not taken as removed. An issue that is closed, or
+  carries `tehas:ready`, `tehas:running` or `tehas:awaiting-merge`, has its
   record removed and nothing runs.
 
 Nothing else is finished on its own: a request's own 4xx, a handoff comment
@@ -1177,7 +1268,11 @@ when you answer `End this planning session`, when an answer arrives after
 `TEHAS_PLAN_MAX_TURNS` turns (20 unless the instance says otherwise) have
 run, or when the issue is closed or loses `tehas:question`. The first two
 remove the factory's labels from the issue, `needs-human-attention` included,
-and say so in one comment. To plan again, apply `tehas:plan` again.
+and say so in one comment. To plan again, apply `tehas:plan` again. A session
+ends on a lost label only when the issue's own history says `tehas:question`
+came off. A session whose issue never carried `tehas:question` is not ended by
+tehas: a person ends it by closing the issue. One whose issue the poll could
+not read stays open until a later poll reads it.
 
 If a turn does not finish, for example because the host restarted, the bot says
 so in a comment that names the log, and the issue gets `needs-human-attention`
@@ -1218,8 +1313,7 @@ label off and a timeline cut right after it still ends on an application;
 an issue the page gave no timeline at all is always
 read again, and the only label the queue does not ask about is `tehas:running`,
 which the bot applies itself and whose park rests on the lock file rather than
-the timeline; the control issue is asked about with no label exempt, because
-its `tehas:pause` history holds the whole factory), the decision, the actions,
+the timeline), the decision, the actions,
 and the end every
 poll that held the lock has. Each write to GitHub goes through the state
 store's action journal first, and a poll begins by settling the writes a poll
@@ -1243,7 +1337,9 @@ is the text it wrote: a title the plan kept, or a body that says
 minute (a 5xx, a bare 403, or its bound) is tried once more after a short
 wait, at most six times a poll; `tehasbot status` and `console tidy run` follow the
 same rule for their reads. A read that still failed is a line that names gh's
-error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`).
+error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`),
+the words of a limit before any status, wherever gh printed them. A 5xx, a
+time-out or a reset beats the limit's words, because a write may have been taken.
 It goes on `~/tehas/state/github-failures` as a fixed line in tehas's words
 for its kind (`GitHub failed with a server error`), the record of the last ten
 minutes that health counts: three or more warn, and `tehas status` prints a
@@ -1355,36 +1451,25 @@ lines in `tehas history` carry `auto`.
 
 ## Pause and resume
 
-Two switches stop the factory. Either one is enough.
+One switch stops the factory: this host's flag.
 
-**`tehas pause [--reason TEXT]`** sets the switch on this host: a flag,
+**`tehas pause [--reason TEXT]`** sets it: a flag,
 `~/tehas/state/pause.json`, holding who set it, when and why, in a file only the
 account that ran the command can read. It asks GitHub nothing, so a host can be
 paused when GitHub cannot be reached. `tehas pause` again succeeds and keeps the
-first flag. **`tehas resume`** removes it, and the name the flag is written
-through with it, and says so when the factory stays
-paused for the other switch.
+first flag, except over the update's hold of a failed carry read: there it
+writes a flag of the operator's own, which no later read lifts.
+**`tehas resume`** removes the flag, and the name the flag is written
+through with it. It asks GitHub nothing.
 
-**`tehas:pause`** on the control issue, the one `TEHAS_CONTROL_ISSUE` names (in
-the example, issue 1), is the switch that works from away from the host. It works
-one way. Anyone who may label the repository may apply it, because stopping is
-the safe direction. Only an account in `TEHAS_ALLOWED_LABELERS` lifts it: when
-the label is gone and the `tehas:pause` event with the latest stamp on the
-control issue is a removal by anyone else, names nobody, or is an application no
-event took back, the poll starts nothing and says what it found. Deleting or
-renaming the label itself is the last of those: no account was asked to lift the
-pause, so it holds. To resume from away, an allowed account applies
-`tehas:pause` and takes it off again. A poll that cannot read the control issue's
-label events starts nothing.
-
-While either switch is set the poll starts nothing: no cycle, no planning turn,
+While the flag is set the poll starts nothing: no cycle, no planning turn,
 no answer to a planning question, no retry by an answer. A cycle already running
 finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints a line for each switch that is set, with when the
-flag was written and why; the dashboard says the factory is
+already done. `tehas status` prints one line for the flag, with when it was
+written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
 The reason is written to the flag and shown on pages that may be public, so write
@@ -1399,7 +1484,7 @@ One setting decides every write. On the host each `gh` goes through the shim in 
 
 A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The image's `gh` refuses every call that may write, by the same rule: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, and a few more), and anything else is a write. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The image's `gh` has this only from the release that brought the setting: rebuild the image with `install.sh` before you turn it on. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by GitHub. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 
-The labels that hold the queue are never written, so `tehas:ready` stays on an issue after its cycle starts. The dispatcher keeps each start that worked in `state/read-only/<issue>.json` instead, and starts nothing more on an issue that has one, a cycle or a planning session: a dry run says `skip #7: read-only, and this host started it before`. Remove the file to start the issue again.
+The labels that hold the queue are never written, so `tehas:ready` stays on an issue after its cycle starts. The dispatcher keeps each start that worked in `state/read-only/<issue>.json` instead, and starts nothing more on an issue that has one, a cycle or a planning session: a dry run says `skip #7: read-only, and this host started it before`. Remove the file to start the issue again. When `state/read-only` is there but cannot be read, the dispatcher's poll ends before any start, and `tehasbot status`, the dashboard's snapshot the poll runs, logs `WARN state/read-only cannot be read` in the dispatcher's log and lists no read-only start in `live/status.json`.
 
 `tehas status --json` says `"readOnly": true`, so a program that starts the factory can confirm it first. The [dashboard](/dashboard) shows "read-only" and a list of read-only results: each start, its branch and workspace, and the pull request it would have opened.
 
@@ -1530,6 +1615,12 @@ exits 78.
   oversubscribe the slice, and on a host with many CPUs the ceiling would
   fall below the reserve. To run more cycles side by side, raise it and the
   host's memory together: 6 on a 64 GiB host gives each container 8 GiB.
+  `tehas config set` changes it, or `TEHAS_MAX_CYCLES`, on a running
+  factory, and the next poll takes it (see
+  [tehas config](/tools-control#tehas-config)). A raise that would lower the
+  container ceiling while a cycle runs is refused with 75 and writes nothing,
+  because a running cycle sizes its next container with the count it started
+  under: run `tehas drain` first.
 - No new cycle while the whole slice stalls on memory: `full avg60` of its
   memory pressure above 10 while more than half of the slice is promised.
   Below that the pressure is one container at its own ceiling, which a new
@@ -1587,8 +1678,11 @@ exits 78.
   is refreshed first`. It takes seconds to minutes. Its end starts the poll
   that starts the cycles. Planning turns are not held by it.
 - A slot is never kept by work that is done. Each poll stops a running
-  cycle whose issue is closed, or whose pull request, opened by the bot since
-  the cycle began, is merged or closed. It is stopped as stopping its unit
+  cycle whose issue its own read that poll says is closed, or whose pull
+  request, opened by the bot since the cycle began, is merged or closed. The poll reads the bot's pull
+  requests whole for this, and the newest of the issue's own branch decides;
+  when they cannot be read whole, no cycle is stopped for its pull request
+  that poll, and the log says so. It is stopped as stopping its unit
   does: the container goes, the lock is released and `tehas:running` comes
   off. The log says `stop #N: <reason>`. A merged one is reported as merged,
   one whose issue was closed only loses `tehas:running`, and one whose pull
@@ -1597,10 +1691,16 @@ exits 78.
   its comment names the workspace it left (`~/tehas/work/tehas-<issue>`) when
   there is one, and says the cycle left none when there is not. tehas removes a
   workspace only when the cycle ends with its change merged, or hands off with
-  its pull request open for a human to merge. A poll that cannot read the
-  issue or the pull requests ends there: it stops nothing, starts no cycle and
-  sweeps no kept workspace, so a cycle is never given up on a guess and holds
-  its slot until a later poll can ask. The slot is filled on the same poll.
+  its pull request open for a human to merge. An issue missing from every list
+  the poll read is never taken as closed. An issue the poll cannot read is
+  held: nothing of it is started, stopped, removed, finished or written to,
+  the log says `skip #N: it could not be read this poll (...)` once, and the
+  poll decides the rest. So a cycle is never given up on a guess and holds its
+  slot until a later poll can read its issue. When the decision itself ends in
+  an error, the poll applies only what ends work for a reason it read that
+  poll: the stops, the removals of what a cycle left, the closes of planning
+  sessions and the removals of containers no cycle holds. Nothing starts, no
+  label changes and no comment is posted. The slot is filled on the same poll.
   And a cycle that ends starts a poll at once
   (`tehas-dispatch.service`), so its slot does not wait for the timer. If a
   poll is running then, systemd takes that start as the running poll, which
@@ -1852,7 +1952,7 @@ the journal: what it refuses
 to do before it can open the log - settings it will not accept, another run
 holding its lock, a state directory it could not make - is in
 `journalctl --user -u tehas-clean` and in no log file. The command starts no
-work, so the pause label does not hold it. A step that fails is logged as a
+work, so the pause flag does not hold it. A step that fails is logged as a
 warning, the other steps still run, and the exit status is non-zero.
 
 **To turn it on**, enable the timer, which `install.sh` and `tehas update`
@@ -1926,37 +2026,47 @@ answer `millwright` for a run recorded under the old word. The `plan.json` of
 `tehas export` lists an answer's mark as `millwright` alone. [`tehas
 api`](/api#tehas-api) names it `millwright`.
 
-- **It is the bot.** The millwright is the factory's GitHub App, the login in
-  `~/tehas/state/github/login`; it is not a setting. `tehasbot github-token
-  --check` prints it (`acting as <slug>[bot]`), and so does
-  `tehasbot github-token --login`. GitHub's REST API names an
-  App with `[bot]` and its GraphQL API without, so tehas takes the two as one
-  account, and no other. Because every agent posts as the bot, a `tehas:ready`
-  from the bot is never a person's approval. It is never one of `TEHAS_ALLOWED_LABELERS`: loading the settings
-  stops with 78. Before the app's login is known there is no millwright, and
-  the account's labels count as any outsider's. `TEHAS_MILLWRIGHT_LOGIN` is
-  not a setting: a line in `instance.env` stops every command with 78. The
-  approval record names
-  the millwright without `[bot]`.
+- **By default, it is the bot.** The millwright is the factory's GitHub App,
+  the login in `~/tehas/state/github/login`; it is not a setting. `tehasbot
+  github-token --check` prints it (`acting as <slug>[bot]`), and so does
+  `tehasbot github-token --login`. GitHub's REST API names an App with
+  `[bot]` and its GraphQL API without, so tehas takes the two as one account,
+  and no other. Because every agent posts as the bot, a `tehas:ready` from
+  the bot is never a person's approval. A `tehas:ready`, `tehas:plan` or
+  `tehas:refine` the bot applies is never the millwright's either, whatever
+  the settings say. So the bot as millwright answers questions and asks for
+  finishes, but its labels never start or plan an epic's part: that needs a
+  second app (below). The bot is never one of `TEHAS_ALLOWED_LABELERS`:
+  loading the settings stops with 78. Before the app's login is known there
+  is no millwright, and the account's labels count as any outsider's.
+  `TEHAS_MILLWRIGHT_LOGIN` is not a setting: a line in `instance.env` stops
+  every command with 78. The approval record names the millwright without
+  `[bot]`.
 - **Or a second app.** `TEHAS_MILLWRIGHT_APP=<slug>[bot]` in `instance.env`
   makes that app the millwright in place of the factory's own. The factory
   still acts as its own app, and its bot's `tehas:ready` then counts as any
-  outsider's: agents post as the bot, so they cannot act as the millwright. `tehas
-  update` records the second app's user id beside the labellers' (see
+  outsider's: agents post as the bot, so they cannot act as the millwright.
+  The epic grant (below) works only this way. `tehas update` records the
+  second app's user id beside the labellers' (see
   [Accounts by user id](/tools-update#accounts-by-user-id)).
 - **Its `tehas:ready` starts nothing.** The poll takes it off and says so, as
-  it does an outsider's, except on an epic's part (below). 2.0 took out the
-  grant that let it start a cycle again on an issue a person approved before,
-  and the feed that let it start an issue a person wrote. Their settings,
+  it does an outsider's. The one exception is a second app's label on an
+  epic's part (below). 2.0 took out the grant that let it start a cycle again
+  on an issue a person approved before, and the feed that let it start an
+  issue a person wrote. Their settings,
   `TEHAS_MILLWRIGHT_MAX_RETRIES`, `TEHAS_MILLWRIGHT_FEED` and
   `TEHAS_MILLWRIGHT_MAX_FEEDS`, are no longer read: a line of one loads, the
   load says so once, and the line can go. Its comments marked `action=retry`
   or `action=change` went into the record of such a start; they now do
   nothing. Its `action=answer` and `action=finish` comments work as below.
 - **With epics, it may start and plan an epic's parts.** Optional, off
-  unless `TEHAS_MILLWRIGHT_EPICS=on`. An allowed labeller's `tehas:ready` on an
-  epic (an issue with open sub-issues) approves its open sub-issues while the
-  epic stays open, keeps open sub-issues and carries no
+  unless `TEHAS_MILLWRIGHT_EPICS=on`, and only with a second app as the
+  millwright (`TEHAS_MILLWRIGHT_APP`). With the default settings the
+  millwright is the bot, and the bot's `tehas:ready`, `tehas:plan` or
+  `tehas:refine` is never the millwright's: on an epic's part it starts
+  nothing, and the poll takes it off and says so. An allowed labeller's
+  `tehas:ready` on an epic (an issue with open sub-issues) approves its open
+  sub-issues while the epic stays open, keeps open sub-issues and carries no
   `needs-human-attention`. The approval is read from the epic's own label
   events on every poll; nothing else keeps it. On a sub-issue of such an epic,
   the millwright's `tehas:ready` starts the first cycle, and its `tehas:plan`
@@ -1980,9 +2090,10 @@ api`](/api#tehas-api) names it `millwright`.
   not end the session. Its reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
-  start with that line is no reply at all, and nothing is said of it: the
-  millwright is the bot, so the host's own notes are its comments too. A
-  marked reply that breaks a rule above is ignored and the bot says why once.
+  start with that line is no reply at all, and nothing is said of it: by
+  default the millwright is the bot, so the host's own notes are its
+  comments too. A marked reply that breaks a rule above is ignored and the
+  bot says why once.
   To overrule it, reply before the next poll, or reply to the next question. The session on the state store
   (`plan-show`) keeps who started it and who answered each turn, and
   whether the millwright did.
@@ -2053,9 +2164,8 @@ request at a time with `tehas refresh --pr N` (see
 [tehas refresh](/tools-github#tehas-refresh)). It reads that pull request
 now and keeps it when it is the bot's, closes exactly one open issue carrying
 `tehas:awaiting-merge`, or `needs-human-attention` after a handoff that left
-the pull request open, without `tehas:running` and not the control issue, is
-the only open pull request that closes it, and comes from a branch of the
-repository. A draft is read as any other pull request. When GitHub says it is
+the pull request open, without `tehas:running`, is the only open pull request
+that closes it, and comes from a branch of the repository. A draft is read as any other pull request. When GitHub says it is
 `CONFLICTING` or `UNKNOWN` it writes a request,
 `~/tehas/state/refresh/<issue>.json`, with `"asked": "pr"`; otherwise it exits
 3 and says why. Each run writes one line to `~/tehas/logs/refresh.log`:
@@ -2219,7 +2329,31 @@ An update is a person's choice: nothing updates tehas on its own. Run
 `tehas update --check` to see the version installed, the newest release and
 the `Adopter action` of each release between, do what they ask, then run
 `tehas update`. `tehas update --to <version>` goes back (see
-[Rolling back tehas](/host#rolling-back-tehas)). An update does not wait for
+[Rolling back tehas](/host#rolling-back-tehas)). While the instance still
+sets `TEHAS_CONTROL_ISSUE`, install.sh reads that issue under the
+dispatcher's hold, before the first copy of a program of the new release,
+and only when the host flag and the marker of an earlier read are both
+absent: if the pause mark is on it, or its last pause event left it
+paused, install.sh carries the pause to `state/pause.json` with by
+`tehas update` and says so; the marker makes the read a once-per-host act,
+whether or not a pause was found, and `tehas resume` lifts a carried pause.
+An issue that is not there, and a setting that names no issue, can hold no
+mark: the read is marked and the update goes on. A read that fails stops
+install.sh with 69 before any program is copied and writes the host pause
+flag first, owned by the update, as its hold (fail closed), so the old
+programs and the old dispatcher keep running and no new cycle starts: a
+later clean read takes off only that hold, never a pause an operator asked
+for, and a `tehas pause` taken over the hold writes a flag of the
+operator's own. A hold written by an update from before the flag carried
+an owner names nobody: it stands until `tehas resume`. Fix the network or
+the token and run
+`tehas update` again, or let the host skip the read by making the marker
+of the carry's once by hand, an empty file at
+`$TEHAS_HOME/state/pause-carried` in mode 0600, the way the carry itself
+writes it. The marker skips the carry for good: before making it, look at
+the old control issue for a `tehas:pause` label and run `tehas pause` first
+if it has one. Run `tehas status` after updating, and `tehas
+resume` after checking when the host should work. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).
@@ -2503,7 +2637,7 @@ tehas work 123 --restart
 ```
 
 It does not take the dispatcher's lock, so a poll can start a queue cycle while
-yours runs. Apply `tehas:pause` first, or check that nothing is ready. It does
+yours runs. Pause the factory first, or check that nothing is ready. It does
 take the issue's own lock: for an issue whose cycle is running it refuses with
 exit 5 and touches nothing, and while yours runs the dispatcher starts no cycle
 for that issue.
@@ -2569,8 +2703,8 @@ your own git configuration. An administrator lets an account in once, with
   request's author looks at the bot, so read the commit authors before you
   approve.
 - **The factory beside you.** Nothing is paused. A session and a cycle share
-  the model endpoint, and the command tells you when a cycle is running. Apply
-  `tehas:pause` first if you want the models to yourself. The dashboard
+  the model endpoint, and the command tells you when a cycle is running. Pause
+  the factory first if you want the models to yourself. The dashboard
   does not show a session.
 - **Outside the queue.** No labels and no bot comments. The dispatcher does
   not know the session exists.

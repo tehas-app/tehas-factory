@@ -551,6 +551,53 @@ fn a_held_publish_lock_is_busy() {
     assert!(!Home::new(home.path()).live(Live::Running).exists());
 }
 
+/// The publish lock goes back by unlocking, not by the close alone: a child
+/// another thread forked while the lock was taken would keep a finished
+/// publish's lock held until its exec, and the next publish would answer
+/// busy on a lock that is gone.
+#[test]
+fn the_publish_lock_gives_itself_back_by_unlocking() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    short_bounds();
+    let home = home("publish-lock-unlock");
+    let lock = Home::new(home.path()).state(State::PublishLock);
+    // Children started all the while: each holds a copy of every open
+    // descriptor of this process until its exec.
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        })
+        .collect();
+    let mut refused = 0;
+    for _ in 0..200 {
+        publish(&home, NOW, &[]).unwrap();
+        // The taker is a `Held`, dropped whole: closing the probe's own
+        // file could leave the same moment a dropped lock leaves.
+        let taken = match tehas_core::lock::Held::try_take(File::create(&lock).unwrap()) {
+            Ok(held) => {
+                drop(held);
+                true
+            }
+            Err(_) => false,
+        };
+        if !taken {
+            refused += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for s in spawners {
+        s.join().unwrap();
+    }
+    assert_eq!(refused, 0, "a dropped publish lock was still held");
+}
+
 #[test]
 fn a_rename_that_fails_fails_the_call_and_leaves_no_temp_file() {
     let home = home("publish-rename");

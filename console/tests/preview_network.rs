@@ -11,6 +11,7 @@ use common::*;
 use preview::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use tehas_core::testing::GIT_BIN;
 
 /// With that one thing wrong, nothing is built or run, GitHub is not asked,
 /// and the line names what is wrong (the shell's `unsafe`).
@@ -193,7 +194,7 @@ fn a_pull_request_that_got_a_new_title_has_it_in_its_state_and_the_state_began_w
         Some(&format!("{}\n", pull(&w, 12, &a))),
     );
     pulls(&w, &[&renamed]);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     rm_calls(&w, "gh-writes");
     let r = preview(&w, "");
     assert_eq!(
@@ -224,7 +225,7 @@ fn a_new_title_reaches_a_state_that_is_not_serving_too_and_nothing_is_built_for_
         Some(&format!("{}\n", pull(&w, 12, &a))),
     );
     pulls(&w, &[&renamed]);
-    rm_calls(&w, "docker");
+    rm_calls(&w, DOCKER_BIN);
     preview(&w, "");
     assert_eq!(
         jq_r(r#""\(.state) \(.title)""#, &state),
@@ -247,7 +248,7 @@ fn real_git() -> String {
     std::env::var("PATH")
         .unwrap_or_default()
         .split(':')
-        .map(|d| std::path::Path::new(d).join("git"))
+        .map(|d| std::path::Path::new(d).join(GIT_BIN))
         .find(|p| p.is_file())
         .expect("git on the PATH")
         .display()
@@ -260,7 +261,7 @@ fn what_git_says_of_an_archive_that_fails_is_in_the_pull_request_s_own_log() {
     let a = commit(&w, "feature");
     pulls(&w, &[&pull(&w, 12, &a)]);
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             "case \" $* \" in *\" archive \"*) echo 'fatal: the archive broke' >&2; exit 128 ;; esac\nexec '{}' \"$@\"",
             real_git()
@@ -372,7 +373,7 @@ fn removal_still_runs_under_the_floor() {
     close(&w, 12);
     pulls(&w, &[]);
     preview(&w, "");
-    assert_eq!(count(&fx_file(&w, "docker"), "container-12"), 0);
+    assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     assert_eq!(count(&pdir(&w), "12"), 0);
 }
 

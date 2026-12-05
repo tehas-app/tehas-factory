@@ -32,7 +32,12 @@ use tehas_ports::{
 /// The question of who the token is. GraphQL's `viewer` answers for a
 /// person's token and for an App's installation token alike; REST's `user`
 /// refuses the second.
-const VIEWER: &str = "query { viewer { login databaseId } }";
+const VIEWER: &str = "query Viewer { viewer { login databaseId } }";
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    vec![VIEWER.to_string()]
+}
 
 impl Identity for GitHub {
     /// GraphQL's `viewer`, one priced call, then the account read of the id
@@ -184,11 +189,11 @@ impl Identity for GitHub {
         Err(Outcome::Unread(Unread::Inconsistent))
     }
 
-    /// The minting of a token is the outsource, a building feature: the
-    /// fake models a mint and the laws drive it there, while the adapter
-    /// mints and keeps no token yet and refuses before any request, as
-    /// the test holds. The port methods stay for it: nothing leaves a
-    /// port after the freeze of 2026-11-30.
+    /// The minting of a token served outsource, which 2.0 removed. The
+    /// adapter mints no token and refuses before any request, as the test
+    /// holds; the fake models a mint for the laws. The port methods stay
+    /// only because nothing leaves a port after the freeze of 2026-11-30
+    /// (Decided 81); 2.1 decides their use or their removal.
     fn token(&mut self, _: Scope) -> Got<Token> {
         unsupported()
     }
@@ -413,22 +418,35 @@ fn read_user(out: &str, id: u64) -> Got<Holder> {
 /// `Read` when the word shows any access, `None` when it says none, and no
 /// answer without a word or with a word not of the four.
 fn read_permission(out: &str, id: u64) -> Got<Standing> {
+    read_grant(out, Some(id)).map(|(_, standing, _)| standing)
+}
+
+/// The account a permission answer names, its standing by the rule of
+/// [`read_permission`] and its `role_name`, the account held to `id` when
+/// one is given. The plugins' access check reads its answer with it too
+/// (`crate::access`), the role name for its log.
+pub(crate) fn read_grant(out: &str, id: Option<u64>) -> Got<(u64, Standing, Option<String>)> {
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| MALFORMED)?;
     let said = v
         .pointer("/user/id")
         .and_then(Value::as_u64)
         .ok_or(MALFORMED)?;
-    if said != id {
+    if id.is_some_and(|id| id != said) {
         return Err(Outcome::Unread(Unread::Inconsistent));
     }
+    let named = v
+        .get("role_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let standing = |s: Standing| Ok((said, s, named.clone()));
     let word = v.get("permission").and_then(Value::as_str);
     let role = match v.get("role_name") {
         None | Some(Value::Null) => {
             return match word {
-                Some("admin") => Ok(Standing::Admin),
-                Some("write") => Ok(Standing::Write),
-                Some("read") => Ok(Standing::Read),
-                Some("none") => Ok(Standing::None),
+                Some("admin") => standing(Standing::Admin),
+                Some("write") => standing(Standing::Write),
+                Some("read") => standing(Standing::Read),
+                Some("none") => standing(Standing::None),
                 _ => Err(MALFORMED),
             }
         }
@@ -444,8 +462,8 @@ fn read_permission(out: &str, id: u64) -> Got<Standing> {
         "none" => Standing::None,
         _ => {
             return match word {
-                Some("admin" | "write" | "read") => Ok(Standing::Read),
-                Some("none") => Ok(Standing::None),
+                Some("admin" | "write" | "read") => standing(Standing::Read),
+                Some("none") => standing(Standing::None),
                 _ => Err(MALFORMED),
             }
         }
@@ -454,7 +472,7 @@ fn read_permission(out: &str, id: u64) -> Got<Standing> {
         None | Some(Value::Null) => Standing::Admin,
         Some(w) => word_cap(w.as_str()).ok_or(MALFORMED)?,
     };
-    Ok(role.min(cap))
+    standing(role.min(cap))
 }
 
 /// The highest base role a legacy word agrees with. GitHub's own answers

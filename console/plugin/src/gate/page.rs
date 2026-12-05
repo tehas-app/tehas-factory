@@ -1,7 +1,8 @@
 //! The gate's own pages: the sign-in, a refusal, the findings of a hook.
-//! Every text in them is escaped, and each carries the policy that
-//! [`super::csp`] works out from its own bytes.
+//! Every text in them is escaped, and each carries the policy of the
+//! gate's own blocks ([`blocks`]), with no read of its bytes.
 
+use super::csp::{self, Blocks};
 use tehas_core::plugin::verdict::{End, Word};
 
 pub fn escape(s: &str) -> String {
@@ -22,16 +23,30 @@ pub fn escape(s: &str) -> String {
 
 const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:2em auto;padding:0 16px}li{margin:.5em 0}code{font-size:.9em}";
 
-/// A page of `title` and `body`, which is HTML the gate made. `script` is
-/// the gate's own.
-pub fn page(title: &str, body: &str, script: Option<&str>) -> Vec<u8> {
-    let script = script.map_or(String::new(), |s| format!("<script>{s}</script>"));
+/// A page of `title` and `body`, which is HTML the gate made, with the
+/// gate's poll of the sign-in when `poll`: no block but those [`blocks`]
+/// names.
+fn page(title: &str, body: &str, poll: bool) -> Vec<u8> {
+    let script = if poll {
+        format!("<script>{POLL}</script>")
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{STYLE}</style></head><body><h1>{}</h1>{body}{script}</body></html>\n",
         escape(title),
         escape(title)
     )
     .into_bytes()
+}
+
+/// The inline blocks of the gate's own pages: its one style and its one
+/// script, whichever a page holds. Every other text in them is escaped.
+pub fn blocks() -> Blocks {
+    Blocks {
+        scripts: vec![csp::hash(POLL.as_bytes())],
+        styles: vec![csp::hash(STYLE.as_bytes())],
+    }
 }
 
 /// Polls `/_session` every 3 seconds and reloads once it is signed in, as a
@@ -46,11 +61,11 @@ pub fn sign_in(label: &str, start: &str) -> Vec<u8> {
         escape(label),
         escape(start)
     );
-    page("Sign in", &body, Some(POLL))
+    page("Sign in", &body, true)
 }
 
 pub fn refusal(title: &str, why: &str) -> Vec<u8> {
-    page(title, &format!("<p>{}</p>", escape(why)), None)
+    page(title, &format!("<p>{}</p>", escape(why)), false)
 }
 
 /// The page of a hook's end, `hooks/<pr>.verdict.json`
@@ -69,7 +84,7 @@ pub fn findings(name: &str, pr: u64, file: &[u8]) -> Option<Vec<u8>> {
             "<p>The hook did not finish: it ended {}.</p>",
             escape(&end.result)
         ));
-        return Some(page(&format!("{name} on #{pr}"), &body, None));
+        return Some(page(&format!("{name} on #{pr}"), &body, false));
     };
     let word = match v.verdict {
         Word::Pass => "pass",
@@ -93,5 +108,5 @@ pub fn findings(name: &str, pr: u64, file: &[u8]) -> Option<Vec<u8>> {
         }
         body.push_str("</ul>");
     }
-    Some(page(&format!("{name} on #{pr}"), &body, None))
+    Some(page(&format!("{name} on #{pr}"), &body, false))
 }

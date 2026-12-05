@@ -26,7 +26,7 @@ New code goes in new files, so the #595 change to `src/tests.rs` merges cleanly:
 | `src/lock.rs` | the cycle lock probe |
 | `src/cycle.rs` | `cycle-start`, `cycle-image`, `cycle-end`, `cycle-show`, `cycle-note`, `cycle-stop-asked` |
 | `src/park.rs` | `park`, `park-show`, `park-retry`, `park-told`, `question-asked`, `question-known`, `question-adopt`, `question-answered` |
-| `src/approval.rs` | `approval-record`, `approval-current` |
+| `src/approval.rs` | `approval-record`, `approval-current`, `approval-hosts`, `approval-consumed`, `approval-view` |
 | `src/plan.rs` | `plan-begin`, `plan-answer`, `plan-end`, `plan-note`, `plan-show` |
 | `src/history.rs` | `history-show` |
 | `src/verbs_tests.rs`, `src/lock_tests.rs`, `src/cycle_tests.rs`, `src/park_tests.rs`, `src/approval_tests.rs`, `src/plan_tests.rs`, `src/history_tests.rs`, `src/schema_tests.rs` | the tests, `#[cfg(test)] mod` from main.rs |
@@ -691,8 +691,10 @@ of the latest start. Order never depends on `at`, which mixes GitHub's clock
 ```
 store approval-record <issue> --at <unix> --by <account> --how <how> [--label <label>]
   --body-sha <sha256> [--title-sha <sha256>] [--comment-id <id>]
-  [--refresh-pr N --refresh-head <sha>] [--input-file <file>] [--json]
-store approval-record <issue> --undo --at <unix> [--json]
+  [--refresh-pr N --refresh-head <sha>] [--input-file <file>]
+  [--event-id <id> --label-id <id> [--consumed-through <unix>]]
+  [--rests-issue-at <unix>] [--body-form raw] [--json]
+store approval-record <issue> --undo --at <unix> [--keep-mark] [--json]
 ```
 
 Called by `approved_record` (`dispatch:1240`), before the label.
@@ -710,10 +712,25 @@ Called by `approved_record` (`dispatch:1240`), before the label.
   approval starts one cycle; the caller tries again on its next poll).
 - One transaction: issues stub; delete the issue's other unused rows; upsert
   `approvals (issue, at)` with every column given, `used_at`, `used_by` NULL.
+- `body_form` (TEXT, NULL or 'raw', schema 34): `--body-form raw` writes
+  `raw`, and that word is the only one it takes; the caller gives it when the
+  sum is of the text as the site holds it. A row of before stays NULL.
+- Proof (schema 35): `--event-id` and `--label-id` come together, and only
+  with `--how approved`; the row's `proof` is then `event`, and `--how host`
+  writes `proof` `host`. `--consumed-through` is the newest time of a
+  granting label's event this start used up, and comes only with the event
+  ids. `--rests-issue-at` names the root a retry row rests on, given exactly
+  with `--how outage-retry`: the store copies the root's proof, event id and
+  label id to the row, and refuses it when the root holds no proof. The
+  check exists now: an approved row with no proof starts no cycle, and the
+  derived uses and the retry refuse rows of no proof (`core::approval::proven`).
 - `--undo --at T`: deletes the unused row at `(issue, T)`; nothing else. No
   such unused row: exit 0, `"undone":false`. This is `restore_record`
   (`dispatch:1382-1393`) for every give-up after the record (`:1546`, `:1562`,
   `:1584`): the record put back is the previous one, which is still `current`.
+  With `--keep-mark` the row of the issue's newest `consumed_through` is kept:
+  it is marked used in place and stays, the mark of the application the
+  follow-up takes back.
 - JSON: `"approval":<approval>` or `"undone":bool`.
 - `--input-file`: the cycle's inputs, read before the lock (a regular file,
   1 MiB). Exit 1 `input` when it is refused, over the bound, not UTF-8, not a
@@ -759,6 +776,20 @@ used rows with `used_by` below `rests_on.used_by` of the new `current` (all
 used rows but `current` when `rests_on` is null). What stays is exactly what
 `approval-current` reads: the base and the fixer and refresh starts on it, at
 most `1 + TEHAS_FIXER_MAX_RETRIES + the refresh limit` rows per issue (B4).
+
+### approval-consumed
+
+`store approval-consumed [--json]`. Read only.
+
+- JSON: `"consumed":[{"issue":N,"through":<unix>},...]`, lowest issue first:
+  for each issue with a row that holds a `consumed_through`, the newest time
+  a start used up applications of that issue. Rows a start ran on and rows
+  kept for the mark alone are read alike. The dispatcher reads it, and after
+  a start whose unit did not come up it restores the record with
+  `approval-record --undo --at T --keep-mark`, so the row of the newest
+  consumed mark stays out of reach.
+- Invariants: A3 (an application at or before the time used up starts nothing
+  again).
 
 ## 5. Planning verbs (`src/plan.rs`)
 

@@ -1,0 +1,1 @@
+{"__typename":"Issue","number":@N@,"title":"t@I@ @X@","body":"","state":"OPEN","stateReason":null,"url":"https://github.com/acme/widget/issues/@N@","createdAt":"2026-10-20T00:00:00Z","updatedAt":"2026-10-22T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":1,"nodes":[{"name":"tehas:ready"}]},"parent":null}

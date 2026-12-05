@@ -7,10 +7,12 @@
 #                              of test/, shellcheck,
 #                              every shell test, the tests of the cargo
 #                              workspace, its format and lints (rustfmt,
-#                              clippy) and, where node is installed, the
-#                              tests of the front page
+#                              clippy), the build of tehas-core without the
+#                              mask feature and, where node is installed,
+#                              the tests of the front page
 #   scripts/verify.sh --full   the above, and the front page's tests even
-#                              where node is missing
+#                              where node is missing, and a missing rustfmt
+#                              or clippy a failure rather than a skip
 #   scripts/verify.sh --changed  only what the change since the merge base with
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
@@ -50,8 +52,9 @@
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
-# names it on its last line, "log: <path>": a failure's lines show only the
-# tail of a step.
+# names it on its last line, "log: <path>": a failure's lines show the tail of
+# a step, and a failing run of the workspace's tests its per-test blocks and
+# failures list as well, capped at 200 lines.
 #
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
@@ -239,7 +242,7 @@ fi
 cargo_pid="" cargo_tmp=$tmp/cargo-tmp
 if has cargo && [ "$cargo_wanted" = 1 ]; then
   mkdir -p "$cargo_tmp"
-  TMPDIR=$cargo_tmp cargo test --locked --quiet "${tested[@]}" >"$tmp/cargo" 2>&1 &
+  TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
   cargo_pid=$!
 fi
 
@@ -274,10 +277,22 @@ elif [ -n "$cargo_pid" ]; then
     echo 'cargo test exited 0 and printed no "test result:" line: no test ran' >>"$tmp/cargo"
     rc=1
   fi
+  # A failing run prints cargo's own words, the per-test blocks and the
+  # failures list, before the step line: report's tail alone cuts them off.
+  [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
+    head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
-  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left" 2>&1
+  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
+  cp "$tmp/left.top" "$tmp/left"
   rc=0
-  [ ! -s "$tmp/left" ] || rc=1
+  if [ -s "$tmp/left.top" ]; then
+    rc=1
+    # The TestDir names under a leftover root name the test that left it
+    # (issue 3682). Dump the tree so the log says who made the root.
+    while IFS= read -r dir; do
+      find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
+    done <"$tmp/left.top"
+  fi
   report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left"
 else
   echo "FAIL  $cargo_step (cargo is not installed)"
@@ -316,6 +331,14 @@ elif [ "$strict" = 1 ]; then
   failed=1
 else
   echo "skip  the workspace's lints (clippy is not installed)"
+fi
+if has cargo; then
+  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
 fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log

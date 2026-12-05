@@ -1,5 +1,6 @@
 //! `tehas dev`: an interactive Pi session on the factory host, in the sandbox
-//! image, in a clone of the product that is kept between sessions.
+//! image, in a clone of the product that is kept between sessions, or with
+//! `--disposable` in a fresh one removed with the session.
 //! src/usage/dev.txt says what a person is told.
 //!
 //!   console tehas dev <arguments>            one session; exits as that says
@@ -7,6 +8,8 @@
 //!                                            the same for another account, as
 //!                                            the tehas user: libexec/dev-login
 //!   console dev table                        its row of the table of runs
+//!   console dev token <login> < token        keep a caller's token for the
+//!                                            login: src/login_token.rs
 //!
 //! Every refusal that needs neither GitHub nor a write comes first. bin/tehas
 //! and libexec/dev-login exec this, so the pid, the terminal and the signal
@@ -18,11 +21,12 @@
 //! clone's lock is held here for the session's life, on a file that closes on
 //! exec, so the docker client does not hold it past this program.
 
-use crate::{account, attach, clean, github, label};
+use crate::{account, attach, clean, github, label, login_token};
 use serde_json::Value;
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -31,7 +35,7 @@ use std::sync::Arc;
 use tehas_core::home::{Home, Live};
 use tehas_core::lock;
 use tehas_core::models;
-use tehas_core::sandbox::{self, Identity, Kind, Paths, Taken};
+use tehas_core::sandbox::{self, Identity, Kind, Paths, Taken, Token};
 use tehas_core::settings;
 use tehas_core::slice::{self, Host, Load, Reading};
 
@@ -51,6 +55,11 @@ pub struct Words {
     pub author: String,
     pub issue: String,
     pub pi: Vec<String>,
+    /// A fresh clone, removed with the session.
+    pub disposable: bool,
+    /// The login, folded, whose token its caller keeps for the session to
+    /// act with in place of the App's; empty for the App's.
+    pub login: String,
 }
 
 fn control(s: &str) -> bool {
@@ -122,6 +131,20 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
                 words.issue = issue.to_string();
                 at += 2;
             }
+            "--disposable" => {
+                words.disposable = true;
+                at += 1;
+            }
+            "--login" => {
+                let Some(login) = next else {
+                    return Err("--login needs a GitHub login".to_string());
+                };
+                let Some(folded) = login_token::login_of(login) else {
+                    return Err(format!("not a GitHub login: {login}"));
+                };
+                words.login = folded;
+                at += 2;
+            }
             "--" => {
                 words.pi = given[at + 1..].to_vec();
                 break;
@@ -140,6 +163,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             "not a name for a clone (letters, digits, _ and -): {}",
             words.name
         ));
+    }
+    if !words.login.is_empty() && !words.disposable {
+        return Err(
+            "--login needs --disposable: a caller's token goes only into a disposable session"
+                .to_string(),
+        );
     }
     Ok(Some(words))
 }
@@ -214,21 +243,6 @@ fn table() -> String {
     let at = words.iter().position(|w| w == image);
     let entry = at.map_or("", |i| &words[i + 1]);
     format!("dev\t{image}\t{entry}")
-}
-
-fn git_global(key: &str) -> String {
-    Command::new("git")
-        .args(["config", "--global", key])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim_end_matches('\n')
-                .to_string()
-        })
-        .unwrap_or_default()
 }
 
 fn split_author(author: &str) -> (String, String) {
@@ -366,7 +380,10 @@ fn committer(given: &Words, stored: &str) -> Result<Committer, u8> {
             said,
         });
     }
-    let (name, email) = (git_global("user.name"), git_global("user.email"));
+    let (name, email) = (
+        crate::review::git_global("user.name"),
+        crate::review::git_global("user.email"),
+    );
     if name.is_empty() || email.is_empty() {
         eprintln!(
             "tehas dev: git user.name and user.email are not set for {}, and {} has no --author",
@@ -385,16 +402,108 @@ fn committer(given: &Words, stored: &str) -> Result<Committer, u8> {
     })
 }
 
+// What marks a clone as a disposable session's: written by the host beside the
+// clone, where no container is given anything, before the clone is made, and
+// removed last.
+fn marker(devs: &str, name: &str) -> String {
+    format!("{devs}/{name}.disposable")
+}
+
+// Where a stored author is read and written: nowhere for a disposable session.
+fn stored_author(given: &Words, devs: &str) -> String {
+    if given.disposable {
+        return String::new();
+    }
+    format!("{devs}/{}.author", given.name)
+}
+
 // Whether the clone is still to make. An existing clone is known by its .git
-// directory and by nothing git would have to be run for. Err is the exit status.
-fn fresh_clone(tree: &str) -> Result<bool, u8> {
-    let fresh = !Path::new(tree).join(".git").is_dir();
-    if fresh && not_a_clone(Path::new(tree)) {
+// directory and by nothing git would have to be run for. A disposable session
+// always makes it: what an earlier one of the name left goes first, under the
+// lock. It never takes a kept clone, and a kept session never starts in what a
+// disposable one left. Err is the exit status.
+fn fresh_clone(given: &Words, devs: &str) -> Result<bool, u8> {
+    let tree = format!("{devs}/{}", given.name);
+    let mark = marker(devs, &given.name);
+    // Only a regular file is a marker: a link or a directory at its name was
+    // not written by this command, and nothing it points to is touched.
+    let entry = fs::symlink_metadata(&mark).ok();
+    let left = entry.as_ref().is_some_and(fs::Metadata::is_file);
+    if entry.is_some() && !left {
+        return Err(refuse(format!(
+            "tehas dev: {mark} is not a file this command wrote, not touching {tree}"
+        )));
+    }
+    let fresh = !Path::new(&tree).join(".git").is_dir();
+    match (given.disposable, left) {
+        (true, true) => return Ok(true),
+        (false, true) => {
+            return Err(refuse(format!(
+                "tehas dev: {tree} was left by a disposable session; start it with --disposable to remove it and begin again"
+            )))
+        }
+        (true, false) if !fresh => {
+            return Err(refuse(format!(
+                "tehas dev: {tree} is a kept clone, a disposable session does not take it"
+            )))
+        }
+        _ => {}
+    }
+    if fresh && not_a_clone(Path::new(&tree)) {
         return Err(refuse(format!(
             "tehas dev: {tree} exists and is not a clone, not touching it"
         )));
     }
     Ok(fresh)
+}
+
+// What a disposable session of <name> has, removed: the clone, its state, its
+// images, and then its marker. What stayed, each named.
+fn remove_disposable(devs: &str, name: &str) -> Vec<String> {
+    let mut stayed: Vec<String> = [
+        format!("{devs}/{name}"),
+        format!("{devs}/{name}.state"),
+        format!("{devs}/{name}.images"),
+    ]
+    .into_iter()
+    .filter(|p| !clean::remove(Path::new(p)))
+    .collect();
+    let mark = marker(devs, name);
+    if stayed.is_empty() && !clean::remove(Path::new(&mark)) {
+        stayed.push(mark);
+    }
+    stayed
+}
+
+// Under the lock, before a disposable session's clone is made: its marker,
+// and nothing an earlier session of the name left. The build output directory
+// is made again, as the lock left it.
+fn begin_disposable(given: &Words, devs: &str) -> Result<(), String> {
+    let name = &given.name;
+    let mark = marker(devs, name);
+    let state = format!("{devs}/{name}.state");
+    let mut left = vec![format!("{devs}/{name}"), state.clone()];
+    // With --issue the images were fetched for this session already.
+    if given.issue.is_empty() {
+        left.push(format!("{devs}/{name}.images"));
+    }
+    // Never through a link: the check under the lock found a regular file
+    // or nothing.
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&mark);
+    if written.is_err() {
+        return Err(format!("tehas dev: cannot write {mark}"));
+    }
+    if let Some(p) = left.iter().find(|p| !clean::remove(Path::new(p))) {
+        return Err(format!(
+            "tehas dev: could not remove {p}, which an earlier disposable session of {name} left"
+        ));
+    }
+    fs::create_dir_all(format!("{state}/target"))
+        .map_err(|_| format!("tehas dev: cannot make {state}/target"))
 }
 
 // Every refusal that needs neither GitHub nor a write, in the order a session
@@ -411,9 +520,8 @@ fn ready(given: &Words) -> Result<Taken, u8> {
         ));
     }
     let devs = format!("{}/dev", env::var("TEHAS_HOME").unwrap_or_default());
-    let name = &given.name;
-    committer(given, &format!("{devs}/{name}.author"))?;
-    fresh_clone(&format!("{devs}/{name}"))?;
+    committer(given, &stored_author(given, &devs))?;
+    fresh_clone(given, &devs)?;
     Ok(taken)
 }
 
@@ -445,12 +553,12 @@ fn images(given: &Words) -> Result<(), u8> {
     let devs = format!("{}/dev", env::var("TEHAS_HOME").unwrap_or_default());
     fs::create_dir_all(&devs).map_err(|_| 78u8)?;
     let dir = format!("{devs}/{}.images", given.name);
-    let ready = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
-    let approved = match label::allowed_issue(&given.issue, Some(&ready)) {
-        0 => Ok("approved"),
-        2 => Err("the issue's label events could not be read for its images".to_string()),
-        _ => Ok(""),
-    };
+    let approved =
+        match label::allowed_issue(&given.issue, Some(tehas_core::credit::GrantLabel::Ready)) {
+            0 => Ok("approved"),
+            2 => Err("the issue's label events could not be read for its images".to_string()),
+            _ => Ok(""),
+        };
     let got = approved.and_then(|word| attach::issue_images(&given.issue, &dir, word));
     if let Err(why) = got {
         let _ = fs::remove_dir_all(&dir);
@@ -465,6 +573,23 @@ fn images(given: &Words) -> Result<(), u8> {
         tehas_core::outln!("tehas dev: {line}");
     }
     Ok(())
+}
+
+// With --login: the session of the login opened, its caller's first token
+// given and checked with GitHub, or the exit status. The wait for the token
+// is TEHAS_DEV_TOKEN_WAIT seconds, two minutes when unset.
+fn caller(given: &Words, home: &str) -> Result<Option<login_token::Session>, u8> {
+    if given.login.is_empty() {
+        return Ok(None);
+    }
+    let whose = crate::wiring::token_login(&env::var("TEHAS_REPO").unwrap_or_default());
+    let whose = whose.ok_or_else(|| refuse("tehas dev: TEHAS_REPO is not owner/name".into()))?;
+    let wait = env::var("TEHAS_DEV_TOKEN_WAIT")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(120);
+    let wait = std::time::Duration::from_secs(wait);
+    login_token::start(&Home::of_text(home), &given.login, wait, &*whose).map(Some)
 }
 
 // Up to the point the container's words can be made. Err is the exit status.
@@ -574,9 +699,9 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let home = var("TEHAS_HOME");
     let devs = format!("{home}/dev");
     let tree = format!("{devs}/{name}");
-    let stored = format!("{devs}/{name}.author");
+    let stored = stored_author(given, &devs);
     // The clone's own state on the host: what this session writes and nothing a
-    // cycle wrote. Kept with the clone.
+    // cycle wrote. Kept with the clone, or removed with a disposable one.
     let state = format!("{devs}/{name}.state");
     let runs = format!("{state}/runs");
 
@@ -584,16 +709,29 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         Ok(who) => who,
         Err(rc) => return rc,
     };
-    let fresh = match fresh_clone(&tree) {
-        Ok(fresh) => fresh,
-        Err(rc) => return rc,
-    };
+    if let Err(rc) = fresh_clone(given, &devs) {
+        return rc;
+    }
     if fs::create_dir_all(&devs).is_err() {
         return 78;
     }
-    if !who.author.is_empty() && fs::write(&stored, format!("{}\n", who.author)).is_err() {
+    if !stored.is_empty()
+        && !who.author.is_empty()
+        && fs::write(&stored, format!("{}\n", who.author)).is_err()
+    {
         return refuse(format!("tehas dev: cannot write {stored}"));
     }
+    // One session acts with a login's token at a time, and its caller gives
+    // the token once it is open: its end, or a refusal before it, removes it.
+    let token = if given.login.is_empty() {
+        Token::App
+    } else {
+        Token::Caller(&given.login)
+    };
+    let caller = match caller(given, &home) {
+        Ok(caller) => caller,
+        Err(rc) => return rc,
+    };
 
     // The clone's lock, held for the session's life, so no session meets a
     // target half removed.
@@ -607,9 +745,51 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let Ok(_lock) = clean::open_session(&home, name, wait) else {
         return refuse(format!("tehas dev: not starting a session of {name}"));
     };
+    // Asked again under the lock: during the wait another session of the name
+    // may have made its clone, or left something at its name.
+    let fresh = match fresh_clone(given, &devs) {
+        Ok(fresh) => fresh,
+        Err(rc) => {
+            // Only empty ones, as the lock made them.
+            let _ = fs::remove_dir(&target);
+            let _ = fs::remove_dir(&state);
+            return rc;
+        }
+    };
+    // A refusal from here on, once a disposable clone may be made, removes it.
+    let undone = |line: String| {
+        if given.disposable {
+            said_stayed(name, &remove_disposable(&devs, name));
+        }
+        refuse(line)
+    };
 
+    if given.disposable {
+        let src = var("TEHAS_WORK_REPO");
+        // The tip the product's remote has now, not the one the checkout
+        // last fetched.
+        if !tehas_core::depth::fetch_tip(&src, &branch) {
+            // Nothing made: only what the lock made empty, and the images
+            // fetched for this session.
+            let _ = fs::remove_dir(&target);
+            let _ = fs::remove_dir(&state);
+            if !given.issue.is_empty() {
+                let _ = fs::remove_dir_all(format!("{devs}/{name}.images"));
+            }
+            eprintln!(
+                "tehas dev: could not fetch {branch} from the product's remote into {src}, not starting a disposable session"
+            );
+            return 1;
+        }
+        if let Err(line) = begin_disposable(given, &devs) {
+            return refuse(line);
+        }
+    }
     if fresh {
         if !make_clone(&devs, name, &tree, &var("TEHAS_WORK_REPO"), &branch) {
+            if given.disposable {
+                said_stayed(name, &remove_disposable(&devs, name));
+            }
             // Only empty ones: a state a person kept from an earlier clone stays.
             let _ = fs::remove_dir(&target);
             let _ = fs::remove_dir(&state);
@@ -617,8 +797,13 @@ fn session(given: &Words, taken: &Taken) -> u8 {
                 "tehas dev: could not make the clone {tree}, not starting a session"
             ));
         }
+        let when = if given.disposable {
+            "fetched now"
+        } else {
+            "last fetched"
+        };
         tehas_core::outln!(
-            "tehas dev: made {tree} at the tip of {branch} the product checkout last fetched"
+            "tehas dev: made {tree} at the tip of {branch} the product checkout {when}"
         );
     }
 
@@ -627,11 +812,12 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         name: &who.name,
         email: &who.email,
     };
-    let envs = sandbox::env_options(
+    let envs = sandbox::env_options_with(
         Kind::Session,
         &who_git,
         &sandbox::ensemble(Kind::Session),
         &sandbox::tokens(),
+        token,
     );
     let paths = Paths {
         tree: &tree,
@@ -639,7 +825,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         state: &state,
         runs: &runs,
     };
-    let mounts = sandbox::prepared_mounts(Kind::Session, &paths).map_err(|why| {
+    let mounts = sandbox::prepared_mounts_with(Kind::Session, &paths, token).map_err(|why| {
         if !why.is_empty() {
             eprintln!("{why}");
         }
@@ -647,14 +833,19 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let at = Path::new(&state);
     let models = models::write_for_container(&at.join("models.json"), &at.join("endpoints"));
     let (Ok(mounts), Some(())) = (mounts, models) else {
-        return refuse("tehas dev: could not prepare the sandbox, not starting a session".into());
+        return undone("tehas dev: could not prepare the sandbox, not starting a session".into());
     };
     let hosts = match sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES")) {
         Ok(hosts) => hosts,
-        Err(why) => return refuse(format!("tehas dev: {why}, not starting a session")),
+        Err(why) => return undone(format!("tehas dev: {why}, not starting a session")),
     };
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
+    if let Token::Caller(login) = token {
+        tehas_core::outln!(
+            "tehas dev: acts on GitHub as {login}, with the token its caller keeps fresh"
+        );
+    }
     let view = fs::read_to_string(Home::of_text(&home).live(Live::Running)).unwrap_or_default();
     if let Some(said) = running_said(&view) {
         tehas_core::outln!("tehas dev: {said}");
@@ -663,7 +854,14 @@ fn session(given: &Words, taken: &Taken) -> u8 {
 
     // Ctrl-C belongs to the session: it must not take the terminal's reset away.
     let interrupted = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted);
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
+    // A disposable session is removed when its container ends, also when the
+    // terminal closes or the command is told to stop.
+    if given.disposable {
+        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
+            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
+        }
+    }
     let images = (!given.issue.is_empty()).then(|| format!("{devs}/{name}.images"));
     let user = sandbox::user();
     let image = var("PI_ENSEMBLE_IMAGE");
@@ -680,14 +878,43 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
-    let status = sandbox::give_cycle_token(&mut Command::new("docker"))
+    let status = sandbox::give_token(&mut Command::new("docker"), token)
         .args(line.words())
         .status();
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });
     terminal_back();
+    if given.disposable {
+        let mut stayed = remove_disposable(&devs, name);
+        let token_gone = caller.map(login_token::Session::end);
+        if let (Token::Caller(login), Some(false)) = (token, token_gone) {
+            stayed.push(
+                Home::of_text(&home)
+                    .login_token_dir(login)
+                    .display()
+                    .to_string(),
+            );
+        }
+        if said_stayed(name, &stayed) {
+            return 74;
+        }
+        tehas_core::outln!("tehas dev: removed {tree}, its state and its marker");
+        if let Token::Caller(login) = token {
+            tehas_core::outln!("tehas dev: removed the token of {login}");
+        }
+    }
     rc as u8
+}
+
+// Each path a disposable session could not remove, named. True when one stayed.
+fn said_stayed(name: &str, stayed: &[String]) -> bool {
+    for p in stayed {
+        eprintln!(
+            "tehas dev: could not remove {p}; the next start of {name} with --disposable removes it"
+        );
+    }
+    !stayed.is_empty()
 }
 
 pub fn main(given: &[String]) -> u8 {
@@ -696,8 +923,9 @@ pub fn main(given: &[String]) -> u8 {
             tehas_core::outln!("{}", table());
             0
         }
+        [verb, login] if verb == "token" => login_token::command(login, crate::wiring::token_login),
         _ => {
-            eprintln!("console dev: usage: table");
+            eprintln!("console dev: usage: table | token <login> < token");
             64
         }
     }
@@ -748,6 +976,16 @@ mod tests {
         assert_eq!(w.issue, "7");
         assert_eq!(w.pi, ["-r", "x"]);
         assert_eq!(parse(&given(&[])).unwrap().unwrap().name, "main");
+        assert!(!w.disposable);
+        let once = parse(&given(&["p-alice", "--disposable"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!((once.name.as_str(), once.disposable), ("p-alice", true));
+        assert_eq!(once.login, "");
+        let caller = parse(&given(&["p-alice", "--disposable", "--login", "Alice"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.login, "alice");
         assert_eq!(parse(&given(&["--help"])).unwrap(), None);
     }
 
@@ -765,6 +1003,11 @@ mod tests {
             vec!["--issue", "x"],
             vec!["--issue", "07"],
             vec!["--issue", ""],
+            vec!["--login"],
+            vec!["--disposable", "--login", "a/b"],
+            vec!["--disposable", "--login", "../x"],
+            vec!["--disposable", "--login", ""],
+            vec!["--login", "alice"],
         ] {
             assert!(parse(&given(&bad)).is_err(), "{bad:?}");
         }

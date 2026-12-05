@@ -259,9 +259,8 @@ mod tests {
     }
 
     // The settings an instance has to set, with the agents on p/m.
-    const MINIMAL: [(&str, &str); 5] = [
+    const MINIMAL: [(&str, &str); 4] = [
         ("TEHAS_REPO", "acme/widget"),
-        ("TEHAS_CONTROL_ISSUE", "1"),
         ("TEHAS_ALLOWED_LABELERS", "alice"),
         ("PI_ENSEMBLE_SUBAGENT_PROVIDER", "p"),
         ("PI_ENSEMBLE_SUBAGENT_MODEL", "m"),

@@ -12,8 +12,7 @@ it does not name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
-adopter does. What is still to land before 2.0 is tagged is in
-[Pending for 2.0](#pending-for-20), and moves to the first list as it lands.
+adopter does.
 
 ## Public and internal
 
@@ -23,7 +22,9 @@ Public:
 - the settings of `api/settings-rules.json`, by the [knob rule](#settings-and-the-knob-rule);
 - the labels of `host/labels.tsv`, and what the dispatcher does with each;
 - the `--json` objects that have a schema in `api/` (`api/<name>.schema.json`),
-  and `tehas api --json`;
+  and `tehas api --json`. One carries a name past its use: `tehas status
+  --json` writes `paused.label` always false from 2.0 on, kept for the 2.x
+  promise and removed in 3.0; read `paused.local`;
 - the tools of [the MCP server](/mcp-server#the-tools), their arguments and
   their answers;
 - the files `~/.config/tehas/env` and the instance directory's layout;
@@ -81,27 +82,33 @@ A program answers a question an issue waits on for a person with
 [tehas question](/api#tehas-question).
 
 No other path starts work for a person. The millwright's own `tehas:ready`
-starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`; on any
-other issue the poll takes it off, as it does an outsider's.
+starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`, and only
+when the millwright is a second app (`TEHAS_MILLWRIGHT_APP`): a `tehas:ready`
+the factory's own bot applies is never the millwright's. On any other issue
+the poll takes it off, as it does an outsider's.
 
 ## What is frozen and how
 
+The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
+they take no new features, and their removal is planned for 3.0. The
+surfaces stay as they are through 2.x and no name is removed.
+
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
-| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `test/settings_rules_test.sh` |
+| Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `console/tests/settings_rules.rs` |
 | Switch grammar | Every switch takes `on`, `off`, `1` and `0`. The manual writes `on` and `off` | The Rust tests of the settings rules |
 | Commands | The `tehas` commands, their subcommands and the flags of each, but the flags marked `internal` | `api/commands.txt`, held to the commands tehas knows and to the synopsis lines of each command's text by the tests of `console/src/front.rs` |
 | Exit statuses | One meaning per status, and [one table per command](#exit-statuses) | `console/core/src/exit.rs`, the tests of each command, and `console/tests/surface.rs`, which fails when a public command of `api/commands.txt` has no table below |
 | Labels | The rows of `host/labels.tsv`: the name, what the dispatcher does with it, and the word of the ports it is (the fourth column, such as `State::Running`) | The dispatcher's and the tidy's tests, and the table's own test in `console/github/tests/table.rs` |
-| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 33 | The store's migration tests |
+| Store | `tehas update` brings a store of 1.4.x (schema 23) to 2.0's schema, 35 | The store's migration tests |
 | analytics.db | `user_version` 8, tables and columns only added | `console/analytics/src/schema.pinned` |
-| Factory API | `tehas api --json`: `api`, `features` (words only added), `flags`, `millwright`, `poll` | `api/api.schema.json` and its samples, and `api/features.txt`, the words of `features` in order, held by `test/api_test.sh` |
-| `--json` objects | Each object with a schema and samples in `api/`. Fields are only added | `test/json_contract_test.sh`, which lists every schema in `api/` and the test that holds each one's samples to what its command prints, and the tests of `console/src/front.rs`, which fail when a public `--json` row of `api/commands.txt` has no schema |
+| Factory API | `tehas api --json`: `api`, `features` (words only added), `flags`, `millwright`, `poll` | `api/api.schema.json` and its samples, and `api/features.txt`, the words of `features` in order, held by `console/tests/api.rs` |
+| `--json` objects | Each object with a schema and samples in `api/`. Fields are only added | `console/tests/json_contract.rs`, which lists every schema in `api/`, holds the samples of its table to the schema and to what their commands print, and names the test that holds each other schema's samples to what its command prints, and the tests of `console/src/front.rs`, which fail when a public `--json` row of `api/commands.txt` has no schema |
 | MCP | The tools, their input and output schemas | The MCP server's tests: every answer they read is checked against its tool's output schema, and the cycle status enum against the core's vocabulary; `console/tests/surface.rs` holds each tool, its argument names and the answer fields of its output schema to `api/surface-2.0.txt` |
 | `tehas update` | From 1.4.x to 2.0 ([Upgrading to 2.0](#upgrading-to-20)). The release repository and the signing key are built into tehas: the `TEHAS_RELEASE_REPO` line of `host/versions.env` and `host/release/minisign.pub` when the release was built. An instance may name another repository with `TEHAS_RELEASE_REPO` in `instance.env`; the key stays the built-in one | The update's tests, and the tests of `console/core/src/release.rs` |
 | Cycle inputs | [The rule below](#cycle-inputs), with the names as pi-rukas has them while it is 0.x; a renamed name is taken under both names through 2.x | `console/cycle/tests/work_container.rs` |
 | Events | The envelope's `api` 1, the names in `api/events.txt`, and the fields of the envelope and of each payload in `api/event*.schema.json`: names and fields only added in 2.x | `console/tests/events_contract.rs`, which writes the samples from the code and holds them to the schemas, and `test/kit_events_test.mjs`, which holds the kit's names to `api/events.txt` |
-| Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `test/json_contract_test.sh`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
+| Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `console/tests/json_contract.rs`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
 | Plugin pages namespace | `/pages` and every path under `/pages/` on the factory's origin are reserved for plugins from 2.1. tehas 2.0 serves nothing there and answers 404, and tehas adds no manual page, route or file there in 2.x, and a host that fronts the factory's domain claims none of it | `console/tests/host_bridge.rs` (the 404 under `/host/`, extended to `/pages` and `/pages/`) |
 | Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/core/src/plugin/manifest.rs` (the name a manifest may give) |
 | Item and preview names | Under the factory's domain, through 2.x: a host name that starts with `item-`, a number of one to nine digits with no leading zero, and then a `.`, is that item's page and its files, as the item store wrote them under `~/tehas/items/<number>`; one that starts `uat-` and such a number and a `.` is the preview of that pull request, the container `tehas-preview-<number>`; and one that starts `uat-main.` is the preview of the default branch, the container `tehas-preview-main`. Any other host name starting `item-` or `uat-` answers 404. tehas gives these names no other meaning in 2.x, and a host that fronts the factory's domain claims none of these names | `test/edge_test.sh` (the router's file names no domain and takes numbers only; the router keeps its protections) |
@@ -110,12 +117,16 @@ The surface list in `api/` names the frozen surface in one place: each
 public command, subcommand and flag, setting, role, label, `--json` field,
 and MCP `tool`, its `arg` names and the `answer` fields of its output schema,
 read from the files in the table above. Within 2.x lines are only
-added. `console/tests/surface.rs` fails when one of its names goes, and when
+added. A name the host stops honouring keeps its line until 3.0 takes it
+out: `api/frozen-2.x.txt` holds those names, each with its why and when.
+`console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
 adds is not in it.
 
-In `tehas status --json` the fields of `running[].progress` describe one
-driver's steps and may change.
+In `tehas status --json` the fields of `running[].progress` and of
+`last.progress` describe one driver's steps and may change. The `last` field
+holds the factory's last start in a running cycle's row shape: the same
+fields, so one reader reads both.
 
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a
@@ -232,7 +243,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
 2. **Run `tehas update`.** It stops and removes the units and files of the
    features 2.0 took out of core, and migrates the state store and analytics.
 3. **The state store** (`state/tehas.db`) goes from schema 23, 1.4.x's, to
-   33 in one run, step by step: 24 adds the answers of `tehas answer`, 25
+   35 in one run, step by step: 24 adds the answers of `tehas answer`, 25
    keeps a stop's question with its choices, 26 lets a cycle's `how` say
    `reply`, 27 rewrites every `retry-tick` to `reply` and marks a question
    open at the upgrade to be asked again, 28 rewrites `fixer` to
@@ -245,13 +256,21 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    is `STEP_30` in `console/store/src/db.rs`), 31 adds
    `cycle_history.reported`, 1 on every row there, as a report wrote each,
    32 adds the table `links`, empty: the links of a ticket to its
-   blueprints, which only a split setup writes, and 33 adds
+   blueprints, which only a split setup writes, 33 adds
    `questions.body_form`, what a question's sum sums: `rendered` on every
    sum of before, the comment as it was posted with its markers in, which
    the first poll adopts in place as the sum of the question's visible text
    when the comment reads as it was posted, and as no sum when it was
    ticked or edited since, asking nothing again and writing nothing to the
-   code host.
+   code host, and 34 adds `approvals.body_form`, what an approval's sum
+   sums: NULL on every row of before, and `raw` on each approval a start or
+   `tehas start` records after it, a sum of the text as GitHub holds it,
+   and 35 adds an approval's proof: the label event and the label it rests
+   on, and how far its start used up the issue's label applications. Every
+   row of before has no proof, and the check exists now: an approved row
+   with no proof starts nothing, and the derived uses and the retry refuse
+   rows of no proof. An approval given before the update holds no proof and
+   must be given again.
    The analytics' own step at the same update says `offered` where its
    `runs.outcome` said `pr`.
    `tehas state check --json` prints the schema.
@@ -264,6 +283,11 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    `runs.outcome`, `pr` becomes `offered` with step 7.
 5. **pi-rukas.** A checkout follows pi-rukas's 0.15 line
    (`PI_RUKAS_FOLLOW=release:0.15`). 2.0 needs pi-rukas v0.15.9 or later.
+6. **Build and host steps.** These change nothing a program sees. A host
+   that builds tehas without `bootstrap.sh` needs Rust 1.100. When
+   `tehas update` ends with a `later:` line that names `bootstrap.sh user`,
+   run it as the tehas user. Until then `tehas update --check` says
+   `Dependencies: NOT OK`.
 
 The update to 2.0 is supported from 1.4.x only. A host on an older release
 updates to the newest 1.4.x first.
@@ -296,7 +320,8 @@ line is one of three:
 - **Dropped with a warning.** A setting of a feature 2.0 took out of core
   loads, every command warns of it once on standard error, and nothing reads
   it (`IGNORED` in `console/core/src/settings/load.rs`). A 1.4.x instance
-  never fails to load for one. Take the line out when it suits you:
+  never fails to load for one. Take the line out when it suits you, save the
+  one row that names a keep clause:
   - `TEHAS_REVIEW`, `TEHAS_REVIEW_REPO` (the review loop);
   - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL`, `TEHAS_ENERGY_SOURCE_URL` (energy
     use);
@@ -315,6 +340,10 @@ line is one of three:
     `TEHAS_MILLWRIGHT_MAX_FEEDS` (the millwright's grant);
   - `TEHAS_TOP` (the host panel);
   - `TEHAS_SPEC_PIPE` (the spec mark);
+  - `TEHAS_CONTROL_ISSUE` (the control issue): one name the instance may not
+    drop at once: keep the line until an update has finished without error
+    (`state/pause-carried` exists), for the update's carry of a live pause
+    reads it once, then take it out;
   - a `prototype=` pair of `TEHAS_ISSUE_TYPES` (the Protolab): the pair is
     dropped and the rest of the value kept.
 - **Refused.** The line stops every command with 78 and says what to do:
@@ -420,6 +449,29 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`running[].since` is null when the start cannot be read (the schema
+  now says so).** #4035, 2026-12-02.
+  `tehas status --json` printed `running[].since` as null when the health
+  file held no start or a null one; a word or a number in its place was
+  copied through, which its own schema forbade. It now prints null there
+  too. The field stays required, as the rules for 2.x keep an existing
+  field, and its type becomes a date-time string or null, the widening
+  matching what 2.0 already wrote. A running cycle never disappears and
+  the field is never left out. `last.since`, in the same row shape, says
+  null the same way.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: a reader of the field should accept null.
+- **The status answer reaches what the dashboard shows of the queue.**
+  #3897.
+  `tehas status --json` now also answers from the queue's own file beside
+  the health file: `queued`, `awaiting`, `stopped` and `completed` with
+  their rows (`number`, `title`, `url`, `updatedAt`, and `closedAt` for a
+  closed one), the five `links`, and the `noResources` word; and `versions`
+  carries `manager` (`name`, `version`) and the name of the image the
+  sandbox runs as `rukas.image`. A host with no queue file leaves the lists
+  out, as it leaves `previews` out.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: none.
 - **`tehas answer`, a question answered for a person.**
   #2794, #2808, #2813.
   `tehas answer <issue> <choice> --by <login> [--json]`, or
@@ -629,7 +681,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `cargo xtask config-check --settings <instance dir>`, in a checkout of the
   release, runs on an instance directory the checks `tehas update` runs on
   the settings before it installs. It prints `dropped <NAME>: <reason>` for
-  each setting 2.0 drops and `fail <NAME>: <why>` for each finding, then
+  each setting 2.0 drops, the reason of `TEHAS_CONTROL_ISSUE` carrying the
+  keep-the-line clause, and `fail <NAME>: <why>` for each finding, then
   `pass` or `fail`, and exits 0 or 78. It reads only the instance directory:
   not `~/.config/tehas/env`, no GitHub, Docker or git, and it writes
   nothing. `--env <file>` gives it a file in the form of
@@ -652,7 +705,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `api/status.outsourced.json`, the MCP tool `factory_contractors`,
   `live/contractors.json`, and the vipune stand-in of the sandbox image. Its
   ten settings are dropped with a warning. The state store's step to 29
-  drops its tables, and analytics 6 drops `runs.contractor_id`.
+  drops its tables, and analytics 6 drops `runs.contractor_id`. The port
+  methods `Identity::token` and `Identity::token_over` stay under the freeze
+  of the ports. The GitHub adapter of 2.0 answers `Refused(Unsupported)`.
   Readers: adopters, the consumer that runs many factories, the consumer
   that reads the analytics copies, MCP clients, the end-to-end suite.
   Adopter action: run `tehas update`, which stops and removes
@@ -662,18 +717,51 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `TEHAS_OUTSOURCE_*` lines out of `instance.env`.
 - **The All hands label is removed.**
   #2881.
-  `tehas:all-hands` on the control issue is no longer read, and
+  `tehas:all-hands` on any issue is no longer read, and
   `tehas labels` no longer creates it. `tehas status` prints no `all-hands`
   line; `tehas status --json`, `live/status.json` and `checks` of the health
   file have no `allHands`; the dashboard shows no "all hands" mark.
   `features` in `tehas api --json` no longer lists `all-hands`.
   Readers: the consumer that runs many factories, Obeya, the end-to-end
   suite, plugins.
-  Adopter action: none. A `tehas:all-hands` label left on a control issue
-  does nothing; delete it on GitHub if you like, and remove
+  Adopter action: none. A `tehas:all-hands` label left on an issue does
+  nothing; delete it on GitHub if you like, and remove
   `~/tehas/state/all-hands.ignored` where an earlier version wrote it. A
   program that read `allHands` or checked `features` for `all-hands` finds
   them gone.
+- **The control issue is removed; pause is the host flag alone.**
+  `TEHAS_CONTROL_ISSUE` is no longer read: a line of it loads with a
+  warning and is dropped. `tehas:pause` on any issue no longer pauses,
+  and `tehas labels` no longer creates it. `tehas pause` and `tehas
+  resume` are the one switch; `tehas resume` calls no GitHub. `tehas
+  setup` makes no control issue: `--control-issue` is accepted and ignored,
+  and the flag goes in 3.0. The poll
+  no longer reads the control issue, which saves two GitHub calls each
+  poll, and the issue is no longer exempt from work: a `tehas:ready` on
+  it starts it as any issue, tidy no longer leaves it out, and a
+  pull request that closes it refreshes as any pull. `tehas status
+  --json` keeps `paused.label` false through 2.x (read `paused.local`; the
+  name goes in 3.0), the `pause` object of `live/status.json` is the flag
+  alone, the health file's checks no longer carry `pause.label` or
+  `pause.lifted`, and `tehas status`
+  prints no `pause     label:` line and no "paused by tehas:pause on the
+  control issue". The start code `control-issue` is not given from 2.0,
+  reserved, and removed from the manual in 3.0.
+  The tickets port keeps `BoardAsk.control` and `Act::Pause` for the 2.0
+  port freeze; core does not use them.
+  Readers: adopters, the consumer that runs many factories, MCP clients,
+  the end-to-end suite.
+  Adopter action: `tehas update` carries a live `tehas:pause` on the old
+  control issue to the host flag once and says so; `tehas resume` lifts
+  it. tehas does not edit an instance's settings: keep the
+  `TEHAS_CONTROL_ISSUE` line until an update has finished without error
+  (`state/pause-carried` exists), for the update's carry of a live pause
+  reads it once, then a person takes the line out of `instance.env`, the
+  operator of an instance themselves. After that update has finished
+  without error (`state/pause-carried` exists), close the old control
+  issue and delete the `tehas:pause` label on GitHub if you like: an open
+  control issue is now an ordinary issue. A program that read `paused.label`
+  from `tehas status --json` reads `paused.local`.
 - **`host/markers.tsv`, and the word of each label in `host/labels.tsv`.**
   #2901, #2907.
   `host/markers.tsv` is new: one row per kind of marker, the machine-read
@@ -713,7 +801,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   wrote: the poll takes the label off as it does an outsider's. The
   millwright still answers planning questions in a session a person
   started, asks for a finish on a person's approval of the text as it is,
-  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`. Its
+  and starts an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on` when it
+  is a second app (`TEHAS_MILLWRIGHT_APP`). Its
   `action=retry` and `action=change` comments do nothing; `action=answer`
   and `action=finish` work as before. `TEHAS_MILLWRIGHT_MAX_RETRIES`,
   `TEHAS_MILLWRIGHT_FEED` and `TEHAS_MILLWRIGHT_MAX_FEEDS` are dropped with a
@@ -726,6 +815,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   them. A program that applied `tehas:ready` as the millwright to start or
   retry work for a person runs `tehas start` for a signed-in person
   instead; one that checks `features` for `millwright-grant` finds it gone.
+  A host with `TEHAS_MILLWRIGHT_EPICS=on` and no `TEHAS_MILLWRIGHT_APP` sets
+  it to a second app's login, or the bot's labels on an epic's parts start
+  nothing.
 - **Four work-run ends move.**
   #2903.
   One function, `tehas_core::outcome::end`, decides a work run's end, and
@@ -772,16 +864,18 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Adopter action: `tehas update` removes the last `live/panels.json`.
   Leave `~/tehas/state/panels.json` in place: 2.0 no longer reads it, and
   the 2.1 `panels` plugin migrates its pages into its grant.
-- **The state store is at schema 33.**
-  #2794, #2830, #2843, #2867, #2889, #2886, #2911, #2926, #3164.
-  The steps 24 to 33 are listed under [Upgrading to 2.0](#upgrading-to-20).
-  `tehas state check --json` prints `schema` 33, and `rows` counts the new
+- **The state store is at schema 35.**
+  #2794, #2830, #2843, #2867, #2889, #2886, #2911, #2926, #3164, #3767.
+  The steps 24 to 35 are listed under [Upgrading to 2.0](#upgrading-to-20).
+  `tehas state check --json` prints `schema` 35, and `rows` counts the new
   tables `answers` and `links` and no longer the tables of outsource. Later 2.x releases
   migrate the store forward by numbered steps in the same way, so a new
   table in 2.1 is an ordinary step.
   Readers: `tehas update`, readers of `tehas state check` and of a state
   copy, the end-to-end suite.
-  Adopter action: `tehas update` migrates the store.
+  Adopter action: `tehas update` migrates the store; then approve again
+  each issue to be worked: an approval of before holds no proof and
+  starts nothing.
 - **Labels starting `tehas:p-` belong to plugin phases.**
   #2930.
   No core label takes the prefix. 2.0 neither writes nor reads them: the
@@ -1068,7 +1162,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   ports' outcomes: `not found, or not visible to this actor`, `the
   credential is no longer good`, `this actor may not do this`, `the site
   could not be reached`, `the site failed`, `timed out before sending`, and
-  the like. They no longer pass on curl's words or `HTTP <status>`.
+  the like. They no longer pass on curl's words or `HTTP <status>`. A 403
+  whose rate headers say the budget is spent, or that names a time to wait,
+  reads `the budget is spent until later`, not `this actor may not do this`.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched curl's words or `HTTP <status>` in
   those lines matches the fixed lines.
@@ -1112,7 +1208,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   first.
 - **The allowed labellers are matched ignoring ASCII case.** #2962, #3142.
   1.4.x matched a login of `TEHAS_ALLOWED_LABELERS` in exact case. In 2.0
-  the dispatcher and the checks of `tehas resume`, `tehas plan`, `tehas dev`
+  the dispatcher and the checks of `tehas plan`, `tehas dev`
   and a cycle started by hand match it ignoring ASCII case, as GitHub
   logins are one account in any case, and the checks print the login in
   lower case. The user id check folds case too: every case variant of a
@@ -1221,14 +1317,19 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: none.
 - **A rate-limited read holds its budget a minute, at most an hour.**
-  #3378. A limit GitHub reports with no time it resets (a GraphQL
+  #3378, #3398. A rate limit that gh reports as a 403, with the status
+  first, the words on another line or in capitals, reads as a spent
+  budget, not as a missing permission. A limit GitHub reports with no time it resets (a GraphQL
   `RATE_LIMITED`, gh's 429 or its words of a primary or secondary limit, a
   bare 429 to the anonymous reader, or a 403 to it with its budget spent or
   a `retry-after` whose time cannot be read) holds that budget out for 60
   seconds: the factory asks again after a minute. 1.x held it until now
   and asked again at once. A reset time or `retry-after` GitHub gives is kept, but
   never past an hour from the answer; one at or before the answer (a
-  skewed clock, a negative `retry-after`) holds the minute.
+  skewed clock, a negative `retry-after`) holds the minute. tehas's own
+  curl calls (`tehas setup`, `tehasbot github-token`, `console pins`) read a
+  403 with the budget spent or a `retry-after` as a limit too, by the same
+  headers. They hold no budget: they stop and say it once.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories, the end-to-end suite.
   Adopter action: none.
@@ -1429,6 +1530,109 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   matches an account between one read and the next.
   Adopter action: none. Settings that list logins still hold logins; the
   gate reads each one's id at sign-in.
+- **A use of an approval needs its proof.** #3767.
+  A refresh, the retry of a cycle a provider outage parked, a refine, the
+  millwright's finish, the poll's automatic finish and a cycle's start
+  from the unit accept only an approval whose row holds the proof of its
+  label event or the host's own, by an account that stands on the list of
+  accounts that may label at that moment. A retry or a refine rests on
+  the approval its own cycle started from. A label applied at or before a
+  recorded start starts nothing again. A start by hand with `tehas start`
+  is exempt.
+  Readers: adopters, people on an issue, the consumer that runs many
+  factories, the end-to-end suite.
+  Adopter action: approve again each issue to be worked, as the entry
+  for schema 35 says.
+- **A plan with no open points starts only on a credited planning label.**
+  #3767.
+  A plan a turn drafted with no open points starts only on a credited
+  application of the planning label that its record of the start names.
+  The plan is also refused when the issue's labels could not be read
+  whole, so the label that vetoes the write cannot hide from a cut read.
+  Readers: people on an issue, adopters, the end-to-end suite.
+  Adopter action: none.
+- **A start on an issue with `needs-human-attention` refuses.** #3767.
+  A cycle takes `needs-human-attention` off only when its start answered
+  it: the poll saw the label on a whole label list, or the start is an
+  answer, a reply, an outage retry or one made by hand. Any other start
+  that finds the label refuses, the log says why, and the label waits for
+  an answer and a new approval.
+  Readers: people on an issue, adopters, the end-to-end suite.
+  Adopter action: answer the issue, then approve it again.
+- **The poll holds what it cannot read.** #3767.
+  An issue the poll could not read, or that is missing from every list it
+  read, is never taken as closed: its cycle is not stopped, what it left
+  is kept, and its planning session stays open. The poll says once why it
+  holds such an issue. When the poll's decision ends in an error, only
+  stops, removals of what a cycle left, closes of planning sessions and
+  removals of containers no cycle holds apply. Nothing starts, no label
+  changes and no comment is posted.
+  Readers: adopters, people on an issue, the end-to-end suite.
+  Adopter action: none.
+- **What a deleted or moved issue left stays until `tehas stop`.** #3767.
+  What a deleted issue, or one moved to another repository, left on the
+  host stays until a person removes it with `tehas stop <issue>`. The poll
+  never reads such an issue again, so it holds what it left without a log
+  line.
+  Readers: adopters.
+  Adopter action: run `tehas stop <issue>` to clear what such an issue
+  left.
+- **The poll writes no label pins.** #3767.
+  A label with no pin in `state/labels` grants nothing, and with no pins
+  at all the log says to run `tehas labels`.
+  Readers: adopters, the end-to-end suite.
+  Adopter action: if the log says there are no label pins, or that a
+  label has no pin, run `tehas labels`.
+- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
+  The poll reads the issue queue through the ports, as smaller reads in
+  place of one large page. An idle poll makes 5 GitHub calls by default,
+  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
+  where 1.x made 1. The credit judge asks the repository's labels again
+  only when it read an issue's history, so an idle poll asks them once.
+  `TEHAS_POLL_BUDGET` counts time and writes, not
+  reads.
+  Readers: adopters (the GitHub budget), the consumer that runs many
+  factories.
+  Adopter action: a host that shares its GitHub rate limit with other
+  tools plans for 5 calls for each idle poll by default, 6 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
+  `TEHAS_POLL_BUDGET` needs no change.
+- **A failed write that names a rate limit is read before it is sent
+  again.** #3583.
+  A GitHub write that failed with a 5xx, a time-out or a reset, and whose
+  error also names a rate limit, is kept as `unknown` and read before it
+  is sent again. It no longer reads as a spent budget, which could send a
+  comment or a label a second time.
+  Readers: people on an issue, adopters, the end-to-end suite.
+  Adopter action: none.
+- **A command stops with 78 when `shim/gh` cannot be run.** #3694.
+  A command that asks GitHub stops with exit 78 and names the shim when
+  `TEHAS_HOME` is set but the home's `shim/gh` cannot be run. It no
+  longer falls back to the `gh` on `PATH`, which reached GitHub past the
+  bot's token and the write log.
+  Readers: adopters, the end-to-end suite.
+  Adopter action: if `~/tehas/shim/gh` cannot be run, rerun `install.sh`.
+- **`tehas update` holds when its hold file cannot be read.** #3610.
+  A `state/update-hold` that is there is a hold whatever its text, also
+  when it cannot be read, such as a dangling link. Only its absence lets a
+  plain update run.
+  Readers: adopters, the consumer that runs many factories.
+  Adopter action: none.
+- **The front page names the managing program.** #3656.
+  The health file's `checks.manager` can carry `name`, read from the host
+  setting `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`, which the
+  managing program writes beside `TEHAS_MANAGER_VERSION`. The versions
+  line then shows that name beside its version. A manager that has not
+  written the key still shows as `manager`.
+  Readers: the consumer that runs many factories, adopters.
+  Adopter action: none. A managing program may set `TEHAS_MANAGER_NAME`.
+- **A comment a retry recorded before 0.25.0 reaches the cycle again.**
+  #3570.
+  A pull request comment that a comments retry recorded before 0.25.0 is
+  handed to the cycle again, as an issue comment with its link. The runner
+  had dropped it.
+  Readers: people on an issue.
+  Adopter action: none.
 
 - **`tehas state pack` and `unpack` end with the signal's status.** #3380.
   A TERM, HUP or INT that comes after a pack or unpack has finished with
@@ -1439,14 +1643,6 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: the consumer that runs many factories, where it moves one.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
-
-## Pending for 2.0
-
-Planned or in review, not merged. Each moves to
-[Changed in 2.0](#changed-in-20) when it lands, with its readers and
-adopter action as the pull request states them.
-
-Nothing is pending: every 2.0 change has landed and is listed there.
 
 ## Features still being built
 
@@ -1533,6 +1729,10 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are not contract until it ships.
+- `tehasbot github-token --access`, the gate's token, belongs to the
+  feature and is not contract until it ships. Like every token the host
+  makes from the app, it names one repository and only what its caller
+  needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -1551,8 +1751,8 @@ What 2.0 holds for 2.1's plugins:
   wins. 2.0 refuses the word as reserved, like the other words of 2.1, and
   reserves `how` `plugin` and the field `plugin` in `api/answer.schema.json`
   ([the rules for 2.x](#the-rules-for-2x)).
-- **The events a plugin can see.** The events of the
-  [list under Pending](#pending-for-20) and their gates, by the names and
+- **The events a plugin can see.** The events named in
+  `api/events.txt` and their gates, by the names and
   schemas in `api/` ([the rules for 2.x](#the-rules-for-2x)). A listener's
   answer to a gate is an answer by `api/gate-answer.schema.json`; where a
   listener writes it, and how a plugin is granted an event, are 2.1's
@@ -1586,7 +1786,6 @@ The rest is library code that nothing in core calls yet:
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
 | Fetch, limits, sniff, zip unpack and manifest; zip by address | `console/attach` | the lab and `given` plugins |
 | The describe prompt and its quoting | `console/describe` | the `given` plugin |
-| The review's renderer | `console/review-render` | the `review` plugin |
 | The wiki's collector, check and render | `console/wiki-collect`, `console/wiki-render` | the `wiki` plugin |
 | The mesh read | `console/mesh-feed` | the `energy` plugin |
 | The cut of `tehas top`'s snapshot | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
@@ -1666,6 +1865,14 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 1 | There is no live directory at all |
 | 64 | An unknown argument, or a `--every` that is not a number from 1 to 64 |
 
+### tehas console
+
+| Status | When |
+| --- | --- |
+| 0 | The lines of the issue's console file printed |
+| 1 | There is no console file of that issue |
+| 64 | A bad argument, or neither `TEHAS_HOME` nor `HOME` is set. It loads no settings, so there is no 78 |
+
 ### tehas history
 
 | Status | When |
@@ -1710,6 +1917,16 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 1 | The limit file could not be written or removed; the limit is as it was |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
+
+### tehas config
+
+| Status | When |
+| --- | --- |
+| 0 | Written, and a poll is asked for; or instance.env already said so, and nothing is written |
+| 1 | instance.env could not be read or written; it is as it was |
+| 64 | A bad argument, or a name `tehas config set` does not set; nothing is written |
+| 75 | Nothing is written, and the same command may pass later: the container ceiling would fall while cycles run, or instance.env changed while the command ran |
+| 78 | The settings, a value, the file as it would be, or the slice's room refused it; nothing is written |
 
 ### tehas order
 
@@ -1843,6 +2060,26 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | An argument other than `--json`; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
+### tehas preview
+
+| Status | When |
+| --- | --- |
+| 0 | Shown |
+| 1 | Neither `TEHAS_HOME` nor `HOME` is set, or `live/previews.json` cannot be read or parsed |
+| 3 | The previews have not written the list yet |
+| 64 | An argument other than `--json` |
+
+The command reads a file of the home and loads no settings, so it has no 78.
+
+### tehas epics
+
+| Status | When |
+| --- | --- |
+| 0 | The epics are printed |
+| 1 | GitHub gave no whole answer |
+| 64 | An argument other than `--json`; nothing is printed |
+| 78 | The settings are missing or malformed; nothing is printed |
+
 ### tehas work
 
 `tehas work` passes on the runner's own status when the runner ran and wrote
@@ -1875,9 +2112,11 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | any | The session's own, as Docker reports it |
+| 1 | `--disposable`: the branch could not be fetched from the product's remote, or with `--login` GitHub could not be asked whose the token is; nothing made, no container |
 | 4 | With `--issue`: an image or file the issue links could not be fetched; no container |
-| 64 | A bad argument, no bot token or no git identity; no container |
-| 78 | The settings are invalid or the host cannot run the session; no container |
+| 64 | A bad argument, no bot token or no git identity; with `--login`: no `--disposable`, no token given for the login in time, or a token GitHub does not take as the login's; no container |
+| 74 | `--disposable`: the session ended and what it leaves could not all be removed |
+| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, or with `--login` a session that acts as the login is open; no container |
 
 ### tehas index
 
@@ -1906,6 +2145,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 1 | The update failed: another update holds the lock, the checkout or the release cannot be moved, a step or `install.sh` failed or timed out, systemd did not reload the units, the image could not be moved; or `--check` found something an update does not fix (the host's tools, the slice, root's copy of the command, the tests), or the sandbox build's own check failed |
 | 3 | `--check` found something to update and nothing an update does not fix: a checkout behind, a release to switch to, files that differ, steps left over, or a pi-rukas commit the image is not on |
 | 64 | A bad argument or a combination it refuses |
+| 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
 
 ### tehas labels

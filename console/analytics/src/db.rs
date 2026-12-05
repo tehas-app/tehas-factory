@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tehas_core::file::side_file;
 use tehas_core::home::{Home, State};
+use tehas_core::lock;
 
 /// PRAGMA user_version of the schema in schema.sql. v0.30.0 wrote 4 already,
 /// and a file of 4, 5, 6 or 7 is migrated in place; a database of any other
@@ -20,12 +21,25 @@ pub const RETENTION_DAYS: i64 = 365;
 
 const DAY: i64 = 86_400;
 
-/// How long to keep trying the journal switch, and how often, when another
-/// opener holds the lock it needs.
-const WAL_WAIT: Duration = Duration::from_secs(5);
-// Past the busy timeout, or a second try never starts.
+/// How long the open waits for the database's turn, and how long it waits
+/// when a write lock is held past the busy timeout; both try again every
+/// OPEN_RETRY. The wait bounds one holder's turn: it restarts whenever the
+/// waiter sees a writer change the file between retries ([`progress`]), so
+/// openers behind a holder that keeps writing all get their turn, and a
+/// holder that makes no progress for OPEN_WAIT is an error that leaves the
+/// file as it is. A queue of read-only opens moves no file and stays bounded
+/// as a whole. The journal switch needs no wait of its own: openers hold the
+/// turn across the whole of an open, so they queue for it and never contend
+/// with one another's switch.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
-const WAL_RETRY: Duration = Duration::from_millis(50);
+// Past the busy timeout, or a second try never starts.
+const OPEN_RETRY: Duration = Duration::from_millis(50);
+/// How long SQLite itself waits on its locks in one statement that meets
+/// them. A try of the open can overshoot the wait by a busy timeout or so,
+/// since each such statement waits it, which is why the errors of a timeout
+/// say "about". The open's wait bounds one holder's turn; tests inject
+/// their own waits and busy timeouts through [`open_inner`].
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const EVENTS: [&str; 7] = [
     "ready", "started", "ended", "awaiting", "merged", "closed", "stopped",
@@ -42,20 +56,52 @@ pub fn path(home: &Path) -> PathBuf {
 /// One of any other schema version is moved, with its -wal and -shm, to
 /// analytics.db.schema-<version>, where a reader can still fetch it, and
 /// prune_aside deletes it RETENTION_DAYS after its last write. Any other
-/// failure, a full disk, a file it may not write, a lock still held after
-/// OPEN_WAIT, is an error and leaves the file as it is. The second value is where a file was
-/// moved, if one was.
-pub fn open(file: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
+/// failure, a full disk, a file it may not write, a holder that made no
+/// progress for OPEN_WAIT, is an error and leaves the file as it is. The
+/// second value is where a file was moved, if one was.
+///
+/// One opener works on a file at a time: the open takes the turn of the
+/// database, an flock of a lock file beside it ([`State::AnalyticsLock`]),
+/// and holds it from its taking to the end of the work, a move aside
+/// included, so openers of the same file queue for it instead of racing it.
+/// The turn is never taken on the database itself: a connection holds
+/// SQLite's fcntl locks on that file, and closing any handle to a file
+/// gives back this process's locks on it.
+pub fn open(home: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
+    open_inner(home, now, OPEN_WAIT, BUSY_TIMEOUT)
+}
+
+/// `open` with its waits as arguments, so a test can run a queue of openers
+/// against a holder, or a busy retry against a writer, without waiting out
+/// the real ten seconds and five seconds.
+pub(crate) fn open_inner(
+    home: &Path,
+    now: i64,
+    wait: Duration,
+    busy: Duration,
+) -> Result<(Connection, Option<PathBuf>), String> {
+    let home = Home::new(home);
+    let file = home.state(State::AnalyticsDb);
+    let lock_file = home.state(State::AnalyticsLock);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     }
-    let until = Instant::now() + OPEN_WAIT;
-    let opened = loop {
-        match try_open(file, now) {
-            Err(Unusable::Busy(_)) if Instant::now() < until => std::thread::sleep(WAL_RETRY),
-            opened => break opened,
-        }
-    };
+    let _turn = take_turn(&lock_file, &file, wait)?;
+    let opened = wait_with_progress(
+        &file,
+        wait,
+        || match try_open(&file, now, busy) {
+            Err(Unusable::Busy(e)) => Wait::Busy(Some(e)),
+            opened => Wait::Done(opened),
+        },
+        |last| {
+            let last = last.unwrap_or_else(|| "the database could not be opened".to_string());
+            Unusable::Busy(format!(
+                "{last}, with no progress for about {}",
+                wait_text(wait)
+            ))
+        },
+    );
     let (to, why, keep_sides) = match opened {
         Ok(conn) => return Ok((conn, None)),
         Err(Unusable::Failed(e) | Unusable::Busy(e)) => return Err(e),
@@ -66,16 +112,16 @@ pub fn open(file: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), Stri
             true,
         ),
     };
-    fs::rename(file, &to).map_err(|e| format!("{why}, and it cannot be moved aside: {e}"))?;
+    fs::rename(&file, &to).map_err(|e| format!("{why}, and it cannot be moved aside: {e}"))?;
     for side in ["-wal", "-shm"] {
-        let from = side_file(file, side);
+        let from = side_file(&file, side);
         if keep_sides && from.exists() {
             let _ = fs::rename(&from, side_file(&to, side));
         } else {
             let _ = fs::remove_file(&from);
         }
     }
-    let conn = try_open(file, now).map_err(|e| match e {
+    let conn = try_open(&file, now, busy).map_err(|e| match e {
         Unusable::Failed(e) | Unusable::Busy(e) | Unusable::Broken(e) | Unusable::Foreign(_, e) => {
             e
         }
@@ -140,8 +186,108 @@ fn classify(e: rusqlite::Error) -> Unusable {
     }
 }
 
-fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {
+/// One try of a wait, for [`wait_with_progress`]: either the answer, or a
+/// hold, with the last message naming who holds it.
+enum Wait<T, E> {
+    Done(Result<T, E>),
+    Busy(Option<String>),
+}
+
+/// Waits for `attempt` to answer, up to `wait` in all, which restarts
+/// whenever the file moves: the read-compare-reset-sleep the open's two
+/// waits share, for the turn and for the busy retry. A holder that moves
+/// nothing for the whole `wait` is an error, made by `on_timeout` from the
+/// last busy message.
+fn wait_with_progress<T, E>(
+    file: &Path,
+    wait: Duration,
+    mut attempt: impl FnMut() -> Wait<T, E>,
+    on_timeout: impl FnOnce(Option<String>) -> E,
+) -> Result<T, E> {
+    let mut until = Instant::now() + wait;
+    let mut seen = progress(file);
+    loop {
+        match attempt() {
+            Wait::Done(answered) => return answered,
+            Wait::Busy(last) => {
+                let made = progress(file);
+                if made != seen {
+                    seen = made;
+                    until = Instant::now() + wait;
+                }
+                if Instant::now() >= until {
+                    return Err(on_timeout(last));
+                }
+                std::thread::sleep(OPEN_RETRY);
+            }
+        }
+    }
+}
+
+/// A wait as its errors name it: whole seconds as they are; a part of a
+/// second as that part, digits kept to the last one that moves, so no
+/// positive wait reads as no time.
+fn wait_text(wait: Duration) -> String {
+    if wait.subsec_nanos() == 0 {
+        return format!("{} s", wait.as_secs());
+    }
+    let fraction = format!("{:09}", wait.subsec_nanos())
+        .trim_end_matches('0')
+        .to_string();
+    format!("{}.{} s", wait.as_secs(), fraction)
+}
+
+/// The turn of the database: the flock of its lock file, waited for up to
+/// `wait`, which restarts whenever the holder is seen to progress. A holder
+/// still holding it with no progress then is the error the open's contract
+/// says a held lock answers with.
+fn take_turn(lock_file: &Path, file: &Path, wait: Duration) -> Result<lock::Held, String> {
+    wait_with_progress(
+        file,
+        wait,
+        || match lock::try_lock(lock_file) {
+            Ok(Some(held)) => Wait::Done(Ok(held)),
+            Ok(None) => Wait::Busy(None),
+            Err(e) => Wait::Done(Err(e)),
+        },
+        |_| {
+            format!(
+                "another program holds the turn of the database past {} with no progress: {}",
+                wait_text(wait),
+                lock_file.display()
+            )
+        },
+    )
+}
+
+/// What a holder of the database is doing, as far as a waiter sees it
+/// without a connection: the size and mtime of the file and of its -wal and
+/// -shm. A commit moves at least one of them; a holder that hangs moves
+/// none. Two readings that differ say the holder works, and the waiter's
+/// deadline restarts on that.
+pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
+    let one = |path: &Path| match fs::metadata(path) {
+        Ok(meta) => (
+            Some(meta.len()),
+            meta.modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos()),
+        ),
+        Err(_) => (None, None),
+    };
+    [
+        one(file),
+        one(&side_file(file, "-wal")),
+        one(&side_file(file, "-shm")),
+    ]
+}
+
+fn try_open(file: &Path, now: i64, busy: Duration) -> Result<Connection, Unusable> {
     // Made 0600 before SQLite sees it; its -wal and -shm take the same mode.
+    // The handle goes here, before the connection opens: the close of any
+    // handle to a file gives back this process's fcntl locks on it, and the
+    // connection holds SQLite's own locks on this one while it lives.
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -154,8 +300,7 @@ fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(classify)?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(classify)?;
+    conn.busy_timeout(busy).map_err(classify)?;
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
         .map_err(classify)?;
@@ -176,33 +321,21 @@ fn try_open(file: &Path, now: i64) -> Result<Connection, Unusable> {
     Ok(conn)
 }
 
-/// Puts the database in WAL mode. Reading it first matters when several
-/// programs open the same new file at once: the switch needs an exclusive
-/// lock and SQLite can answer SQLITE_BUSY or SQLITE_LOCKED at once there
-/// instead of waiting out the busy timeout, so a switch that is refused is
-/// tried again until the one that holds the lock has made it.
+/// Puts the database in WAL mode. Reading it first leaves a database that
+/// is there already alone: it reads `wal` and nothing is switched. Only a
+/// new file is switched, by the opener that holds the database's turn, so
+/// openers of this program do not refuse one another the switch; a refusal
+/// from a program that takes no turn waits out the open's retry as Busy.
 fn set_wal(conn: &mut Connection) -> Result<(), Unusable> {
-    let mut deadline = None;
-    loop {
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(classify)?;
-        if mode.eq_ignore_ascii_case("wal") {
-            return Ok(());
-        }
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Ok(()) => return Ok(()),
-            Err(e) if is_busy(&e) => {
-                let now = Instant::now();
-                let until = *deadline.get_or_insert(now + WAL_WAIT);
-                if now >= until {
-                    return Err(classify(e));
-                }
-                std::thread::sleep(WAL_RETRY);
-            }
-            Err(e) => return Err(classify(e)),
-        }
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(classify)?;
+    if mode.eq_ignore_ascii_case("wal") {
+        return Ok(());
     }
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(classify)?;
+    Ok(())
 }
 
 fn is_busy(e: &rusqlite::Error) -> bool {
@@ -549,4 +682,25 @@ pub fn copy_summary(copy: &Path) -> Result<String, String> {
     }
     line.push_str(&format!(",\"runs\":{runs}}}"));
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_text;
+    use std::time::Duration;
+
+    /// The whole, the part of a second, and never the nothing that a
+    /// rounded fraction would give.
+    #[test]
+    fn a_wait_reads_its_seconds_whole_and_in_fractions() {
+        for (wait, text) in [
+            (Duration::ZERO, "0 s"),
+            (Duration::from_nanos(1), "0.000000001 s"),
+            (Duration::from_secs(1), "1 s"),
+            (Duration::from_millis(1500), "1.5 s"),
+            (Duration::from_secs(10), "10 s"),
+        ] {
+            assert_eq!(wait_text(wait), text, "{wait:?} read wrong");
+        }
+    }
 }

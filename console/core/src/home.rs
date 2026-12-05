@@ -22,6 +22,8 @@ pub enum State {
     AccountIds,
     /// The analytics program's database.
     AnalyticsDb,
+    /// Held while a program opens the analytics database.
+    AnalyticsLock,
     /// The store's backups.
     Backups,
     /// The login of the app the factory acts as.
@@ -73,6 +75,9 @@ pub enum State {
     McpFetchLock,
     /// The flag `tehas pause` sets.
     Pause,
+    /// Written once by `tehas update` beside a pause it carried from the
+    /// old control issue (src/update/carry.rs).
+    PauseCarried,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
     /// When the platform was last fetched.
@@ -121,6 +126,7 @@ impl State {
         match self {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
+            State::AnalyticsLock => "state/analytics.db.lock",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
@@ -146,6 +152,7 @@ impl State {
             State::Limit => "state/limit.json",
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
+            State::PauseCarried => "state/pause-carried",
             State::PluginFiles => "state/plugin-files",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",
@@ -179,10 +186,25 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
+    /// The plugin gate's token, for its access questions alone.
+    Access,
+    /// The token of the update's read of tehas's releases, with the
+    /// installation and login of the release repository's owner beside it.
+    Release,
+    /// The tokens callers give their sessions, a directory for each login
+    /// ([`Home::login_token_dir`]). Not the app's: a person's.
+    Logins,
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 3] = [TokenDir::App, TokenDir::Cycle, TokenDir::Session];
+    pub const ALL: [TokenDir; 6] = [
+        TokenDir::App,
+        TokenDir::Cycle,
+        TokenDir::Session,
+        TokenDir::Access,
+        TokenDir::Release,
+        TokenDir::Logins,
+    ];
 
     /// The path relative to the home, for the consts and tests that pin it.
     pub const fn relative(self) -> &'static str {
@@ -190,6 +212,9 @@ impl TokenDir {
             TokenDir::App => "state/github",
             TokenDir::Cycle => "state/github-cycle",
             TokenDir::Session => "state/github-session",
+            TokenDir::Access => "state/github-access",
+            TokenDir::Release => "state/github-release",
+            TokenDir::Logins => "state/github-logins",
         }
     }
 }
@@ -347,6 +372,12 @@ impl Home {
         self.root.join(t.relative())
     }
 
+    /// `state/github-logins/<login>`, the token directory of one caller's
+    /// login, as the caller of it has folded and checked the login.
+    pub fn login_token_dir(&self, login: &str) -> PathBuf {
+        self.token_dir(TokenDir::Logins).join(login)
+    }
+
     /// `live/`, the views the factory publishes, for the mount and the MCP
     /// server's `live:`.
     pub fn live_dir(&self) -> PathBuf {
@@ -434,6 +465,7 @@ mod tests {
         let cases = [
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
+            (State::AnalyticsLock, "/h/state/analytics.db.lock"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
@@ -557,13 +589,27 @@ mod tests {
             (TokenDir::App, "/h/state/github"),
             (TokenDir::Cycle, "/h/state/github-cycle"),
             (TokenDir::Session, "/h/state/github-session"),
+            (TokenDir::Access, "/h/state/github-access"),
+            (TokenDir::Release, "/h/state/github-release"),
+            (TokenDir::Logins, "/h/state/github-logins"),
         ];
         for (t, want) in cases {
             assert_eq!(at(h().token_dir(t)), want, "{t:?}");
         }
         assert_eq!(
             TokenDir::ALL.map(|t| t.relative()),
-            ["state/github", "state/github-cycle", "state/github-session"]
+            [
+                "state/github",
+                "state/github-cycle",
+                "state/github-session",
+                "state/github-access",
+                "state/github-release",
+                "state/github-logins"
+            ]
+        );
+        assert_eq!(
+            at(h().login_token_dir("alice")),
+            "/h/state/github-logins/alice"
         );
     }
 }

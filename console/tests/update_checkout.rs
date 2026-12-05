@@ -4,7 +4,7 @@
 #[path = "update/mod.rs"]
 mod common;
 
-use common::{git, has, lacks, s, uid, Host, Run};
+use common::{git, github_words, has, lacks, s, uid, Host, Run, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -43,7 +43,7 @@ fn check_reports_follow_ups_an_earlier_run_left_undone_and_starts_none() {
     has(&r.out, "next: edge --force-recreate");
     has(&r.out, "Installed:    OK");
     assert_eq!(h.head_sha(), before);
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     // Nothing was started and nothing was taken back off the list.
     assert_eq!(h.owed_steps(), "edge --force-recreate");
 }
@@ -230,7 +230,7 @@ exit 1"#,
     );
     assert_eq!(h.calls("install"), "install ");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn settings_the_pulled_checkout_adds_are_answered_before_anything_is_installed()
     has(&r.out, "TEHAS_NEW_SETTING is not set");
     assert_eq!(h.calls("install"), "");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -322,7 +322,7 @@ exit 1"#,
     assert_eq!(git(Some(&h.checkout), &["status", "--porcelain"]), "");
     assert_eq!(h.calls("install"), "install --check");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -394,7 +394,7 @@ echo "next: docker compose -f /somewhere/else.compose.yaml up -d""#,
         "WARN: 2 step line(s) name no step this command knows",
     );
     has(&r.out, "next: rm -rf something");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.calls("build"), "");
 }
 
@@ -408,7 +408,7 @@ fn a_step_line_whose_names_are_not_unit_names_never_reaches_systemctl() {
         "WARN: 1 step line(s) name no step this command knows",
     );
     has(&r.out, "next: units --help tehas-dispatch.timer");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn a_units_step_that_names_no_unit_is_not_run() {
         "WARN: 1 step line(s) name no step this command knows",
     );
     has(&r.out, "next: units");
-    assert_eq!(h.calls("systemctl"), "");
+    assert_eq!(h.calls(SYSTEMCTL_BIN), "");
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn a_step_asking_for_an_argument_it_was_not_given_is_not_run() {
         &r.out,
         "WARN: 1 step line(s) name no step this command knows",
     );
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 // docker compose up -d without --force-recreate leaves a running container
@@ -449,7 +449,7 @@ fn a_compose_step_without_its_flag_is_not_run_and_stays_owed() {
         "WARN: 1 step line(s) name no step this command knows",
     );
     has(&r.out, "next: docs");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.owed_steps(), "docs");
 }
 
@@ -468,7 +468,7 @@ echo "tehas: a step on this host did not run" >&2"#,
     has(&r.out, "next: sandbox");
     lacks(&r.out, "WARN:");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -485,7 +485,7 @@ exit 126"#,
         "install: install.sh exited 126; no follow-up was run",
     );
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn a_step_recorded_under_the_protolabs_old_id_renews_the_edge_router() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "edge: updating the container");
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!(
             "compose -f {}/edge/router.compose.yaml up -d --force-recreate",
             s(&h.home)
@@ -523,7 +523,7 @@ echo "next: edge --force-recreate""#,
         ),
     );
     lacks(&r.out, "edge: updating the container");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     // The build that came before the edge router ran, and the failure stopped
     // the run after it.
     assert_eq!(h.calls("build"), "build");
@@ -541,7 +541,7 @@ fn a_sandbox_build_that_is_not_installed_stops_the_update() {
         &format!("sandbox: {}/sandbox/build.sh is not installed", s(&h.home)),
     );
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -600,7 +600,7 @@ fn a_follow_up_record_that_cannot_be_read_stops_the_update_before_anything_runs(
     assert_eq!(h.state(), before);
     assert_eq!(h.calls("install"), "");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     // The steps that were owed are still there.
     assert_eq!(h.owed_steps(), "sandbox\ndocs --force-recreate");
 }
@@ -621,7 +621,7 @@ chmod 000 "$TEHAS_HOME/{}""#,
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "cannot be read; no follow-up was run");
     assert_eq!(h.calls("build"), "");
-    assert_eq!(h.calls("docker"), "");
+    assert_eq!(h.calls(DOCKER_BIN), "");
     assert_eq!(h.owed_steps(), "docs --force-recreate");
 }
 
@@ -630,7 +630,9 @@ fn a_record_that_cannot_be_written_stops_the_run_before_any_step() {
     let h = host(1, r#"echo "next: sandbox""#);
     let state = Home::new(&h.home).state_dir();
     fs::create_dir_all(&state).unwrap();
-    // The lock is there from an earlier run; only the record cannot be written.
+    // The lock is there from an earlier run: this run goes on to the
+    // record, which cannot be written. The carry is not run here, as the
+    // stub of install.sh owns it now (src/update/carry.rs).
     fs::write(state.join("update.lock"), "").unwrap();
     let r = run_with_mode(&h, &state, 0o500, 0o755);
     assert_eq!(r.rc, 1, "{}", r.out);
@@ -674,6 +676,9 @@ fn a_failed_run_leaves_the_record_and_nothing_else_in_state() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
+    // The carry is install.sh's, and this run's install.sh is a stub which
+    // runs no console: of the pause this state sees nothing, and the carry
+    // proves its own flag in console/tests/update_carry.rs.
     assert_eq!(names, ["account-ids", "update-pending", "update.lock"]);
     assert_eq!(
         h.owed_steps(),
@@ -686,7 +691,7 @@ fn an_update_asks_github_for_the_ids_and_runs_on_when_they_are_the_recorded_ones
     let h = host(0, "echo \"installed: nothing\"");
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&h.calls("gh"), "api users/alice --jq .id");
+    has(&h.calls("gh"), &github_words::user_id("alice"));
     assert_eq!(h.calls("install"), "install ");
 }
 

@@ -8,13 +8,15 @@
 mod common;
 mod releases;
 
-use common::{git, has, lacks, root, s, Host, Run, MINIMAL};
+use common::{
+    git, github_words, has, lacks, root, s, Host, Run, DOCKER_BIN, MINIMAL, SYSTEMCTL_BIN,
+};
 use releases::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
-use tehas_core::home::{Home, State};
+use tehas_core::home::{Home, State, TokenDir};
 
 /// install.sh of a release: it records its tag and arguments; INSTALL_RC
 /// fails it after the switch, INSTALL_SAYS is what it says then.
@@ -151,7 +153,7 @@ fn stubs(h: &Host) {
     // IMAGE_LAYER is the tehas.layer label of an image that is there; the uid
     // tag names sha256:before.
     h.stub(
-        "docker",
+        DOCKER_BIN,
         r#"case "$1 $2" in "image inspect")
   [ "${IMAGE_RC:-1}" != 0 ] || case "$*" in
     *tehas.layer*) printf "%s\n" "${IMAGE_LAYER:-}" ;;
@@ -159,7 +161,7 @@ fn stubs(h: &Host) {
   esac
   exit "${IMAGE_RC:-1}" ;; esac"#,
     );
-    h.stub("systemctl", "");
+    h.stub(SYSTEMCTL_BIN, "");
 }
 
 fn upd(h: &Host, args: &str) -> Run {
@@ -242,7 +244,7 @@ fn an_update_downloads_the_newest_checks_it_switches_current_and_installs_from_i
         downloads(&h)
     );
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!(
             "tag tehas/pi-rukas:uid{} tehas/pi-rukas:release-v1.2.0",
             uid()
@@ -430,7 +432,7 @@ fn to_goes_back_to_a_version_on_disk_without_a_download_and_reuses_its_image() {
     assert_eq!(current(&h), "versions/v1.0.0");
     assert_eq!(downloads(&h), Vec::<String>::new());
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!(
             "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid{}",
             uid()
@@ -470,7 +472,7 @@ fn an_install_sh_that_fails_after_the_switch_moves_current_and_the_image_tag_bac
         Some("v1.2.0")
     );
     has(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         &format!("tag sha256:before tehas/pi-rukas:uid{}", uid()),
     );
     // The version current names again is the one a plain update installs.
@@ -513,7 +515,7 @@ fn an_install_sh_that_fails_after_it_began_to_copy_leaves_current_on_the_new_ver
     );
     lacks(&r.out, "did not finish");
     assert_eq!(current(&h), "versions/v1.0.0");
-    lacks(&h.calls("docker"), "tag sha256:before");
+    lacks(&h.calls(DOCKER_BIN), "tag sha256:before");
 }
 
 #[test]
@@ -527,7 +529,7 @@ fn to_does_not_reuse_an_image_built_from_another_sandbox_dockerfile() {
     has(&r.out, "sandbox: the image v1.0.0 ran with was built from another sandbox.Dockerfile, so it is not put back");
     lacks(&r.out, "is in use again");
     lacks(
-        &h.calls("docker"),
+        &h.calls(DOCKER_BIN),
         "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid",
     );
     // Built from the file as it is, the image is put back.
@@ -650,7 +652,10 @@ fn gh_not_signed_in_the_list_and_the_download_come_from_the_public_address() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &h.calls("curl"),
-        "https://api.github.com/repos/tehas-app/tehas-factory/releases?per_page=100",
+        &format!(
+            "{}repos/tehas-app/tehas-factory/releases?per_page=100",
+            github_words::API
+        ),
     );
     let asset = asset_of("v1.2.0");
     assert_eq!(
@@ -672,6 +677,34 @@ fn tehas_release_repo_in_the_instance_names_where_releases_come_from() {
     host_at(&h, "v1.0.0");
     h.update(&["--check"]);
     assert_eq!(listed(&h), ["someone/fork"]);
+}
+
+// #3338: the read of an instance's own release repository asks with that
+// repository's token (Contents read, `tehasbot github-token --release`),
+// never with the host's.
+#[test]
+fn the_release_read_asks_with_the_release_repositorys_own_token() {
+    let mut h = host();
+    instance_rel(&mut h, &["TEHAS_RELEASE_REPO=someone/fork"]);
+    host_at(&h, "v1.0.0");
+    let dir = Home::new(&h.home).token_dir(TokenDir::Release);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("token"), "ghs_release\n").unwrap();
+    fs::write(dir.join("token.expires"), "4000000000\n").unwrap();
+    h.gh(&format!(
+        "printf '%s %s\\n' \"${{TEHAS_GH_TOKEN:-none}}\" \"$*\" >>\"$T/calls/gh-token\"\n{GH}"
+    ));
+    h.update(&["--check"]);
+    assert_eq!(listed(&h), ["someone/fork"]);
+    let asked = h.calls("gh-token");
+    let reads: Vec<_> = asked
+        .lines()
+        .filter(|l| l.contains("someone/fork"))
+        .collect();
+    assert!(!reads.is_empty(), "{asked}");
+    for read in reads {
+        assert!(read.starts_with("ghs_release "), "{read}");
+    }
 }
 
 #[test]
@@ -972,7 +1005,10 @@ fn the_version_current_names_and_the_two_switched_to_before_it_stay_older_ones_g
         &r.unwrap().out,
         "release: removed v1.1.0, older than the last three",
     );
-    has(&h.calls("docker"), "image rm tehas/pi-rukas:release-v1.0.0");
+    has(
+        &h.calls(DOCKER_BIN),
+        "image rm tehas/pi-rukas:release-v1.0.0",
+    );
 }
 
 #[test]

@@ -9,7 +9,7 @@
 
 use crate::args::{Arg, Args, Shape};
 use crate::tools::{self, Scope};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use tehas_core::mask;
@@ -148,35 +148,167 @@ impl Call {
     }
 }
 
+/// What a ticket tool answers: its own part, and what every answer carries.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    pub api: u8,
+    #[serde(flatten)]
+    pub part: Part,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_up_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
+    pub untrusted: &'static str,
+}
+
+/// The part of an answer that is the tool's own.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum Part {
+    One(Box<TicketAnswer>),
+    Search(SearchAnswer),
+}
+
+/// One issue or pull request as the ticket file wrote it, with its words cut
+/// to their bounds and its text masked. A word the file holds of another
+/// shape is left out, as the answer has always left it out.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAnswer {
+    pub number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
+    // Input only: run() reads it into the answer's own readAt, which is
+    // the field that serialises. A second writer cannot exist.
+    #[serde(skip)]
+    pub read_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_issues: Option<Vec<SubIssueAnswer>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closes: Option<Vec<u64>>,
+    pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_cut: Option<bool>,
+    pub comments_total: u64,
+    pub comments: Vec<CommentAnswer>,
+}
+
+/// A sub-issue of the answer: its number, state and title, each of which the
+/// file must hold for the row to be served at all.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubIssueAnswer {
+    pub number: u64,
+    pub state: String,
+    pub title: String,
+}
+
+/// One comment of the answer, its body masked.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    pub body: String,
+}
+
+/// The hits of a search, newest change first.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAnswer {
+    pub tickets: Vec<HitAnswer>,
+    pub more: bool,
+    pub read: usize,
+}
+
+/// One hit: its number and what the file holds of it, and the places the
+/// text was found.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitAnswer {
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(rename = "in")]
+    pub places: Vec<&'static str>,
+}
+
 /// The arguments read as `Call::read` reads them, then the tool.
-pub fn call(sessions: &Path, name: &str, args: &Args) -> Result<Value, String> {
+pub fn call(sessions: &Path, name: &str, args: &Args) -> Result<Answer, String> {
     run(sessions, &Call::read(name, args)?)
 }
 
 /// One call of a tool `serves` admits, over the sessions directory.
-pub fn run(sessions: &Path, call: &Call) -> Result<Value, String> {
+pub fn run(sessions: &Path, call: &Call) -> Result<Answer, String> {
     let dir = sessions.join(DIR);
-    let mut out = match call {
-        Call::One { number } => one(&dir, *number)?,
+    let part = match call {
+        Call::One { number } => Part::One(Box::new(one(&dir, *number)?)),
         Call::Search {
             grep,
             kind,
             state,
             limit,
-        } => search(&dir, grep, kind.as_deref(), state.as_deref(), *limit)?,
+        } => Part::Search(search(
+            &dir,
+            grep,
+            kind.as_deref(),
+            state.as_deref(),
+            *limit,
+        )?),
     };
-    out.insert("api".into(), json!(1));
+    let mut read_up_to = None;
+    let mut read_at = None;
     if let Some(c) = read_json(&dir.join(CURSOR)) {
         // How far the reads have come: the last change read, oldest first.
-        if let Some(t) = c["since"].as_str() {
-            out.insert("readUpTo".into(), json!(t));
-        }
-        if let Some(t) = c["read"].as_str() {
-            out.insert("readAt".into(), json!(t));
-        }
+        read_up_to = c["since"].as_str().map(str::to_string);
+        read_at = c["read"].as_str().map(str::to_string);
     }
-    out.insert("untrusted".into(), json!(UNTRUSTED));
-    Ok(Value::Object(out))
+    // readAt has one owner: the answer's own field, written here. The
+    // ticket's time joins it as input only, its field being skipped on
+    // serialise. The cursor's read wins when it has one, as the answer
+    // has always let it.
+    if let Part::One(t) = &part {
+        read_at = read_at.or_else(|| t.read_at.clone());
+    }
+    Ok(Answer {
+        api: 1,
+        part,
+        read_up_to,
+        read_at,
+        untrusted: UNTRUSTED,
+    })
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -187,111 +319,81 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn text(v: &Value, max: usize) -> Option<Value> {
+fn text(v: &Value, max: usize) -> Option<String> {
     v.as_str()
-        .map(|s| json!(mask::mask(s).chars().take(max).collect::<String>()))
+        .map(|s| mask::mask(s).chars().take(max).collect::<String>())
 }
 
-fn word(v: &Value) -> Option<Value> {
+fn word(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| s.len() <= 100 && !s.chars().any(char::is_control))
-        .map(|s| json!(s))
+        .map(str::to_string)
 }
 
-fn one(dir: &Path, n: u32) -> Result<Map<String, Value>, String> {
+fn one(dir: &Path, n: u32) -> Result<TicketAnswer, String> {
     let t = read_json(&dir.join(format!("{n}.json"))).ok_or(format!(
         "#{n} has not been read: the factory reads the repository's tickets a few pages on each poll"
     ))?;
-    let mut o = Map::new();
-    o.insert("number".into(), json!(n));
-    for k in [
-        "kind",
-        "state",
-        "stateReason",
-        "createdAt",
-        "updatedAt",
-        "closedAt",
-        "mergedAt",
-        "author",
-        "mergeCommit",
-        "readAt",
-    ] {
-        if let Some(v) = word(&t[k]) {
-            o.insert(k.into(), v);
-        }
-    }
-    if let Some(v) = t["url"]
-        .as_str()
-        .filter(|u| u.starts_with("https://github.com/"))
-    {
-        o.insert("url".into(), json!(v));
-    }
-    if let Some(v) = tools::title(Some(t["title"].clone())) {
-        o.insert("title".into(), v);
-    }
-    let labels: Vec<Value> = t["labels"]
+    let word_of = |k: &str| word(&t[k]);
+    let body = t["body"].as_str().unwrap_or("");
+    let sub_issues = t["subIssues"].as_array().map(|subs| {
+        subs.iter()
+            .filter_map(|s| {
+                Some(SubIssueAnswer {
+                    number: s["number"].as_u64()?,
+                    state: word(&s["state"])?,
+                    title: tools::title(s["title"].as_str())?,
+                })
+            })
+            .collect()
+    });
+    let closes = t["closes"]
+        .as_array()
+        .map(|c| c.iter().filter_map(|n| n.as_u64()).collect());
+    let labels: Vec<String> = t["labels"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(word)
         .collect();
-    o.insert("labels".into(), Value::Array(labels));
-    if let Some(p) = t["parent"].as_u64() {
-        o.insert("parent".into(), json!(p));
-    }
-    if let Some(subs) = t["subIssues"].as_array() {
-        let subs: Vec<Value> = subs
-            .iter()
-            .filter_map(|s| {
-                Some(
-                    json!({"number": s["number"].as_u64()?, "state": word(&s["state"])?,
-                    "title": tools::title(Some(s["title"].clone()))?}),
-                )
-            })
-            .collect();
-        o.insert("subIssues".into(), Value::Array(subs));
-    }
-    if let Some(c) = t["closes"].as_array() {
-        o.insert(
-            "closes".into(),
-            Value::Array(
-                c.iter()
-                    .filter_map(|n| n.as_u64().map(|n| json!(n)))
-                    .collect(),
-            ),
-        );
-    }
-    let body = t["body"].as_str().unwrap_or("");
-    o.insert(
-        "body".into(),
-        text(&t["body"], BODY_MAX).unwrap_or(json!("")),
-    );
-    if body.chars().count() > BODY_MAX {
-        o.insert("bodyCut".into(), json!(true));
-    }
-    let comments: Vec<Value> = t["comments"]
+    let comments: Vec<CommentAnswer> = t["comments"]
         .as_array()
         .into_iter()
         .flatten()
         .take(COMMENTS_MAX)
-        .map(|c| {
-            let mut m = Map::new();
-            for k in ["author", "createdAt"] {
-                if let Some(v) = word(&c[k]) {
-                    m.insert(k.into(), v);
-                }
-            }
-            m.insert(
-                "body".into(),
-                text(&c["body"], COMMENT_MAX).unwrap_or(json!("")),
-            );
-            Value::Object(m)
+        .map(|c| CommentAnswer {
+            author: word(&c["author"]),
+            created_at: word(&c["createdAt"]),
+            body: text(&c["body"], COMMENT_MAX).unwrap_or_default(),
         })
         .collect();
     let total = t["commentsTotal"].as_u64().unwrap_or(comments.len() as u64);
-    o.insert("commentsTotal".into(), json!(total));
-    o.insert("comments".into(), Value::Array(comments));
-    Ok(o)
+    Ok(TicketAnswer {
+        number: n,
+        kind: word_of("kind"),
+        state: word_of("state"),
+        state_reason: word_of("stateReason"),
+        created_at: word_of("createdAt"),
+        updated_at: word_of("updatedAt"),
+        closed_at: word_of("closedAt"),
+        merged_at: word_of("mergedAt"),
+        author: word_of("author"),
+        merge_commit: word_of("mergeCommit"),
+        read_at: word_of("readAt"),
+        url: t["url"]
+            .as_str()
+            .filter(|u| u.starts_with("https://github.com/"))
+            .map(str::to_string),
+        title: tools::title(t["title"].as_str()),
+        labels,
+        parent: t["parent"].as_u64(),
+        sub_issues,
+        closes,
+        body: text(&t["body"], BODY_MAX).unwrap_or_default(),
+        body_cut: (body.chars().count() > BODY_MAX).then_some(true),
+        comments_total: total,
+        comments,
+    })
 }
 
 fn search(
@@ -300,7 +402,7 @@ fn search(
     kind: Option<&str>,
     state: Option<&str>,
     limit: usize,
-) -> Result<Map<String, Value>, String> {
+) -> Result<SearchAnswer, String> {
     let entries = fs::read_dir(dir).map_err(|_| {
         "no ticket has been read: the factory reads them on each poll while the MCP server is on".to_string()
     })?;
@@ -346,30 +448,26 @@ fn search(
         if places.is_empty() {
             continue;
         }
-        let mut o = Map::new();
-        o.insert("number".into(), json!(n));
-        for k in ["kind", "state", "updatedAt"] {
-            if let Some(v) = word(&t[k]) {
-                o.insert(k.into(), v);
-            }
-        }
-        if let Some(v) = tools::title(Some(t["title"].clone())) {
-            o.insert("title".into(), v);
-        }
-        o.insert("in".into(), json!(places));
-        found.push(Value::Object(o));
+        found.push(HitAnswer {
+            number: n,
+            kind: word(&t["kind"]),
+            state: word(&t["state"]),
+            updated_at: word(&t["updatedAt"]),
+            title: tools::title(t["title"].as_str()),
+            places,
+        });
     }
     found.sort_by(|a, b| {
-        b["updatedAt"]
-            .as_str()
-            .cmp(&a["updatedAt"].as_str())
-            .then(b["number"].as_u64().cmp(&a["number"].as_u64()))
+        b.updated_at
+            .as_deref()
+            .cmp(&a.updated_at.as_deref())
+            .then(b.number.cmp(&a.number))
     });
     let more = found.len() > limit;
     found.truncate(limit);
-    let mut out = Map::new();
-    out.insert("tickets".into(), Value::Array(found));
-    out.insert("more".into(), json!(more));
-    out.insert("read".into(), json!(read));
-    Ok(out)
+    Ok(SearchAnswer {
+        tickets: found,
+        more,
+        read,
+    })
 }

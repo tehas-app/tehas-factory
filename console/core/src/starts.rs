@@ -9,7 +9,6 @@
 
 use crate::home::{Home, State};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// Where the record is kept under the home.
@@ -36,7 +35,6 @@ pub mod code {
     pub const RUNNING: &str = "running";
     pub const PLANNING: &str = "planning";
     pub const QUESTION: &str = "question";
-    pub const CONTROL: &str = "control-issue";
     pub const CLOSED: &str = "closed";
     pub const NOT_ISSUE: &str = "not-issue";
     pub const BLOCKED: &str = "blocked";
@@ -59,8 +57,8 @@ pub mod code {
     pub const OTHER: &str = "other";
 }
 
-/// Why an issue would not start now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Why an issue would not start now, written as {code, text}.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reason {
     pub code: String,
     pub text: String,
@@ -72,10 +70,6 @@ impl Reason {
             code: code.to_string(),
             text: text.into(),
         }
-    }
-
-    pub fn to_value(&self) -> Value {
-        json!({"code": self.code, "text": self.text})
     }
 
     /// A reason as the file holds it: both words there and not empty.
@@ -193,21 +187,28 @@ impl Record {
     }
 
     /// The file, stamped with `at`.
-    pub fn to_value(&self, at: &str) -> Value {
-        let issues: Vec<Value> = self
-            .issues
-            .iter()
-            .map(|(n, r)| match r {
-                None => json!({"issue": n, "start": true}),
-                Some(r) => json!({"issue": n, "start": false, "reason": r.to_value()}),
-            })
-            .collect();
-        let holds: Vec<Value> = self
-            .holds
-            .iter()
-            .map(|(n, r)| json!({"issue": n, "reason": r.to_value()}))
-            .collect();
-        json!({"at": at, "issues": issues, "edges": self.edges, "holds": holds})
+    pub fn written<'a>(&'a self, at: &'a str) -> Written<'a> {
+        Written {
+            at,
+            issues: self
+                .issues
+                .iter()
+                .map(|(issue, reason)| Decided {
+                    issue: *issue,
+                    start: reason.is_none(),
+                    reason: reason.as_ref(),
+                })
+                .collect(),
+            edges: &self.edges,
+            holds: self
+                .holds
+                .iter()
+                .map(|(issue, reason)| HoldOf {
+                    issue: *issue,
+                    reason,
+                })
+                .collect(),
+        }
     }
 
     /// The file's bytes back with its stamp, or None for a file that is not
@@ -248,6 +249,33 @@ impl Record {
     }
 }
 
+/// A [`Record`] as the file holds it. The poll prints it through
+/// serde_json's map, whose keys stand sorted, as the file has always been
+/// printed.
+#[derive(Debug, Serialize)]
+pub struct Written<'a> {
+    at: &'a str,
+    issues: Vec<Decided<'a>>,
+    edges: &'a [Edge],
+    holds: Vec<HoldOf<'a>>,
+}
+
+/// One issue the poll decided on: to start, or held for its reason.
+#[derive(Debug, Serialize)]
+struct Decided<'a> {
+    issue: u64,
+    start: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a Reason>,
+}
+
+/// What holds an issue the edges name.
+#[derive(Debug, Serialize)]
+struct HoldOf<'a> {
+    issue: u64,
+    reason: &'a Reason,
+}
+
 /// A record that is there and cannot be read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unreadable;
@@ -265,6 +293,7 @@ pub fn read(home: &Path) -> Result<Option<(String, Record)>, Unreadable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_missing_file_is_none_and_a_broken_one_is_unreadable() {
@@ -274,7 +303,7 @@ mod tests {
         std::fs::write(path(&home), "{\"at\": \"t\"").unwrap();
         assert_eq!(read(&home), Err(Unreadable));
         let r = Record::default();
-        std::fs::write(path(&home), r.to_value("t").to_string()).unwrap();
+        std::fs::write(path(&home), serde_json::json!(r.written("t")).to_string()).unwrap();
         assert_eq!(read(&home), Ok(Some(("t".to_string(), r))));
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -302,7 +331,7 @@ mod tests {
             ],
             holds: vec![(3, Reason::new(code::QUESTION, "it waits for an answer"))],
         };
-        let v = r.to_value("2026-11-20T10:00:00Z");
+        let v = serde_json::json!(r.written("2026-11-20T10:00:00Z"));
         assert_eq!(
             Record::parse(v.to_string().as_bytes()),
             Some(("2026-11-20T10:00:00Z".to_string(), r.clone()))
@@ -311,6 +340,47 @@ mod tests {
         assert_eq!(r.hold_of(8).map(|r| r.code.as_str()), Some(code::BLOCKED));
         assert_eq!(r.hold_of(3).map(|r| r.code.as_str()), Some(code::QUESTION));
         assert_eq!(r.verdict(4), None);
+    }
+
+    /// The bytes of the file as the poll writes them.
+    fn written(r: &Record, at: &str) -> String {
+        json!(r.written(at)).to_string()
+    }
+
+    /// A reason as `tehas order --json` and `tehas blockers` print it.
+    fn said(r: &Reason) -> String {
+        json!(r).to_string()
+    }
+
+    #[test]
+    fn the_file_keeps_its_bytes() {
+        let r = Record {
+            issues: vec![
+                (12, None),
+                (
+                    8,
+                    Some(Reason::new(code::BLOCKED, "blocked \"holds\" it\t\u{e9}")),
+                ),
+            ],
+            edges: vec![
+                Edge::Marker {
+                    issue: 8,
+                    on: 3,
+                    by: "alice".into(),
+                },
+                Edge::Link { issue: 9, open: 2 },
+            ],
+            holds: vec![(3, Reason::new(code::QUESTION, "it waits for an answer"))],
+        };
+        assert_eq!(written(&r, "2026-11-20T10:00:00Z"), "{\"at\":\"2026-11-20T10:00:00Z\",\"edges\":[{\"by\":\"alice\",\"issue\":8,\"kind\":\"marker\",\"on\":3},{\"issue\":9,\"kind\":\"link\",\"open\":2}],\"holds\":[{\"issue\":3,\"reason\":{\"code\":\"question\",\"text\":\"it waits for an answer\"}}],\"issues\":[{\"issue\":12,\"start\":true},{\"issue\":8,\"reason\":{\"code\":\"blocked\",\"text\":\"blocked \\\"holds\\\" it\\té\"},\"start\":false}]}");
+        assert_eq!(
+            written(&Record::default(), ""),
+            "{\"at\":\"\",\"edges\":[],\"holds\":[],\"issues\":[]}"
+        );
+        assert_eq!(
+            said(&Reason::new(code::OTHER, "a \"line\"")),
+            "{\"code\":\"other\",\"text\":\"a \\\"line\\\"\"}"
+        );
     }
 
     #[test]

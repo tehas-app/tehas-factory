@@ -96,12 +96,19 @@ app.
 tehasbot github-token           # print the app's token
 tehasbot github-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
 tehasbot github-token --session # the same body, for a planning turn or a manual session
+tehasbot github-token --access  # Metadata read on TEHAS_REPO, for the plugin gate
+tehasbot github-token --release # Contents read on TEHAS_RELEASE_REPO, for the update
 ```
 
 What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas github check](#tehas-github-check).
 
-Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`.
+Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`,
+narrowed to the repository of `TEHAS_REPO` alone and the permissions the
+app's manifest asks: Contents, Issues, Pull requests and Commit statuses
+write, Metadata, Actions and Checks read. Every token the host makes names
+one repository; none asks for all the installation has. An installation
+that has not accepted all of those permissions gets no token.
 The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
 with the app's key and kept in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again
@@ -136,6 +143,15 @@ turn and a manual session get a token of the same body, made when the command
 starts and kept in `~/tehas/state/github-session` (`--session`). The command
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
+
+`--access` makes a token of Metadata read on `TEHAS_REPO` alone, kept in
+`~/tehas/state/github-access`. `--release` makes a token of Contents read on
+the release repository alone (`TEHAS_RELEASE_REPO`, else the one built in), kept in
+`~/tehas/state/github-release` with that repository's own installation and
+login; `tehas update` reads a private release repository with it.
+`tehas setup` with another app or key drops the tokens kept in
+`~/tehas/state/github`, `~/tehas/state/github-access` and
+`~/tehas/state/github-release`.
 
 With an app named, the host acts as the app. `env.sh` puts `~/tehas/shim`
 first on `PATH`: its `gh` takes a token from `tehasbot github-token` at every
@@ -172,8 +188,9 @@ app's token, through the relay directory of the cycle (`/run/tehas/relay` in
 the container). A comment goes only on the cycle's own issue or one the cycle
 created, an edit only on an issue the cycle created during that cycle, and a
 cycle has at most 50 such writes. Labels, assignees, milestones, projects,
-state changes, another repository and any text with `<!-- tehas:` in it are
-refused with the reason. An edit is made only if the issue's title and body
+state changes, another repository, any text with `<!-- tehas:` in it and any
+text that reads as the factory's used-approval mark are refused with the
+reason. An edit is made only if the issue's title and body
 did not change while the host read it (see [the relay](/github-app#the-relay-is-a-security-channel)).
 What it posts is masked as the console masks a log, and its `@` mentions
 notify nobody.
@@ -199,10 +216,15 @@ names no operation reads and is not logged, and only a `mutation` adds a line
 of kind `api POST`. An idle poll of the dispatcher asks nothing but queries, so
 it writes nothing. See [GitHub App identity](/github-app).
 
-A write that GitHub refuses for a rate limit (`HTTP 429`, or `HTTP 403` with
-`rate limit`) is sent once more after 60 seconds (`TEHAS_GH_RETRY_WAIT`), as in
-the container, and only that call: gh shows no `Retry-After`, and GitHub asks
-for a minute when it names none. Both attempts are lines of the log. A write
+A write that GitHub refuses for a rate limit is sent once more after 60
+seconds (`TEHAS_GH_RETRY_WAIT`), and only that call: gh shows no `Retry-After`,
+and GitHub asks for a minute when it names none. A rate limit here is a failed
+call whose error stream says `HTTP 429`, or `HTTP 403` together with the words
+`rate limit` in any case (`secondary rate limit` among them). The words with
+no 403 or 429, such as a GraphQL limit, are not sent again: a write of several
+steps sent again can make a second issue. The shim in the container reads a
+limit the same way, except that there the words must come after the 403 in
+the stream, as gh prints them. Both attempts are lines of the log. A write
 that reads standard input is sent once. So is a write typed at a terminal:
 gh's output stays the terminal, so `gh pr create` and the other commands that
 ask still ask, and a rate limit shows at once. Nothing is shared between
@@ -224,6 +246,8 @@ that GitHub answered with a 5xx, or whose connection broke after it was made
 failed: it may have reached GitHub, so it is read again (a comment by its body, a label by
 name) before it is ever sent again. Found there, it is done and not sent; not
 found, it is sent once; a read that failed sends nothing until a later read.
+Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
+time-out or a reset beats the limit's words, because GitHub may have taken it.
 
 ## tehas github writes
 

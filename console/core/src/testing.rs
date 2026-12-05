@@ -19,9 +19,26 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// a stub of each first on PATH that records the call and fails.
 pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 
+/// The name of the systemctl program the tests stub and read the calls of.
+/// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
+pub const SYSTEMCTL_BIN: &str = "systemctl";
+
+/// The name of the docker program the tests stub and read the calls of.
+/// One owner here; a case says `DOCKER_BIN`.
+pub const DOCKER_BIN: &str = "docker";
+
+/// The json flag of the pi-rukas runner. One owner here; the test files
+/// that need it import it directly, a case says `PIRUKAS_JSON`.
+pub const PIRUKAS_JSON: &str = "--json";
+
 /// The outside programs a test stubs to fail and record, to show that a
 /// command that must reach nothing called none of them.
-pub const UNREACHED: [&str; 3] = ["gh", "docker", "git"];
+pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
+
+/// The name of the git program the tests run directly and stub.
+/// One owner here; the update harness re-exports it, every other test
+/// imports it from here.
+pub const GIT_BIN: &str = "git";
 
 /// Make `path` an executable (mode 0755) that holds `body`.
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
@@ -36,6 +53,28 @@ pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<(
 /// Make `to` an executable copy of the program `from`.
 pub fn copy_exe(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     install(from.as_ref(), to.as_ref())
+}
+
+/// Make `<dir>/gh` the stub gh of a case: `body` is the shell after the
+/// shebang. The name has one owner here, as the names above; the script of
+/// the case stays with the case, and the count of places that run gh asks
+/// this one.
+pub fn stub_gh(dir: impl AsRef<Path>, body: impl AsRef<str>) -> io::Result<PathBuf> {
+    let gh = dir.as_ref().join("gh");
+    write_exe(&gh, format!("#!/bin/sh\n{}\n", body.as_ref()))?;
+    Ok(gh)
+}
+
+/// Make `<home>/shim/gh` a runnable delegate to the `gh` of the run's PATH,
+/// where a test's stub of gh stands. A set home asks GitHub only through its
+/// shim, and a run stops when the shim cannot be run rather than take gh of
+/// PATH (#3694), so a fixture home that asks GitHub needs a shim. A host's
+/// own `host/shim/gh` keeps a write log and asks for a token, which a fake
+/// has neither use nor means for; this delegate is what a fake installs.
+pub fn install_gh_shim(home: impl AsRef<Path>) -> io::Result<()> {
+    let dir = home.as_ref().join("shim");
+    fs::create_dir_all(&dir)?;
+    write_exe(dir.join("gh"), b"#!/bin/sh\nexec gh \"$@\"\n")
 }
 
 /// Make `to` the program `from` as a hard link of one copy this process
@@ -164,6 +203,24 @@ mod tests {
         };
         assert_eq!(run(&a), "one\n");
         assert_eq!(run(&b), "two\n");
+    }
+
+    #[test]
+    fn the_shim_of_a_home_runs_the_gh_of_path() {
+        let d = TestDir::new("gh-shim");
+        let (home, bin) = (d.join("home"), d.join("bin"));
+        fs::create_dir_all(&bin).unwrap();
+        write_exe(bin.join("gh"), "#!/bin/sh\necho \"gh $*\"\n").unwrap();
+        install_gh_shim(&home).unwrap();
+        let shim = home.join("shim/gh");
+        use std::os::unix::fs::PermissionsExt;
+        assert!(fs::metadata(&shim).unwrap().permissions().mode() & 0o111 != 0);
+        let out = Command::new(&shim)
+            .args(["issue", "view", "7"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "gh issue view 7\n");
     }
 
     #[test]

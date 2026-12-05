@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{has, lacks, twin, World};
+use common::{has, lacks, twin, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -125,7 +125,7 @@ exit 137"#,
     assert_eq!(w.row(&["cycle-show", "7"])["cycle"]["oom_kills"], 4);
     has(
         &w.gh(),
-        "pr list --repo acme/widget --head feature/issue-7-checks",
+        &format!("{PRS_ASKED}feature/issue-7-checks -f query="),
     );
     has(&said, "https://github.com/acme/widget/pull/347");
 }

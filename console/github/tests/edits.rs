@@ -13,6 +13,8 @@
 //! (`tests/synthetic/README.md`).
 
 mod answers;
+mod killed;
+mod slots;
 
 use serde_json::{json, Value};
 use std::num::NonZeroU32;
@@ -28,10 +30,14 @@ use tehas_ports::{
 const PROJECT: &str = "acme/widget";
 /// The project of the live recordings under `edits/live/`.
 const LIVE: &str = "tehas-app/tehas-rec-edits-not-found";
-/// The questions kit run #1 asked of [`LIVE`], whole, as its `calls.log`
-/// lines 182 and 183 give them: answered by `live/bodies` and `live/nodes`.
-const LIVE_BODIES: &str = r#"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { i1: issue(number: 1) { number createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } i2: issue(number: 2) { number createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } i1001: issue(number: 1001) { number createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } }"#;
-const LIVE_NODES: &str = r#"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } nodes(ids: ["IC_kwDOV9AT5c8AAAABrNMQ6A", "IC_kwDOV9AT5c8AAAABrNMTAA"]) { __typename ...on IssueComment { id databaseId url createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } }"#;
+/// What the questions kit run #1 asked of [`LIVE`] asked, as its
+/// `calls.log` lines 182 and 183 give them, each item under an alias or a
+/// place of its own: answered by `live/bodies` and `live/nodes`, the
+/// first with its aliases `i<n>` renamed to the slots.
+const LIVE_BODIES: [u64; 3] = [1, 2, 1001];
+const LIVE_NODES: [&str; 2] = ["IC_kwDOV9AT5c8AAAABrNMQ6A", "IC_kwDOV9AT5c8AAAABrNMTAA"];
+/// The versions kit run #1 asked of each item.
+const LIVE_FIRST: usize = 100;
 /// A project that is not there (`synthetic/edits/gone-repository/`).
 const GONE: &str = "tehas-app/tehas-rec-gone";
 const EDITED: u64 = 2_501_240_001;
@@ -54,13 +60,12 @@ fn recording(state: &str, name: &str) -> Option<(String, String)> {
     None
 }
 
-/// The words of `text` after each `open`, up to the next `close`.
-fn all_between<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
-    text.match_indices(open)
-        .filter_map(|(i, _)| {
-            let rest = &text[i + open.len()..];
-            rest.find(close).map(|j| &rest[..j])
-        })
+/// The items of the list `key` gh is given, in order.
+fn list<'a>(args: &[&'a str], key: &str) -> Vec<&'a str> {
+    let key = format!("{key}[]=");
+    args.windows(2)
+        .filter(|w| w[0] == "-f")
+        .filter_map(|w| w[1].strip_prefix(key.as_str()))
         .collect()
 }
 
@@ -116,16 +121,14 @@ impl Replay {
         answer.to_string()
     }
 
-    fn graphql(&self, query: &str) -> Result<String, Failed> {
-        let first = all_between(query, "userContentEdits(first: ", ")")
-            .first()
+    fn graphql(&self, args: &[&str]) -> Result<String, Failed> {
+        let query = slots::field(args, "query").expect("a query");
+        let first: usize = slots::field(args, "first")
             .map(|n| n.parse().unwrap())
             .unwrap_or(100);
-        let (whole, answer) = if query.contains("nodes(ids:") {
-            let ids: Vec<String> = all_between(query, "nodes(ids: [", "]")[0]
-                .split(", ")
-                .map(|i| i.trim_matches('"').to_string())
-                .collect();
+        let mut asked: Vec<u64> = Vec::new();
+        let (whole, answer) = if query.contains("nodes(ids: $ids)") {
+            let ids: Vec<String> = list(args, "ids").into_iter().map(str::to_string).collect();
             let items = ids
                 .iter()
                 .enumerate()
@@ -142,44 +145,57 @@ impl Replay {
                     *n = kept;
                 }
             }
+            if self.state == "live" {
+                assert_eq!(
+                    (ids.as_slice(), first),
+                    (&LIVE_NODES.map(String::from)[..], LIVE_FIRST)
+                );
+            }
             ("nodes", answer.to_string())
         } else {
-            let items = all_between(query, ": issue(number: ", ")")
-                .into_iter()
-                .map(|n| {
+            assert_eq!(query, slots::document("BodiesHistory"));
+            asked = slots::asked(args);
+            let items = asked
+                .iter()
+                .enumerate()
+                .map(|(k, n)| {
                     (
-                        json!(["repository", format!("i{n}")]).to_string(),
+                        json!(["repository", format!("s{k}")]).to_string(),
                         format!("issue-{n}"),
                     )
                 })
                 .collect();
+            let pinned =
+                matches!(self.state.as_str(), "live" | "inner-not-found") && self.project == LIVE;
+            if pinned {
+                // A whole answer rebuilt from a live one answers only its
+                // question.
+                assert_eq!(
+                    (asked.as_slice(), first),
+                    (&LIVE_BODIES[..], LIVE_FIRST),
+                    "no recording in {} of this question",
+                    self.state
+                );
+            }
             (
                 "bodies",
                 self.compose(items, first, r#"{"repository": {}}"#),
             )
         };
-        // A whole answer rebuilt from a live one answers only its question.
-        let pinned = match (self.state.as_str(), whole) {
-            ("live" | "inner-not-found", "bodies") if self.project == LIVE => Some(LIVE_BODIES),
-            ("live", "nodes") => Some(LIVE_NODES),
-            _ => None,
+        let reslot = |out: String| match whole {
+            "bodies" => slots::reslot(&out, &asked, |n| format!("i{n}")),
+            _ => out,
         };
-        if let Some(recorded) = pinned.filter(|q| *q != query) {
-            panic!(
-                "no recording in {} of the question {query}, only of {recorded}",
-                self.state
-            );
-        }
         let read = |ext: &str| {
             std::fs::read_to_string(answers::at("edits", &self.state, &format!("{whole}.{ext}")))
         };
         if let Ok(out) = read("json") {
-            return self.exit(out);
+            return self.exit(reslot(out));
         }
         if let Ok(why) = read("fail") {
             return Err(Failed {
                 why: why.trim_end().to_string(),
-                answer: read("answer.json").ok(),
+                answer: read("answer.json").ok().map(reslot),
             });
         }
         self.exit(answer)
@@ -238,10 +254,10 @@ impl GhRunner for Replay {
     fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
         self.asked.lock().unwrap().push(args.join(" "));
         match args {
-            ["api", "graphql", "-F", owner, "-F", name, "-f", query]
+            ["api", "graphql", "-F", owner, "-F", name, ..]
                 if [*owner, *name] == self.owner_name() =>
             {
-                self.graphql(query.strip_prefix("query=").unwrap())
+                self.graphql(args)
             }
             ["api", path] => self.rest(path),
             ["api", "graphql", "-f", "owner=acme", "-f", "name=widget", "-f", query]
@@ -370,7 +386,12 @@ fn a_body_history_is_its_edits_oldest_first_the_text_as_created_left_out() {
     assert_eq!(logins(&gh.body_edits(bp(9), ALL_MAX)), ["ghost"]);
     let q = questions(&asked);
     assert_eq!(q.len(), 3);
-    assert!(q[0].contains("i7: issue(number: 7) { number createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor"));
+    assert!(q[0].contains("s0: issue(number: $n0) @include(if: $use0) { number createdAt lastEditedAt userContentEdits(first: $first) { totalCount nodes { editedAt deletedAt diff editor"));
+    assert!(
+        q[0].contains(" -F first=100 -F n0=7 -F use0=true -F n1=0 -F use1=false "),
+        "{}",
+        q[0]
+    );
 }
 
 #[test]
@@ -385,11 +406,32 @@ fn several_bodies_are_one_question_each_number_once() {
     assert_eq!(got[3].1, got[0].1);
     let q = questions(&asked);
     assert_eq!(q.len(), 1);
-    assert_eq!(q[0].matches(": issue(number: 7)").count(), 1);
+    assert_eq!(q[0].matches(" -F n0=7 ").count(), 1);
+    assert_eq!(q[0].matches("=7 ").count(), 1, "{}", q[0]);
+}
+
+/// The same question killed after gh printed its answer is no answer:
+/// each item fails with the call's outcome, none takes its part of it.
+#[test]
+fn several_bodies_of_a_killed_call_answer_no_item() {
+    let replay = Replay {
+        project: PROJECT.to_string(),
+        state: "site".to_string(),
+        asked: Asked::default(),
+    };
+    let killed = killed::killed(Box::new(replay), |args| args.get(1) == Some(&"graphql"));
+    let mut gh = GitHub::new(PROJECT, Box::new(killed)).on_clock(replay_now);
+    let failed = Err(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    });
+    for (n, got) in gh.body_edits_of(&[bp(7), bp(8), bp(9999)], ALL_MAX) {
+        assert_eq!(got, failed, "#{n:?}");
+    }
 }
 
 #[test]
-fn twenty_items_a_question() {
+fn ten_bodies_a_question() {
     let (mut gh, asked) = adapter("site");
     let nos: Vec<BlueprintNo> = (1..=45).map(bp).collect();
     let got = gh.body_edits_of(&nos, ALL_MAX);
@@ -402,9 +444,9 @@ fn twenty_items_a_question() {
     }
     let sizes: Vec<usize> = questions(&asked)
         .iter()
-        .map(|q| q.matches(": issue(number: ").count())
+        .map(|q| q.matches("=true").count())
         .collect();
-    assert_eq!(sizes, [20, 20, 5]);
+    assert_eq!(sizes, [10, 10, 10, 10, 5]);
 }
 
 #[test]
@@ -415,7 +457,7 @@ fn the_bound_holds_for_each_item_not_for_the_read() {
     assert_eq!(got[1].1, Ok(Whole::default()));
     assert_eq!(logins(&got[2].1), ["ghost"]);
     // The bound's edits and the text as created.
-    assert!(questions(&asked)[0].contains("userContentEdits(first: 2)"));
+    assert!(questions(&asked)[0].contains(" -F first=2 "));
     let two = Bound::new(2).unwrap();
     assert_eq!(texts(&gh.body_edits(bp(7), two)).len(), 2);
 }
@@ -441,9 +483,14 @@ fn a_comment_history_reads_its_markers_apart() {
     assert_eq!(rest_reads(&asked), 2);
     let q = questions(&asked);
     assert_eq!(q.len(), 3);
-    assert!(q[2].contains(&format!(
-        "nodes(ids: [\"{EDITED_NODE}\", \"IC_kwDOAbCdEf6VEd0002\"])"
-    )));
+    assert!(
+        q[2].contains(&format!(
+            " -f ids[]={EDITED_NODE} -f ids[]=IC_kwDOAbCdEf6VEd0002 "
+        )),
+        "{}",
+        q[2]
+    );
+    assert!(q[2].contains("nodes(ids: $ids)"));
 }
 
 #[test]

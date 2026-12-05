@@ -29,9 +29,9 @@ pub trait Ask {
     /// Whether the issue carries needs-human-attention now; None when its
     /// labels could not be read.
     fn attention(&mut self) -> Option<bool>;
-    /// The issue as GitHub's REST API answers it; None when it could not be
+    /// The issue's body as the site holds it; None when it could not be
     /// read.
-    fn issue(&mut self) -> Option<Value>;
+    fn issue(&mut self) -> Option<last_attempt::IssueBody>;
 }
 
 /// GitHub's answers as facts hold them under "github": "prs", the list (null
@@ -70,8 +70,13 @@ impl Ask for Given {
         }
     }
 
-    fn issue(&mut self) -> Option<Value> {
-        self.0.get("issue").filter(|v| !v.is_null()).cloned()
+    fn issue(&mut self) -> Option<last_attempt::IssueBody> {
+        self.0.get("issue").filter(|v| !v.is_null()).map(|v| {
+            serde_json::from_value::<Node<last_attempt::IssueBody>>(v.clone())
+                .ok()
+                .and_then(Node::into_object)
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -333,10 +338,6 @@ impl Park {
             return;
         };
         let result = f.file("result.json").text();
-        let issue = serde_json::from_value::<Node<last_attempt::IssueBody>>(issue)
-            .ok()
-            .and_then(Node::into_object)
-            .unwrap_or_default();
         match last_attempt::of_issue(f.issue, &issue, result, f.work_state.as_ref()) {
             Some(last_attempt::Action::Repeat) => {
                 self.no_retry = true;
@@ -471,8 +472,11 @@ fn iso(secs: i64) -> String {
 /// dispatcher reads the same field, and one it cannot place is never taken as
 /// this cycle's.
 fn opened_at_or_after(pr: &Value, started: i64) -> bool {
-    tehas_core::time::from_iso_jq(&text(pr, "createdAt")).is_some_and(|at| at >= started)
+    tehas_core::time::from_iso_jq(&text(pr, CREATED)).is_some_and(|at| at >= started)
 }
+
+/// The field of the time a pull request was created.
+const CREATED: &str = "createdAt";
 
 /// The approval this start used, if the store's answer names one.
 fn approval_used(f: &Facts) -> Option<&Value> {
@@ -1296,29 +1300,42 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         })
         .filter(|n| re(r"^[1-9][0-9]{0,9}$", n))
         .unwrap_or_default();
-    let url_in = |st: &str| {
-        prs.iter()
-            .filter(|p| {
-                p.is_object()
-                    && text(p, "state").to_ascii_uppercase() == st
-                    && names_issue(p, issue)
-                    && (st == "OPEN"
-                        || opened_at_or_after(p, f.started)
-                        || is_pull(&text(p, "url"), &refresh_of))
-            })
-            .filter_map(|p| p.get("url").and_then(Value::as_str))
-            .find(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
-            .map(v)
-            .unwrap_or_default()
+    let takes = |p: &Value, st: &str| {
+        p.is_object()
+            && text(p, "state").to_ascii_uppercase() == st
+            && names_issue(p, issue)
+            && (st == "OPEN"
+                || opened_at_or_after(p, f.started)
+                || is_pull(&text(p, "url"), &refresh_of))
+            && p.get("url")
+                .and_then(Value::as_str)
+                .is_some_and(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
     };
-    let mut pr = url_in("OPEN");
+    let taken = |st: &'static str| prs.iter().filter(move |p| takes(p, st));
+    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
+    let mut pr = taken("OPEN").next().map(url_of).unwrap_or_default();
     let pr_draft = !pr.is_empty()
         && prs.iter().any(|p| {
             p.get("url").and_then(Value::as_str) == Some(pr.as_str())
                 && p.get("isDraft").and_then(Value::as_bool) == Some(true)
         });
-    let merged_pr = url_in("MERGED");
-    let closed_pr = url_in("CLOSED");
+    // An open pull request wins. A merged or closed one speaks only with no
+    // open one, and only the newest of them: an older merge or close is not
+    // the branch's end.
+    let created = |p: &&Value| tehas_core::time::from_iso_jq(&text(p, CREATED));
+    // Of two as new, the merged one: the last of the greatest.
+    let newest = taken("CLOSED")
+        .chain(taken("MERGED"))
+        .max_by_key(created)
+        .filter(|_| pr.is_empty());
+    let ended_in = |st: &str| {
+        newest
+            .filter(|p| text(p, "state").to_ascii_uppercase() == st)
+            .map(url_of)
+            .unwrap_or_default()
+    };
+    let merged_pr = ended_in("MERGED");
+    let closed_pr = ended_in("CLOSED");
     let mine: Vec<bool> = prs
         .iter()
         .filter(|p| p.is_object())
@@ -1570,12 +1587,13 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     };
     let mut rc = f.rc;
     // The word the end of a start that never ran carries. The park's reason and
-    // the summary keep the status below: the dispatcher's hold reads a non-run
-    // by the park's reason, which stays the word it is today.
+    // the summary keep the status below, unless tehas has its own word for the
+    // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
     let mut end_status = String::new();
     // tehas work refused the start: with 4, or with 78 and its note on lean.
     let lean_refused = rc == 78 && matches!(f.file("lean-refused"), File::Text(_));
     let never_started = rc == 4 || lean_refused;
+    let files_changed = rc == 4 && matches!(f.file(crate::gives::FILES_CHANGED), File::Text(_));
     // tehas work's 78 for a refresh whose pull request conflicts.
     let conflicted = match f.file(crate::conflict::NOTE) {
         File::Text(t) if rc == 78 && !never_started => crate::conflict::said(t),
@@ -1591,6 +1609,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let why = match (&refused, &conflicted) {
             (Some(r), _) => r.short.as_str(),
             (None, Some(_)) => "the pull request it refreshes conflicts",
+            _ if files_changed => "the files a plugin filed are not the ones its record pins",
             // Exit 4 has many causes, and tehas work's comment alone names
             // which.
             _ if rc == 4 => "the comment tehas work posted on the issue says why",
@@ -1839,7 +1858,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // stopped with nothing to say for it. It goes to the end, the line
             // of history and analytics, so each names
             // the same thing. The park's reason and the comment's summary keep
-            // the status below: the poll holds a non-run by its reason.
+            // the status below, unless tehas has its own word for the refusal,
+            // which wins. The poll holds a non-run by its reason.
             end_status = "refused".into();
             let (mut by, mut epoch) = (f.start_by.clone(), f.approval_at.clone());
             match f.start_how.as_str() {
@@ -1888,6 +1908,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}). It does not run classic in its place, and nothing of it ran. {lacks} To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, {how}, then retry; {log_where}.");
                 park_why = tehas_core::question::LEAN_REFUSED;
                 lead = format!("To run it on classic instead, {step} this issue, then reply with one of the choices.");
+            } else if files_changed {
+                park_why = crate::gives::FILES_CHANGED;
             }
         } else if let Some(said) = &conflicted {
             r.arm = "refresh-conflict";
@@ -2287,6 +2309,11 @@ mod tests {
     /// A start that ran nothing: exit 4 from the runner, with no result and no
     /// workspace. `lean` is the start's driver on its approval.
     fn never_started(rc: i64, lean: bool) -> Report {
+        never_started_with(rc, lean, &[])
+    }
+
+    /// As [`never_started`], with the empty notes `notes` beside it.
+    fn never_started_with(rc: i64, lean: bool, notes: &[&str]) -> Report {
         let mut files = serde_json::Map::new();
         files.insert(
             "progress.json".into(),
@@ -2294,6 +2321,9 @@ mod tests {
         );
         if lean {
             files.insert("lean-refused".into(), json!(""));
+        }
+        for n in notes {
+            files.insert((*n).into(), json!(""));
         }
         let facts = json!({
             "issue": 7,
@@ -2375,6 +2405,41 @@ mod tests {
             !end_words(&r).iter().any(|a| a == "--never-ran"),
             "{:?}",
             r.end
+        );
+    }
+
+    /// A start refused for changed plugin files parks on that word, not on
+    /// the generic one of an exit 4, and its line names why.
+    #[test]
+    fn a_start_refused_for_changed_plugin_files_parks_on_plugin_files_changed() {
+        let park_reason = |r: &Report| {
+            r.actions
+                .iter()
+                .find_map(|a| match a {
+                    Action::Park(p) => Some(super::call_words(p.call.as_ref())),
+                    _ => None,
+                })
+                .and_then(|a| {
+                    a.windows(2)
+                        .find(|w| w[0] == "--reason")
+                        .map(|w| w[1].clone())
+                })
+                .unwrap_or_default()
+        };
+        let r = never_started_with(4, false, &["plugin-files-changed"]);
+        assert_eq!(r.arm, "never-ran");
+        assert_eq!(park_reason(&r), "plugin-files-changed", "{:?}", r.actions);
+        assert_eq!(
+            r.refused_why,
+            "the files a plugin filed are not the ones its record pins"
+        );
+        // The note says nothing of a start that ended with another status.
+        let r = never_started_with(78, false, &["plugin-files-changed"]);
+        assert_ne!(park_reason(&r), "plugin-files-changed", "{:?}", r.actions);
+        // Without the note an exit 4 keeps its reason.
+        assert_ne!(
+            park_reason(&never_started(4, false)),
+            "plugin-files-changed"
         );
     }
 
@@ -2753,6 +2818,65 @@ mod tests {
         });
         let f = Facts::from_json(&facts).expect("the facts read");
         report(&f, &mut Given(facts["github"].clone()))
+    }
+
+    /// A cycle of #7 that handed off at `awaiting-human-merge`, its branch
+    /// holding pull requests `(no, state, at)`: each of #7, opened at `at`.
+    fn handed_with(pulls: &[(u64, &str, i64)]) -> Report {
+        let prs: Vec<Value> = pulls
+            .iter()
+            .map(|&(no, state, at)| {
+                json!({"url": format!("https://github.com/acme/widget/pull/{no}"), "state": state,
+                    "isDraft": false, "body": "Fixes #7", "headRefName": "feature/x", "createdAt": iso(at)})
+            })
+            .collect();
+        let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": "awaiting-human-merge"}]});
+        let facts = json!({
+            "issue": 7,
+            "repo": "acme/widget",
+            "signalled": false,
+            "home": "/home/tehas",
+            "rc": 10,
+            "started": 1000,
+            "now": 2620,
+            "start": { "attempt": 1 },
+            "files": {"result.json": result.to_string(), "runner_exit": "10\n",
+                "progress.json": "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n"},
+            "record": { "cycle": { "attempt": 1 } },
+            "github": { "prs": prs, "attention": false },
+        });
+        let f = Facts::from_json(&facts).expect("the facts read");
+        report(&f, &mut Given(facts["github"].clone()))
+    }
+
+    #[test]
+    fn an_open_pull_request_wins_over_an_older_merged_one() {
+        let r = handed_with(&[(8, "MERGED", 1100), (9, "OPEN", 1200)]);
+        assert_eq!(r.arm, "awaiting-merge", "{:?}", r.log);
+        assert!(
+            r.done.contains("pr=https://github.com/acme/widget/pull/9"),
+            "{}",
+            r.done
+        );
+        // A closed one newer than a merge is the branch's end, not the merge.
+        let r = handed_with(&[(8, "MERGED", 1100), (9, "CLOSED", 1200)]);
+        assert_ne!(r.arm, "merged-outside", "{:?}", r.log);
+        let r = handed_with(&[(8, "CLOSED", 1100), (9, "MERGED", 1200)]);
+        assert_eq!(r.arm, "merged-outside", "{:?}", r.log);
+    }
+
+    // The report rule newest by createdAt, its own test: with no open pull
+    // request, the newest of the merged and closed ones is the branch's end.
+    // A closed one newer than a merge is the end, not the older merge.
+    #[test]
+    fn a_newer_closed_pull_request_beats_an_older_merged_one() {
+        let r = handed_with(&[(9, "MERGED", 1100), (8, "CLOSED", 1200)]);
+        assert_ne!(r.arm, "merged-outside", "{:?}", r.log);
+        assert_eq!(r.arm, "pr-closed", "{:?}", r.log);
+        let said = comments(&r).join("\n");
+        assert!(said.contains("pull/8"), "{said}");
+        assert!(!said.contains("pull/9"), "{said}");
     }
 
     // A review whose progress does not say it held nothing is not taken for

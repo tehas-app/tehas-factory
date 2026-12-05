@@ -33,6 +33,94 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
+## tehas config
+
+```
+tehas config set NAME=VALUE [NAME=VALUE...]
+```
+
+```
+TEHAS_SLICE_CONTAINERS 2 -> 4: the next poll takes it
+container ceiling 12288 MiB, was 24576 MiB, for each container started from now
+```
+
+Changes `TEHAS_MAX_CYCLES` or `TEHAS_SLICE_CONTAINERS` in `instance.env`
+while the factory runs. `tehas limit` only caps below `TEHAS_MAX_CYCLES`, in
+a file of its own; this changes the settings themselves, up or down. Any
+other name is 64: change it in the file and run `tehas setup`.
+
+The command checks everything before it writes: each value by its rule, the
+file as it will be (a `TEHAS_WORKSTREAMS` above 1 refuses a
+`TEHAS_MAX_CYCLES` above 1), and that the reserve fits under the new
+container ceiling. Each of the two names it sets must be assigned on
+exactly one plain line, or not at all: `NAME=value` from the start of the
+line, the value a number or a word of letters, digits and `_ . , : / @ % +
+= -`, quoted whole or not. A line that is indented, starts with `export`,
+shares its line with another command, or holds a redirection such as `<` or
+`>`, a `$`, an open quote or a trailing backslash is 78, and so is a name
+set on more than one line, even inside an `if` or inside the quoted value
+of another setting; you edit the file and run `tehas setup`. A file that
+holds a here-doc (a `<<` that is not `<<<`, on any line that is not a
+comment), or a line that is not a comment and ends in a backslash, is 78
+too: edit it by hand. Then the command asks bash whether the lines before
+each counted line form complete commands: it parses them with `bash -n`
+from a copy beside the file, mode 600, removed afterwards. When they do
+not, the counted line is part of a larger command, such as the tail of a
+`&&`, a pipe, an open quote or an `if` whose `fi` comes later, and the
+command is 78: edit the file by hand. A simple `if ... fi` block above or
+below the counted lines is fine.
+
+These checks read lines, not shell, except the `bash -n` parse. The
+command then runs the file's shell: it sources the file as it is, and the
+file as it will be once, from a copy beside it, `.instance.env.<pid>.<i>.check`, mode 600, removed afterwards,
+both in the environment of the command and not of the units. While the copy
+is sourced, `$0` and `BASH_SOURCE` name the copy, not `instance.env`. A kill
+during the check can leave the copy behind; it holds no token and is safe
+to delete. A file bash cannot source, such as an `if` left without its
+`fi`, is 78. So is a new file that does not end up with the values asked
+for, as when a later line sets the name again, and one that gives any other
+setting another value than the old file did. The check compares what the
+two sources leave set, not the commands they run.
+
+The checks do not prove that the rewrite keeps the meaning of a file. An
+ordinary file, of assignments, comments, blank lines and simple top-level
+blocks such as an `if` that sources a private file, is rewritten as
+described. A file whose shell uses one of the two lines inside a larger
+construct is not supported. `instance.env` is the operator's own code: it
+runs as the tehas user in every command that loads the settings, so the
+checks guard against a mistake, not against a file written to pass them.
+
+An `instance.env` that is a symbolic link is 78 too: the write would replace
+the link with a file. When every check passes, it rewrites those lines,
+keeps every other line as it was, puts the file in place whole at mode 600, and
+asks for a poll. The next poll takes the counts, and `capacity` in
+`tehas status --json` shows them. Nothing is stopped: a lower count only
+holds new starts. When the instance directory is a git checkout, `git
+status` there shows `instance.env` changed after a write, until the change
+is committed.
+
+Each container's ceiling is the slice's memory over
+`TEHAS_SLICE_CONTAINERS`. A running cycle sizes its next container with the
+count it started under, so while cycles run, a change that would make the
+ceiling smaller is 75 and writes nothing; `tehas drain` waits for them. A
+change of `TEHAS_MAX_CYCLES` alone always passes. The refusal sees only
+cycles that hold their lock: it does not count planning turns or sessions,
+or a cycle that is starting. So the safe order for a raise of
+`TEHAS_SLICE_CONTAINERS` is `tehas drain --wait 3600`, then
+`tehas config set`, then `tehas limit clear`.
+
+When another writer, such as `tehas setup`, changes the file while the
+command runs, it is 75 too. That check is best effort: the two share no
+lock, so do not run them at once.
+On a machine that grows, grow it and reload the slice first
+([Resize](/resize#changing-the-counts)), then set the counts.
+
+A program that renders `instance.env` for the factory writes its own counts
+at its next push. See [the factory API](/api#tehas-config). Exit 0 written,
+or already so and nothing written;
+1 the file could not be read or written; 64 a bad argument or a name it does
+not set; 75 nothing written, try again later; 78 a setting refused it.
+
 ## tehas drain
 
 ```
@@ -150,7 +238,9 @@ answer. A cycle already running finishes, and the poll still stops one whose iss
 is closed or whose pull request is merged or closed, and still clears an issue
 marked `tehas:running` with no cycle behind it. The flag is read without asking
 GitHub anything, so a host can be paused when GitHub cannot be reached. Pausing a
-paused host succeeds and keeps the first flag. The reason is the value of
+paused host succeeds and keeps the first flag, except over the update's hold of
+a failed carry read: there the pause writes a flag of the operator's own, which
+no later read lifts. The reason is the value of
 `--reason`, kept to 200 characters, and it reaches pages that may be public. A
 reason given without `--reason` is refused with 64 and names the flag.
 
@@ -175,15 +265,10 @@ through goes with it, so a leftover of an interrupted `tehas pause` cannot
 outlive the flag. A name of the flag is taken away only when it holds a regular
 file of this account, so a symlink left on one of them is reported and stays
 where it is rather than being followed.
-Removing it is the console's (`console flags pause clear`);
-what is left here is the other switch, which only `gh` can read: `tehas:pause` on
-the control issue. Only an account in
-`TEHAS_ALLOWED_LABELERS` lifts that label, so when it is gone and its most recent
-`tehas:pause` event is a removal by anyone else, or is an application no event
-took back, this says so and that the factory stays paused. It never changes a
-label.
+Removing it is the console's (`console flags pause clear`). It asks GitHub
+nothing.
 
-Exit 0 when the flag is gone, whatever the label says, 64 on any argument, 78
+Exit 0 when the flag is gone, 64 on any argument, 78
 when the instance settings are missing or malformed, 1 when a name of the flag
 could not be removed, or is not this account's to remove.
 
@@ -200,7 +285,7 @@ of its lock, and removes the container `tehas-work-12` when it is still there.
 Then it removes what says a cycle runs, owes something, or is parked:
 `~/tehas/state/cycles/12.lock` with `.cid`, `.done`, `.stalled`,
 `.timed`, `.signal`, `.oom`, `.forks`, `.disk`, `.nostart`, `.lean-refused`,
-`.refused`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
+`.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
 workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
@@ -294,7 +379,7 @@ is granted at the pin, its state: `unbuilt`, `building`, `ready` or
 model tokens its runs used today, from the state store, and why its hook's
 last commit status could not be written, when it could not. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
-checks its manifest, skills and Dockerfile, pulls its base images by digest
+checks its manifest, skills, Dockerfile and `dist/`, pulls its base images by digest
 and builds its image with no network, then prunes the repository to the pin's
 commit. A plugin that breaks a rule is refused and left off, and the update
 exits 1 at the end. A plugin taken out of `TEHAS_PLUGINS` loses its images
@@ -303,8 +388,8 @@ and its directory.
 `review` fetches a commit, the pin by default, and prints what it asks, what
 each ask lets it do and whether it is granted, the base images and their
 ONBUILD triggers, where the model runs (the provider of
-`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), what changed since
-the pin and the lines to write. It writes nothing but the fetched objects and
+`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
+`dist/` (below), what changed since the pin and the lines to write. It writes nothing but the fetched objects and
 the base images.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
@@ -432,6 +517,119 @@ link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
 `review` and `tehas update` and says so. Exit 0 the folder keeps the rules;
 3 refused, with why, a folder with no manifest among them; 64.
 
+`check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
+that runs, before anything runs it. Vetting is an aid to the person who
+approves a plugin, not the fence: the gate's content security policy on
+every view, the sandbox of the frame a view runs in, and the grant check on
+every call of a run are the boundary. It refuses what it cannot read for
+certain:
+
+- Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
+  `view_wasm` lists, and the files its `vendor` lists with their sha256.
+  The files the manifest names (`driver`, each view's and hook's entry,
+  each module) must be there. Nothing may sit in `dist/view/_kit/`, where
+  the gate serves the kit. A file's name holds only ASCII letters, digits
+  and `.`, `_`, `-` and `/`, with no empty, `.` or `..` part, so a `%`, a
+  backslash or a space cannot make a browser read it as another name.
+- The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for
+  `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
+  8 MiB for each module. A file of any other part is read up to 8 MiB.
+- The plugin's own code, every JavaScript file but a listed library's: no
+  line over 1,000 characters. Each file is parsed as a module by oxc, a
+  parser of JavaScript, with the early errors of strict code (a legacy
+  octal, a parameter named twice, `delete` of a name), and a file with any
+  error the parser reports is refused. In the parsed code vetting refuses `eval`, `Function` and
+  `constructor` as any name, property or string (the name of a class's own
+  constructor is allowed), a `with` statement, an `import()` of anything
+  but a plain string, `<!--` and `-->` outside strings, comments and
+  regular expressions, and a source map. Names and strings are read as the
+  parser decodes them, so an escape or a space beyond ASCII does not change
+  what vetting sees. A parse cannot see every way to run a string as code
+  (a property computed at run time, a string given to a timer): those are
+  left to the checks at run time.
+- A driver imports only files of `dist/` and `tehas`. A view imports only
+  files of `dist/view/`, the files `vendor` lists, the kit at
+  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
+  listed library's JavaScript that the plugin's code or pages reach, by
+  an import or a load, is read too, as a module or else as a classic
+  script: its imports as written are only the files `vendor` lists,
+  `solid-js` and `@solidjs/web`, never `tehas`, a `node:` module or a URL,
+  with no `import()` of a computed name, and it holds no `eval`, `Function`
+  or `constructor` as a name, a property or a string, as the plugin's own
+  code does not, for code built from a string can import what no import
+  shows; it keeps no other rule of the plugin's own code. One library is
+  reviewed by hand and let through with `Function` and `constructor`, by
+  the sha256 of its file: elkjs 0.11.0's and 0.9.3's `lib/elk.bundled.js`
+  as npm publishes them, generated output whose `Function` a view's
+  policy still blocks and a driver runs under its grants. Each is held to
+  its imports and `eval` as any library, and a file of any other sha256 is
+  not let through.
+  A listed file nothing of the plugin's reaches, such as a library's own
+  tools, runs in no driver and no view and is held to its sha256 alone.
+  Each address is resolved by the URL parser of the URL standard, as a
+  browser resolves it. One with a scheme (`https:`, `x:` and the rest; a
+  `data:` address is below) is refused whatever it names, and one holding
+  a backslash or an ASCII control character is refused outright, as a
+  browser reads it as another address.
+- A page or a sheet loads nothing from outside through the attributes and
+  rules listed here: no address that resolves to another origin, nor to a
+  file out of `dist/view/` but a listed library's. A page is read by html5ever, the
+  tokenizer and the tree builder of the HTML standard, so its tags,
+  comments, character references, the text of its raw text elements and
+  what `<svg>` and `<math>` hold are what a browser builds; a sheet is read
+  by cssparser, the tokenizer of the CSS standard. A page's addresses are read from
+  `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
+  `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
+  `content`, its `style` attributes and tags, the page in a `srcdoc` (four
+  levels of `srcdoc` deep; a fifth is refused, not read), and
+  each other attribute of an SVG or MathML element that holds a `(`, read
+  as CSS (`fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and
+  the markers take a `url()`);
+  a sheet's from `@import`, `url()`, `image-set()` and `src()`, read
+  through its escapes and comments as a browser reads them, and a string a
+  line's end cuts is refused. A `data:` address is kept only for an image or a
+  medium. A page holds no script of its own: no `<script>` body and no
+  event handler such as `onload`, and every `<script>` is `type=module`.
+  The gate's policy names every inline block of a page by its hash, so for
+  a script written into a page this refusal is the only check. Refused,
+  not guessed at: markup a browser reads only by recovering from an error
+  (a `<` that starts no tag, a character reference with no `;`, an
+  attribute given twice), an HTML comment or what a browser reads as one
+  (`<?`, `<!x`, `</ `), a `<` in the text of a `textarea`, `title`,
+  `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup in a style
+  tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
+  `<set>`, `attributionsrc`, and elements nested deeper than 512, past
+  what a browser builds.
+- The work of reading pages is bounded. The plugin's pages, with the pages
+  in their `srcdoc`s, build no more than 65,536 elements and give them no
+  more than 262,144 attributes and 4 MiB of attribute names and values in
+  all, one budget for all of a plugin's pages, counting the formatting
+  elements (`<b>`, `<i>`, `<a>` and the like) a browser opens again for
+  each paragraph, each with a copy of its attributes, and the attributes
+  the tree builder compares when a new one opens: a plugin past it is
+  refused at the page where it ran out. An element with more than 256
+  attributes is refused; every `<` is counted as the start of a tag for
+  it, so a `<` and a letter followed by more than 256 words before a `>`,
+  in text, a script, a comment or an attribute's value, is refused too. A
+  page's first 16 errors of the tokenizer are each refused, and the rest
+  are counted in one more line. In the tests, a plugin of each shape found
+  so far at the view's cap (512 KiB) is vetted in under 1 s and 256 MiB in
+  a release build.
+- Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
+  (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
+  `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
+  module of `wasm`. The `fs` calls need no ask here, as a run always reads
+  and writes its own `/out`; at run time each path is held to its grant.
+  A namespace passed on whole, or an `import()` of `tehas`, needs them all.
+  A test holds this table to the grants a run is given.
+
+Each answer gives the hash of `dist/`, the sha256 of what
+`find dist -type f | LC_ALL=C sort | xargs sha256sum` prints, and `review`
+says when it changed since the pin. Both name what they do not check yet:
+that the engine parses the code and the plugin's tests pass, each library
+against its upstream, the audit of each module, and each import of
+`solid-js` and `@solidjs/web` against the kit's exports.
+
 Plugins are still being built in this release, so every subcommand but
 `check` exits 78. [Plugins](/plugins) says how to set one up and run it. See the
 `TEHAS_PLUGIN` rows of
@@ -457,6 +655,16 @@ signed in signs in again. A restart that fails is said, and the update goes
 on.
 The edge router sends the two names to it: see
 [Plugins' views](/edge#plugins-views) for the address the router reaches.
+
+The gate serves 64 connections at once and answers one more with 503. It
+reads a request's body only on a press and a sign-out, the routes that take
+one: at most 16 KiB, with the rest of the request, within 10 seconds of the
+connection, or it answers 408. At most 16 connections read a body at once; a
+press or a sign-out past that is 503, so slow bodies cannot take the
+connections the views need. The edge router passes a body on as it comes, so
+these limits are the gate's own. After an answer the gate waits up to a
+second for the rest of a request it did not read, so closing does not reset
+the connection and lose the answer.
 
 The gate serves a view only when its `_tehas/commit` is the pin, so a view
 made at another commit, under that commit's grants, is 404, and so is one

@@ -6,7 +6,7 @@
 name = "tehas-github"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [lib]
@@ -28,6 +28,8 @@ tehas-ports = { path = "../ports" }
 
 
 [dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }
 # A CommonMark and GFM parser, as an oracle in tests/markers_oracle.rs alone:
 # where GitHub shows a marker as code, in a quote or as hidden HTML. Never
 # reachable from the adapter's code.

@@ -3,15 +3,20 @@
 //! the state store, the workspace, and when docker says the image on the record
 //! was built. The last two only when the cycle ran on this host.
 
-use serde_json::{json, Map, Value};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use tehas_core::call;
+use tehas_core::driver::Driver;
 use tehas_core::home::Home;
 use tehas_core::verb::Verb;
 
+use crate::facts::{answer, Facts, File, RunLog};
+use crate::last_attempt::WorkState;
+use crate::loose::Node;
 use crate::runner;
 
 /// The files of the protocol a report reads, state/cycles/<issue>.<name>.
@@ -46,6 +51,8 @@ use crate::runner;
 ///                 `tree-not-ours` or `scratch-unmade <path>`, then for
 ///                 `caps-lacking` one line for each
 ///                 thing the image lacks (src/prepare.rs).
+///   plugin-files-changed  tehas work's 4 was for a plugin's filed files
+///                 that are not the ones its record pins (src/gives.rs).
 ///   refresh-conflict  tehas work's 78 was for a refresh whose pull request
 ///                 conflicts, on an image that cannot finish one: JSON naming
 ///                 the pull request, the branch and the files (src/conflict.rs).
@@ -59,7 +66,7 @@ use crate::runner;
 ///   disk          `cap <held> <max>` or `floor <held> <free> <floor>`, in
 ///                 bytes, then the step in flight: tehas work stopped the
 ///                 cycle for its scratch's disk (src/scratch.rs).
-pub const FILES: [&str; 17] = [
+pub const FILES: [&str; 18] = [
     "result.json",
     "progress.json",
     "runner_exit",
@@ -67,6 +74,7 @@ pub const FILES: [&str; 17] = [
     "nostart",
     "lean-refused",
     "refused",
+    "plugin-files-changed",
     "refresh-conflict",
     "comments",
     "oom",
@@ -98,8 +106,9 @@ pub struct Start {
     pub status_args: Vec<String>,
 }
 
-/// A file as the facts hold it: its text, {"link": true}, {"unreadable": true}
-/// for a regular file whose read failed, or nothing.
+/// A file of the protocol as the host saw it: [`File`]'s text, link or
+/// unreadable, or nothing for a file that is not there. The facts hold it as
+/// it is; its shape on the wire of the report CLI is the facts' own.
 ///
 /// A protocol file is read whole, and its size decides nothing. A file is
 /// seen or not seen, as `[ -f ]` sees it: the result of a multi-issue run, with
@@ -107,17 +116,17 @@ pub struct Start {
 /// reading it as absent would report a handoff as a cycle that wrote nothing.
 /// The one file of a cycle with no ceiling is its run log, and that is read at
 /// `runner::LOG_TAIL`.
-fn file(p: &Path) -> Option<Value> {
+fn file(p: &Path) -> Option<File> {
     let m = fs::symlink_metadata(p).ok()?;
     if m.file_type().is_symlink() {
-        return Some(json!({"link": true}));
+        return Some(File::Link);
     }
     if !m.is_file() {
         return None;
     }
     match fs::read(p) {
-        Ok(b) => Some(Value::String(String::from_utf8_lossy(&b).into_owned())),
-        Err(_) => Some(json!({"unreadable": true})),
+        Ok(b) => Some(File::Text(String::from_utf8_lossy(&b).into_owned())),
+        Err(_) => Some(File::Unreadable),
     }
 }
 
@@ -189,14 +198,19 @@ pub fn store_try(home: &Path, tries: u32, call: &Verb) -> Result<Value, Refused>
 
 /// The facts of the cycle `s`, read from the host under `home`, with the
 /// settings it reads given by `env`: this process's environment, or a test's
-/// own, so a test reads a home's facts in process, beside others.
-pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value {
+/// own, so a test reads a home's facts in process, beside others. They are
+/// built whole and not yet checked: the caller asks [`Facts::checked`] when
+/// it needs facts fit for a report.
+pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts {
     let at = Home::new(home);
     let issue = s.issue;
-    let mut files = Map::new();
+    let mut files = HashMap::new();
     for name in FILES {
-        if let Some(v) = file(&at.cycle_note(issue, name)) {
-            files.insert(name.to_string(), v);
+        match file(&at.cycle_note(issue, name)) {
+            None | Some(File::Absent) => {}
+            Some(f) => {
+                files.insert(name.to_string(), f);
+            }
         }
     }
     let workdir = workdir_with(s, env);
@@ -205,39 +219,69 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Value
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let is_dir = |p: &str| fs::metadata(p).is_ok_and(|m| m.is_dir());
-    let host = fs::read_to_string("/proc/sys/kernel/hostname")
+    let hostname = fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
         .to_string();
-    let mut f = json!({
-        "issue": issue, "repo": env("TEHAS_REPO"), "home": env("HOME"), "hostname": host,
-        "workdir": workdir,
-        "workspaces_marked": parent.join(".tehas-workspaces").is_file(),
-        "workdir_dir": is_dir(&workdir),
-        "before_retry_dir": is_dir(&format!("{workdir}.before-retry")),
-        "rc": s.rc, "signalled": s.signalled, "started": s.started,
-        "now": s.now.unwrap_or_else(tehas_core::time::now),
-        "start": {"attempt": s.attempt, "by": s.by, "how": s.how,
-                  "approval_at": s.approval_at.parse::<i64>().ok(), "requeued": s.requeued},
-        "files": files,
-        "driver_default": env("TEHAS_DRIVER"),
-    });
-    if let Some(log) = newest_log(&home.join("logs"), issue) {
-        f["run_log"] = run_log(&log);
+    let run_log = newest_log(&home.join("logs"), issue).map(|p| run_log(&p));
+    // The store's answers, or the words of their failures. The image is read
+    // off the record as the store gave it.
+    let record = store(home, &Verb::CycleShow { issue });
+    let answered = |call: &Verb| store(home, call).and_then(|v| answer(Some(&v)));
+    let approval = answered(&Verb::ApprovalCurrent { issue });
+    let history = answered(&Verb::HistoryShow { issue: Some(issue) });
+    // A work state of null says nothing; one that is no object is the empty
+    // state.
+    let work_state = work_state(&workdir, issue)
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            serde_json::from_value::<Node<WorkState>>(v)
+                .ok()
+                .and_then(Node::into_object)
+                .unwrap_or_default()
+        });
+    let image = record
+        .as_ref()
+        .map(|r| crate::report::record_image(r, s.attempt).0)
+        .unwrap_or_default();
+    let image_built = if image.is_empty() {
+        String::new()
+    } else {
+        built(&image)
+    };
+    Facts {
+        issue,
+        repo: env("TEHAS_REPO"),
+        home: env("HOME"),
+        hostname,
+        workspaces_marked: parent.join(".tehas-workspaces").is_file(),
+        workdir_dir: is_dir(&workdir),
+        before_retry_dir: is_dir(&format!("{workdir}.before-retry")),
+        rc: s.rc,
+        signalled: s.signalled,
+        started: s.started,
+        now: s.now.unwrap_or_else(tehas_core::time::now),
+        attempt: s.attempt,
+        start_by: s.by.clone(),
+        start_how: s.how.clone(),
+        // The approval time as a number prints: "0900" is 900, and what is no
+        // number is the empty word.
+        approval_at: s
+            .approval_at
+            .parse::<i64>()
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+        requeued: s.requeued,
+        driver_default: Driver::default_of(&env("TEHAS_DRIVER")),
+        files,
+        run_log,
+        record: record.and_then(|v| answer(Some(&v))),
+        approval,
+        image_built,
+        history,
+        work_state,
+        workdir,
     }
-    f["record"] = store(home, &Verb::CycleShow { issue }).unwrap_or_else(|w| json!({"error": w}));
-    f["approval"] =
-        store(home, &Verb::ApprovalCurrent { issue }).unwrap_or_else(|w| json!({"error": w}));
-    f["history"] = store(home, &Verb::HistoryShow { issue: Some(issue) })
-        .unwrap_or_else(|w| json!({"error": w}));
-    if let Some(state) = work_state(&workdir, issue) {
-        f["work_state"] = state;
-    }
-    let (id, _) = crate::report::record_image(&f["record"], s.attempt);
-    if !id.is_empty() {
-        f["image_built"] = json!(built(&id));
-    }
-    f
 }
 
 /// The cycle's workspace, $TEHAS_WORK_DIR-<issue>.
@@ -261,21 +305,24 @@ fn work_state(workdir: &str, issue: u64) -> Option<Value> {
     crate::last_attempt::state::<Value>(w, issue)
 }
 
-/// The newest run log as the facts hold it: its name and its text, of a log
+/// The newest run log as the host read it: its name and its text, of a log
 /// longer than `LOG_TAIL` only its last `LOG_TAIL` bytes with `truncated`, or
-/// its name and `unreadable` when it cannot be read.
-fn run_log(p: &Path) -> Value {
-    let mut v = json!({"name": p.to_string_lossy()});
+/// the name alone for one that cannot be read. The facts hold it as it is;
+/// its shape on the wire of the report CLI is [`RunLog`]'s own.
+fn run_log(p: &Path) -> RunLog {
+    let name = p.to_string_lossy().into_owned();
     match runner::log_tail(p) {
-        Some((bytes, whole)) => {
-            v["text"] = json!(String::from_utf8_lossy(&bytes).into_owned());
-            if !whole {
-                v["truncated"] = json!(true);
-            }
-        }
-        None => v["unreadable"] = json!(true),
+        Some((bytes, whole)) => RunLog {
+            name,
+            text: Some(String::from_utf8_lossy(&bytes).into_owned()),
+            truncated: !whole,
+        },
+        None => RunLog {
+            name,
+            text: None,
+            truncated: false,
+        },
     }
-    v
 }
 
 /// When the image `id` was built, as docker prints .Created, or nothing.
@@ -311,6 +358,7 @@ fn newest_log(logs: &Path, issue: u64) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::runner::LOG_TAIL;
+    use serde_json::json;
     use tehas_core::testdir::TestDir;
 
     #[test]
@@ -359,7 +407,7 @@ mod tests {
         let d = TestDir::new("host-file-whole");
         let small = d.join("7.progress.json");
         fs::write(&small, "{\"roles\":[]}\n").unwrap();
-        assert_eq!(file(&small), Some(Value::String("{\"roles\":[]}\n".into())));
+        assert_eq!(file(&small), Some(File::Text("{\"roles\":[]}\n".into())));
         // The result of a multi-issue run with a long handoff body: bigger than
         // the run log tehas reads only its end of. It is the cycle's own
         // account of its end, not a file that is not there.
@@ -369,8 +417,8 @@ mod tests {
         assert!(fs::metadata(&big).unwrap().len() > LOG_TAIL);
         let held = file(&big).expect("a big result is not held as an absent one");
         assert_eq!(
-            held.as_str().unwrap(),
-            format!("{{\"handoffBody\":\"{body}\"}}\n")
+            held,
+            File::Text(format!("{{\"handoffBody\":\"{body}\"}}\n"))
         );
         assert_eq!(file(&d.join("7.stopped")), None);
     }
@@ -384,7 +432,7 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads it anyway; there is nothing to see then.
         if fs::read(&p).is_err() {
-            assert_eq!(file(&p), Some(json!({"unreadable": true})));
+            assert_eq!(file(&p), Some(File::Unreadable));
         }
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
     }
@@ -403,13 +451,18 @@ mod tests {
             ),
         )
         .unwrap();
-        let v = run_log(&p);
-        let held = v["text"].as_str().unwrap();
-        assert_eq!(v["name"], p.to_string_lossy().as_ref());
-        assert_eq!(v["truncated"], true);
+        let l = run_log(&p);
+        let held = l.text.clone().expect("the end is held");
+        assert_eq!(l.name, p.to_string_lossy());
+        assert!(l.truncated);
         assert_eq!(held.len(), LOG_TAIL as usize);
         assert!(!held.contains("explore"), "the head was held");
         assert!(held.ends_with("\"step\":\"commit-pr\"}}\n"));
+        // The wire the facts' reader and the report CLI are given.
+        let v = json!(l);
+        assert_eq!(v["name"], p.to_string_lossy().as_ref());
+        assert_eq!(v["text"], held);
+        assert_eq!(v["truncated"], true);
     }
 
     #[test]
@@ -417,14 +470,101 @@ mod tests {
         let d = TestDir::new("host-run-log-whole");
         let p = d.join("work-7-261101-093921.jsonl");
         fs::write(&p, "{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n").unwrap();
-        let v = run_log(&p);
+        let l = run_log(&p);
         assert_eq!(
-            v["text"].as_str().unwrap(),
-            "{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n"
+            l.text.as_deref(),
+            Some("{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n")
         );
-        assert!(v.get("truncated").is_none());
+        assert!(!l.truncated);
+        assert!(json!(l).get("truncated").is_none());
         let gone = run_log(&d.join("work-7-261101-094123.jsonl"));
-        assert_eq!(gone["unreadable"], true);
-        assert!(gone.get("text").is_none());
+        assert_eq!(gone.text, None);
+        let v = json!(gone);
+        assert_eq!(v["unreadable"], true);
+        assert!(v.get("text").is_none());
+    }
+
+    #[test]
+    fn facts_with_builds_what_the_wire_reader_would_have_read() {
+        let d = TestDir::new("host-facts-with");
+        let at = Home::new(d.path());
+        fs::create_dir_all(at.cycle_note(7, "result.json").parent().unwrap()).unwrap();
+        fs::write(at.cycle_note(7, "result.json"), "{\"schemaVersion\":5}\n").unwrap();
+        fs::write(at.cycle_note(7, "runner_exit"), "10\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", at.cycle_note(7, "status")).unwrap();
+        fs::create_dir_all(d.join("logs")).unwrap();
+        let log = d.join("logs/work-7-261101-093921.jsonl");
+        fs::write(&log, "{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n").unwrap();
+        let ws = d.join("w-7");
+        fs::create_dir_all(ws.join(".pi/work-state")).unwrap();
+        fs::write(ws.join(".pi/work-state/7.json"), "{\"step\":\"ci\"}").unwrap();
+        let home = d.path().to_string_lossy().into_owned();
+        let work = d.join("w").to_string_lossy().into_owned();
+        let env = |repo: &'static str| {
+            let (home, work) = (home.clone(), work.clone());
+            move |k: &str| match k {
+                "TEHAS_REPO" => repo.to_string(),
+                "HOME" => home.clone(),
+                "TEHAS_WORK_DIR" => work.clone(),
+                "TEHAS_DRIVER" => "lean".to_string(),
+                _ => String::new(),
+            }
+        };
+        let s = Start {
+            issue: 7,
+            attempt: 2,
+            rc: 10,
+            started: 1000,
+            signalled: false,
+            by: "a".into(),
+            how: "b".into(),
+            approval_at: "0900".into(),
+            requeued: true,
+            now: Some(1600),
+            console: String::new(),
+            status_cmd: String::new(),
+            status_args: vec![],
+        };
+        let f = facts_with(d.path(), &s, &env("acme/widget"));
+        assert_eq!(
+            (f.repo.as_str(), f.home.as_str(), f.workdir.clone()),
+            ("acme/widget", home.as_str(), format!("{work}-7"))
+        );
+        assert_eq!((f.rc, f.now, f.attempt, f.requeued), (10, 1600, 2, true));
+        assert_eq!((f.start_by.as_str(), f.start_how.as_str()), ("a", "b"));
+        // The approval time as the wire read its number.
+        assert_eq!(f.approval_at, "900");
+        assert_eq!(
+            f.driver_default,
+            tehas_core::driver::Driver::default_of("lean")
+        );
+        assert!(f.workdir_dir && !f.before_retry_dir && !f.workspaces_marked);
+        assert_eq!(
+            f.file("result.json"),
+            &File::Text("{\"schemaVersion\":5}\n".into())
+        );
+        assert_eq!(f.file("status"), &File::Link);
+        assert_eq!(f.file("stopped"), &File::Absent);
+        let l = f.run_log.as_ref().expect("the run log is read");
+        assert!(l.name.ends_with("work-7-261101-093921.jsonl"), "{}", l.name);
+        assert_eq!(
+            l.text.as_deref(),
+            Some("{\"v\":1,\"kind\":\"log\",\"message\":\"a\"}\n")
+        );
+        // No store on this host: each answer is the word of its failure.
+        for a in [&f.record, &f.approval, &f.history] {
+            assert_eq!(a, &Err("absent".to_string()));
+        }
+        assert_eq!(f.image_built, "");
+        assert!(f.work_state.is_some());
+        assert!(f.clone().checked().is_ok());
+        // A work state of null says nothing, as the wire's null did.
+        fs::write(ws.join(".pi/work-state/7.json"), "null").unwrap();
+        assert!(facts_with(d.path(), &s, &env("acme/widget"))
+            .work_state
+            .is_none());
+        // The facts are built whole and refused only when checked.
+        let f = facts_with(d.path(), &s, &env(""));
+        assert_eq!(f.checked().unwrap_err(), "the facts name no repo");
     }
 }

@@ -106,7 +106,8 @@ fn park_records_the_park_and_its_question() {
         v["park"],
         json!({"issue":10,"attempt":1,"at":NOW,"reason":"provider-outage","step":"review","pr":12,
                "retries":0,"started_at":NOW,"started_by":"alice","automatic":true,"question":5001,
-               "told_at":null,"body_sha256":SHA,"park_reason":null,"refine":false,"cap":null,"answer":null})
+               "told_at":null,"body_sha256":SHA,"park_reason":null,"refine":false,"cap":null,
+               "body_form":null,"answer":null})
     );
     assert_eq!(
         one::<String>(
@@ -1196,4 +1197,21 @@ fn question_adopt_takes_a_1x_sum_into_the_visible_form_once() {
             "{args:?}"
         );
     }
+}
+
+/// park-show names the form of the sum of the approval the parked attempt
+/// used: null for one not on record, `raw` once it is.
+#[test]
+fn park_show_names_the_form_of_the_parked_attempt_s_sum() {
+    let home = home("park-form");
+    parked(&home, 54, "alice", "approved", "too-large");
+    let form = |home: &Path| ok(home, &["park-show", "54"])["park"]["body_form"].clone();
+    assert_eq!(form(&home), Value::Null);
+    conn(&home)
+        .execute(
+            "UPDATE approvals SET body_form = 'raw' WHERE issue = 54",
+            [],
+        )
+        .unwrap();
+    assert_eq!(form(&home), json!("raw"));
 }

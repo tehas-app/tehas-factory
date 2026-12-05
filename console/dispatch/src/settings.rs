@@ -9,7 +9,6 @@ pub struct Settings {
     pub home: String,
     pub instance_dir: String,
     pub repo: String,
-    pub control: u64,
     pub allowed: Vec<String>,
     /// TEHAS_BOT_LOGIN: an app's login, which GET /user cannot answer.
     pub bot_login: String,
@@ -50,6 +49,11 @@ pub struct Settings {
     /// open sub-issues, so the millwright's tehas:ready or tehas:plan on one
     /// stands on that person's approval.
     pub millwright_epics: bool,
+    /// TEHAS_COMMENT_APPROVAL=on: an allowed account's comment that names
+    /// the sum of the issue's title and body approves its start, when no
+    /// label event does. Off by default, and off the poll reads no
+    /// comments and a comment approves nothing.
+    pub comment_approval: bool,
     /// Where the poll's libexec is, as the refine brief's path names it.
     pub libexec: String,
     /// TEHAS_WORKSPACE_KEEP_DAYS: the days a kept workspace of an open issue
@@ -87,7 +91,6 @@ impl Settings {
             home: s("TEHAS_HOME", "/home/tehas/tehas"),
             instance_dir: s("TEHAS_INSTANCE_DIR", "/home/tehas/tehas/instance"),
             repo: s("TEHAS_REPO", "acme/widget"),
-            control: n("TEHAS_CONTROL_ISSUE", 1) as u64,
             allowed: s("TEHAS_ALLOWED_LABELERS", "")
                 .split(' ')
                 .filter(|l| !l.is_empty())
@@ -120,6 +123,11 @@ impl Settings {
             refresh_max: n("TEHAS_REFRESH_MAX_PER_PR", 2),
             millwright_max_plan_answers: n("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", 3),
             millwright_epics: s("TEHAS_MILLWRIGHT_EPICS", "0") == "1",
+            comment_approval: tehas_core::settings::rules::switch(&s(
+                "TEHAS_COMMENT_APPROVAL",
+                "off",
+            ))
+            .unwrap_or(false),
             libexec: s("libexec", "/home/tehas/tehas/libexec"),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
             driver_default: Driver::default_of(&s("TEHAS_DRIVER", "classic")),
@@ -146,6 +154,13 @@ impl Settings {
             if let Err(why) = tehas_core::features::needs("lean", "TEHAS_DRIVER=lean", &get) {
                 return Some(why);
             }
+        }
+        let comment = v
+            .get("TEHAS_COMMENT_APPROVAL")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !comment.is_empty() && tehas_core::settings::rules::switch(comment).is_none() {
+            return Some("TEHAS_COMMENT_APPROVAL is not valid: expected on or off".into());
         }
         let k = tehas_core::kinds::SETTING;
         let value = v.get(k).and_then(Value::as_str).unwrap_or("");
@@ -300,6 +315,30 @@ mod tests {
         assert!(!Settings::parse(&json!({"TEHAS_WORK_FILES": "1"})).work_images);
         assert!(Settings::parse(&json!({"TEHAS_WORK_IMAGES": "1"})).work_images);
         assert!(!Settings::parse(&json!({"TEHAS_WORK_IMAGES": "yes"})).work_images);
+    }
+
+    /// The comment approval is off unless the setting says on, and a
+    /// value outside the switch words stops the poll before GitHub.
+    #[test]
+    fn comment_approval_is_off_unless_it_is_on() {
+        assert!(!Settings::parse(&json!({})).comment_approval);
+        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "off"})).comment_approval);
+        assert!(Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "on"})).comment_approval);
+        assert!(Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "1"})).comment_approval);
+        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "0"})).comment_approval);
+        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "yes"})).comment_approval);
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "off"})),
+            None
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "on"})),
+            None
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "yes"})).as_deref(),
+            Some("TEHAS_COMMENT_APPROVAL is not valid: expected on or off")
+        );
     }
 
     #[test]

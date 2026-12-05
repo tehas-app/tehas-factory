@@ -11,11 +11,14 @@
 //! ids (`Tickets::list`, `Tickets::marks`).
 
 use super::github::{Open, Queue, CREATED, TIMELINE};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
+use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got, Happened,
-    Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketKey, Unread, Whole, WorkItem,
+    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got,
+    Happened, Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread,
+    Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -38,9 +41,6 @@ pub struct Mapped {
     /// the site cannot name. Each may be running and may be blocked, so it
     /// holds a slot and is never started.
     pub unread: Vec<(TicketKey, Outcome)>,
-    /// The control ticket as an issue of the page, if it was asked. Its
-    /// failure fails it alone.
-    pub control: Option<Got<Open>>,
 }
 
 /// What this seam cannot carry: a key that is no number, a mark with no
@@ -98,11 +98,6 @@ pub fn queue(
             labels: None,
         },
         unread,
-        control: work.control.as_ref().map(|t| {
-            t.as_ref()
-                .map_err(Outcome::clone)
-                .and_then(|t| ticket(t, words))
-        }),
     }
 }
 
@@ -114,6 +109,9 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
         .and_then(|no| item.blueprints.iter().find(|b| b.no == no));
     if let Some(b) = same {
         o.node["body"] = json!(b.body);
+        if let Some(raw) = &b.raw {
+            o.node[RAW_BODY] = json!(raw);
+        }
         o.node["lastEditedAt"] = json!(b.edited.map(stamp));
         o.node["editor"] = account!(&b.editor);
     }
@@ -122,12 +120,7 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
     // is ended changes alone.
     let prs: Vec<_> = (item.changes.items.iter())
         .map(|c| {
-            let state = match c.state {
-                ChangeState::Open => "OPEN",
-                ChangeState::Merged { .. } => "MERGED",
-                ChangeState::Closed { .. } => "CLOSED",
-            };
-            json!({"url": c.link.as_str(), "state": state, "isCrossRepository": c.from_fork,
+            json!({"url": c.link.as_str(), "state": state_word(&c.state), "isCrossRepository": c.from_fork,
                 "author": account!(&c.author),
                 "headRepository": {"nameWithOwner": head_repo(c, words)}})
         })
@@ -136,8 +129,17 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
     Ok(o)
 }
 
+/// The page's word for a change's state: `OPEN`, `MERGED` or `CLOSED`.
+pub fn state_word(state: &ChangeState) -> &'static str {
+    match state {
+        ChangeState::Open => "OPEN",
+        ChangeState::Merged { .. } => "MERGED",
+        ChangeState::Closed { .. } => "CLOSED",
+    }
+}
+
 /// A ticket as an issue of the page, without what its blueprints and
-/// changes give: the control ticket's whole answer.
+/// changes give.
 fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
     let d = &t.digest;
     let TicketKey::Number(number) = &d.key else {
@@ -147,28 +149,7 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         .map(|m| Some((words.mark)(m)).filter(|l| !l.is_empty()))
         .collect::<Option<Vec<String>>>()
         .ok_or(UNSUPPORTED)?;
-    // An event of a mark with no label authorises nothing and is left out.
-    let events: Vec<_> = (t.history.items.iter())
-        .filter_map(|e| {
-            let (kind, mark) = match &e.what {
-                Happened::Marked(m) => ("LabeledEvent", Some(m)),
-                Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
-                Happened::Retitled { .. } => ("RenamedTitleEvent", None),
-                _ => return None,
-            };
-            let mut node = json!({"__typename": kind, CREATED: e.at.map(stamp),
-                "actor": account!(&e.by)});
-            if let Some(m) = mark {
-                let name = (words.mark)(m);
-                if name.is_empty() {
-                    return None;
-                }
-                let id = e.mark_id.as_ref().map(|i| i.as_str());
-                node["label"] = json!({"id": id, "name": name});
-            }
-            Some(node)
-        })
-        .collect();
+    let events = event_nodes(&t.history.items, &|m| (words.mark)(m));
     let parts = t.parts.len();
     let done = t.parts.iter().filter(|p| !p.open).count();
     let blocked_by = (t.blockers.iter())
@@ -178,6 +159,14 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         Some(Ref::Here(TicketKey::Number(p))) => json!({"number": p.get()}),
         _ => json!(null),
     };
+    // Its parts of this repository, by number: the list is whole at every
+    // depth, so a part it does not name is none of its own.
+    let own_parts: Vec<u64> = (t.parts.iter())
+        .filter_map(|p| match &p.key {
+            Ref::Here(TicketKey::Number(n)) => Some(n.get()),
+            _ => None,
+        })
+        .collect();
     let mut node = json!({
         "number": number.get(), "title": d.title, "body": t.text,
         CREATED: stamp(d.created), "author": account!(&d.author),
@@ -188,6 +177,12 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         "parent": parent,
         "closedByPullRequestsReferences": {"nodes": []},
     });
+    // An issue with no part of this repository names none: the rules read
+    // a missing list as one not read, and refuse on it as on one without
+    // the part they look for.
+    if !own_parts.is_empty() {
+        node["parts"] = json!(own_parts);
+    }
     // A history the port says may be cut is left out, as a page that dropped
     // it: the guard then reads it whole by name.
     if !t.history.more {
@@ -201,6 +196,93 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         labels,
         node,
     })
+}
+
+/// The page's timeline nodes of one issue: the board's page and the
+/// snapshot's answer of a cut issue write the same array with it.
+pub(crate) struct TimelineNodes(Vec<TimelineNode>);
+
+impl Serialize for TimelineNodes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+/// One timeline event as the page writes it.
+struct TimelineNode {
+    kind: &'static str,
+    created: Option<String>,
+    by: Option<Account>,
+    label: Option<TimelineLabel>,
+}
+
+/// The label a timeline event carries: the site's id when the read gave
+/// one, and the name.
+struct TimelineLabel {
+    id: Option<String>,
+    name: String,
+}
+
+impl Serialize for TimelineNode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("__typename", &self.kind)?;
+        m.serialize_entry(CREATED, &self.created)?;
+        m.serialize_entry("actor", &account!(&self.by))?;
+        if let Some(l) = &self.label {
+            m.serialize_entry("label", l)?;
+        }
+        m.end()
+    }
+}
+
+impl Serialize for TimelineLabel {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(Some(2))?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("name", &self.name)?;
+        m.end()
+    }
+}
+
+/// The typed events as the page's timeline nodes: labeled, unlabeled and
+/// renamed, each with its label, actor and stamp. An event of a mark with
+/// no label authorises nothing and is left out. The board's page and the
+/// snapshot's answer of a cut issue are written with it, the one owner of
+/// the mapping.
+pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String) -> TimelineNodes {
+    TimelineNodes(
+        events
+            .iter()
+            .filter_map(|e| {
+                let (kind, m) = match &e.what {
+                    Happened::Marked(m) => ("LabeledEvent", Some(m)),
+                    Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
+                    Happened::Retitled { .. } => ("RenamedTitleEvent", None),
+                    _ => return None,
+                };
+                let label = match m {
+                    None => None,
+                    Some(m) => {
+                        let name = mark(m);
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(TimelineLabel {
+                            id: e.mark_id.as_ref().map(|i| i.as_str().to_string()),
+                            name,
+                        })
+                    }
+                };
+                Some(TimelineNode {
+                    kind,
+                    created: e.at.map(stamp),
+                    by: e.by.clone(),
+                    label,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// A time as the page writes it.
@@ -275,7 +357,7 @@ pub(crate) mod fake {
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, HappenedKind, Mark,
+        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind, Mark,
         OpenWork, Scope, Site, Window, ALL_MAX,
     };
 
@@ -309,6 +391,13 @@ pub(crate) mod fake {
 
     /// The open work of `world` as the queue asks the board for it.
     pub(crate) fn work(world: &World) -> OpenWork {
+        try_open_work(world).expect("the queue read answers the test world")
+    }
+
+    /// `work` with its own answer: the page carries items the board read
+    /// refused for their own keys, and Err is what stopped the read
+    /// whole, so a test can see either instead of unwrapping it (#4050).
+    pub(crate) fn try_open_work(world: &World) -> Got<OpenWork> {
         let site = FakeSite::new(world);
         let mut board = site
             .board(&Actor::Ours(Scope::Full), Caller::new("test"))
@@ -323,7 +412,7 @@ pub(crate) mod fake {
             ChangeStates::All,
             Window::Last(NonZeroU32::new(20).unwrap()),
         ));
-        board.open_work(&ask, Bound::new(100).unwrap()).unwrap()
+        board.open_work(&ask, Bound::new(100).unwrap())
     }
 
     /// The board's answer and the open changes mapped, each mark spelt by the
@@ -365,8 +454,7 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// The ask the queue makes of the board: no notes, every mark's events
-    /// whole and the newest renames, the changes that close each item, and
-    /// the control ticket.
+    /// whole and the newest renames, and the changes that close each item.
     fn ask(history: Option<Window>) -> BoardAsk {
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         match history {
@@ -383,7 +471,6 @@ mod tests {
             ChangeStates::All,
             Window::Last(NonZeroU32::new(20).unwrap()),
         ));
-        ask.control = Some(TicketKey::Number(1.try_into().unwrap()));
         ask
     }
 
@@ -414,10 +501,9 @@ mod tests {
     }
 
     /// The blocked world of `read::build`'s poll tests: #21, #22 and #23,
-    /// each "issue n" with "a body", filed by alice and blocked by her, and
-    /// the control issue #1.
+    /// each "issue n" with "a body", filed by alice and blocked by her.
     fn blocked() -> World {
-        let world = World::new().ticket(1, |t| t.title("control"));
+        let world = World::new();
         [21, 22, 23].into_iter().fold(world, |w, n| {
             w.ticket(n, |t| {
                 t.title(&format!("issue {n}"))
@@ -430,49 +516,28 @@ mod tests {
 
     /// `TicketDigest.labels` is for display alone, never a decision input
     /// (ports Decided 130): this seam is the dispatcher's one reader of a
-    /// digest, and `decide` reads only what it maps. A digest whose label
-    /// names say what its marks do not maps the same as one with none.
+    /// digest, and `decide` reads only what it maps. A world whose tickets
+    /// carry label names their marks do not give maps the same as one
+    /// without them.
     #[test]
     fn the_label_names_of_a_digest_are_never_read() {
-        let world = blocked();
-        let site = FakeSite::new(&world);
-        let mut board = site
-            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap();
-        let work = board
-            .open_work(&ask(None), Bound::new(100).unwrap())
-            .unwrap();
-        let name = |m: &Mark| site.mark_name(m);
-        let words = Words {
-            repo: REPO,
-            mark: &name,
-        };
-        let with_labels = |labels: &[&str]| {
-            let items = (work.items.items().iter().cloned())
-                .map(|(k, item)| {
-                    let item = item.map(|mut i| {
-                        i.ticket.digest.labels = labels.iter().map(|l| l.to_string()).collect();
-                        i
-                    });
-                    (k, item)
-                })
-                .collect();
-            let mut w = work.clone();
-            w.items = tehas_ports::Whole::new(items);
-            if let Some(Ok(t)) = w.control.as_mut() {
-                t.digest.labels = labels.iter().map(|l| l.to_string()).collect();
-            }
-            queue(&w, None, None, &words)
-        };
         let page = |m: &Mapped| {
-            let control = m.control.as_ref().and_then(|c| c.as_ref().ok());
-            (m.queue.open.iter().chain(control))
+            m.queue
+                .open
+                .iter()
                 .map(|o| (o.number, o.labels.clone(), o.node.clone()))
                 .collect::<Vec<_>>()
         };
-        let none = with_labels(&[]);
-        let named = with_labels(&["act:approve", "state:running", "anything"]);
-        assert_eq!(numbers(&none), [1, 21, 22, 23]);
+        let named_world = blocked();
+        for n in [21, 22, 23] {
+            let key = TicketKey::Number(n.try_into().unwrap());
+            for name in ["act:approve", "state:running", "anything"] {
+                named_world.label(&key, name);
+            }
+        }
+        let none = mapped(&blocked(), None);
+        let named = mapped(&named_world, None);
+        assert_eq!(numbers(&none), [21, 22, 23]);
         assert_eq!(page(&named), page(&none));
         assert_eq!(named.unread.len(), none.unread.len());
     }
@@ -482,32 +547,33 @@ mod tests {
         let world = blocked();
         let at = iso(world.now().secs());
         let m = mapped(&world, None);
-        assert_eq!(numbers(&m), [1, 21, 22, 23], "the board's order");
+        assert_eq!(numbers(&m), [21, 22, 23], "the board's order");
         assert!(m.unread.is_empty());
-        let o = &m.queue.open[1];
+        let o = &m.queue.open[0];
         assert_eq!(o.labels, ["act:block"]);
         let i = github::issue(o);
         assert_eq!(
             i["work"],
             json!({"number": 21, "state": "open", "title": "issue 21", "body": "a body",
+                "rawBody": "a body",
                 "labels": [{"name": "act:block"}],
                 "sub_issues_summary": {"total": 0, "completed": 0},
                 "issue_dependencies_summary": {"blocked_by": 0}})
         );
         assert_eq!(
             i["view"],
-            json!({"title": "issue 21", "body": "a body", "state": "OPEN",
+            json!({"title": "issue 21", "body": "a body", "rawBody": "a body", "state": "OPEN",
                 "labels": [{"name": "act:block"}]})
         );
         let alice = json!({"login": "alice", "databaseId": "id-alice"});
         assert_eq!(
             i["edit"],
-            json!({"lastEditedAt": null, "editor": null, "body": "a body", "title": "issue 21",
+            json!({"lastEditedAt": null, "editor": null, "body": "a body", "rawBody": "a body", "title": "issue 21",
                 CREATED: at, "author": alice})
         );
         assert_eq!(
             i["events"],
-            json!([{"event": "labeled", "label": {"id": "mark-1", "name": "act:block"},
+            json!([{"event": "labeled", "label": {"id": "LA_act:block", "name": "act:block"},
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));
@@ -515,19 +581,135 @@ mod tests {
         assert!(github::has_event_of(o, "act:block"));
     }
 
+    /// #21 of the fake's board with its ticket's raw text, its blueprint's
+    /// kept as `blueprint` makes it.
+    fn raw_page(blueprint: impl Fn(&mut Vec<tehas_ports::Blueprint>)) -> Open {
+        let world = blocked();
+        let site = FakeSite::new(&world);
+        let mut board = site
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let work = board
+            .open_work(&ask(None), Bound::new(100).unwrap())
+            .unwrap();
+        let mut item = (work.items.into_items().into_iter())
+            .find(|(k, _)| *k == TicketKey::Number(21.try_into().unwrap()))
+            .and_then(|(_, i)| i.ok())
+            .unwrap();
+        item.ticket.raw = Some("the ticket's raw text".into());
+        blueprint(&mut item.blueprints);
+        let name = |m: &Mark| site.mark_name(m);
+        let words = Words {
+            repo: REPO,
+            mark: &name,
+        };
+        issue(&item, &words).unwrap()
+    }
+
+    /// The body and the raw body of each record, None where it has no such
+    /// key.
+    fn bodies(open: &Open) -> [(&'static str, [Option<String>; 2]); 3] {
+        let page = github::issue(open);
+        ["work", "edit", "view"].map(|record| {
+            let of = |key| page[record].get(key).map(|v| v.to_string());
+            (record, [of("body"), of(RAW_BODY)])
+        })
+    }
+
+    /// The raw body stands beside the body in the three records, whole, from
+    /// the blueprint that is the same item.
     #[test]
-    fn the_control_ticket_is_mapped_alone() {
-        let m = mapped(&blocked(), None);
-        let control = m.control.unwrap().unwrap();
-        assert_eq!(control.number, 1);
-        assert_eq!(github::issue(&control)["work"]["title"], "control");
+    fn the_page_carries_the_raw_body_of_the_same_item() {
+        let long = format!("{}\r\nthe end\r\n", "word ".repeat(60));
+        let page = |raw: &str| raw_page(|b| b[0].raw = Some(raw.into()));
+        let want = |raw: &str| {
+            let held = [json!("a body"), json!(raw)].map(|v| Some(v.to_string()));
+            ["work", "edit", "view"].map(|record| (record, held.clone()))
+        };
+        assert_eq!(
+            [bodies(&page("")), bodies(&page(&long))],
+            [want(""), want(&long)]
+        );
+    }
+
+    /// With no blueprint that is the same item, or one with no raw body, the
+    /// records have no `rawBody` key.
+    #[test]
+    fn the_raw_body_is_left_out_where_the_same_item_has_none() {
+        let other = |b: &mut Vec<tehas_ports::Blueprint>| {
+            b[0].no = tehas_ports::BlueprintNo::new(99).unwrap();
+            b[0].raw = Some("another item's".into());
+        };
+        let pages = [
+            raw_page(Vec::clear),
+            raw_page(other),
+            raw_page(|b| b[0].raw = None),
+        ];
+        let held = [Some(json!("a body").to_string()), None];
+        let want = ["work", "edit", "view"].map(|record| (record, held.clone()));
+        assert_eq!(
+            pages.each_ref().map(bodies),
+            [want.clone(), want.clone(), want]
+        );
+    }
+
+    /// The work record reads its promise from the text as the site holds
+    /// it: a word in the read text alone says nothing, and one in the
+    /// site's text says it.
+    #[test]
+    fn the_work_record_promises_from_the_text_as_the_site_holds_it() {
+        use crate::snapshot::{Snapshot, Work};
+        let promise = "screenshot goes here";
+        let link =
+            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+        let said = |body: &str, raw: &str| {
+            let open = raw_page(|b| {
+                b[0].body = body.into();
+                b[0].raw = Some(raw.into());
+            });
+            let page = github::issue(&open);
+            let held = page["work"][RAW_BODY].as_str() == Some(raw);
+            let s = Snapshot::parse(&json!({"issues": {"21": page}}));
+            let Some(Work::Issue(w)) = &s.issues[&21].work else {
+                panic!("#21 is read");
+            };
+            (held, crate::text::promise_of(&w.strings))
+        };
+        assert_eq!(
+            [said("plain words", promise), said(promise, link)],
+            [(true, Some(promise.to_string())), (true, None)]
+        );
+    }
+
+    /// A record with no raw body and one with a null are read the same, as
+    /// the snapshot and as the finish step read them.
+    #[test]
+    fn a_record_with_no_raw_body_reads_as_one_with_a_null() {
+        use tehas_core::{approval::body_sha256, events::EditRecord};
+        let page = github::issue(&raw_page(|b| b[0].raw = None));
+        let read = |page: &serde_json::Map<String, Value>| {
+            let s = crate::snapshot::Snapshot::parse(&json!({"issues": {"21": page}}));
+            let edit = &page["edit"];
+            [
+                format!("{:?}", s.issues),
+                body_sha256(edit),
+                format!("{:?}", EditRecord::parse(edit)),
+            ]
+        };
+        let nulls = ["work", "edit", "view"].map(|record| {
+            let mut page = page.clone();
+            page[record][RAW_BODY] = Value::Null;
+            (record, read(&page))
+        });
+        let want = ["work", "edit", "view"].map(|record| (record, read(&page)));
+        assert_eq!(nulls, want);
     }
 
     #[test]
     fn a_history_the_port_may_have_cut_is_one_the_guard_reads_again() {
         let world = blocked().ticket(21, |t| t.act(Act::Approve, "alice"));
         let m = mapped(&world, Some(Window::Last(NonZeroU32::MIN)));
-        let o = &m.queue.open[1];
+        let o = &m.queue.open[0];
         assert_eq!(o.labels, ["act:block", "act:approve"]);
         assert!(o.node.get(TIMELINE).is_none());
         assert!(github::dropped_events(o, &[]));
@@ -544,7 +726,7 @@ mod tests {
         // A mark the site cannot name.
         let world = blocked().ticket(22, |t| t.mark(Mark::Unknown));
         let m = mapped(&world, None);
-        assert_eq!(numbers(&m), [1, 21, 23]);
+        assert_eq!(numbers(&m), [21, 23]);
         assert_eq!(m.unread.len(), 1);
         assert_eq!(m.unread[0].0, TicketKey::Number(22.try_into().unwrap()));
     }
@@ -567,7 +749,6 @@ mod tests {
         );
         assert!(m.queue.open.is_empty());
         assert_eq!(m.unread, [(key, cut)]);
-        assert!(m.control.is_none());
     }
 
     #[test]
@@ -601,13 +782,31 @@ mod tests {
     }
 
     #[test]
+    fn an_epic_lists_its_own_parts_by_number() {
+        let world = World::new()
+            .ticket(13, |t| t)
+            .ticket(14, |t| t.closed(tehas_ports::CloseReason::Done))
+            .ticket(7, |t| {
+                t.part(TicketKey::Number(13.try_into().unwrap()))
+                    .part(TicketKey::Number(14.try_into().unwrap()))
+            });
+        let m = mapped(&world, None);
+        let of = |n: u64| {
+            let o = m.queue.open.iter().find(|o| o.number == n).unwrap();
+            github::issue(o)["work"]["parts"].clone()
+        };
+        assert_eq!(of(7), json!([13, 14]));
+        assert_eq!(of(13), json!(null));
+    }
+
+    #[test]
     fn an_edited_body_is_the_edit_record_of_the_same_item() {
         let world = blocked();
         world.advance(60);
         world.edit_elsewhere(&world.key(21), "a new body", "bob");
         let at = iso(world.now().secs());
         let m = mapped(&world, None);
-        let edit = &github::issue(&m.queue.open[1])["edit"];
+        let edit = &github::issue(&m.queue.open[0])["edit"];
         assert_eq!(edit["body"], "a new body");
         assert_eq!(edit["lastEditedAt"], json!(at));
         assert_eq!(edit["editor"]["login"], "bob");
@@ -623,7 +822,7 @@ mod tests {
                     .state(ChangeState::Closed { at: At::new(1) })
             });
         let m = mapped(&world, None);
-        let prs = github::issue(&m.queue.open[1])["prs"].clone();
+        let prs = github::issue(&m.queue.open[0])["prs"].clone();
         assert_eq!(
             prs[0],
             json!({"url": "https://fake.test/fake/project/c/30", "state": "OPEN",

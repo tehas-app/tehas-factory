@@ -18,14 +18,13 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
     "TEHAS_GITHUB_APP_ID=1",
     "TEHAS_REPO=acme/widget",
-    "TEHAS_CONTROL_ISSUE=1",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
     "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -228,7 +227,7 @@ impl Host {
         // The CPU quota and the ticket ceiling follow the host's CPUs: the
         // same on every test machine.
         h.stub("nproc", "echo 16");
-        h.stub("docker", &DOCKER.replace("@IMAGE_ID@", IMAGE_ID));
+        h.stub(DOCKER_BIN, &DOCKER.replace("@IMAGE_ID@", IMAGE_ID));
         h.stub("timeout", TIMEOUT);
         h.stub("systemctl", r#"cat "$T/slice.show""#);
         h.slice_good();
@@ -439,7 +438,7 @@ impl Host {
     }
 
     pub fn docker(&self) -> String {
-        self.calls("docker")
+        self.calls(DOCKER_BIN)
     }
 
     /// The files of the docker calls that hold the word `index_repository`,
@@ -519,7 +518,7 @@ impl Host {
     // --- The product ---------------------------------------------------------
 
     fn git_cmd(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        let mut c = Command::new(GIT_BIN);
         c.arg("-C")
             .arg(dir)
             .args(args)

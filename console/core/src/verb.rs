@@ -86,10 +86,15 @@ pub enum Verb {
         issue: u64,
     },
     /// `cycle-start`, with the pi-rukas commit of the image when it has one.
+    /// `approval_at` is the `at` of the approval row the supervisor checked
+    /// against the list of accounts allowed now: a start that would take
+    /// another unused row is refused, so the row that starts is the row that
+    /// was checked.
     CycleStart {
         issue: u64,
         rukas: Option<String>,
         by_hand: bool,
+        approval_at: Option<String>,
     },
     CycleEnd {
         issue: u64,
@@ -172,10 +177,16 @@ pub enum Verb {
         how: String,
         body_sha: String,
         title_sha: Option<String>,
+        /// `body_sha` sums the text as the site holds it.
+        raw_form: bool,
     },
     ApprovalUndo {
         issue: u64,
         at: String,
+        /// Keep the row that holds the issue's newest consumed mark out of
+        /// every start's reach instead of deleting it: the undo of a unit
+        /// that did not come up must not let one approval start twice.
+        keep_mark: bool,
     },
     ApprovalCurrent {
         issue: u64,
@@ -191,6 +202,14 @@ pub enum Verb {
         attempt: String,
     },
     ApprovalHosts,
+    /// `approval-consumed`: how far a start used up each issue's
+    /// applications.
+    ApprovalConsumed,
+    /// `approval-used`: the comment ids of the approval comments that
+    /// started something, and each issue's newest start. A used comment
+    /// approves nothing again, even after a copy of the store is put back,
+    /// and a start spends every comment written before it.
+    ApprovalUsed,
     /// `records --issue`: the plugin records of an issue.
     Records {
         issue: u64,
@@ -363,6 +382,21 @@ pub enum Verb {
         comment_id: Option<String>,
         refresh_pr: Option<String>,
         refresh_head: Option<String>,
+        /// The label event and the label's id a label start rests on. For a
+        /// comment start they hold the comment's id and the label's id.
+        event: Option<(String, String)>,
+        /// The word the row's proof is written as: `event`, `host` or
+        /// `comment`. The claim gives it from this poll's credits; left out,
+        /// the store derives it from the how and the event pair.
+        proof: Option<&'static str>,
+        /// The newest time of a granting label's event the start used up.
+        consumed_through: Option<String>,
+        /// `body_sha` sums the text as the site holds it.
+        raw_form: bool,
+        /// The `at` of the root row a retry row rests on. The store copies
+        /// the root's proof, event id and label id; the retry row is no
+        /// base of its own.
+        rests_issue_at: Option<String>,
     },
     /// `poll-record`: what the poll cost.
     PollRecord {
@@ -417,6 +451,8 @@ impl Verb {
             Verb::ApprovalView { .. } => "approval-view",
             Verb::SettingsView { .. } => "settings-view",
             Verb::ApprovalHosts => "approval-hosts",
+            Verb::ApprovalConsumed => "approval-consumed",
+            Verb::ApprovalUsed => "approval-used",
             Verb::Records { .. } => "records",
             Verb::PlanShow(_) => "plan-show",
             Verb::HistoryShow { .. } => "history-show",
@@ -471,6 +507,8 @@ impl Verb {
             Verb::Check
             | Verb::LocksHeld
             | Verb::ApprovalHosts
+            | Verb::ApprovalConsumed
+            | Verb::ApprovalUsed
             | Verb::OrderShow
             | Verb::OrderClear => {}
             Verb::Copy { to } => a.flag("--to", to),
@@ -503,10 +541,12 @@ impl Verb {
                 issue,
                 rukas,
                 by_hand,
+                approval_at,
             } => {
                 a.issue(*issue);
                 a.maybe("--rukas", rukas.as_ref());
                 a.switch("--by-hand", *by_hand);
+                a.maybe("--approval-at", approval_at.as_ref());
             }
             Verb::CycleEndByReport(b) => {
                 let EndByReport {
@@ -659,6 +699,7 @@ impl Verb {
                 how,
                 body_sha,
                 title_sha,
+                raw_form,
             } => {
                 a.issue(*issue);
                 a.flag("--at", at);
@@ -666,11 +707,17 @@ impl Verb {
                 a.flag("--how", how);
                 a.flag("--body-sha", body_sha);
                 a.maybe("--title-sha", title_sha.as_ref());
+                a.form(*raw_form);
             }
-            Verb::ApprovalUndo { issue, at } => {
+            Verb::ApprovalUndo {
+                issue,
+                at,
+                keep_mark,
+            } => {
                 a.issue(*issue);
                 a.switch("--undo", true);
                 a.flag("--at", at);
+                a.switch("--keep-mark", *keep_mark);
             }
             Verb::PlanShow(Plans::Open) => a.switch("--open", true),
             Verb::PlanShow(Plans::Issue(n)) => a.issue(*n),
@@ -872,6 +919,11 @@ impl Verb {
                 comment_id,
                 refresh_pr,
                 refresh_head,
+                event,
+                proof,
+                consumed_through,
+                raw_form,
+                rests_issue_at,
             } => {
                 a.issue(*issue);
                 a.flag("--at", at);
@@ -884,6 +936,16 @@ impl Verb {
                 a.maybe("--comment-id", comment_id.as_ref());
                 a.maybe("--refresh-pr", refresh_pr.as_ref());
                 a.maybe("--refresh-head", refresh_head.as_ref());
+                if let Some((e, l)) = event {
+                    a.flag("--event-id", e);
+                    a.flag("--label-id", l);
+                }
+                if let Some(p) = proof {
+                    a.flag("--proof", p);
+                }
+                a.maybe("--consumed-through", consumed_through.as_ref());
+                a.form(*raw_form);
+                a.maybe("--rests-issue-at", rests_issue_at.as_ref());
             }
             Verb::PollRecord {
                 started,
@@ -933,6 +995,13 @@ impl Words {
     fn maybe(&mut self, flag: &str, value: Option<&impl ToString>) {
         if let Some(v) = value {
             self.flag(flag, v.to_string());
+        }
+    }
+
+    /// An approval's sum of the text as the site holds it says so.
+    fn form(&mut self, raw: bool) {
+        if raw {
+            self.flag("--body-form", "raw");
         }
     }
 }

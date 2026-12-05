@@ -2,34 +2,55 @@ Work by hand on the factory host: an interactive Pi session with pi-rukas,
 in the sandbox image, in a clone of the product that is kept between
 sessions, on the factory's models. Outside the queue: no labels, no comments.
 
-Usage: tehas dev [<name>] [--author "Name <email>"] [--issue <number>] [-- <pi arguments>]
+Usage: tehas dev [<name>] [--author "Name <email>"] [--issue <number>]
+                 [--disposable] [--login <login>] [-- <pi arguments>]
        tehas dev --help
 
   <name>     names the clone, $TEHAS_HOME/dev/<name>: letters, digits, _ and
              -. Without it the name is "main". The clone is made on first
-             use, from the product checkout, and never removed or reset.
+             use, from the product checkout, and never removed or reset,
+             unless the session is disposable.
   --author   whose name the commits of this clone carry. Stored next to the
              clone and used from then on. Without one, the bot's.
   --issue    give the session the images that issue links, by the rules a
              cycle is given them. Needs TEHAS_WORK_IMAGES=1.
+  --disposable
+             a fresh clone, made at start and removed with the session:
+             see "A disposable session" below.
+  --login    with --disposable: act on GitHub as this GitHub login, with
+             the token its caller keeps, not the bot's: see "A session
+             that acts as its caller" below.
   --         what follows is passed to pi, for example: tehas dev -- -r
 
 Exit status: the session's own, as docker reports it, or
             64 a wrong argument, a malformed author, no bot token or no git
-               identity; no container was started.
+               identity; with --login: no --disposable, no token kept for
+               the login, or a token GitHub does not take as the login's;
+               no container was started.
+             1 a disposable session could not fetch its branch from the
+               product's remote, or with --login GitHub could not be asked
+               whose the token is; nothing was made and no container was
+               started.
              4 with --issue: an image the issue links could not be
                fetched, or the issue or its label events could not be read;
                no container was started.
+            74 a disposable session ended and what it leaves could not all
+               be removed; each path that stayed is named.
             78 the instance settings are invalid, tehas.slice is not usable
                on this host, the clone's directory exists and is not a
-               clone, its lock stayed held for five minutes, the build output
+               clone, --disposable names a kept clone, a session without
+               it names what a disposable one left, <name>.disposable is not
+               a regular file, its lock stayed held
+               for five minutes, with --login a session that acts as the
+               login is open, the build output
                directory cannot be made or is not a directory of the user the
                container runs as, or --issue was given and the instance gives
                no images; no container was started.
 
 The container is a cycle's container with a terminal: the same image, limits,
-mounts and variables as a cycle is given, and pinned by test/dev_test.sh. It differs in the tree it works
-in, in git's identity, in TERM and COLORTERM, and in having no cid file. Not
+mounts and variables as a cycle is given, and pinned by
+console/tests/dev.rs. It differs in the tree it works in, in git's identity,
+in TERM and COLORTERM, and in having no cid file. Not
 the Docker socket, SSH keys, ~/.config/tehas or the rest of the host
 environment.
 
@@ -69,6 +90,50 @@ here: it is keyed to the path a cycle works at, which is not the path of this
 clone. Its target is the one thing here the cleaner may take, under the
 clone's lock, when the host is low on disk and the tree has gone unused; this
 command holds that lock for the session's life.
+
+A disposable session (--disposable) is made fresh and removed whole. Under
+the clone's lock it first fetches the branch from the product's remote into
+the product checkout, bounded as a clone's fetch is; if that fails it stops
+with 1 and makes nothing. Then it writes the marker <name>.disposable beside the clone,
+removes what an earlier disposable session of the name left, makes the
+clone at the tip it fetched, and runs the container as above. When the container ends, still under
+the lock, it removes the clone, <name>.state and <name>.images, and then the
+marker, and exits with the session's status. Nothing is kept: no stored
+author is read or written, so the commits carry --author or the bot's name.
+A refusal after the clone is made removes them too, and so does the end of
+a session whose terminal closed or that was told to stop (SIGHUP, SIGTERM):
+the command waits for the container as at Ctrl-C. A command that is killed
+outright leaves them, marker included; the next start of the name with
+--disposable removes them first. It refuses a kept clone, also one made while
+it waited for the lock, and a session without --disposable refuses what a
+disposable one left. Only a regular file is a marker; anything else at its
+name is refused. The cleaner
+treats its build output as any clone's: never while the session is open.
+
+A session that acts as its caller (--login, with --disposable) acts on
+GitHub as a person, with a GitHub App user access token (ghu_) its caller
+gives for them once the session is open. The caller, as the factory's
+user, gives it on standard input, never as an argument:
+
+  console dev token <login> < token
+
+keeps it only while a session of the login runs (3 otherwise), checks
+with one question to GitHub that the token is the login's (64 when it is
+another's, of another kind or GitHub does not take it, 1 when GitHub
+cannot be asked) and keeps it in
+$TEHAS_HOME/state/github-logins/<login>/token, mode 600, written in one
+rename, in directories only the factory's user reads. The login is folded
+to lower case and names the directory; nothing else does. The factory
+never renews the token: the caller writes it again the same way before it
+expires, while the session runs. The session waits up to two minutes for
+the first token (64 when none comes) and asks GitHub the same question
+once. Its container is given that
+directory read-only at /run/tehas/github, in place of the bot's token,
+where the image's gh and git's credential helper read the file each time;
+it is given no GH_TOKEN, and the token is in no environment and on no
+command line. The commits still carry --author or the bot's name. One
+session acts as a login at a time. When it ends, or is refused, the
+login's token is removed, and no later write puts it back.
 
 A session shares the model endpoint with a running cycle and does not hold
 the queue, beyond the room its memory takes in the slice. One session per

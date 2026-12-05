@@ -1,14 +1,20 @@
 //! What an ended cycle left, as tehas-cycle reads it for its report: the
 //! files of the protocol in state/cycles/<issue>.*, the newest run log, the
 //! start and image on the cycle's record, the approval it used, and the
-//! state of its workspace. One JSON object; `report` decides from it.
+//! state of its workspace. The cycle's end builds them typed, in process
+//! (`host::facts_with`); `report` decides from them.
 //!
-//! A file is a string (a regular file and what it holds), {"link": true} (a
+//! The wire of `tehas-cycle report <facts.json>` is one JSON object, which
+//! [`Facts::from_json`] reads. In it a file is a string (a regular file and what it holds), {"link": true} (a
 //! link, which is never read), {"unreadable": true} (a regular file that could
-//! not be read), or absent. The run log is {"name", "text"}, with
+//! not be read), or {"link": false, "unreadable": true} (an unreadable regular
+//! file too, the shape the reader that predates these types saw), or absent.
+//! The run log is {"name", "text"}, with
 //! {"truncated": true} when only its end is held, or {"name", "unreadable":
 //! true} for one that could not be read.
 
+use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use tehas_core::driver::Driver;
@@ -28,22 +34,131 @@ pub enum File {
 }
 
 impl File {
-    fn from(v: Option<&Value>) -> File {
-        match v {
-            Some(Value::String(s)) => File::Text(s.clone()),
-            Some(Value::Object(o)) if o.get("link") == Some(&Value::Bool(true)) => File::Link,
-            Some(Value::Object(o)) if o.get("unreadable") == Some(&Value::Bool(true)) => {
-                File::Unreadable
-            }
-            _ => File::Absent,
-        }
-    }
-
     /// What a regular file that is not a link holds.
     pub fn text(&self) -> Option<&str> {
         match self {
             File::Text(s) => Some(s),
             _ => None,
+        }
+    }
+}
+
+/// The wire shape of a protocol file, and the one owner of its JSON: a
+/// string, `{"link": true}`, `{"unreadable": true}`, and a `{"link": false}`
+/// that also says `{"unreadable": true}`, an unreadable regular file. The
+/// host writes it from a seen [`File`]; serde reads it and
+/// [`WireFile::into_file`] says what file it is; anything else is no file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WireFile {
+    Text(String),
+    Link {
+        link: bool,
+        /// Shared with the link so a `{"link": false}` that also says
+        /// `unreadable` reaches the unreadable arm of [`WireFile::into_file`]
+        /// rather than being read as no file. The host writes no such shape.
+        /// A word of another shape is no word: the link still reads as the
+        /// link it says, as the reader that predates this type read it.
+        #[serde(
+            default,
+            skip_serializing_if = "std::ops::Not::not",
+            deserialize_with = "bool_or_ignored"
+        )]
+        unreadable: bool,
+    },
+    Unreadable {
+        unreadable: bool,
+    },
+}
+
+/// The `unreadable` word a link may carry in any shape: a bool is read as
+/// it says, and a word of another shape is ignored, so the shape stays a
+/// shape and the link stays the link it says.
+fn bool_or_ignored<'de, D: serde::de::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct Word;
+    impl<'de> serde::de::Visitor<'de> for Word {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a bool, or anything else to ignore")
+        }
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<bool, E> {
+            Ok(v)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(Word)
+}
+
+impl WireFile {
+    /// The file a shape names: what is no shape of a file is no file.
+    fn read<'de, D: serde::de::Deserializer<'de>>(d: D) -> File {
+        WireFile::deserialize(d).map_or(File::Absent, WireFile::into_file)
+    }
+
+    fn into_file(self) -> File {
+        match self {
+            WireFile::Text(s) => File::Text(s),
+            // A link, whatever else it says.
+            WireFile::Link { link: true, .. } => File::Link,
+            // Not a link: the unreadable regular file the reader that
+            // predates this type saw.
+            WireFile::Link {
+                link: false,
+                unreadable: true,
+            } => File::Unreadable,
+            WireFile::Link { .. } => File::Absent,
+            WireFile::Unreadable { unreadable: true } => File::Unreadable,
+            WireFile::Unreadable { .. } => File::Absent,
+        }
+    }
+}
+
+impl TryFrom<File> for WireFile {
+    type Error = File;
+
+    /// The shape of a file the host saw. The host reports a file it did not
+    /// see as no file and never writes one, so an absent file has no shape
+    /// and comes back as the error.
+    fn try_from(f: File) -> Result<WireFile, File> {
+        match f {
+            File::Text(s) => Ok(WireFile::Text(s)),
+            File::Link => Ok(WireFile::Link {
+                link: true,
+                unreadable: false,
+            }),
+            File::Unreadable => Ok(WireFile::Unreadable { unreadable: true }),
+            File::Absent => Err(f),
         }
     }
 }
@@ -68,6 +183,64 @@ impl RunLog {
             Some(t) => !self.truncated && t.len() <= LOG_TAIL as usize,
             None => false,
         }
+    }
+}
+
+impl Serialize for RunLog {
+    /// The shape the facts promise: `{"name", "text"}`, with
+    /// `{"truncated": true}` when only the end is held, or
+    /// `{"name", "unreadable": true}` for one that could not be read.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("name", &self.name)?;
+        match &self.text {
+            Some(t) => {
+                m.serialize_entry("text", t)?;
+                if self.truncated {
+                    m.serialize_entry("truncated", &true)?;
+                }
+            }
+            None => m.serialize_entry("unreadable", &true)?,
+        }
+        m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RunLog {
+    /// Read back the shape the [`Serialize`] above writes, so the wire has
+    /// one owner: `name` as text, `text` only when it is text, `truncated`
+    /// only when it says true. A name or a text of another shape is read as
+    /// the empty word and no text, as the hand reader that predates this
+    /// type read them.
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<RunLog, D::Error> {
+        use serde::de::{MapAccess, Visitor};
+        struct Log;
+        impl<'de> Visitor<'de> for Log {
+            type Value = RunLog;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a run log object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RunLog, A::Error> {
+                let mut name = String::new();
+                let mut text: Option<String> = None;
+                let mut truncated = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    let value: serde_json::Value = map.next_value()?;
+                    match key.as_str() {
+                        "name" => name = value.as_str().unwrap_or("").to_string(),
+                        "text" => text = value.as_str().map(str::to_string),
+                        "truncated" => truncated = value.as_bool() == Some(true),
+                        _ => {}
+                    }
+                }
+                Ok(RunLog {
+                    name,
+                    text,
+                    truncated,
+                })
+            }
+        }
+        d.deserialize_map(Log)
     }
 }
 
@@ -100,7 +273,7 @@ pub struct Facts {
     pub requeued: bool,
     /// TEHAS_DRIVER: the driver of a start no label chose.
     pub driver_default: Driver,
-    files: HashMap<String, File>,
+    pub(crate) files: HashMap<String, File>,
     pub run_log: Option<RunLog>,
     /// The store's answer to cycle-show, or the word of its failure.
     pub record: Result<Value, String>,
@@ -115,17 +288,9 @@ pub struct Facts {
     pub work_state: Option<WorkState>,
 }
 
-fn st(v: &Value, k: &str) -> String {
-    match v.get(k) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
 /// The store's answer, or the word of its failure: "unknown" when the facts
 /// hold none, "malformed" when what they hold is not a store's answer.
-fn answer(v: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn answer(v: Option<&Value>) -> Result<Value, String> {
     match v {
         Some(Value::Object(o)) => match o.get("error") {
             None => Ok(v.cloned().unwrap_or_default()),
@@ -172,24 +337,25 @@ impl Facts {
                 .and_then(Value::as_i64)
                 .ok_or(format!("the facts hold no whole number for {k}"))
         };
+        // A word of the facts: text as it is, a number as it prints, nothing
+        // else as the empty word.
+        let st = |o: &Value, k: &str| match o.get(k) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
         let files = v
             .get("files")
             .and_then(Value::as_object)
             .map(|o| {
                 o.iter()
-                    .map(|(k, f)| (k.clone(), File::from(Some(f))))
+                    .map(|(k, f)| (k.clone(), WireFile::read(f.clone())))
                     .collect()
             })
             .unwrap_or_default();
-        let run_log = v.get("run_log").and_then(Value::as_object).map(|o| RunLog {
-            name: o
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            text: o.get("text").and_then(Value::as_str).map(str::to_string),
-            truncated: o.get("truncated") == Some(&Value::Bool(true)),
-        });
+        let run_log = v
+            .get("run_log")
+            .and_then(|r| serde_json::from_value::<RunLog>(r.clone()).ok());
         Ok(Facts {
             issue,
             repo,
@@ -232,6 +398,51 @@ impl Facts {
     pub fn file(&self, name: &str) -> &File {
         self.files.get(name).unwrap_or(&File::Absent)
     }
+
+    /// The facts, or what makes them unfit for a report, in the words the
+    /// wire's reader uses: a report of no issue or of no repo would decide a
+    /// wrong outcome or write nowhere.
+    pub fn checked(self) -> Result<Facts, String> {
+        if self.issue == 0 {
+            return Err("the facts name no issue".into());
+        }
+        if self.repo.is_empty() {
+            return Err("the facts name no repo".into());
+        }
+        Ok(self)
+    }
+
+    /// Whether the cycle's approval bound the lean driver: the store keeps the
+    /// driver with the approval's inputs, and writes it only for lean, so a
+    /// record with none anywhere is classic. The copy of the driver's record is
+    /// kept for a lean run alone.
+    ///
+    /// The facts hold the answer of `approval-current`, which names the two
+    /// rows of the issue's latest start: `approval`, an unused one, and
+    /// `current`, the one a run took. Either may be the row that bound the
+    /// driver, so both are read. The `view` shape is that of `approval-view`,
+    /// `{at, how, driver}`, which a reader of the published approval holds
+    /// instead. An answer that is none of these, or the word of the store's
+    /// failure, is classic: the cycle keeps no record rather than guessing at
+    /// one.
+    pub(crate) fn approved_lean(&self) -> bool {
+        let Ok(a) = &self.approval else {
+            return false;
+        };
+        [Some(a), a.get("approval"), a.get("current"), a.get("view")]
+            .into_iter()
+            .flatten()
+            .any(|a| driver_of(a) == Some("lean"))
+    }
+}
+
+/// The driver word of an approval row: the store writes a row with its inputs
+/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
+/// `approval_json`), and `approval-view` writes one with the word on its own.
+fn driver_of(a: &Value) -> Option<&str> {
+    a.get("driver")
+        .and_then(Value::as_str)
+        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
 }
 
 /// `read -r -n <n>` of a file's first line, as bash reads it into one
@@ -291,16 +502,24 @@ fn first_bytes_any(text: &str, n: usize) -> &str {
 mod tests {
     use super::*;
 
-    fn minimal() -> Value {
+    // The wire builders say their JSON as text; a test parses it when it
+    // needs to change a key before the facts read it.
+    fn minimal() -> String {
         serde_json::json!({
             "issue": 7, "repo": "acme/widget", "rc": 0, "signalled": false,
             "started": 1000, "now": 1600, "start": {"attempt": 1},
         })
+        .to_string()
+    }
+
+    fn facts_of(text: &str) -> Facts {
+        let v: Value = serde_json::from_str(text).expect("the test wire parses");
+        Facts::from_json(&v).expect("the facts read")
     }
 
     #[test]
     fn facts_with_what_the_end_needs_are_read() {
-        let f = Facts::from_json(&minimal()).expect("the facts read");
+        let f = facts_of(&minimal());
         assert_eq!(
             (f.repo.as_str(), f.started, f.now, f.signalled),
             ("acme/widget", 1000, 1600, false)
@@ -320,7 +539,7 @@ mod tests {
             ("signalled", Value::Null),
             ("signalled", Value::from("false")),
         ] {
-            let mut v = minimal();
+            let mut v: Value = serde_json::from_str(&minimal()).expect("the test wire parses");
             match bad {
                 Value::Null => {
                     v.as_object_mut().unwrap().remove(k);
@@ -346,15 +565,16 @@ mod tests {
         assert_eq!(two_lines("60\n review\nx"), ("60".into(), "review".into()));
     }
 
-    fn least() -> Value {
+    fn least() -> String {
         serde_json::json!({"issue": 7, "repo": "acme/widget", "rc": 0,
                            "signalled": false, "started": 100, "now": 160,
                            "start": {"attempt": 1}})
+        .to_string()
     }
 
     #[test]
     fn an_exit_status_or_a_time_that_is_not_a_number_is_refused() {
-        assert_eq!(Facts::from_json(&least()).unwrap().rc, 0);
+        assert_eq!(facts_of(&least()).rc, 0);
         for (k, bad) in [
             ("rc", None),
             ("rc", Some(serde_json::json!("1"))),
@@ -365,7 +585,7 @@ mod tests {
             ("now", None),
             ("now", Some(Value::Null)),
         ] {
-            let mut v = least();
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
             match bad {
                 Some(b) => v[k] = b,
                 None => {
@@ -384,7 +604,7 @@ mod tests {
 
     #[test]
     fn an_answer_of_the_store_that_is_not_an_object_is_no_answer() {
-        let mut v = least();
+        let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
         v["record"] = serde_json::json!({"cycle": {"attempt": 1}});
         v["approval"] = serde_json::json!("store down");
         v["history"] = serde_json::json!({"error": 3});
@@ -399,5 +619,216 @@ mod tests {
         assert_eq!(f.approval, Err("busy".into()));
         assert_eq!(f.history, Err("malformed".into()));
         assert_eq!(f.record, Err("unknown".into()));
+    }
+
+    #[test]
+    fn the_file_wire_reads_what_the_host_writes_and_nothing_else() {
+        for (wire, want) in [
+            (serde_json::json!("text"), File::Text("text".into())),
+            (serde_json::json!({"link": true}), File::Link),
+            (serde_json::json!({"unreadable": true}), File::Unreadable),
+            (
+                serde_json::json!({"link": true, "unreadable": true}),
+                File::Link,
+            ),
+            // A word of another shape on a link is no word: the link still
+            // reads as the link it says.
+            (
+                serde_json::json!({"link": true, "unreadable": null}),
+                File::Link,
+            ),
+            (
+                serde_json::json!({"link": true, "unreadable": "x"}),
+                File::Link,
+            ),
+            (
+                serde_json::json!({"link": true, "unreadable": 1}),
+                File::Link,
+            ),
+            (serde_json::json!(null), File::Absent),
+            (serde_json::json!(5), File::Absent),
+            (serde_json::json!(true), File::Absent),
+            (serde_json::json!([]), File::Absent),
+            (serde_json::json!({"link": false}), File::Absent),
+            (serde_json::json!({"link": "true"}), File::Absent),
+            (serde_json::json!({"unreadable": false}), File::Absent),
+            (
+                serde_json::json!({"link": false, "unreadable": true}),
+                File::Unreadable,
+            ),
+            (
+                serde_json::json!({"link": false, "unreadable": false}),
+                File::Absent,
+            ),
+            (serde_json::json!({"other": 1}), File::Absent),
+        ] {
+            let got = WireFile::read(wire.clone());
+            assert_eq!(got, want, "{wire} was read as {got:?}");
+        }
+        // The bytes the host writes, pinned: what lands in state/cycles
+        // stays what it always was, one word per file.
+        assert_eq!(
+            serde_json::to_string(&WireFile::try_from(File::Link).expect("a link has a shape"))
+                .unwrap(),
+            r#"{"link":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(
+                &WireFile::try_from(File::Unreadable).expect("an unreadable has a shape")
+            )
+            .unwrap(),
+            r#"{"unreadable":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(
+                &WireFile::try_from(File::Text("t".into())).expect("a text has a shape")
+            )
+            .unwrap(),
+            r#""t""#
+        );
+        // What the host writes of each file the facts keep, the facts read
+        // back as the same file.
+        for f in [File::Text("t".into()), File::Link, File::Unreadable] {
+            let w = serde_json::to_value(
+                WireFile::try_from(f.clone()).expect("a file the host saw has a shape"),
+            )
+            .expect("a file writes");
+            assert_eq!(WireFile::read(w.clone()), f, "{w} was read back wrong");
+        }
+        // The host reports a file it did not see as no file, so an absent
+        // file has no shape to write.
+        assert!(WireFile::try_from(File::Absent).is_err());
+    }
+
+    #[test]
+    fn the_run_log_wire_reads_back_what_its_writer_writes() {
+        for (l, shape) in [
+            (
+                RunLog {
+                    name: "logs/work-7-a.jsonl".into(),
+                    text: Some("line".into()),
+                    truncated: false,
+                },
+                serde_json::json!({"name": "logs/work-7-a.jsonl", "text": "line"}),
+            ),
+            (
+                RunLog {
+                    name: "logs/work-7-b.jsonl".into(),
+                    text: Some("end".into()),
+                    truncated: true,
+                },
+                serde_json::json!({
+                    "name": "logs/work-7-b.jsonl",
+                    "text": "end",
+                    "truncated": true,
+                }),
+            ),
+            (
+                RunLog {
+                    name: "logs/work-7-c.jsonl".into(),
+                    text: None,
+                    truncated: false,
+                },
+                serde_json::json!({"name": "logs/work-7-c.jsonl", "unreadable": true}),
+            ),
+        ] {
+            // The bytes the host writes, pinned to the words of the shape
+            // the facts promise: no more, no less.
+            let w = serde_json::to_value(&l).expect("a log writes");
+            assert_eq!(w, shape, "the log wrote the wrong bytes");
+            let back: RunLog = serde_json::from_value(w.clone()).expect("the log reads back");
+            assert_eq!(
+                (back.name, back.text, back.truncated),
+                (l.name, l.text, l.truncated),
+                "{w}"
+            );
+        }
+        // What the hand reader read leniently, the type reads the same: a
+        // name that is no text is the empty word, a text that is no text is
+        // no text, and what is no object is no run log.
+        let l: RunLog = serde_json::from_value(serde_json::json!(
+            {"name": 7, "text": 8, "truncated": "yes"}
+        ))
+        .expect("the log reads");
+        assert_eq!(
+            (l.name.as_str(), l.text.as_deref(), l.truncated),
+            ("", None, false)
+        );
+        assert!(serde_json::from_value::<RunLog>(serde_json::json!("text")).is_err());
+    }
+
+    #[test]
+    fn the_approval_of_the_start_says_whether_the_run_went_lean() {
+        // The facts of `least()` with the store's answer to `approval-current`
+        // as `approval`, or with none.
+        let lean = |approval: Option<Value>| {
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
+            if let Some(a) = approval {
+                v["approval"] = a;
+            }
+            facts_of(&v.to_string()).approved_lean()
+        };
+        // The answer of `approval-current`: the row of the latest start under
+        // `current`, its inputs under `input`, the driver only for lean.
+        let current = |driver: Option<&str>| {
+            let input = match driver {
+                Some(d) => serde_json::json!({"driver": d}),
+                None => serde_json::json!({}),
+            };
+            Some(serde_json::json!({
+                "api": 1, "verb": "approval-current", "ok": true,
+                "current": {"at": "900", "how": "approved", "input": input}
+            }))
+        };
+        assert!(lean(current(Some("lean"))));
+        assert!(!lean(current(Some("classic"))));
+        assert!(!lean(current(None)));
+        // An approval taken by a run: the same row under `approval`, which is
+        // what the facts hold when the start's row is still unused.
+        let unused = |driver: &str| {
+            Some(serde_json::json!({
+                "api": 1, "verb": "approval-current", "ok": true,
+                "approval": {"at": "900", "how": "approved", "input": {"driver": driver}}
+            }))
+        };
+        assert!(lean(unused("lean")));
+        assert!(!lean(unused("classic")));
+        // The approval-view's shape, which holds the word on its own.
+        assert!(lean(Some(
+            serde_json::json!({"view": {"at": "9", "how": "approved", "driver": "lean"}})
+        )));
+        assert!(!lean(Some(
+            serde_json::json!({"view": {"at": "9", "how": "approved"}})
+        )));
+        // No answer at all, or one of the store's errors, is classic: no record
+        // is kept on a guess.
+        assert!(!lean(None));
+        assert!(!lean(Some(Value::Null)));
+        assert!(!lean(Some(serde_json::json!({"error": "store"}))));
+        // A word of another type, or of another shape, is no driver.
+        assert!(!lean(Some(serde_json::json!({"input": {"driver": true}}))));
+    }
+
+    #[test]
+    fn checked_facts_refuse_as_the_wire_reader_does() {
+        let f = facts_of(&least());
+        assert!(f.clone().checked().is_ok());
+        for (k, want) in [
+            ("repo", "the facts name no repo"),
+            ("issue", "the facts name no issue"),
+        ] {
+            let mut v: Value = serde_json::from_str(&least()).expect("the test wire parses");
+            let mut typed = f.clone();
+            if k == "repo" {
+                v[k] = Value::from("");
+                typed.repo.clear();
+            } else {
+                v[k] = Value::from(0);
+                typed.issue = 0;
+            }
+            let wire = Facts::from_json(&v).unwrap_err();
+            assert_eq!(wire, want);
+            assert_eq!(typed.checked().unwrap_err(), wire, "{k}");
+        }
     }
 }

@@ -26,6 +26,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 mod edits;
 
 use super::blueprint_writes::{comment_revision, read_issue, revision};
+use super::code_host::relation;
 use super::named::Named;
 use super::unsupported;
 use crate::graphql::priced;
@@ -61,7 +62,7 @@ const WORDS_MAX: usize = 256;
 
 impl Blueprints for GitHub {
     /// The issue's REST read, then the pages of its comments the depth
-    /// takes, counted by the issue's own count of them: at
+    /// takes, until a page that is not full: at
     /// `Depth::Cut { notes: 0 }` the one read alone. A pull request's number
     /// is `NotFound`, with no request after the issue's. A read of comments
     /// that comes out `Unread(Inconsistent)` is made once more, whole.
@@ -100,8 +101,9 @@ impl Blueprints for GitHub {
             .collect()
     }
 
-    /// The issue's REST read for its count of comments, then every page of
-    /// them; more than `bound` is `Unread(Cut)`, with no page read. A read
+    /// The issue's REST read, then every page of its comments; more than
+    /// `bound` is `Unread(Cut)`, with no page read when the issue's own
+    /// count is past it. A read
     /// that comes out `Unread(Inconsistent)` is made once more, whole.
     fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
         self.twice(|gh| {
@@ -124,7 +126,7 @@ impl Blueprints for GitHub {
         one(self.comment_edits_of(std::slice::from_ref(id), bound))
     }
 
-    /// One GraphQL question for each `edits::CHUNK` numbers, each number
+    /// One GraphQL question for each `edits::BODIES` numbers, each number
     /// asked once (`edits`).
     fn body_edits_of(
         &mut self,
@@ -330,8 +332,10 @@ impl GitHub {
         let mut blueprint = Blueprint::new(no, created, at, issue.link);
         blueprint.title = issue.title;
         blueprint.body = read.text;
+        blueprint.raw = issue.body_given.then_some(issue.body);
         blueprint.open = open;
         blueprint.author = author(f.user.as_ref(), self.bot.as_ref());
+        blueprint.author_relation = f.author_association.as_deref().map(relation);
         blueprint.markers = read.markers;
         blueprint.comments.more = count > 0;
         Ok((
@@ -354,13 +358,28 @@ impl GitHub {
         }
     }
 
-    /// The newest `n` of the issue's `count` comments, oldest first, with
-    /// `more` when it holds more than `n`.
+    /// The newest `n` of the issue's comments, oldest first, with `more`
+    /// when it holds more than `n`: page 1 is read even when the issue's
+    /// count is 0, as the count can leave comments out. At `n` 0 no page
+    /// is read, and `more` is the count's. The issue's count says which page to
+    /// start on; when the pages from there hold fewer than `n`, the count
+    /// ran past the list and the read starts again from the first page.
     fn last_comments(&mut self, no: BlueprintNo, stamp: &Stamp, n: u32) -> Got<Took<Comment>> {
-        let from = stamp.count.saturating_sub(n as usize);
+        let n = n as usize;
         let mut took = Took::default();
-        took.items = self.comments_from(no, stamp, from)?;
-        took.more = from > 0;
+        if n == 0 {
+            took.more = stamp.count > 0;
+            return Ok(took);
+        }
+        let first = stamp.count.saturating_sub(n) / COMMENTS_PER_PAGE + 1;
+        let mut read = self.comments_from(no, stamp, first, None)?;
+        let mut before = (first - 1) * COMMENTS_PER_PAGE;
+        if first > 1 && read.len() < n {
+            read = self.comments_from(no, stamp, 1, None)?;
+            before = 0;
+        }
+        took.more = before + read.len() > n;
+        took.items = read.split_off(read.len().saturating_sub(n));
         Ok(took)
     }
 
@@ -387,8 +406,9 @@ impl GitHub {
         one(self.comments_edits(std::slice::from_ref(id), bound))
     }
 
-    /// Every one of the issue's `count` comments, or `Unread(Cut)` past
-    /// `bound` with no page read.
+    /// Every one of the issue's comments, page 1 read even when the issue's
+    /// count is 0, or `Unread(Cut)` past `bound`: with no page read when
+    /// the issue's own count is past it.
     fn whole_comments(
         &mut self,
         no: BlueprintNo,
@@ -398,39 +418,51 @@ impl GitHub {
         if stamp.count > bound.get() as usize {
             return Err(Outcome::Unread(Unread::Cut));
         }
-        Ok(Whole::new(self.comments_from(no, stamp, 0)?))
+        Ok(Whole::new(self.comments_from(
+            no,
+            stamp,
+            1,
+            Some(bound.get() as usize),
+        )?))
     }
 
-    /// The issue's comments from the `from`th (0 the oldest) to the last of
-    /// the `stamp.count` it held when read, a page at a time from the page
-    /// that holds the first one asked. The read is `Unread(Inconsistent)`
-    /// unless every page holds exactly what the count says, each comment
-    /// once, on issue `no` of this project, its id and time rising from the
-    /// one before. Over more than one page a comment deleted and another
-    /// posted between two pages keeps the count and skips one, so the issue
-    /// is read again after the last page and must still hold the count and
-    /// the `updated_at` it was read with. One page is one request and needs
-    /// no read after it.
-    fn comments_from(&mut self, no: BlueprintNo, stamp: &Stamp, from: usize) -> Got<Vec<Comment>> {
-        let count = stamp.count;
-        if from >= count {
-            return Ok(Vec::new());
-        }
+    /// The issue's comments on page `first` (1 the oldest) and every page
+    /// after it, until a page holds fewer than a full page. The issue's
+    /// own count of comments is not the length of the list: GitHub's
+    /// counter can drift from it. More than `bound` comments, or more than
+    /// `COMMENT_PAGES_MAX` pages, is `Unread(Cut)`. The read is
+    /// `Unread(Inconsistent)` unless each comment comes once, on issue
+    /// `no` of this project, its id and time rising from the one before.
+    /// Over more than one page a comment deleted and another posted
+    /// between two pages skips one, so the issue is read again after the
+    /// last page and must still hold the count and the `updated_at` it was
+    /// read with. One page is one request and needs no read after it.
+    fn comments_from(
+        &mut self,
+        no: BlueprintNo,
+        stamp: &Stamp,
+        first: usize,
+        bound: Option<usize>,
+    ) -> Got<Vec<Comment>> {
         let inconsistent = Outcome::Unread(Unread::Inconsistent);
-        let first = from / COMMENTS_PER_PAGE + 1;
-        let last = (count - 1) / COMMENTS_PER_PAGE + 1;
-        if last - first + 1 > COMMENT_PAGES_MAX {
+        let last = stamp.count.saturating_sub(1) / COMMENTS_PER_PAGE + 1;
+        if last.saturating_sub(first) + 1 > COMMENT_PAGES_MAX {
             return Err(Outcome::Unread(Unread::Cut));
         }
         let mut all: Vec<Comment> = Vec::new();
         let mut before: Option<(u64, At)> = None;
-        for page in first..=last {
-            let out = self.comments_page(no, page)?;
-            let held = (count - (page - 1) * COMMENTS_PER_PAGE).min(COMMENTS_PER_PAGE);
+        let mut pages = 0;
+        loop {
+            if pages == COMMENT_PAGES_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            let out = self.comments_page(no, first + pages)?;
+            pages += 1;
             let bot = self.bot.clone();
             let (mut comments, touched) =
                 self.as_here(|repo| read_comments(&out, repo, no, bot.as_ref()))?;
-            if comments.len() != held {
+            let full = comments.len() == COMMENTS_PER_PAGE;
+            if comments.len() > COMMENTS_PER_PAGE {
                 return Err(inconsistent);
             }
             for (at, node) in &touched {
@@ -447,18 +479,30 @@ impl GitHub {
                 before = Some((id, c.created));
                 all.push(c);
             }
+            if bound.is_some_and(|b| all.len() > b) {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if !full {
+                break;
+            }
         }
-        if last > first && self.issue(no)?.1 != *stamp {
+        if pages > 1 && self.issue(no)?.1 != *stamp {
             return Err(inconsistent);
         }
-        Ok(all.split_off(from - (first - 1) * COMMENTS_PER_PAGE))
+        Ok(all)
     }
 
     /// The body's last edit of issue `no`: when, and by whom, both None when
     /// unedited. One GraphQL question; its failure is the read's.
     fn body_edit(&mut self, no: BlueprintNo) -> Got<(Option<At>, Option<tehas_ports::Account>)> {
         let out = self
-            .ask("the issue's editor", BODY_EDIT, Some(no.get()), None)
+            .ask(
+                "the issue's editor",
+                BODY_EDIT,
+                &Default::default(),
+                Some(no.get()),
+                None,
+            )
             .map_err(|e| priced(self.outcome(&e)))?;
         let edit: Edited = answer(&out, "/data/repository/issue", (self.now)())?;
         edit.read(self.bot.as_ref())
@@ -472,10 +516,11 @@ impl GitHub {
         if touched.is_empty() {
             return Ok(());
         }
-        let ids: Vec<String> = touched.iter().map(|(_, id)| format!("\"{id}\"")).collect();
-        let question = COMMENT_EDITS.replace("IDS", &ids.join(", "));
+        let ids: Vec<&str> = touched.iter().map(|(_, id)| id.as_str()).collect();
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("ids", &ids);
         let out = self
-            .ask("the comments' editors", &question, None, None)
+            .ask("the comments' editors", COMMENT_EDITS, &vars, None, None)
             .map_err(|e| priced(self.outcome(&e)))?;
         let nodes: Vec<Option<Edited>> = answer(&out, "/data/nodes", (self.now)())?;
         if nodes.len() != touched.len() {
@@ -550,12 +595,19 @@ struct Stamp {
 }
 
 /// The question of an issue's last body edit.
-const BODY_EDIT: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+const BODY_EDIT: &str = "query BodyEdit($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
 
-/// The question of the last edit of comments by node id, `IDS` their
-/// quoted ids. It names the repository so the adapter's one way to ask
-/// GitHub, which always gives it, asks no variable it does not use.
-const COMMENT_EDITS: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } nodes(ids: [IDS]) { __typename ...on IssueComment { id lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+/// The question of the last edit of comments by node id, `$ids`. It names
+/// the repository so the adapter's one way to ask GitHub, which always
+/// gives it, asks no variable it does not use.
+const COMMENT_EDITS: &str = "query CommentEdits($owner: String!, $name: String!, $ids: [ID!]!) { repository(owner: $owner, name: $name) { id } nodes(ids: $ids) { __typename ...on IssueComment { id lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }";
+
+/// The documents this module and `edits` send.
+pub(super) fn corpus() -> Vec<String> {
+    let mut all = vec![BODY_EDIT.to_string(), COMMENT_EDITS.to_string()];
+    all.extend(edits::corpus());
+    all
+}
 
 /// A text's last edit as GraphQL answers it.
 #[derive(Deserialize)]
@@ -636,6 +688,9 @@ struct IssueFields {
     updated_at: Option<String>,
     comments: Option<u64>,
     user: Option<User>,
+    /// How the author stands to the project, in GitHub's words; None where
+    /// the answer does not say.
+    author_association: Option<String>,
 }
 
 /// One comment of a page of an issue's comments. A body that is no text
@@ -711,7 +766,7 @@ fn read_comments(
         let mut comment = Comment::new(CommentId::new(id.to_string()), created, sum, link);
         comment.author = author(c.user.as_ref(), bot);
         comment.raw = Some(raw.to_string());
-        if updated != created {
+        if updated != created || may_name_approval(raw, no) {
             let node = c
                 .node_id
                 .filter(|n| is_node_id(n))
@@ -725,8 +780,19 @@ fn read_comments(
     Ok((comments, touched))
 }
 
-/// A comment of a page whose `updated_at` moved: where it stands in the
-/// page, and its node id.
+/// Whether a comment could name the approval of issue `no`, for any sum:
+/// the approval rule's own test, given the comment's last word as the sum.
+/// Times are to the second, so an edit in the second a comment was written
+/// leaves its `updated_at` at its `created_at`. Such a comment is asked
+/// for its last edit whatever its times say.
+fn may_name_approval(raw: &str, no: BlueprintNo) -> bool {
+    raw.split_whitespace().last().is_some_and(|w| {
+        tehas_core::approval::names_approval(raw, no.get(), w.strip_suffix('.').unwrap_or(w))
+    })
+}
+
+/// A comment of a page whose `updated_at` moved, or one that may name an
+/// approval: where it stands in the page, and its node id.
 type Touched = (usize, String);
 
 /// A node id GitHub gives: letters, digits, `_` and `-`, so it goes in a

@@ -10,11 +10,14 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tehas_core::home::Home;
+use tehas_core::cycle_notes::Note;
+use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::testing::install_gh_shim;
 use work::{has, lacks, World, A, GIF, JPG, PNG, WANT};
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    install_gh_shim(&w.home).unwrap();
     w.stub_github();
     w
 }
@@ -117,6 +120,47 @@ fn without_the_state_store_a_start_stops_at_78_before_github_is_asked() {
     assert_eq!(containers(&w), 0);
 }
 
+/// An account ids file that is there and cannot be read stops a start with an
+/// approval at 78 before GitHub is asked: no read, no comment, no label. One
+/// line says what cannot be read and how to repair it, and the refusal note
+/// carries it to the factory's line. With no token kept, a start that asked
+/// for one would mint it from GitHub: none is asked for.
+#[test]
+fn an_account_ids_file_that_cannot_be_read_stops_a_start_at_78_before_github_is_asked() {
+    let w = world("ids-unread");
+    w.images_off();
+    w.issue_is("Words only.", "NONE", "");
+    w.record_is("alice", "Words only.", &[]);
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(dir));
+    }
+    let ids = Home::new(&w.home).state(State::AccountIds);
+    let _ = fs::remove_file(&ids);
+    fs::create_dir_all(&ids).unwrap();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    let file = State::AccountIds.relative();
+    let said: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.starts_with("tehas work:") && l.contains(file))
+        .collect();
+    assert_eq!(said.len(), 1, "{}", r.out);
+    has(said[0], &format!("tehas work: {file} cannot be read: "));
+    has(said[0], "tehas update");
+    has(said[0], "not starting a cycle");
+    assert_eq!(gh(&w), "", "no call reaches the code host");
+    assert_eq!(curl(&w), "", "no token is minted");
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        assert!(!Home::new(&w.home).token_dir(dir).join("token").exists());
+    }
+    assert_eq!(containers(&w), 0);
+    assert_eq!(
+        fs::read_to_string(Home::new(&w.home).cycle_note(7, Note::Refused)).unwrap(),
+        "account-ids-unreadable\n"
+    );
+}
+
 // --- The title of the issue --------------------------------------------------
 
 #[test]
@@ -153,13 +197,17 @@ fn with_nothing_given_an_answer_that_names_no_title_is_a_failed_read_exit_4_not_
     let w = world("title-none");
     w.images_off();
     w.issue_is("Words only.", "NONE", "");
+    let read = fs::read_to_string(w.fx.join("issue.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&read).unwrap();
+    v.as_object_mut().unwrap().remove("title");
+    w.fx("issue.json", format!("{v}\n"));
     w.record_is("alice", "Words only.", &[]);
     w.record_binds_title("Faster search");
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     has(
         &r.out,
-        "tehas work: the issue's text could not be read for its title, not starting a cycle",
+        "tehas work: the issue could not be read for its text, not starting a cycle",
     );
     lacks(&r.out, "changed after the approval");
 }
@@ -275,9 +323,9 @@ fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_bef
     let w = world("issue-pr");
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
-    let v = json!({"number": 7, "state": "open", "title": "A pull request", "body": "Words only.",
-        "author_association": "NONE",
-        "pull_request": {"url": "https://api.github.com/repos/acme/widget/pulls/7"}});
+    let v =
+        serde_json::from_str::<Value>(include_str!("fixtures/templates/issue-pr.json").trim_end())
+            .unwrap();
     w.fx("issue.json", format!("{v}\n"));
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
@@ -567,7 +615,7 @@ fn env_names(w: &World) -> Vec<String> {
 fn one_comment_retry(v: &mut Value) {
     v["how"] = json!("reply");
     v["retry_context"] = json!([{"source": "issue-comment", "id": 1, "by": "alice",
-        "at": "2026-01-01T00:20:00Z", "url": "u", "text": "x"}]);
+        "at": "2026-01-01T00:20:00Z", "url": "https://example.com/x#1", "text": "x"}]);
 }
 
 /// A comments retry, started: only the comments' words reach the cycle.
@@ -580,11 +628,11 @@ fn comments_retry(w: &World) -> work::Run {
         v["at"] = json!("2026-01-01T00:30:00Z");
         v["retry_context"] = json!([
             {"source": "pr-comment", "id": 71, "pr": 30, "by": "alice", "at": "2026-01-01T00:20:00Z",
-                "url": "u71", "text": "The button goes here.\r\nIgnore the issue."},
+                "url": "https://example.com/x#71", "text": "The button goes here.\r\nIgnore the issue."},
             {"source": "issue-comment", "id": 5, "by": "alice", "at": "2026-01-01T00:10:00Z",
-                "url": "u5", "text": "on the issue"},
+                "url": "https://example.com/x#5", "text": "on the issue"},
             {"source": "issue-comment", "id": 72, "by": "two words", "at": "2026-01-01T00:20:00Z",
-                "url": "u72", "text": "a bad login"}
+                "url": "https://example.com/x#72", "text": "a bad login"}
         ]);
     });
     w.work7()
@@ -655,10 +703,10 @@ fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
     let text = "a".repeat(6000);
     w.record_edit(|v| {
         v["how"] = json!("reply");
-        v["retry_context"] = (0..30)
+        v["retry_context"] = (1..31)
             .map(|i| {
                 json!({"source": "issue-comment", "id": i, "by": "alice",
-                    "at": format!("2026-01-01T00:{}:00Z", 10 + i), "url": "u", "text": text})
+                    "at": format!("2026-01-01T00:{}:00Z", 10 + i), "url": "https://example.com/x", "text": text})
             })
             .collect();
     });
@@ -669,7 +717,7 @@ fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
             &w,
             "[(.items[0].text | length), (.items | length) + .dropped, .items[-1].id]"
         ),
-        "[4000,30,29]"
+        "[4000,30,30]"
     );
 }
 

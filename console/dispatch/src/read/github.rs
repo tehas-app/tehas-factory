@@ -6,7 +6,7 @@
 
 use super::run::{Calls, GhFail};
 use serde_json::{json, Map, Value};
-use tehas_core::events::Events;
+use tehas_core::events::{Events, RAW_BODY};
 
 /// The mark a cycle's owner wears: applied by the bot alone when a start is
 /// journaled, and taken off by the bot when the cycle ends. The rules that
@@ -130,10 +130,6 @@ pub fn events(node: &Value) -> Value {
 /// answered with no timeline at all, or with one holding no application or
 /// removal of any label the issue carries, is a dropped page whatever it
 /// carries, so the exemption never rests on the absence of events.
-///
-/// The control issue passes nothing: every label it carries is compared, and
-/// one that holds the factory-wide pause is never read from a page the guard
-/// cannot vouch for.
 pub fn dropped_events(o: &Open, exempt: &[&str]) -> bool {
     // What the page left out is read of the node itself, not of a timeline
     // re-parsed into the REST shape: a node with no `timelineItems/nodes`
@@ -229,6 +225,9 @@ pub fn issue(o: &Open) -> Map<String, Value> {
     if let Some(p) = n.pointer("/parent/number").filter(|p| p.is_u64()) {
         work["parent"] = p.clone();
     }
+    if let Some(p) = n.get("parts").filter(|p| p.is_array()) {
+        work["parts"] = p.clone();
+    }
     // The open blockers of its native blocked-by links, in the REST answer's
     // shape: `blocked_by` counts the open ones, the closed ones hold nothing.
     // A forge that answers no such field leaves it out, and nothing is held.
@@ -257,13 +256,19 @@ pub fn issue(o: &Open) -> Map<String, Value> {
             .unwrap_or_else(|| json!([])),
     );
     m.insert("events".into(), events(n));
+    if let Some(raw) = n.get(RAW_BODY) {
+        for record in ["work", "edit", "view"] {
+            m[record][RAW_BODY] = raw.clone();
+        }
+    }
     m
 }
 
 /// The marker of a read whose gh call failed, with the call's line: a rule
 /// that ends the poll on the marker says what gh said, and a marker with no
 /// line is a read no gh call failed for. The line holds only the words of
-/// `gh_why`'s fixed list, so nothing gh printed beyond them reaches the log.
+/// `gh_why`'s fixed list, so nothing gh printed beyond them reaches the log,
+/// or tehas's own words of a local file the read rests on.
 pub fn failed_read(f: &GhFail) -> Value {
     json!({"failed": true, "line": f.line})
 }
@@ -421,7 +426,7 @@ mod tests {
     }
 
     /// The queue's question: the bot's own mark is the label it does not ask
-    /// about. `&[]`, what the control issue passes, asks about every label.
+    /// about. `&[]` asks about every label.
     const QUEUE: &[&str] = &[RUNNING];
     const EVERYTHING: &[&str] = &[];
 
@@ -586,49 +591,6 @@ mod tests {
                 ]
             ),
             QUEUE
-        ));
-    }
-
-    #[test]
-    fn an_open_control_issue_with_a_cut_pause_timeline_is_not_trusted() {
-        // The control issue asks about every label it carries, so the mark's
-        // exemption cannot reach it: the page kept the older application of
-        // `tehas:pause` and lost the removal that came after it, and a poll
-        // that read that timeline would start work on a host a person paused.
-        let cut = |labels: &[&str]| {
-            stamped(
-                labels,
-                &[
-                    (Kind::Labeled, "tehas:pause", None),
-                    (Kind::Unlabeled, "tehas:pause", None),
-                ],
-            )
-        };
-        // The control issue is a control issue whether or not a cycle happens
-        // to have parked on it: asked about, its cut pause timeline is never
-        // trusted, and exempting the bot's mark changes that answer not at all.
-        assert!(dropped_events(&cut(&["tehas:pause"]), EVERYTHING));
-        assert!(dropped_events(&cut(&["tehas:pause"]), QUEUE));
-        assert!(dropped_events(
-            &cut(&["tehas:pause", "tehas:running"]),
-            EVERYTHING
-        ));
-        assert!(dropped_events(
-            &cut(&["tehas:pause", "tehas:running"]),
-            QUEUE
-        ));
-        // A timeline whose newest pause event is the application is one the
-        // guard trusts: the guard answers only whether the timeline it was
-        // given is whole, not who lifted the pause or whether they may.
-        assert!(!dropped_events(
-            &stamped(
-                &["tehas:pause"],
-                &[
-                    (Kind::Unlabeled, "tehas:pause", None),
-                    (Kind::Labeled, "tehas:pause", None),
-                ]
-            ),
-            EVERYTHING
         ));
     }
 

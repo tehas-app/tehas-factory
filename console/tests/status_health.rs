@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::{Live, State};
+use tehas_core::testing::GIT_BIN;
 
 /// tehasbot status, then tehas status with `words`, joined by `sep`.
 fn then_summary(w: &World, sep: &str, words: &str) -> Run {
@@ -534,7 +535,10 @@ fn health_a_paused_factory_is_said_before_no_resources() {
         "holding: no resources: the model endpoint does not answer",
         40,
     );
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
+    );
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
 }
@@ -548,10 +552,13 @@ fn health_a_paused_factory_and_a_failed_cycle_are_said_before_a_slice_hold() {
         "holding: no slice file on this host (sudo ./bootstrap.sh slice)",
         40,
     );
-    w.fx("paused", "true\n");
+    w.home_file(
+        w.at().state(State::Pause),
+        "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
+    );
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
-    w.fx("paused", "false\n");
+    fs::remove_file(w.at().state(State::Pause)).unwrap();
     w.cycle(false, "aborted", "develop");
     w.status();
     assert_eq!(health_status(&w), "fail");
@@ -650,12 +657,12 @@ fn summary_a_health_file_written_before_the_slice_was_known_says_unknown() {
 #[test]
 fn health_and_summary_read_files_only_and_ask_systemd_only_for_the_failed_units() {
     let w = World::new("files-only");
-    w.stub("systemctl", "");
+    w.stub(SYSTEMCTL_BIN, "");
     w.stub("docker", "");
     poll(&w, "room", "holding: the reason", 40);
     and_summary(&w);
     assert_eq!(
-        w.calls("systemctl").trim_end(),
+        w.calls(SYSTEMCTL_BIN).trim_end(),
         "--user --failed --plain --no-legend tehas-*"
     );
     // Only status asks docker, for the labels of the image cycles run
@@ -789,7 +796,7 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
         ),
     );
     w.stub(
-        "git",
+        GIT_BIN,
         &format!(
             r#"case "$1" in
   ls-remote) printf '%s\trefs/tags/v0.14.54\n%s\trefs/tags/v0.14.55\n' {b} {c} ;;

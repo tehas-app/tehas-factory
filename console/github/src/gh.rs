@@ -21,6 +21,23 @@ use serde_json::Value;
 use std::cmp::Ordering;
 pub use tehas_core::forge::{says_not_found, why};
 
+/// The host's own gh: the host-side word for the program, the `console gh`
+/// subcommand of `console/src/main.rs` and the program the host's commands
+/// run. Inside a cycle the gh is the sandbox's, not this one. What picks the
+/// program of a host run is `gh_program`: with the instance's home set it
+/// runs the home's own `shim/gh`, and a shim that cannot be run is a stop
+/// that names it; only a run with no home asks the gh on `PATH`. A caller
+/// builds a runner or a read from this word and never spells it. Until
+/// T4.11 moves core's runners, two callers still spell it for the host:
+/// `tehas_core::forge::is_gh`, which decides the retry by the name, and the
+/// words of `tehas labels`.
+const GH: &str = "gh";
+
+/// [`GH`] as the word the callers ask with.
+pub fn host_gh() -> &'static str {
+    GH
+}
+
 /// One label event, as the REST list gives it. `at` is None for an event with
 /// no stamp: it sorts before every stamped one and answers as the empty time.
 pub struct Event {
@@ -85,8 +102,8 @@ fn last_of(of: &[&Event]) -> Option<LabelEvent> {
 ///
 /// The pause is the one reader of these rules that orders the tie the other
 /// way, so that a pause lifted in the second it was applied still holds the
-/// host. That term is [`tehas_core::events::pause_holds`], which the last issue
-/// of #800 moves here; it is no term of this module today.
+/// host. That rule is [`tehas_core::events::pause_holds_marks`], the
+/// tie-break of the update's carry; it is no term of this module today.
 pub fn event_order(a: &&Event, b: &&Event) -> Ordering {
     a.at.cmp(&b.at).then_with(|| rank(a).cmp(&rank(b)))
 }
@@ -103,6 +120,16 @@ pub(crate) struct Facts {
     pub(crate) kind: Option<String>,
 }
 
+/// One label event of the REST list with what it says beyond [`Event`]:
+/// its account's facts and its own node id. That is the id the timeline
+/// gives the event where GitHub gives the current form of id, as recorded
+/// on tehas-app; an older repository's legacy ids may differ.
+pub(crate) struct Read {
+    pub(crate) event: Event,
+    pub(crate) facts: Facts,
+    pub(crate) node_id: Option<String>,
+}
+
 /// What the reader of the events says of an answer that holds none of them.
 /// It carries no `": "` of its own: that is the line of the error, not the
 /// reason's.
@@ -115,7 +142,7 @@ const NO_EVENTS: &str = "no events to read";
 /// event, which the site answers with its own fields: it is read as the empty
 /// fields it has and sorted out by the caller, not made into a failure. A
 /// reason carries no `": "` of its own: the error's line adds that.
-fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
+fn page_events(page: &Value) -> Result<Vec<Read>, String> {
     let Some(items) = page.as_array() else {
         return Err("a page of events is no list".to_string());
     };
@@ -175,7 +202,14 @@ fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
                 .to_string(),
             at: stamp,
         };
-        out.push((event, facts));
+        // A node id that is no text reads as none, where the timeline
+        // refuses its page: both grant nothing on the event.
+        let node_id = o.get("node_id").and_then(Value::as_str).map(str::to_string);
+        out.push(Read {
+            event,
+            facts,
+            node_id,
+        });
     }
     Ok(out)
 }
@@ -187,11 +221,14 @@ fn page_events(page: &Value) -> Result<Vec<(Event, Facts)>, String> {
 /// between them are two. Anything else says nothing of the issue's events,
 /// which is the answer a caller must never be handed as an empty list.
 pub(crate) fn parse_events(out: &str) -> Result<Vec<Event>, String> {
-    Ok(parse_with_facts(out)?.into_iter().map(|(e, _)| e).collect())
+    Ok(parse_with_facts(out)?
+        .into_iter()
+        .map(|r| r.event)
+        .collect())
 }
 
-/// [`parse_events`], each event with what it says of its account.
-pub(crate) fn parse_with_facts(out: &str) -> Result<Vec<(Event, Facts)>, String> {
+/// [`parse_events`], each event with what it says beyond [`Event`].
+pub(crate) fn parse_with_facts(out: &str) -> Result<Vec<Read>, String> {
     let mut pages = serde_json::Deserializer::from_str(out)
         .into_iter::<Value>()
         .peekable();
@@ -250,11 +287,16 @@ pub(crate) fn text_revision(out: &str) -> Option<String> {
 }
 
 /// The question of the issue types the repository's owner has.
-pub(crate) const ISSUE_TYPES: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } } }";
+pub(crate) const ISSUE_TYPES: &str = "query ForgeIssueTypes($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } } }";
 
 /// The question of an issue's type and the newest changes of it, each with the
 /// account that made it.
-pub(crate) const TYPE_EVENTS: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { issueType { name } timelineItems(itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT], last: 20) { nodes { __typename ... on IssueTypeAddedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeChangedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeRemovedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } } } } } }";
+pub(crate) const TYPE_EVENTS: &str = "query ForgeTypeEvents($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { issueType { name } timelineItems(itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT], last: 20) { nodes { __typename ... on IssueTypeAddedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeChangedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeRemovedEvent { createdAt actor { login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } } } } } }";
+
+/// The documents the forge's reads of this module send.
+pub(crate) fn corpus() -> Vec<String> {
+    vec![ISSUE_TYPES.to_string(), TYPE_EVENTS.to_string()]
+}
 
 /// A GraphQL answer, or why it is none: one that carries errors is no whole
 /// answer (`crate::graphql`'s rule, in the forge's words).
@@ -342,4 +384,19 @@ pub fn parse_typed_by(out: &str, name: &str) -> Result<Option<Approval>, String>
         Some(_) => return Err("a type event's stamp is no text".to_string()),
     };
     Ok(Some(Approval { actor, at }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The word is pinned: the programs' wiring builds its host runners from
+    /// [`super::host_gh`] and names the program nowhere else, so a change
+    /// here is a change to what every factory runs under.
+    #[test]
+    fn the_host_s_own_gh_is_named_once_in_the_adapter() {
+        assert_eq!(super::host_gh(), "gh");
+        // A runner built from it names that program alone.
+        let b =
+            tehas_core::forge::Bounded::new(super::host_gh(), std::time::Duration::from_secs(1));
+        assert_eq!(b.program, "gh");
+    }
 }

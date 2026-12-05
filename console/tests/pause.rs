@@ -1,9 +1,8 @@
-//! `tehas pause` and `tehas resume` end to end: the flag they write and
-//! take off, the words they refuse, the settings they stop without, and the
-//! control issue resume reads through a stub gh. What the pause mark on it
-//! says, who took it off and what cannot be read are on the ports' fake in
-//! console/ops/tests/resume_switch.rs; the flag's rules are beside its code
-//! in console/ops/src/holds.rs.
+//! `tehas pause` and `tehas resume` end to end: the flag they write and take
+//! off, the words they refuse, the settings they stop without, and that both
+//! ask GitHub nothing. The stub gh records every call and answers nothing, so
+//! a call where none is allowed is recorded and fails the command. The
+//! flag's rules are beside its code in console/ops/src/holds.rs.
 
 mod common;
 
@@ -13,31 +12,46 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use tehas_core::home::State;
 
-/// The control issue, #1: its labels and its pause events, from fixtures.
-const GH: &str = r#"case "$*" in *"parent {"*) acc=""
-  for n in $(printf %s "$*" | grep -o " n[0-9][0-9]*: issue(number:" | sed "s/^ n\([0-9]*\):.*/\1/"); do
-    acc="$acc,\"n$n\":{\"number\":$n,\"parent\":null}"
-  done
-  echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
-case "$1 $2" in
-  "api repos/acme/widget/issues/1") cat "$T/labels.json" ;;
-  "api repos/acme/widget/issues/1/events?per_page=100") cat "$T/events.json" ;;
-  "issue edit") exit 1 ;;
+/// The stub gh: it answers no read and fails every call, so a call is both
+/// recorded in `w.gh()` and turns into a failed command.
+const GH: &str = r#"case "$1 $2" in
+  *) exit 1 ;;
 esac"#;
 
 fn host(name: &str) -> World {
     let w = World::new(&format!("pause-{name}"));
     w.gh_stub(GH);
-    w.fx("labels.json", CONTROL);
     w
 }
+
+/// A host whose stub gh still serves the old reads of issue #1: its labels,
+/// with `tehas:pause` on them, and its label events. `tehas resume` must not
+/// ask, so these answers exist only to be recorded if it ever does again.
+fn host_paused(name: &str) -> World {
+    let w = World::new(&format!("pause-{name}"));
+    w.gh_stub(GH_PAUSED);
+    w.fx("labels.json", PAUSED_LABELS);
+    w
+}
+
+const GH_PAUSED: &str = r#"case "$*" in *"parent {"*) acc=""
+  for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+    k=${kn%%:*}; n=${kn#*:}
+    acc="$acc,\"s$k\":{\"number\":$n,\"parent\":null}"
+  done
+  echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
+case "$1 $2" in
+  "api repos/acme/widget/issues/1") cat "$T/labels.json" ;;
+  "api repos/acme/widget/issues/1/events?per_page=100") echo "[]" ;;
+  *) exit 1 ;;
+esac"#;
+
+/// Issue #1 as GitHub's REST read gives it, with the pause mark on it.
+const PAUSED_LABELS: &str = r#"{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[{"name":"tehas:pause"}]}"#;
 
 fn flag(w: &World) -> PathBuf {
     w.at().state(State::Pause)
 }
-
-/// The control issue as GitHub's REST read gives it, with no label.
-const CONTROL: &str = r#"{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/1","labels":[]}"#;
 
 fn pause(w: &World, words: &[&str]) -> Run {
     w.tehas("pause", words)
@@ -113,17 +127,69 @@ fn a_flag_that_cannot_be_read_is_replaced_and_said() {
 }
 
 #[test]
-fn resume_removes_the_flag_and_changes_no_label() {
+fn resume_removes_the_flag_and_calls_no_github() {
     let w = host("resume");
     pause(&w, &["--reason", "x"]);
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "resumed: the pause flag is gone");
     assert!(!flag(&w).exists());
-    lacks(&w.gh(), "issue edit");
+    assert_eq!(w.gh(), "");
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "no pause flag on this host");
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn resume_clears_the_flag_and_calls_no_github() {
+    // The flag was really there, so this proves a clearing, not an absence.
+    let w = host("clear");
+    pause(&w, &["--reason", "x"]);
+    assert!(flag(&w).exists());
+    let r = resume(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "resumed: the pause flag is gone");
+    assert!(!flag(&w).exists());
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn resume_with_no_flag_says_so_and_calls_no_github() {
+    let w = host("noflag");
+    let r = resume(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "no pause flag on this host");
+    assert!(!flag(&w).exists());
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn a_pause_label_on_the_control_issue_does_not_hold_or_say_anything() {
+    // The stub answers the reads a resume used to make, with the pause mark
+    // on the issue. Resume asks nothing: nothing recorded, and nothing of
+    // the label in what it prints.
+    let w = host_paused("labelled");
+    pause(&w, &["--reason", "x"]);
+    let r = resume(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&w).exists());
+    lacks(&r.out, "stays paused");
+    lacks(&r.out, "tehas:pause");
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn resume_removes_the_flag_when_a_read_would_have_failed() {
+    // The stub fails every call: a read that a regressed resume made again
+    // could not hold the flag or change the exit status.
+    let w = host("broken");
+    pause(&w, &["--reason", "x"]);
+    let r = resume(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "resumed: the pause flag is gone");
+    assert!(!flag(&w).exists());
+    assert_eq!(w.gh(), "");
 }
 
 #[test]
@@ -146,37 +212,6 @@ fn resume_leaves_a_symlinked_name_alone() {
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "no pause flag on this host");
-}
-
-#[test]
-fn resume_reads_the_control_issue_and_says_nothing_when_it_holds_nothing() {
-    let w = host("other");
-    pause(&w, &["--reason", "x"]);
-    let r = resume(&w, &[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "resumed: the pause flag is gone");
-    lacks(&r.out, "stays paused");
-    // Three reads through the wiring, the labels, the question of the
-    // ticket it is a part of and the events, and no write.
-    let calls = w.gh();
-    assert_eq!(calls.lines().count(), 3, "{calls}");
-    assert_eq!(
-        calls.lines().filter(|l| l.contains("/events")).count(),
-        1,
-        "{calls}"
-    );
-    lacks(&calls, "edit");
-}
-
-#[test]
-fn resume_that_cannot_read_the_control_issue_still_removes_the_flag() {
-    let w = host("unread");
-    w.rm_fx("labels.json");
-    pause(&w, &["--reason", "x"]);
-    let r = resume(&w, &[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "the labels of issue #1 could not be read");
-    assert!(!flag(&w).exists());
 }
 
 #[test]
@@ -236,13 +271,10 @@ fn without_settings_nothing_is_written_or_asked() {
 
 #[test]
 fn resume_without_the_labellers_stops_at_78_and_keeps_the_flag() {
+    // The settings gate of the command list, not a use of the settings.
     let w = host("nolabellers");
     pause(&w, &["--reason", "x"]);
-    w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
-        "TEHAS_REPO=acme/widget",
-        "TEHAS_CONTROL_ISSUE=1",
-    ]);
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = resume(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_ALLOWED_LABELERS is not set");

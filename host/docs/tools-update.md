@@ -110,7 +110,8 @@ Every other value is checked against its rule. `TEHAS_HOME` and
 directory and no home is read. The check fails with 78, before the load,
 when the file has a line that is no assignment, a value a shell would
 expand, a name that is not a [host setting](/tools#host-settings) or
-`TEHAS_MANAGER_VERSION`, or a value its rule refuses. A missing file is 78
+`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME`, or a value its rule
+refuses. A missing file is 78
 before anything is read. The output names settings and lines by number,
 never a value.
 
@@ -322,7 +323,7 @@ bot should approve, it can only as the millwright (`TEHAS_MILLWRIGHT_APP`, in
 `host/docs/operating.md`); otherwise take it out of the list.
 
 Which logins are allowed is matched ignoring ASCII case, by the dispatcher
-as by `tehas resume`, `tehas plan`, `tehas dev` and a cycle started by hand.
+as by `tehas plan`, `tehas dev` and a cycle started by hand.
 
 - A login that does not resolve stops `install.sh` and `tehas update` with 78
   and names it. Take it out of the settings or correct it.
@@ -351,8 +352,10 @@ as by `tehas resume`, `tehas plan`, `tehas dev` and a cycle started by hand.
     the ids are checked against.
 - Until the file is repaired no listed login counts: the dispatcher and the
   cycles say on standard error that the file cannot be read. The dispatcher
-  still knows its own questions by the bot's login, as it does before the
-  first record.
+  counts no answer to its own questions: it skips the questions on each poll,
+  holds a parked issue whose Retry it would read, and its log says the bot's
+  user id cannot be read. Only a file that is not there leaves the bot known
+  by its login, as before the first record.
 - GitHub that cannot be asked stops them with 78 as well, before anything is
   installed.
 - The ids are asked with the app's token, made from its key as
@@ -392,8 +395,9 @@ naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.
 
 While `~/tehas/state/update-hold` exists it changes nothing and exits 1, naming
-the file; `--check` says the hold is there and reports as usual. The file is
-how a host is kept on an older release: see
+the file; `--check` says the hold is there and reports as usual. A file that
+cannot be read is taken as a hold too: only the file's absence lets a plain
+update through. The file is how a host is kept on an older release: see
 [Rolling back tehas](/host#rolling-back-tehas).
 
 One update runs at a time. A real run holds `$TEHAS_HOME/state/update.lock`,
@@ -569,14 +573,35 @@ When `install.sh --check` exits 1, `--check` says which kind it found.
 running the update
 leaves them as they are. A refused home prints `Dependencies:`, `Installed:`
 and `Tests:` as `not checked` under it, and nothing else: the script trusts
-nothing under a home it cannot prove is tehas's.
+nothing under a home it cannot prove is tehas's. When `TEHAS_MANAGER_NAME` is
+set to something other than 1 to 40 bytes of letters, digits, dot, dash and
+underscore, `--check` adds a `Manager: NOT SHOWN` line naming the setting and
+the shape it wants; the line is said, not counted, and changes no exit status.
 
 | Exit | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |
 | 0    | Updated, or already up to date                                                 |
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
+| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
 | 78   | The instance settings are missing or malformed, or there is no platform checkout |
+
+A 69 leaves the host held by the pause flag of `tehas update`, with the
+old programs in place: the carry reads the old control issue under the
+dispatcher's hold, before the first copy of a program, and fails closed
+when the answer cannot be had. The hold owns its flag: a later clean read
+takes off only a flag the update still owns, never a pause an operator
+asked for, and a `tehas pause` taken over the hold writes a flag of the
+operator's own. A hold written by an update from before the flag carried
+an owner names nobody: it stands until `tehas resume`, so after updating
+an older host, check `tehas status` and resume when the host should work.
+The way out is the network or the token,
+then `tehas update` again; or skip the read by making the marker of the
+carry's once by hand: an empty `$TEHAS_HOME/state/pause-carried` in mode
+0600, as the carry writes it. The marker skips the carry for good: before
+making it, look at the old control issue for a `tehas:pause` label and run
+`tehas pause` first if it has one. Run `tehas status` after updating, and
+`tehas resume` after checking when the host should work.
 
 ## install.sh
 

@@ -154,7 +154,11 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's or --lab-build was given a release tree (nothing was
-# changed), 64 an argument it does not take (nothing was changed).
+# changed), 69 the pause of the old control issue could not be carried to
+# the host flag: a failed read wrote the host pause flag (fail closed), or
+# the flag or its marker could not be written (nothing was installed, no
+# unit was started, and the next run reads again),
+# 64 an argument it does not take (nothing was changed).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -970,6 +974,24 @@ if [ "$check" != 1 ]; then
   # has installed nothing.
   copy_files --preflight --sync docs --sync fun </dev/null
   dispatch_hold
+  # The one carry of a live pause left on the old control issue: the
+  # console of the tree being installed reads it under the dispatcher's
+  # hold, before the first copy of a program. The console of the home may
+  # be the old one, which knows no carry, while this script is always the
+  # new one. The read has its once: the marker says the issue was read,
+  # whether or not a pause was found; a flag or a carry-marker already
+  # there reads nothing, and so does no control issue, or one that cannot
+  # hold a mark. A read that fails writes the host pause flag (fail
+  # closed) and ends the run with 69 without the marker, so the next run
+  # reads again; nothing has been copied yet, so the old programs and the
+  # old dispatcher, which honours the labels, stand on a failed carry and
+  # no unit starts. See console/ops/src/update/carry.rs.
+  carry_rc=0
+  (export "${!TEHAS_@}"; exec "$loaded_console" update carry) || carry_rc=$?
+  if [ "$carry_rc" != 0 ]; then
+    echo "tehas: the pause of the old control issue is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
+    exit "$carry_rc"
+  fi
   for i in "${!program_puts[@]}"; do
     copy_files <<<"${program_puts[$i]}"
     to=${program_puts[$i]#*|}
@@ -1281,6 +1303,38 @@ report_login() {
   fi
 }
 
+# The plugin units of this instance, which root installs with bootstrap.sh
+# (plugin spec 10.5): once a program they run is installed, each is restarted
+# through the instance's sudo rule, never enabled as a user unit. An instance
+# without them goes on: nothing uses them while the built-in adapter is the one
+# in use. The instance's id is the one its record names, found by its path.
+# The units run the programs in ~/tehas/libexec, the one place root binds into
+# them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
+plugin_units() {
+  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog lib=$HOME/tehas/libexec
+  for rec in "$etc"/tehas/instances/*; do
+    [ -f "$rec" ] || continue
+    IFS= read -r path <"$rec" || continue
+    [ "$path" != "${instance%/}" ] || rid=${rec##*/}
+  done
+  for unit in ad:tehas-adapter op:tehas-operator; do
+    prog=${unit#*:}
+    unit=tehas-${unit%%:*}-$rid.service
+    if [ "$TEHAS_HOME/libexec" -ef "$lib" ] || [ ! -x "$TEHAS_HOME/libexec/$prog" ]; then
+      [ -x "$lib/$prog" ] || continue
+    else
+      echo "later: the plugin units run the programs in $lib, not $TEHAS_HOME/libexec   (install with the default TEHAS_HOME before the plugin adapter is used)"
+      return 0
+    fi
+    if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
+      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un)   (this instance has no plugin units yet; the built-in adapter needs none)"
+      return 0
+    fi
+    sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||
+      echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
+  done
+}
+
 # A trigger is stopped before its files go, so systemd holds no timer or path
 # unit whose file is gone, and so is a service none starts. A unit systemd
 # cannot let go of is left, and the next run tries again. Triggers come first
@@ -1394,6 +1448,7 @@ dispatch_release
 [ -z "$retire_later" ] || echo "later: ./install.sh again $retire_later"
 reset_failed_units
 first_install
+plugin_units
 report_login
 first_index
 exit 0

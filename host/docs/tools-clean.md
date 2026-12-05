@@ -142,6 +142,16 @@ starting cycles:
    is not low, <n> bytes`, or `its target was written within <N> hours, <n>
    bytes`, and a taken one
    `removed <path>: the build output of clone <name>, <n> bytes`.
+8. **A caller's token no session holds.** `~/tehas/state/github-logins/<login>`,
+   the token a caller gave a session that acts as its login
+   ([A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)),
+   when no one holds that session's lock, `<login>.lock` beside it: what a
+   session killed before its end left. It goes with that lock taken, so no
+   session of the login starts meanwhile, and under the lock of the login's
+   writes, `<login>.write.lock`. A link, a name that is no login, and a lock
+   that is held or cannot be read are left. A taken one says `removed <path>:
+   a caller's token no session of its login holds`, and a dry run `would
+   remove` the same.
 
 A dry run measures what it names. Each path it would take is logged as
 `clean: would remove <path>: <what>, <n> bytes`, with the same figure
@@ -170,7 +180,7 @@ about the containers on the host, leaves every image where it is: an unknown is
 never a reason to take an image away.
 
 `tehas-clean.timer` runs it once an hour, the first time 15 minutes after boot.
-It starts no work, so the pause label does not hold it. One run at a time: a
+It starts no work, so the pause flag does not hold it. One run at a time: a
 second one that finds the first working leaves it to that one and exits 3.
 Exit 0 when every step worked; 1 when a step failed (what could be removed was
 removed); 3 when another run holds the lock, which changes nothing; 64 on an

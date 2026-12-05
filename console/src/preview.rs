@@ -7,6 +7,9 @@
 //!   console preview choose <repo> [max] <pull requests
 //!   console preview network check|create|ensure <network>
 //!
+//! The person's verb `tehas preview [--json]` prints live/previews.json, the
+//! list the supervisor last wrote (list.rs); it is not `tehasbot preview`.
+//!
 //! `tehasbot preview [--sweep]` loads the settings (src/run.rs) and starts `run`
 //! or `sweep`, under a lock of their own: `run` gives up when it is held, `sweep`
 //! waits.
@@ -115,10 +118,12 @@ mod build;
 #[cfg(test)]
 mod choose_tests;
 mod list;
+pub use list::print;
 mod run;
 mod sweep;
 mod verdict;
 
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::io::{self, Read};
 
@@ -156,24 +161,135 @@ fn lowercase(text: &str) -> String {
     text.to_lowercase()
 }
 
-/// The number as the run matches one: one to nine digits, no zero in front.
-fn number_of(pull: &Value) -> Option<u64> {
-    let n = pull.get("number").and_then(Value::as_u64)?;
-    if (1..=999_999_999).contains(&n) {
-        Some(n)
-    } else {
-        None
+/// One row of GitHub's list of open pull requests, read where the list is
+/// read for what the choice and pull.json take of it. A field of another
+/// shape than the one wanted reads as the jq this replaces read it.
+#[derive(Debug)]
+pub struct Pull {
+    /// `.number` when it is a whole number of no sign.
+    number: Option<u64>,
+    /// `.head.sha` when it is a commit id, lowercased.
+    sha: Option<String>,
+    repo: HeadRepo,
+    /// `.user.login`, "" when it is not text.
+    login: String,
+    association: Association,
+    /// `.updated_at`, which is what the notice is recorded against. A row of
+    /// the console names the verdict, the number, the commit and this time,
+    /// four words and no more, so a time that is not a word of its own is no
+    /// time at all: the notice reads one as a description that changed, and
+    /// that is what an answer without a time says anyway.
+    seen: String,
+    title: Title,
+    /// `.html_url` as its JSON text, `null` when it is null, false or absent:
+    /// pull.json holds it as GitHub gave it.
+    url: String,
+}
+
+/// Where `.head.repo` says the head is.
+#[derive(Debug)]
+enum HeadRepo {
+    /// No head object, no repository, or a name that is not text.
+    Unknown,
+    /// A repository of null: a deleted fork.
+    Gone,
+    Named(String),
+}
+
+/// `.author_association`.
+#[derive(Debug)]
+enum Association {
+    /// Absent or null.
+    None,
+    Said(String),
+    /// A value that is not text.
+    Other,
+}
+
+/// `.title` as pull.json takes it.
+#[derive(Debug)]
+enum Title {
+    /// Absent, null or false.
+    None,
+    Text(String),
+    /// A value of another type, which is no title.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Pull {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Pull, D::Error> {
+        let pull = Value::deserialize(d)?;
+        let number = pull.get("number").and_then(Value::as_u64);
+        let sha = pull
+            .pointer("/head/sha")
+            .and_then(Value::as_str)
+            .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase);
+        let repo = match pull.get("head").filter(|head| head.is_object()) {
+            None => HeadRepo::Unknown,
+            Some(head) => match head.get("repo") {
+                Some(Value::Null) => HeadRepo::Gone,
+                Some(repo) => match repo.get("full_name").and_then(Value::as_str) {
+                    Some(full) => HeadRepo::Named(full.to_string()),
+                    None => HeadRepo::Unknown,
+                },
+                None => HeadRepo::Unknown,
+            },
+        };
+        let login = pull
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let association = match pull.get("author_association") {
+            Some(Value::String(who)) => Association::Said(who.clone()),
+            None | Some(Value::Null) => Association::None,
+            Some(_) => Association::Other,
+        };
+        let seen = match pull.get("updated_at").and_then(Value::as_str) {
+            Some(seen) if !seen.is_empty() && !seen.chars().any(char::is_whitespace) => {
+                seen.to_string()
+            }
+            _ => String::new(),
+        };
+        let given = |key: &str| {
+            pull.get(key)
+                .filter(|v| !matches!(v, Value::Null | Value::Bool(false)))
+        };
+        let title = match given("title") {
+            None => Title::None,
+            Some(Value::String(title)) => Title::Text(title.clone()),
+            Some(_) => Title::Other,
+        };
+        let url = given("html_url").map_or("null".to_string(), Value::to_string);
+        Ok(Pull {
+            number,
+            sha,
+            repo,
+            login,
+            association,
+            seen,
+            title,
+            url,
+        })
     }
 }
 
-/// The head is this run's only when it is a commit id it can fetch.
-fn sha_of(pull: &Value) -> Option<String> {
-    let sha = pull.pointer("/head/sha").and_then(Value::as_str)?;
-    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(sha.to_ascii_lowercase())
-    } else {
-        None
+impl Pull {
+    /// The title pull.json holds, cut at 180 characters: "" for none, and
+    /// None for a title that is not text.
+    fn title(&self) -> Option<String> {
+        match &self.title {
+            Title::None => Some(String::new()),
+            Title::Text(title) => Some(title.chars().take(180).collect()),
+            Title::Other => None,
+        }
     }
+}
+
+/// The number as the run matches one: one to nine digits, no zero in front.
+fn number_of(pull: &Pull) -> Option<u64> {
+    pull.number.filter(|n| (1..=999_999_999).contains(n))
 }
 
 /// What GitHub says about the head: in this repository, in another one, or
@@ -184,21 +300,13 @@ enum Head {
     Unknown,
 }
 
-fn head_of(pull: &Value, repo: &str) -> Head {
-    let head = match pull.get("head") {
-        Some(head) if head.is_object() => head,
-        _ => return Head::Unknown,
-    };
-    // A deleted fork has no head repository at all: the branch is not here.
-    let full = match head.get("repo") {
-        Some(Value::Null) => return Head::Elsewhere,
-        Some(repo) => repo.get("full_name").and_then(Value::as_str),
-        None => None,
-    };
-    match full {
-        Some(full) if lowercase(full) == lowercase(repo) => Head::Here,
-        Some(_) => Head::Elsewhere,
-        None => Head::Unknown,
+fn head_of(pull: &Pull, repo: &str) -> Head {
+    match &pull.repo {
+        // A deleted fork has no head repository at all: the branch is not here.
+        HeadRepo::Gone => Head::Elsewhere,
+        HeadRepo::Named(full) if lowercase(full) == lowercase(repo) => Head::Here,
+        HeadRepo::Named(_) => Head::Elsewhere,
+        HeadRepo::Unknown => Head::Unknown,
     }
 }
 
@@ -221,41 +329,23 @@ enum By {
 /// acts as (`state/github/login`), is ours too. Only that App can push a
 /// branch here and open a pull request under its name; any other bot is
 /// still an outsider. An empty `bot` matches nothing.
-fn by_us(pull: &Value, bot: &str) -> Option<By> {
-    let author = pull
-        .pointer("/user/login")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if tehas_core::accounts::factorys(author, bot) {
+fn by_us(pull: &Pull, bot: &str) -> Option<By> {
+    if tehas_core::accounts::factorys(&pull.login, bot) {
         return Some(By::Ours);
     }
-    match pull.get("author_association") {
-        Some(Value::String(who)) => Some(
+    match &pull.association {
+        Association::Said(who) => Some(
             if matches!(who.as_str(), "OWNER" | "MEMBER" | "COLLABORATOR") {
                 By::Ours
             } else {
                 By::Outsider
             },
         ),
-        None | Some(Value::Null) => None,
+        Association::None => None,
         // An association of another shape is not an outsider's either: it is
         // an answer that does not say, which the caller reads as the whole
         // list being unclear.
-        Some(_) => Some(By::NotSaid),
-    }
-}
-
-/// The time GitHub gives for the pull request, which is what the notice is
-/// recorded against. A row of the console names the verdict, the number, the
-/// commit and this time, four words and no more, so a time that is not a word
-/// of its own is no time at all: the notice reads one as a description that
-/// changed, and that is what an answer without a time says anyway.
-fn seen_of(pull: &Value) -> String {
-    match pull.get("updated_at").and_then(Value::as_str) {
-        Some(seen) if !seen.is_empty() && !seen.chars().any(char::is_whitespace) => {
-            seen.to_string()
-        }
-        _ => String::new(),
+        Association::Other => Some(By::NotSaid),
     }
 }
 
@@ -264,7 +354,7 @@ fn seen_of(pull: &Value) -> String {
 /// an array and every element of it an object; anything else, a bare pull
 /// request included, is a list that cannot be read. A page spread over more
 /// than one line is still one page, and an empty one is a page of none.
-pub fn read_pages(text: &str) -> Result<Vec<Value>, String> {
+pub fn read_pages(text: &str) -> Result<Vec<Pull>, String> {
     fn why(given: &str) -> String {
         let head: String = given.chars().take(40).collect();
         format!("not a list of pull requests: {head}")
@@ -275,7 +365,11 @@ pub fn read_pages(text: &str) -> Result<Vec<Value>, String> {
     for answer in serde_json::Deserializer::from_str(trimmed).into_iter::<Value>() {
         given += 1;
         match answer.map_err(|e| why(&e.to_string()))? {
-            Value::Array(page) if page.iter().all(Value::is_object) => rows.extend(page),
+            Value::Array(page) if page.iter().all(Value::is_object) => {
+                for row in page {
+                    rows.push(Pull::deserialize(row).map_err(|e| why(&e.to_string()))?);
+                }
+            }
             other => return Err(why(&other.to_string())),
         }
     }
@@ -291,14 +385,14 @@ pub fn read_pages(text: &str) -> Result<Vec<Value>, String> {
 
 /// The choice: which of these pull requests get a preview, and the two counts
 /// the run says out loud.
-pub fn choose(pulls: &[Value], repo: &str, max: u64, bot: &str) -> Choice {
+pub fn choose(pulls: &[Pull], repo: &str, max: u64, bot: &str) -> Choice {
     // Before anything is said about the list: one with its head here whose
     // answer does not say who opened it makes the whole list unclear. A fork
     // that says nothing is still a fork, and a head that is nowhere leaves the
     // answer saying nothing at all.
     let unclear = pulls.iter().any(|pull| {
         number_of(pull).is_some()
-            && sha_of(pull).is_some()
+            && pull.sha.is_some()
             && matches!(head_of(pull, repo), Head::Here)
             && matches!(by_us(pull, bot), None | Some(By::NotSaid))
     });
@@ -309,7 +403,7 @@ pub fn choose(pulls: &[Value], repo: &str, max: u64, bot: &str) -> Choice {
     let mut seen: Vec<u64> = Vec::new();
     let (mut elsewhere, mut outside, mut taken) = (0usize, 0usize, 0u64);
     for pull in pulls {
-        let (Some(n), Some(sha)) = (number_of(pull), sha_of(pull)) else {
+        let (Some(n), Some(sha)) = (number_of(pull), pull.sha.clone()) else {
             continue;
         };
         // The pages are asked for one at a time and the list moves while they
@@ -337,13 +431,13 @@ pub fn choose(pulls: &[Value], repo: &str, max: u64, bot: &str) -> Choice {
                 chosen.push(Verdict::Build {
                     number: n,
                     sha,
-                    seen: seen_of(pull),
+                    seen: pull.seen.clone(),
                 });
             }
             (Head::Here, Some(By::Ours)) => chosen.push(Verdict::OverLimit {
                 number: n,
                 sha,
-                seen: seen_of(pull),
+                seen: pull.seen.clone(),
             }),
             (Head::Here, Some(By::Outsider)) => {
                 outside += 1;
@@ -474,6 +568,11 @@ mod tests {
         })
     }
 
+    /// The rows as the list is read: through the reader of its pages.
+    fn rows(pulls: &[Value]) -> Vec<Pull> {
+        read_pages(&Value::from(pulls.to_vec()).to_string()).unwrap()
+    }
+
     fn sha40(byte: u8) -> String {
         (0..40).map(|_| format!("{byte:01x}")).collect()
     }
@@ -511,7 +610,7 @@ mod tests {
     fn the_factorys_own_app_is_ours() {
         let bot = "acme-app[bot]";
         for login in ["acme-app[bot]", "acme-app", "app/acme-app"] {
-            let choice = choose(&[by_app(41, login)], REPO, 5, bot);
+            let choice = choose(&rows(&[by_app(41, login)]), REPO, 5, bot);
             assert_eq!(built(&choice), vec![41], "{login}");
             assert_eq!(outside(&choice), 0, "{login}");
         }
@@ -519,11 +618,16 @@ mod tests {
 
     #[test]
     fn another_bot_or_no_recorded_login_is_still_outside() {
-        let choice = choose(&[by_app(42, "other-app[bot]")], REPO, 5, "acme-app[bot]");
+        let choice = choose(
+            &rows(&[by_app(42, "other-app[bot]")]),
+            REPO,
+            5,
+            "acme-app[bot]",
+        );
         assert!(built(&choice).is_empty());
         assert_eq!(outside(&choice), 1);
         // Before the App's login is recorded, nothing is the App's.
-        let choice = choose(&[by_app(43, "acme-app[bot]")], REPO, 5, "");
+        let choice = choose(&rows(&[by_app(43, "acme-app[bot]")]), REPO, 5, "");
         assert!(built(&choice).is_empty());
         assert_eq!(outside(&choice), 1);
     }
@@ -532,7 +636,7 @@ mod tests {
     fn the_factorys_app_from_a_fork_is_never_chosen() {
         let mut pull = by_app(44, "acme-app[bot]");
         pull["head"]["repo"]["full_name"] = json!("stranger/widget");
-        let choice = choose(&[pull], REPO, 5, "acme-app[bot]");
+        let choice = choose(&rows(&[pull]), REPO, 5, "acme-app[bot]");
         assert!(built(&choice).is_empty());
     }
 
@@ -551,7 +655,7 @@ mod tests {
             if who.is_empty() {
                 pull.as_object_mut().unwrap().remove("author_association");
             }
-            let choice = choose(&[pull], REPO, 5, "");
+            let choice = choose(&rows(&[pull]), REPO, 5, "");
             assert_eq!(
                 choice,
                 Choice::Chosen {
@@ -569,7 +673,7 @@ mod tests {
     fn a_deleted_fork_is_elsewhere_and_not_unclear() {
         let mut pull = ours(32);
         pull["head"]["repo"] = json!(null);
-        let choice = choose(&[pull], REPO, 5, "");
+        let choice = choose(&rows(&[pull]), REPO, 5, "");
         assert_eq!(
             lines_of(&choice),
             ["skip elsewhere 32"],
@@ -592,7 +696,7 @@ mod tests {
         ] {
             let mut pull = ours(33);
             pull["author_association"] = json!(who);
-            let choice = choose(&[pull], REPO, 5, "");
+            let choice = choose(&rows(&[pull]), REPO, 5, "");
             assert_eq!(
                 choice,
                 Choice::Chosen {
@@ -611,7 +715,7 @@ mod tests {
         for who in ["OWNER", "MEMBER", "COLLABORATOR"] {
             let mut pull = ours(34);
             pull["author_association"] = json!(who);
-            let choice = choose(&[pull], REPO, 5, "");
+            let choice = choose(&rows(&[pull]), REPO, 5, "");
             assert_eq!(
                 lines_of(&choice),
                 [format!("build 34 {:040x} 2026-10-11T09:00:00Z", 34u64)],
@@ -623,7 +727,7 @@ mod tests {
     #[test]
     fn the_newest_max_are_built_and_the_rest_are_over_limit() {
         let pulls: Vec<Value> = (21..=26).rev().map(ours).collect();
-        let choice = choose(&pulls, REPO, 2, "");
+        let choice = choose(&rows(&pulls), REPO, 2, "");
         let Choice::Chosen { chosen, .. } = &choice else {
             panic!("a clear list");
         };
@@ -658,7 +762,7 @@ mod tests {
             outsider(21, "FIRST_TIMER"),
             ours(20),
         ];
-        let choice = choose(&pulls, REPO, 2, "");
+        let choice = choose(&rows(&pulls), REPO, 2, "");
         let Choice::Chosen { chosen, .. } = &choice else {
             panic!("a clear list");
         };
@@ -711,7 +815,7 @@ mod tests {
             shape(&mut quiet);
             // An unclear answer about one of ours is not read as an
             // outsider's: it would take a preview from #12, which serves.
-            let choice = choose(&[ours(12), quiet], REPO, 5, "");
+            let choice = choose(&rows(&[ours(12), quiet]), REPO, 5, "");
             assert_eq!(choice, Choice::Incomplete);
             assert_eq!(
                 lines_of(&choice),
@@ -726,7 +830,7 @@ mod tests {
         let mut fork = ours(26);
         fork["head"]["repo"]["full_name"] = json!("stranger/widget");
         fork.as_object_mut().unwrap().remove("author_association");
-        let choice = choose(&[ours(12), fork], REPO, 5, "");
+        let choice = choose(&rows(&[ours(12), fork]), REPO, 5, "");
         let Choice::Chosen { chosen, .. } = &choice else {
             panic!("a clear list");
         };
@@ -741,7 +845,7 @@ mod tests {
         let mut head = ours(16);
         head["head"].as_object_mut().unwrap().remove("repo");
         head.as_object_mut().unwrap().remove("author_association");
-        let choice = choose(&[head], REPO, 5, "");
+        let choice = choose(&rows(&[head]), REPO, 5, "");
         assert_eq!(
             choice,
             Choice::Chosen {
@@ -759,7 +863,7 @@ mod tests {
         for sha in ["main; id", "", "abc", &"z".repeat(40), &"a".repeat(39)] {
             let mut pull = ours(15);
             pull["head"]["sha"] = json!(sha);
-            let choice = choose(&[pull], REPO, 5, "");
+            let choice = choose(&rows(&[pull]), REPO, 5, "");
             assert_eq!(
                 choice,
                 Choice::Chosen {
@@ -784,7 +888,7 @@ mod tests {
             let mut pull = ours(12);
             pull["number"] = number.clone();
             assert_eq!(
-                choose(&[pull], REPO, 5, ""),
+                choose(&rows(&[pull]), REPO, 5, ""),
                 Choice::Chosen {
                     chosen: Vec::new(),
                     elsewhere: 0,
@@ -801,7 +905,7 @@ mod tests {
             let mut pull = ours(12);
             pull["head"] = head.clone();
             assert_eq!(
-                choose(&[pull], REPO, 5, ""),
+                choose(&rows(&[pull]), REPO, 5, ""),
                 Choice::Chosen {
                     chosen: Vec::new(),
                     elsewhere: 0,
@@ -817,7 +921,7 @@ mod tests {
         let mut pull = ours(12);
         pull["head"]["repo"]["full_name"] = json!(12);
         assert_eq!(
-            choose(&[pull], REPO, 5, ""),
+            choose(&rows(&[pull]), REPO, 5, ""),
             Choice::Chosen {
                 chosen: Vec::new(),
                 elsewhere: 0,
@@ -832,17 +936,22 @@ mod tests {
         // takes a repository's name in any capitals.
         let pull = ours(12);
         assert!(matches!(
-            lines_of(&choose(std::slice::from_ref(&pull), "ACME/WIDGET", 5, ""))[..],
+            lines_of(&choose(
+                &rows(std::slice::from_ref(&pull)),
+                "ACME/WIDGET",
+                5,
+                ""
+            ))[..],
             [_, ..]
         ));
-        assert!(lines_of(&choose(&[pull], "acme/widget", 5, ""))[0].starts_with("build 12 "));
+        assert!(lines_of(&choose(&rows(&[pull]), "acme/widget", 5, ""))[0].starts_with("build 12 "));
     }
 
     #[test]
     fn one_pull_request_on_two_pages_counts_once() {
         let twice = ours(12);
         let pulls = vec![twice.clone(), twice.clone(), ours(11)];
-        let choice = choose(&pulls, REPO, 2, "");
+        let choice = choose(&rows(&pulls), REPO, 2, "");
         let Choice::Chosen { chosen, .. } = &choice else {
             panic!("a clear list");
         };
@@ -856,7 +965,7 @@ mod tests {
         let mut pull = ours(12);
         pull["updated_at"] = json!(null);
         assert_eq!(
-            lines_of(&choose(&[pull], REPO, 5, "")),
+            lines_of(&choose(&rows(&[pull]), REPO, 5, "")),
             [format!("build 12 {:040x} ", 12u64)],
             "an answer with no time is a description that changed"
         );
@@ -896,7 +1005,7 @@ mod tests {
 
     #[test]
     fn max_of_zero_leaves_everything_over_limit() {
-        let choice = choose(&[ours(12)], REPO, 0, "");
+        let choice = choose(&rows(&[ours(12)]), REPO, 0, "");
         assert!(matches!(
             choice,
             Choice::Chosen { ref chosen, .. } if matches!(chosen[0], Verdict::OverLimit { number: 12, .. })
@@ -908,7 +1017,7 @@ mod tests {
         let mut pull = ours(12);
         pull["head"]["sha"] = json!("ABCDEF0123456789ABCDEF0123456789ABCDEF01");
         assert_eq!(
-            lines_of(&choose(&[pull], REPO, 5, "")),
+            lines_of(&choose(&rows(&[pull]), REPO, 5, "")),
             ["build 12 abcdef0123456789abcdef0123456789abcdef01 2026-10-11T09:00:00Z"]
         );
         assert_eq!(sha40(0).len(), 40);

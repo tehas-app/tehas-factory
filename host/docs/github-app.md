@@ -203,8 +203,9 @@ are refused: any command stops with exit 78 and says
 make or give the app as above, and run any command again.
 `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
 `TEHAS_MILLWRIGHT_LOGIN` are not settings: the installation is looked up and
-both logins are the one in `~/tehas/state/github/login`. Since tehas 1.0 a
-line that sets one stops every command with exit 78; take them out too.
+both logins are the one in `~/tehas/state/github/login`, unless
+`TEHAS_MILLWRIGHT_APP` names a second app as the millwright. Since tehas 1.0
+a line that sets one stops every command with exit 78; take them out too.
 `tehas setup --token-file` and `--app-installation` are unknown options (exit 64).
 
 ## What tehas does with it
@@ -242,8 +243,9 @@ line that sets one stops every command with exit 78; take them out too.
   edit only on an issue the cycle created during that cycle. A cycle has at
   most 50 such writes. A label, an assignee, a milestone, a project, a
   state, another repository, a body over 1 MiB, a link in place of a file,
-  and a title or body with `<!-- tehas:` in it, in any letter case and with
-  any white space after `<!--`, are refused with the reason. A planning turn
+  a title or body with `<!-- tehas:` in it, in any letter case and with
+  any white space after `<!--`, and a title or body that reads as the
+  factory's used-approval mark are refused with the reason. A planning turn
   and a session have no relay. `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
@@ -256,8 +258,9 @@ line that sets one stops every command with exit 78; take them out too.
   lock after its cycle is gone.
 - The dispatcher and the refresh take the bot's login from
   `~/tehas/state/github/login`, because an installation token cannot ask
-  GitHub who it is. The millwright is that same login (see
-  [the millwright](/operating#the-millwright)).
+  GitHub who it is. The millwright is that same login unless
+  `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
+  can start an epic's parts (see [the millwright](/operating#the-millwright)).
 - When a new token finds the app renamed (see
   [the commands page](/tools-github)), the bot's user id in
   `~/tehas/state/account-ids` is recorded under the new login before
@@ -408,6 +411,8 @@ to the cycle:
 - an edit of an issue the cycle did not create during that cycle;
 - a body over 1 MiB, a link in place of a file, and any text containing
   `<!-- tehas:`, in any letter case and with any white space after `<!--`;
+- a title or body that reads as the factory's used-approval mark: only the
+  factory posts that mark, when a start has taken an approval comment;
 - a create without a title and a body, a comment without a body or with a
   title, and an edit with neither;
 - the 51st write of a cycle.

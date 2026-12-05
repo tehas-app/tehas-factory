@@ -9,6 +9,8 @@
 //! of a GraphQL question read.
 
 mod answers;
+mod killed;
+mod slots;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -48,27 +50,34 @@ struct Replay {
 /// `changes-<states>[-me][-head=<branch>][-after=<cursor>][-updated]`
 /// (`-updated` for the question newest updated first), each byte
 /// outside `[A-Za-z0-9=-]` written `_`, or `numbers-<first>-<last>[-me]`
-/// for the question of pull requests by number, its first and last asked.
+/// for the question of pull requests by number, the first and last of the
+/// question it was recorded for: a slot question of numbers within them
+/// is answered from it, its aliases renamed to the slots (`slots`), the
+/// narrowest such recording first. The states, the branch, the cursor and
+/// the order are the question's fields; its states are named in the order
+/// the question's text held them when it was recorded.
 /// `<read>.answer.json` beside a `.fail` is what gh printed as it failed.
 fn recording(args: &[&str]) -> Option<(String, String)> {
-    let field = |name: &str| {
-        args.iter()
-            .find_map(|a| a.strip_prefix(&format!("{name}=")))
-            .map(str::to_string)
-    };
+    let field = |name: &str| slots::field(args, name).map(str::to_string);
     let (project, read) = if args.get(1) == Some(&"graphql") {
         let query = field("query")?;
-        let asked: Vec<&str> = query
-            .split(": pullRequest(number: ")
-            .skip(1)
-            .filter_map(|r| r.split(')').next())
-            .collect();
-        if let (Some(first), Some(last)) = (asked.first(), asked.last()) {
+        if query.starts_with("query PullsByNumber") {
+            let asked = slots::asked(args);
             let me = if query.contains("viewer") { "-me" } else { "" };
-            return Some((field("name")?, format!("numbers-{first}-{last}{me}")));
+            let project = field("name")?;
+            return Some((project.clone(), numbers_recording(&project, &asked, me)));
         }
-        let states = query.split("states: [").nth(1)?.split(']').next()?;
-        let mut read = format!("changes-{}", states.replace(", ", "_"));
+        let given: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-f")
+            .filter_map(|w| w[1].strip_prefix("states[]="))
+            .collect();
+        let states: Vec<&str> = ["OPEN", "CLOSED", "MERGED"]
+            .into_iter()
+            .filter(|s| given.contains(s))
+            .collect();
+        assert_eq!(states.len(), given.len(), "{given:?}");
+        let mut read = format!("changes-{}", states.join("_"));
         if query.contains("viewer") {
             read.push_str("-me");
         }
@@ -77,8 +86,10 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
                 read.push_str(&format!("-{var}={v}"));
             }
         }
-        if query.contains("field: UPDATED_AT, direction: DESC") {
-            read.push_str("-updated");
+        match (field("order").as_deref(), field("direction").as_deref()) {
+            (Some("UPDATED_AT"), Some("DESC")) => read.push_str("-updated"),
+            (Some("CREATED_AT"), Some("ASC")) => {}
+            other => panic!("no order of the list: {other:?}"),
         }
         (field("name")?, read)
     } else {
@@ -121,11 +132,62 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
     Some((project, read))
 }
 
+/// The recording of the question by number of `asked` in `project`: the
+/// narrowest `numbers-<first>-<last><me>` whose numbers hold them all.
+fn numbers_recording(project: &str, asked: &[u64], me: &str) -> String {
+    let mut held: Vec<(u64, u64)> = Vec::new();
+    for tree in ["recorded", "synthetic"] {
+        let dir = here()
+            .join("tests")
+            .join(tree)
+            .join("code-host")
+            .join(project);
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix("numbers-") else {
+                continue;
+            };
+            let stem = rest.split('.').next().unwrap_or_default();
+            let (range, its_me) = match stem.strip_suffix("-me") {
+                Some(range) => (range, "-me"),
+                None => (stem, ""),
+            };
+            if its_me != me {
+                continue;
+            }
+            if let Some((a, b)) = range.split_once('-') {
+                if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                    held.push((a, b));
+                }
+            }
+        }
+    }
+    let (a, b) = held
+        .into_iter()
+        .filter(|(a, b)| asked.iter().all(|n| a <= n && n <= b))
+        .min_by_key(|(a, b)| b - a)
+        .unwrap_or_else(|| panic!("no recording of the numbers {asked:?}{me} in {project}"));
+    format!("numbers-{a}-{b}{me}")
+}
+
+/// A recorded answer as the question `args` is answered: the question by
+/// number's aliases renamed to its slots, any other as recorded.
+fn reslotted(args: &[&str], out: String) -> String {
+    match slots::field(args, "query") {
+        Some(q) if q.starts_with("query PullsByNumber") => {
+            slots::reslot(&out, &slots::asked(args), |n| format!("n{n}"))
+        }
+        _ => out,
+    }
+}
+
 impl GhRunner for Replay {
     fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
         let answer = recording(args).and_then(|(project, read)| {
             let at = answers::at("code-host", &project, &format!("{read}.answer.json"));
-            std::fs::read_to_string(at).ok()
+            std::fs::read_to_string(at)
+                .ok()
+                .map(|out| reslotted(args, out))
         });
         self.run(args).map_err(|why| Failed { why, answer })
     }
@@ -138,7 +200,7 @@ impl GhRunner for Replay {
             std::fs::read_to_string(answers::at("code-host", &project, &format!("{read}.{ext}")))
         };
         if let Ok(out) = read_of("json") {
-            return Ok(out);
+            return Ok(reslotted(args, out));
         }
         match read_of("fail") {
             Ok(why) => Err(why.trim_end().to_string()),
@@ -331,10 +393,12 @@ fn the_question_narrows_by_state_and_branch_and_names_the_asker_only_for_me() {
     gh.changes(&open, Bound::new(10).unwrap()).unwrap();
     let asked = asked.lock().unwrap();
     assert!(asked[0].contains("-f head=tehas/issue-7"));
-    assert!(asked[0].contains("states: [OPEN, CLOSED, MERGED]"));
+    assert!(asked[0].contains(" -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED "));
+    assert!(asked[0].contains("states: $states"));
     assert!(asked[0].contains("viewer { databaseId }"));
     assert!(!asked[1].contains("head="));
-    assert!(asked[1].contains("states: [OPEN]"));
+    assert!(asked[1].contains(" -f states[]=OPEN "));
+    assert!(!asked[1].contains("states[]=CLOSED"));
     assert!(!asked[1].contains("viewer"));
 }
 
@@ -510,7 +574,12 @@ fn a_recent_window_of_a_long_list_is_answered_whole_from_the_first_page() {
     // Read newest first, answered in the order of their numbers.
     assert_eq!(got, Ok(vec![1490, 1495, 1498]));
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].contains("orderBy: {field: UPDATED_AT, direction: DESC}"));
+    assert!(
+        asked[0].contains(" -f order=UPDATED_AT -f direction=DESC "),
+        "{}",
+        asked[0]
+    );
+    assert!(asked[0].contains("orderBy: {field: $order, direction: $direction}"));
 }
 
 #[test]
@@ -980,7 +1049,7 @@ fn a_filter_carrying_marks_asks_their_labels_and_takes_the_changes_carrying_ever
     let got = gh.changes(&filter, Bound::new(10).unwrap()).unwrap();
     let nos: Vec<u64> = got.items().iter().map(|d| d.no.get()).collect();
     assert_eq!(nos, [22]);
-    assert!(asked.lock().unwrap()[0].contains(r#"labels: ["bug"]"#));
+    assert!(asked.lock().unwrap()[0].contains(" -f labels[]=bug "));
 
     let (mut gh, _) = answering("acme/widget", &every_change());
     let both = ChangeFilter {
@@ -1669,7 +1738,8 @@ fn numbers_are_asked_by_number_in_one_question_with_the_lists_digests() {
     assert_eq!(numbered, listed);
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].contains(" n19: pullRequest(number: 19) { number "));
+    assert!(asked[0].contains(" s0: pullRequest(number: $n0) @include(if: $use0) { number "));
+    assert!(asked[0].contains(" -F n0=19 -F use0=true "), "{}", asked[0]);
     assert!(!asked[0].contains("pullRequests("));
 }
 
@@ -1679,7 +1749,8 @@ fn a_project_with_more_pull_requests_than_the_list_reads_is_not_cut() {
     let numbers: Vec<u64> = (1..=150).rev().collect();
     let got = gh.changes(&by_number(&numbers), Bound::new(150).unwrap());
     assert_eq!(nos(got), (1..=150).collect::<Vec<_>>());
-    assert_eq!(asked.lock().unwrap().len(), 2);
+    // Ten numbers a question: 150 are fifteen.
+    assert_eq!(asked.lock().unwrap().len(), 15);
     // More taken than the bound is cut; more numbers than ALL_MAX are cut
     // before any question.
     let (mut gh, _) = adapter("acme/big");
@@ -1770,4 +1841,44 @@ fn a_number_github_does_not_know_is_left_out() {
     let got = gh.changes(&by_number(&[99, 21]), Bound::new(10).unwrap());
     assert_eq!(nos(got), [21]);
     assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+/// What gh printed as it exited 1 on the question of 21 and 99 with the
+/// asking account's id beside it, for every call.
+struct Printed;
+
+impl GhRunner for Printed {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
+        let at = answers::at("code-host", "widget", "numbers-21-99.answer.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        v["data"]["viewer"] = serde_json::json!({"databaseId": 101});
+        Err(Failed {
+            why: ": gh exited 1".to_string(),
+            answer: Some(v.to_string()),
+        })
+    }
+}
+
+/// The asking account's id from a call killed after gh printed it is no
+/// id: the read of its own changes fails with the call's outcome.
+#[test]
+fn the_asking_account_of_a_killed_call_is_no_account() {
+    let killed = killed::killed(Box::new(Printed), |_| true);
+    let mut gh = GitHub::new("acme/widget", Box::new(killed)).on_clock(replay_now);
+    let mine = ChangeFilter {
+        author: Some(Author::Me),
+        ..by_number(&[99, 21])
+    };
+    assert_eq!(
+        gh.changes(&mine, Bound::new(10).unwrap()),
+        Err(Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        })
+    );
 }

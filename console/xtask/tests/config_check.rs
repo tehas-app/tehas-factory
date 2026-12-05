@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tehas_core::settings::load::{ignored_list, ignored_why};
+use tehas_core::settings::load::{dropped_reason, ignored_list, ignored_why};
 use tehas_core::testdir::TestDir;
 
 fn repo() -> PathBuf {
@@ -108,10 +108,24 @@ fn every_ignored_setting_is_dropped_with_the_loads_reason_and_the_instance_passe
     assert_eq!(r.rc, 0, "{}{}", r.out, r.err);
     let mut want: Vec<String> = names
         .iter()
-        .map(|n| format!("dropped {n}: {}", ignored_why(n).unwrap()))
+        .map(|n| format!("dropped {n}: {}", dropped_reason(n).unwrap()))
         .collect();
     want.push("pass".into());
     assert_eq!(lines(&r), want);
+}
+
+#[test]
+fn the_dropped_control_issue_line_carries_the_keep_clause() {
+    let dir = instance("keep-control-issue", &["TEHAS_CONTROL_ISSUE=7".into()]);
+    let r = check(&["--settings", &dir.to_string_lossy()]);
+    assert_eq!(r.rc, 0, "{}{}", r.out, r.err);
+    assert_eq!(
+        lines(&r),
+        [
+            "dropped TEHAS_CONTROL_ISSUE: pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses; keep the line until an update has finished without error (state/pause-carried exists), for its carry of a live pause reads it once, then remove it",
+            "pass"
+        ]
+    );
 }
 
 #[test]
@@ -141,15 +155,22 @@ fn a_retired_and_a_renamed_setting_each_fail_and_hide_what_the_load_does_after()
 
 #[test]
 fn a_required_setting_with_a_bad_value_fails() {
-    let dir = instance("bad-required", &["TEHAS_CONTROL_ISSUE=abc".into()]);
+    let dir = instance("bad-required", &[]);
+    let file = dir.join("instance.env");
+    let text = fs::read_to_string(&file).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("TEHAS_REPO="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, text);
+    fs::write(&file, format!("{kept}TEHAS_REPO=a/b/c\n")).unwrap();
     let r = check(&["--settings", &dir.to_string_lossy()]);
     assert_eq!(r.rc, 78, "{}{}", r.out, r.err);
     let got = lines(&r);
     assert_eq!(got.len(), 2, "{}", r.out);
     assert!(
-        got[0].starts_with(
-            "fail TEHAS_CONTROL_ISSUE: TEHAS_CONTROL_ISSUE is not valid: expected a positive whole number (see "
-        ),
+        got[0].starts_with("fail TEHAS_REPO: TEHAS_REPO is not valid: expected owner/name (see "),
         "{}",
         r.out
     );
@@ -319,7 +340,7 @@ fn a_models_json_key_unset_without_env_fails() {
 fn a_models_json_key_held_redacted_in_the_env_file_is_set() {
     let (dir, host) = keyed(
         "key-redacted",
-        "# the host's\nexport TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP=<redacted>\nTEHAS_MANAGER_VERSION=v1.0.0\n",
+        "# the host's\nexport TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP=<redacted>\nTEHAS_MANAGER_VERSION=v1.0.0\nTEHAS_MANAGER_NAME=industry\n",
     );
     let r = check_with_env(&dir, &host);
     assert_eq!(r.rc, 0, "{}{}", r.out, r.err);

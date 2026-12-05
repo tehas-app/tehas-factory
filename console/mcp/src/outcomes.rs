@@ -9,8 +9,8 @@ use crate::args::{Arg, Args};
 use crate::snapshot::{Fact, Loose, Scalar};
 use crate::tools::{self, bad, word, Dirs, ToolError};
 use regex::Regex;
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -239,15 +239,9 @@ impl Entry {
     /// The answer's copy of the line, as `pick` with the grouping's spec
     /// copied it: the keys of the grouping and of `ENTRY`, a scalar of one
     /// travels as the file wrote it, and a map of counts is copied whole or
-    /// not at all - one value that is no whole count drops the key.
-    fn answer(&self, by: &str, windowed: bool) -> Option<Map<String, Value>> {
-        let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
-        let mut m = Map::new();
-        let named: [(&str, &Fact); 3] = [
-            ("week", &self.week),
-            ("tehasVersion", &self.tehas_version),
-            ("rukasVersion", &self.rukas_version),
-        ];
+    /// not at all - one value that is no whole count drops the key. None for
+    /// a group of runs of no known size, which answers nothing.
+    fn answer(&self, by: &str, windowed: bool) -> Option<EntryAnswer> {
         let keep = |key: &str| {
             if by == "week" {
                 key == "week"
@@ -255,28 +249,24 @@ impl Entry {
                 key != "week"
             }
         };
-        for (key, f) in named {
-            if let (true, Some(f)) = (keep(key), f.0.as_ref()) {
-                m.insert(key.into(), json_of(f));
-            }
-        }
-        for (key, map) in [
-            ("outcomes", self.outcomes.get()),
-            ("failureKinds", self.failure_kinds.get()),
-            ("parkReasons", self.park_reasons.get()),
-        ] {
-            if let Some(map) = map {
-                m.insert(
-                    key.into(),
-                    Value::Object(map.iter().map(|(k, v)| (k.clone(), json!(v))).collect()),
-                );
-            }
-        }
-        m.insert("runs".into(), json!(self.runs()?));
-        if windowed && !self.bounded() {
-            m.insert("unwindowed".into(), json!(true));
-        }
-        Some(m)
+        let named = |f: &Fact| {
+            let f = f.0.as_ref()?;
+            Some(f.clone())
+        };
+        Some(EntryAnswer {
+            week: keep("week").then(|| named(&self.week)).flatten(),
+            tehas_version: keep("tehasVersion")
+                .then(|| named(&self.tehas_version))
+                .flatten(),
+            rukas_version: keep("rukasVersion")
+                .then(|| named(&self.rukas_version))
+                .flatten(),
+            outcomes: self.outcomes.get().cloned(),
+            failure_kinds: self.failure_kinds.get().cloned(),
+            park_reasons: self.park_reasons.get().cloned(),
+            runs: self.runs()?,
+            unwindowed: (windowed && !self.bounded()).then_some(true),
+        })
     }
 
     /// Whether a window can bound the entry: it names a week that is a date.
@@ -301,6 +291,49 @@ impl Entry {
             Some(start) => (day(start), day(start) + 6),
             None => (i64::MIN, i64::MAX),
         }
+    }
+}
+
+/// One entry of the answer: the pair or week it counts, its runs and the
+/// maps of counts, each copied whole or left out.
+#[derive(Serialize)]
+pub(crate) struct EntryAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    week: Option<Scalar>,
+    #[serde(rename = "tehasVersion", skip_serializing_if = "Option::is_none")]
+    tehas_version: Option<Scalar>,
+    #[serde(rename = "rukasVersion", skip_serializing_if = "Option::is_none")]
+    rukas_version: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcomes: Option<BTreeMap<String, u64>>,
+    #[serde(rename = "failureKinds", skip_serializing_if = "Option::is_none")]
+    failure_kinds: Option<BTreeMap<String, u64>>,
+    #[serde(rename = "parkReasons", skip_serializing_if = "Option::is_none")]
+    park_reasons: Option<BTreeMap<String, u64>>,
+    runs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unwindowed: Option<bool>,
+}
+
+/// The answer of `factory_outcomes`: the file's own header and the entries
+/// the window and the versions leave.
+#[derive(Serialize)]
+pub(crate) struct OutcomesAnswer {
+    by: String,
+    days: i64,
+    #[serde(rename = "generatedAt")]
+    generated_at: String,
+    stale: bool,
+    entries: Vec<EntryAnswer>,
+}
+
+impl From<OutcomesAnswer> for Map<String, Value> {
+    fn from(answer: OutcomesAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
     }
 }
 
@@ -339,7 +372,7 @@ impl OutcomesArgs {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<Map<String, Value>, ToolError> {
+pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<OutcomesAnswer, ToolError> {
     let OutcomesArgs {
         by,
         tehas,
@@ -360,7 +393,7 @@ pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<Map<String, Valu
         )));
     }
     let windowed = file.by == "week" && (since.is_some() || until.is_some());
-    let entries: Vec<Value> = file
+    let entries: Vec<EntryAnswer> = file
         .entries()
         .filter(|e| {
             let named = |got: Option<&str>, want: &Option<String>| {
@@ -371,15 +404,15 @@ pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<Map<String, Valu
         // `runs` is the one key the entry must hold: a group of runs of no
         // known size answers nothing, so it is left out rather than served,
         // and a count that is no whole number is no count.
-        .filter_map(|e| e.answer(&file.by, windowed).map(Value::Object))
+        .filter_map(|e| e.answer(&file.by, windowed))
         .collect();
-    let mut out = Map::new();
-    out.insert("by".into(), json!(file.by));
-    out.insert("days".into(), json!(file.days));
-    out.insert("generatedAt".into(), json!(file.generated_at));
-    out.insert("stale".into(), json!(file.stale));
-    out.insert("entries".into(), Value::Array(entries));
-    Ok(out)
+    Ok(OutcomesAnswer {
+        by: file.by,
+        days: file.days,
+        generated_at: file.generated_at,
+        stale: file.stale,
+        entries,
+    })
 }
 
 fn day(t: i64) -> i64 {

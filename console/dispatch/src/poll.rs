@@ -19,11 +19,11 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{iso, Action, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault, push_fault_aged_out};
 use crate::read::run::{read_gh_token, Calls, RetryPolicy};
-use crate::{decide, Settings, Snapshot};
+use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -310,6 +310,12 @@ fn plan_bounds_of_env() -> Result<(u64, u64), String> {
     )
 }
 
+/// The seconds of the snapshot's caps probe, by the core's one reading; the
+/// words of a refusal name the setting and the shape it accepts.
+fn caps_wait_of_env() -> Result<u64, String> {
+    tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
+}
+
 fn writer(
     home: &Path,
     settings: &Settings,
@@ -443,6 +449,8 @@ fn writer(
         // The wiring's, set with the handles: run_poll.
         mark_of: |_| None,
         assignee: None,
+        credits: None,
+        ready_off: Vec::new(),
     }
 }
 
@@ -618,6 +626,25 @@ fn adopt_login(home: &Path, settings: &Settings) -> Option<Settings> {
     Some(now)
 }
 
+/// The poll's lock: `state/dispatch.lock` opened and its flock taken as a
+/// `Held`, so the drop unlocks before the close: a child another thread
+/// forked while the lock was taken would keep it held until its exec, and
+/// the next poll would skip on a lock that is gone. Err is that the file
+/// could not be opened, None that another poll holds it.
+fn take_poll_lock(layout: &Home) -> Result<Option<tehas_core::lock::Held>, ()> {
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(layout.state(State::DispatchLock))
+    else {
+        return Err(());
+    };
+    match tehas_core::lock::Held::try_take(file) {
+        Ok(held) => Ok(Some(held)),
+        Err((_, _)) => Ok(None),
+    }
+}
+
 /// One poll. The exit status the bash poll would end with.
 pub fn run_poll(
     home: &Path,
@@ -632,52 +659,57 @@ pub fn run_poll(
         say(&format!("ERROR: {why}"));
         return 78;
     }
+    // The snapshot's caps probe waits by this setting, so a value the poll
+    // cannot read stops it before the lock, a write or any call.
+    if let Err(why) = caps_wait_of_env() {
+        say(&format!("ERROR: {why}"));
+        return 78;
+    }
     let layout = Home::new(home);
     for d in [layout.cycles_dir(), home.join("logs"), layout.live_dir()] {
         let _ = std::fs::create_dir_all(d);
     }
-    let Ok(lock) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(layout.state(State::DispatchLock))
-    else {
-        say("ERROR: could not open the dispatcher's lock");
-        return 1;
-    };
     let (taken, stuck) = (
         layout.state(State::DispatchTaken),
         layout.state(State::DispatchStuck),
     );
-    if lock.try_lock().is_err() {
-        if dry {
-            say("another poll holds the dispatcher's lock");
+    let lock = match take_poll_lock(&layout) {
+        Err(()) => {
+            say("ERROR: could not open the dispatcher's lock");
+            return 1;
         }
-        let first = |p: &PathBuf| {
-            std::fs::read(p)
-                .map(|b| {
-                    String::from_utf8_lossy(&b[..b.len().min(16)])
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .unwrap_or_default()
-        };
-        let at = first(&taken);
-        let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
-        if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
-            if at.len() <= 12
-                && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
-                && (dry || first(&stuck) != at)
-            {
-                say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
-                if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
-                    say(&format!("WARN: could not write {}", stuck.display()));
+        Ok(None) => {
+            if dry {
+                say("another poll holds the dispatcher's lock");
+            }
+            let first = |p: &PathBuf| {
+                std::fs::read(p)
+                    .map(|b| {
+                        String::from_utf8_lossy(&b[..b.len().min(16)])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .unwrap_or_default()
+            };
+            let at = first(&taken);
+            let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
+            if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
+                if at.len() <= 12
+                    && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
+                    && (dry || first(&stuck) != at)
+                {
+                    say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
+                    if !dry && std::fs::write(&stuck, format!("{at}\n")).is_err() {
+                        say(&format!("WARN: could not write {}", stuck.display()));
+                    }
                 }
             }
+            return 0;
         }
-        return 0;
-    }
+        Ok(Some(lock)) => lock,
+    };
     // A cycle that ended asked for a poll, and this is it: taken only now,
     // once the lock is ours. A poll that found it held would drop the ask of
     // the running one, and the freed slot would wait for the timer.
@@ -867,6 +899,7 @@ fn body(
         mark_name,
         marker_text,
         said: Vec::new(),
+        credit: None,
         faults: Vec::new(),
     };
     // The same token for the poll's reads as for its writes: what the shim of
@@ -942,7 +975,7 @@ fn body(
     // not run holds nothing, so the start's own check decides, as before. A
     // poll that could start nothing asks nothing: the record holds no start.
     if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-        && may_start(&snap, settings)
+        && may_start(&snap)
     {
         let slice = crate::snapshot::reading(snap.get("slice").unwrap_or(&Value::Null));
         w.host.container_mb = slice
@@ -954,14 +987,21 @@ fn body(
         }
         snap["push_fault"] = if holds { push_fault(home) } else { Value::Null };
     }
-    let (said, refused) = crate::pins::settle(home, &mut snap, dry);
+    let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {
         say(l);
     }
     w.host.refused_labels = refused;
-    let mut d = decide(&Snapshot::parse(&snap), settings, dry);
+    // Who credits each approval is judged on the pins as the poll settled
+    // them, and the poll says which issues wait on their label history.
+    let credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
+    w.credits = Some(credits.clone());
+    // An issue a read of which fails during the decision is held, and the
+    // rest decided again (`decide_held`).
+    let mut held = Vec::new();
+    let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     while fill(&src, &mut snap, &d.needs) {
-        d = decide(&Snapshot::parse(&snap), settings, dry);
+        d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
     end.gh = src.calls.gh_count;
     end.tidy = d.tidy;
@@ -990,7 +1030,8 @@ fn body(
                 report(home, w, &d, &snap);
                 continue;
             }
-            PlanStep::Act(a) => a,
+            PlanStep::Act(a) if d.may_apply(a) => a,
+            PlanStep::Act(_) => continue,
         };
         // A run of starts is applied as one call; the lines between them are
         // logged after its output.
@@ -1027,10 +1068,84 @@ fn body(
         write_starts(home, &d);
     }
     if d.exit == 0 && d.tidy && !d.paused && !dry {
-        finish_step(home, settings, &mut src, w, &snap, &d);
-        auto_finish_step(home, settings, &mut src, w, &snap, &d);
+        finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+        auto_finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+    }
+    // A poll that held an issue for a read it could not make still says so
+    // in its status, having decided the rest.
+    if d.exit == 0 && !held.is_empty() {
+        return 1;
     }
     d.exit
+}
+
+/// Who credits each approval: the snapshot's reads judged on `pins`, with
+/// the lines of the issues that wait said. A poll that read nothing to
+/// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
+/// the comments of the issues it would start, which the judge weighs when
+/// no label event credits a start; off, it reads none.
+fn credits(
+    home: &Path,
+    settings: &Settings,
+    src: &mut Sources,
+    pins: &tehas_core::credit::PinState,
+    snap: &Snapshot,
+) -> tehas_core::credit::Credits {
+    use crate::read::credit;
+    let approvers = credit::approvers(home, settings);
+    let (Some(inputs), Some(_)) = (src.credit.take(), src.tickets.as_ref()) else {
+        return credit::nothing(pins, &approvers);
+    };
+    // What a start used up stays used up: with no mark read, no label
+    // starts anything this poll.
+    let consumed = crate::read::store::consumed(&mut src.calls);
+    if consumed.is_none() {
+        say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
+    }
+    let approves = if settings.comment_approval {
+        let used = crate::read::store::approval_used(&mut src.calls);
+        if used.is_none() {
+            say("tehas: the state store's mark of the approval comments already used could not be read, so no comment starts work this poll");
+        }
+        let s = snap;
+        match src.blueprints.as_mut() {
+            Some(bp) => {
+                let (map, lines) = credit::approves(
+                    &mut **bp,
+                    &inputs.work,
+                    &src.mark_name,
+                    &|n| crate::text::approval_sum(s.issues.get(&n)?.edit.as_ref()?),
+                    used.as_ref(),
+                );
+                for line in &lines {
+                    say(line);
+                }
+                Some(map)
+            }
+            None => Some(std::collections::BTreeMap::new()),
+        }
+    } else {
+        None
+    };
+    let Some(tickets) = src.tickets.as_mut() else {
+        return credit::nothing(pins, &approvers);
+    };
+    let j = credit::judge(
+        &mut **tickets,
+        &inputs.work,
+        &inputs.cut,
+        &inputs.answers,
+        &inputs.marks_before,
+        pins,
+        &approvers,
+        &src.mark_name,
+        consumed.as_ref(),
+        approves.as_ref(),
+    );
+    for line in &j.lines {
+        say(line);
+    }
+    j.credits
 }
 
 /// How long one `tehas-cycle finish` may take: a fetch, a rebase, a push and
@@ -1183,6 +1298,7 @@ impl FinishHands<'_> {
 fn finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1190,7 +1306,7 @@ fn finish_step(
 ) {
     use crate::finish::{counted, step, Ask, PER_POLL};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(settings, snap, settings.control);
+    let (numbers, ignored) = counted(credits, snap);
     for line in ignored {
         say(&line);
     }
@@ -1204,7 +1320,11 @@ fn finish_step(
         .filter_map(|r| r["issue"].as_u64())
         .collect();
     let mut asks = Vec::new();
-    for n in numbers.into_iter().take(PER_POLL) {
+    for n in numbers
+        .into_iter()
+        .filter(|n| !d.unread.contains(n))
+        .take(PER_POLL)
+    {
         let issue = &snap["issues"][n.to_string()];
         let labels = issue["work"]["labels"]
             .as_array()
@@ -1241,7 +1361,7 @@ fn finish_step(
         });
     }
     let mut hands = finish_hands(home, settings, w);
-    step(settings, &asks, &mut hands);
+    step(settings, credits, &asks, &mut hands);
 }
 
 fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> FinishHands<'a> {
@@ -1270,6 +1390,7 @@ fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> Fini
 fn auto_finish_step(
     home: &Path,
     settings: &Settings,
+    credits: &tehas_core::credit::Credits,
     src: &mut Sources,
     w: &mut Writer,
     snap: &Value,
@@ -1280,7 +1401,7 @@ fn auto_finish_step(
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(settings, snap, settings.control);
+    let (asked, _) = crate::finish::counted(credits, snap);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
@@ -1296,21 +1417,34 @@ fn auto_finish_step(
     let mut cases = Vec::new();
     for rec in records {
         let n = rec.issue;
-        let held = unseen || asked.contains(&n) || running.contains(&n) || d.picked.contains(&n);
+        let held = unseen
+            || asked.contains(&n)
+            || running.contains(&n)
+            || d.picked.contains(&n)
+            || d.unread.contains(&n);
         let mut c = Case {
             rec,
             held,
             issue: None,
+            approval: Ok(None),
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
             let path = format!("repos/{}/issues/{n}", settings.repo);
             c.issue = src.calls.gh(&["api", &path]).ok();
+            c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
+                Ok(v) => match crate::read::store::approval_shape(&v) {
+                    Some(Value::Null) => Ok(None),
+                    Some(a) => Ok(Some(crate::snapshot::Approval::of(&a))),
+                    None => Err(()),
+                },
+                Err(_) => Err(()),
+            };
         }
         cases.push(c);
     }
     let mut hands = finish_hands(home, settings, w);
-    step(cases, now, &mut hands);
+    step(cases, now, &mut hands, settings);
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
@@ -1376,7 +1510,7 @@ fn demand_again(home: &Path, w: &Writer, d: &crate::Decision) {
 /// the last one.
 fn write_starts(home: &Path, d: &crate::Decision) {
     let file = tehas_core::starts::path(home);
-    let v = d.starts.to_value(&iso_now());
+    let v = json!(d.starts.written(&iso_now()));
     if tehas_core::file::write_atomic(
         &file,
         format!("{v}\n").as_bytes(),
@@ -1395,8 +1529,8 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
     let Some(report) = &d.report else {
         return;
     };
-    let mut v = report.to_value();
-    v[tehas_core::hold::KEY_TIME] = json!(iso_now());
+    let now = iso_now();
+    let v = json!(report.written(Some(&now)));
     let file = Home::new(home).live(Live::Dispatch);
     let made = w.scratch("dispatch").and_then(|p| {
         let mut f: File = OpenOptions::new()
@@ -1584,6 +1718,34 @@ mod tests {
         }
     }
 
+    /// The process's `TEHAS_CAPS_WAIT`, taken off and put back as it was
+    /// when the guard goes, a panic included; held under a lock, since every
+    /// poll reads it and the tests share the process's environment.
+    #[allow(dead_code)] // the lock is held, never read
+    struct CapsWait(
+        std::sync::MutexGuard<'static, ()>,
+        Option<std::ffi::OsString>,
+    );
+
+    impl CapsWait {
+        fn take() -> CapsWait {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = std::env::var_os("TEHAS_CAPS_WAIT");
+            std::env::remove_var("TEHAS_CAPS_WAIT");
+            CapsWait(held, kept)
+        }
+    }
+
+    impl Drop for CapsWait {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var("TEHAS_CAPS_WAIT", v),
+                None => std::env::remove_var("TEHAS_CAPS_WAIT"),
+            }
+        }
+    }
+
     #[test]
     fn a_login_the_first_mint_wrote_is_the_bot_and_the_millwright_of_the_poll() {
         let _env = Logins::take();
@@ -1752,6 +1914,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_finds_the_lock_held_leaves_the_ask_for_the_next_poll() {
+        let _env = CapsWait::take();
         let home = poll_home("again-held");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1776,6 +1939,7 @@ mod tests {
 
     #[test]
     fn a_poll_that_takes_the_lock_takes_the_ask_with_it() {
+        let _env = CapsWait::take();
         let home = poll_home("again-taken");
         let again = Home::new(&*home).state(State::DispatchAgain);
         std::fs::write(&again, "").unwrap();
@@ -1788,5 +1952,74 @@ mod tests {
         );
         // This poll is the one that was asked for, so the ask is gone.
         assert!(!again.exists(), "the poll that ran left the ask");
+    }
+
+    /// A caps wait the poll cannot read stops it with 78, before the lock,
+    /// a write or any call: the refused poll takes nothing of the home.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_poll_before_the_lock() {
+        let _env = CapsWait::take();
+        std::env::set_var("TEHAS_CAPS_WAIT", "1.5");
+        let home = poll_home("caps-wait-unreadable");
+        let taken = Home::new(&*home).state(State::DispatchTaken);
+        let rc = run_poll(
+            &home,
+            &Settings::parse(&json!({})),
+            false,
+            crate::events::wiring(),
+            no_wiring(),
+        );
+        assert_eq!(rc, 78, "a wait it cannot read is no wait");
+        assert!(
+            !taken.exists(),
+            "the refused poll took the dispatcher's lock"
+        );
+        assert!(
+            !home.join("logs").exists(),
+            "the refused poll wrote to the home"
+        );
+    }
+
+    /// The poll's lock gives the flock back by unlocking, not by the close
+    /// alone: a child another thread forked while it was taken would keep the
+    /// gone lock held until its exec, and the next poll would skip with
+    /// "another poll holds the dispatcher's lock" with no poll running.
+    #[test]
+    fn the_poll_lock_gives_itself_back_by_unlocking() {
+        let d = tehas_core::testdir::TestDir::new("poll-lock-unlock");
+        let home = Home::new(d.join("home"));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        // Children started all the while: each holds a copy of every open
+        // descriptor of this process until its exec.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut refused = 0;
+        for _ in 0..200 {
+            // No other poll runs here, so a take refused is the child's
+            // doing: it inherited the fd and still holds the gone lock.
+            match take_poll_lock(&home).unwrap() {
+                Some(held) => drop(held),
+                None => refused += 1,
+            }
+            let path = home.state(State::DispatchLock);
+            match tehas_core::lock::Held::try_take(File::create(&path).unwrap()) {
+                Ok(held) => drop(held),
+                Err(_) => refused += 1,
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a dropped poll lock was still held");
     }
 }

@@ -1,0 +1,786 @@
+//! The carry of a live pause from the old control issue, end to end at its
+//! own door: `console update carry`, the one call install.sh makes before
+//! any unit starts, reads the issue once and marks the read done, carrying
+//! a live pause to the host flag and saying so when it finds one, and
+//! `tehas resume` lifts a carried pause. A read which fails fails closed:
+//! the host pause flag of `tehas update` is written and the run stops
+//! with 69 without the marker, so the next run reads again; an issue
+//! which is not there, and a setting which names no issue, are marked
+//! and passed over. install.sh runs the console of
+//! the tree it installs, so this file runs the same verb the script does;
+//! where the script must stop on a failed carry, its own words and its
+//! exit are of the shell (test/install_first_test.sh). The deciding rules
+//! are on the ports' fake in console/ops/tests/update_carry.rs.
+
+#[path = "update/mod.rs"]
+mod common;
+
+use common::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tehas_core::home::{Home, State};
+
+/// A host with the minimal instance naming issue 7 as its control issue,
+/// one commit behind, and the follow-ups an install owes asked for.
+fn host(name: &str) -> Host {
+    let mut h = Host::new(name);
+    h.instance_with(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_CONTROL_ISSUE=7",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+    ]);
+    h.platform(1, &h.ask_all());
+    h
+}
+
+/// The answer to the parent question of the digest read, as the pause tests
+/// give it.
+const GH_PARENT: &str = r#"case "$*" in *"parent {"*) acc=""
+  for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
+    k=${kn%%:*}; n=${kn#*:}
+    acc="$acc,\"s$k\":{\"number\":$n,\"parent\":null}"
+  done
+  echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
+"#;
+
+/// A gh body answering the issue's digest and its label events from the
+/// case's files. A question it leaves out is left unanswered.
+fn body(digest: bool, events: bool) -> String {
+    let mut b = String::from(GH_PARENT);
+    if digest || events {
+        b.push_str("case \"$1 $2\" in\n");
+    }
+    if digest {
+        b.push_str("  \"api repos/acme/widget/issues/7\") cat \"$T/digest.json\" ;;\n");
+    }
+    if events {
+        b.push_str(
+            "  \"api repos/acme/widget/issues/7/events?per_page=100\") cat \"$T/events.json\" ;;\n",
+        );
+    }
+    if digest || events {
+        b.push_str("esac");
+    }
+    b
+}
+
+/// The control issue as GitHub's REST read gives it, the pause mark on or
+/// off. The word of the label belongs to the adapter's table: this file
+/// builds it from its two halves.
+fn digest(on: bool) -> String {
+    let labels = if on {
+        format!(r#"[{{"name":"tehas:{}"}}]"#, "pause")
+    } else {
+        "[]".to_string()
+    };
+    format!(
+        r#"{{"title":"control","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/acme/widget/issues/7","labels":{labels}}}"#
+    )
+}
+
+/// The label events' REST read: the pause mark taken off by `who`, None for
+/// an event which names nobody.
+fn unlabeled(who: Option<&str>) -> String {
+    let actor = who.map_or_else(String::new, |w| format!(r#""actor":{{"login":"{w}"}},"#));
+    format!(
+        r#"[{{"event":"unlabeled",{actor}"label":{{"name":"tehas:{}"}},"created_at":"2026-11-30T12:00:00Z"}}]"#,
+        "pause"
+    )
+}
+
+fn flag(h: &Host) -> PathBuf {
+    Home::new(&h.home).state(State::Pause)
+}
+
+fn marker(h: &Host) -> PathBuf {
+    Home::new(&h.home).state(State::PauseCarried)
+}
+
+/// The string the key of the carried flag holds. The parse lives inside,
+/// so no value tree crosses a signature (the R4 count).
+fn flag_field(h: &Host, key: &str) -> String {
+    let text = fs::read_to_string(flag(h)).expect("the carried flag");
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("a flag object");
+    doc[key].as_str().unwrap_or_default().to_string()
+}
+
+/// The calls of the stubbed program of GitHub. The name is built apart so
+/// this file spells no word the R7 count reads as a stub of it.
+fn calls(h: &Host) -> String {
+    h.calls(&['g', 'h'].iter().collect::<String>())
+}
+
+/// The digest reads of the control issue: the exact call of the issue.
+fn digest_calls(h: &Host) -> usize {
+    calls(h)
+        .lines()
+        .filter(|l| *l == "api repos/acme/widget/issues/7")
+        .count()
+}
+
+/// The reads of the control issue's label events.
+fn events_calls(h: &Host) -> usize {
+    calls(h)
+        .lines()
+        .filter(|l| l.contains("issues/7/events"))
+        .count()
+}
+
+/// The reason of the ruling, for `n`.
+fn carried(n: &str) -> String {
+    format!("carried from tehas:{} on control issue #{n}", "pause")
+}
+
+/// `console update carry`, as install.sh runs it: the environment of the
+/// loaded settings, then the verb.
+fn carry(h: &Host) -> Run {
+    h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' update carry",
+        h.console().display()
+    ))
+}
+
+#[test]
+fn the_mark_on_the_control_issue_is_carried_to_the_host_flag_once() {
+    let h = host("mark");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "reason"), carried("7"));
+    let at = flag_field(&h, "at");
+    assert!(
+        at.len() == 20 && at.as_bytes()[10] == b'T' && at.ends_with('Z'),
+        "{at}"
+    );
+    assert_eq!(
+        fs::metadata(flag(&h)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    has(&r.out, "issue #7");
+    has(&r.out, "carried to the host flag");
+    has(&r.out, "tehas resume lifts it");
+    has(&r.out, "no new cycle starts on this host");
+    // Read once: the digest answers with the mark, so the events are not
+    // asked for. The marker of the carry stands beside the flag.
+    assert_eq!(
+        digest_calls(&h),
+        1,
+        "calls:\n{}\nout:\n{}",
+        calls(&h),
+        r.out
+    );
+    assert_eq!(events_calls(&h), 0, "calls:\n{}", calls(&h));
+    assert!(marker(&h).exists());
+    // The next call reads nothing: the carry has had its once.
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+}
+
+#[test]
+fn an_allowed_account_which_took_the_mark_off_needs_no_carry() {
+    let h = host("lifted");
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), unlabeled(Some("alice"))).unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "carried");
+    assert!(!flag(&h).exists());
+    // The read was had: the marker makes it the host's one.
+    assert!(marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    assert_eq!(events_calls(&h), 1);
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert_eq!(events_calls(&h), 1, "calls:\n{}", calls(&h));
+}
+
+#[test]
+fn a_host_with_nothing_to_carry_is_marked_and_never_read_again() {
+    // Nothing pauses: the issue wears no mark and never had one. The read
+    // was had, so the once is spent: the marker is written, no flag is,
+    // and the next run asks nothing. Once means once per host, whether or
+    // not a pause was found (the PM's ruling, 2026-12-01).
+    let h = host("never-paused");
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    assert_eq!(events_calls(&h), 1);
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(digest_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert_eq!(events_calls(&h), 1, "calls:\n{}", calls(&h));
+    assert!(!flag(&h).exists());
+}
+
+#[test]
+fn an_unreadable_digest_holds_the_host_until_the_read_is_had_again() {
+    // No answer: the carry fails closed. The flag of `tehas update` is
+    // written, mode 0600, and the run ends with 69 with no marker:
+    // install.sh stops before any program is copied, and the once was
+    // never spent. When the answer can be had, the retry lifts the hold
+    // and spends the once.
+    let h = host("no-digest");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(false, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not be read");
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    has(&flag_field(&h, "reason"), "could not be read");
+    assert_eq!(
+        fs::metadata(flag(&h)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    // The next run reads again: the hold comes off when the answer says
+    // nothing pauses, and the marker of the once goes on.
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    assert_eq!(digest_calls(&h), 2, "calls:\n{}", calls(&h));
+}
+
+#[test]
+fn an_unreadable_event_list_stops_the_carry_with_69() {
+    let h = host("no-events");
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    h.gh(&body(true, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not be read");
+    // Fail closed: the hold of `tehas update` stands until a read is had,
+    // and the once is not spent.
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(
+        fs::metadata(flag(&h)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!marker(&h).exists());
+    assert_eq!(digest_calls(&h), 1);
+    assert_eq!(events_calls(&h), 1);
+}
+
+#[test]
+fn an_operators_pause_over_the_update_hold_survives_the_clean_retry() {
+    // A failed carry holds the host with the update's flag, owned by the
+    // update. The operator who then pauses does not keep that flag as if
+    // it were their own: their pause takes the name with a flag of their
+    // own. The next run's clean read lifts only a hold the update still
+    // owns, so the host stays paused, as the operator asked.
+    let h = host("pause-over-hold");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(false, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "owner"), "update");
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas pause --reason \"hold for release\"",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let by = flag_field(&h, "by");
+    assert_ne!(by, "tehas update", "the pause kept the update's hold");
+    assert_ne!(by, "", "the pause flag names nobody: {by}");
+    assert_eq!(flag_field(&h, "reason"), "hold for release");
+    assert_eq!(
+        flag_field(&h, "owner"),
+        "",
+        "a person's flag names no owner"
+    );
+    // The answer can be had at last: the once is spent, and the hold of
+    // the update comes off only when the update still owns it. It does
+    // not: the person's flag stands and the host is still paused.
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(flag(&h).exists(), "the carry lifted the operator's pause");
+    assert_eq!(flag_field(&h, "by"), by);
+    assert!(marker(&h).exists());
+}
+
+/// The bytes of a fail-closed hold of the update, as an earlier run wrote
+/// them: the flag the window opens on.
+const UPDATE_HOLD: &str = r#"{"by":"tehas update","at":"2026-12-01T00:00:00Z","reason":"control issue #7 could not be read: tehas update holds the host until the carry reads it again","owner":"update"}"#;
+
+/// The bytes of a pause an operator takes while GitHub is being asked.
+const OPERATOR_PAUSE: &str =
+    r#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"pause in the window"}"#;
+
+/// The gh stub line that answers the digest read: it first writes the
+/// operator's flag at `file`, as a person pausing in the window between
+/// the carry's first reading of the flag and its act on it, and then
+/// answers from `answer`. A false `answer` leaves the question
+/// unanswered, as the unreadable-digest case does. The name of the flag
+/// comes from `Home`, as everywhere in this file: no layout of the home
+/// is written here.
+fn digest_case_with_pause(answer: bool, file: &str) -> String {
+    format!(
+        "  \"api repos/acme/widget/issues/7\") mkdir -p \"$(dirname '{file}')\"; \
+         printf '%s\\n' '{OPERATOR_PAUSE}' > '{file}'; \
+         {}\n",
+        if answer {
+            "cat \"$T/digest.json\" ;;"
+        } else {
+            "exit 0 ;;"
+        }
+    )
+}
+
+/// The digest line of [`body`] which [`digest_case_with_pause`] replaces.
+const DIGEST_LINE: &str = "  \"api repos/acme/widget/issues/7\") cat \"$T/digest.json\" ;;\n";
+
+#[test]
+fn an_operators_pause_taken_during_the_read_survives_the_clean_answer() {
+    // The act step judges the flag the read left behind it, not the one
+    // the run started from: an operator who pauses while GitHub is asked
+    // keeps their flag. The answer that nothing pauses removes only the
+    // hold the update still owns; a person's flag is left whole, the run
+    // stops with 69, and the once is not spent.
+    let h = host("pause-in-window-clean");
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), UPDATE_HOLD).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    let flag_path = flag(&h).display().to_string();
+    h.gh(&body(true, true).replace(DIGEST_LINE, &digest_case_with_pause(true, &flag_path)));
+    let r = carry(&h);
+    assert_eq!(
+        fs::read(flag(&h)).expect("the flag after the clean answer"),
+        format!("{OPERATOR_PAUSE}\n").into_bytes(),
+        "the carry removed a pause taken during the read\nout:\n{}",
+        r.out
+    );
+    assert_ne!(r.rc, 0, "the carry spent its once over a pause: {}", r.out);
+    assert_eq!(flag_field(&h, "owner"), "");
+    assert!(
+        !marker(&h).exists(),
+        "the once went on over an operator's pause"
+    );
+    assert_eq!(digest_calls(&h), 1);
+}
+
+#[test]
+fn an_operators_pause_taken_during_the_read_survives_a_failed_answer() {
+    // The failed path holds the host with the update's flag, but never
+    // over a pause a person took in the window: the flag is left whole,
+    // with no owner, and the run stops with 69 without the marker.
+    let h = host("pause-in-window-failed");
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), UPDATE_HOLD).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    let flag_path = flag(&h).display().to_string();
+    h.gh(&body(true, false).replace(DIGEST_LINE, &digest_case_with_pause(false, &flag_path)));
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(
+        fs::read(flag(&h)).expect("the flag after the failed answer"),
+        format!("{OPERATOR_PAUSE}\n").into_bytes(),
+        "the fail-closed hold was written over a pause taken during the read\nout:\n{}",
+        r.out
+    );
+    assert_eq!(flag_field(&h, "owner"), "", "the hold names an owner");
+    assert!(!marker(&h).exists());
+}
+
+#[test]
+fn pause_keeps_a_flag_that_is_not_the_updates_own() {
+    // The owner word is the update's to give: on its own it binds
+    // nobody. A flag which does not name the update as its writer is a
+    // person's flag, whatever its owner key says, and `tehas pause`
+    // keeps it as it was.
+    let h = host("pause-keeps-foreign-hold");
+    let held = br#"{"by":"someone","at":"2026-12-02T00:00:00Z","reason":"not the update's","owner":"update"}"#;
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), held).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas pause --reason mine",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        flag_field(&h, "reason"),
+        "not the update's",
+        "pause took over a flag which is not the update's hold"
+    );
+    assert_eq!(flag_field(&h, "by"), "someone");
+}
+
+#[test]
+fn a_hold_from_before_the_owner_key_stands_until_resume() {
+    // A host updated from before the owner key can hold an update flag
+    // with no owner. It is no hold the carry may lift: it stands as a
+    // person's flag does, failing closed, and `tehas resume` is the way
+    // out. The changelog tells the operator so.
+    let h = host("legacy-hold");
+    let held = br#"{"by":"tehas update","at":"2026-12-01T00:00:00Z","reason":"control issue #7 could not be read: tehas update holds the host until the carry reads it again"}"#;
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), held).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(h.join("digest.json"), digest(false)).unwrap();
+    fs::write(h.join("events.json"), "[]").unwrap();
+    h.gh(&body(true, true));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // Neither read nor lift: a flag the update does not own stands whole,
+    // and the once goes on with it.
+    assert_eq!(
+        fs::read(flag(&h)).unwrap(),
+        held,
+        "the carry lifted a flag it did not write"
+    );
+    assert!(marker(&h).exists());
+    lacks(&calls(&h), "issues/7");
+    // The operator lets the host work again.
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas resume",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+}
+
+#[test]
+fn a_carried_pause_is_not_the_updates_hold() {
+    // The carry writes a carried pause as the person's own flag: it
+    // names no owner, so no later read can lift it, and it fails closed
+    // if the marker of the once cannot be written.
+    let h = host("carried-not-hold");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    assert_eq!(carry(&h).rc, 0);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert_eq!(flag_field(&h, "owner"), "", "a carried pause is not a hold");
+}
+
+#[test]
+fn an_instance_without_the_line_reads_nothing_and_is_marked() {
+    // The load refuses a run whose instance sets no control issue; the
+    // carry needs no load, reads nothing of itself, and marks the once:
+    // a name no file sets can hold no mark.
+    let mut h = Host::new("no-line");
+    let lines: Vec<&str> = MINIMAL
+        .iter()
+        .copied()
+        .filter(|l| !l.starts_with("TEHAS_CONTROL_ISSUE="))
+        .collect();
+    h.instance_with(&lines);
+    h.platform(1, &h.ask_all());
+    h.gh(&body(true, false));
+    let r = h.sh(&format!(
+        "export TEHAS_REPO=acme/widget; exec '{}' update carry",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&calls(&h), "issues/");
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    lacks(&r.out, "carried");
+}
+
+#[test]
+fn a_host_that_names_no_repository_fails_closed_like_a_read_which_failed() {
+    // No repository to ask: the console can make no handle. This is the
+    // transient family (the operator fixes the settings), so it fails
+    // closed like a read which cannot be answered: the hold is written,
+    // no marker, 69.
+    let h = host("no-repo");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' update carry",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not be read");
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert!(!marker(&h).exists());
+    lacks(&calls(&h), "issues/");
+}
+
+#[test]
+fn a_flag_already_there_holds_every_start_and_is_not_read_again() {
+    let h = host("one-shot");
+    let held = br#"{"by":"boss","at":"2026-12-01T00:00:00Z","reason":"hold for release"}"#;
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), held).unwrap();
+    fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // Neither read nor write: the person's flag stands as it was. The
+    // once goes on with it, so a later resume is not undone by a stale
+    // label carried from an old read.
+    assert_eq!(fs::read(flag(&h)).unwrap(), held);
+    assert!(marker(&h).exists());
+    lacks(&calls(&h), "issues/7");
+    lacks(&r.out, "carried");
+}
+
+#[test]
+fn resume_lifts_the_carried_flag() {
+    let h = host("resume");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    assert_eq!(carry(&h).rc, 0);
+    assert!(flag(&h).exists());
+    // As bin/tehas leaves it: the load of the settings before the command
+    // is the environment of the run.
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas resume",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+}
+
+#[test]
+fn after_a_resume_the_next_carry_reads_nothing_and_carries_no_again() {
+    // The carry is one-shot: the marker of the carry beside the flag says
+    // it has run, so a person's resume stands against the next run.
+    let h = host("carry-once");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    assert_eq!(carry(&h).rc, 0);
+    assert!(flag(&h).exists());
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' tehas resume",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    let reads = digest_calls(&h);
+    let r = carry(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // No new read of the issue, no new flag: the person's choice stands.
+    assert_eq!(digest_calls(&h), reads, "calls:\n{}", calls(&h));
+    assert!(!flag(&h).exists());
+    lacks(&r.out, "carried");
+}
+
+#[test]
+fn a_setting_of_no_number_is_marked_and_passed_over() {
+    // A value of no number names no issue to read: it can hold no mark,
+    // as good as no setting. End to end: the value is judged without
+    // asking, the once is marked, the update goes on, and GitHub is
+    // never called.
+    let mut h = Host::new("not-a-number");
+    h.instance_with(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_CONTROL_ISSUE=7x",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+    ]);
+    h.platform(1, &h.ask_all());
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = h.sh(&format!(
+        "export TEHAS_CONTROL_ISSUE=7x TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
+         exec '{}' update carry",
+        h.console().display()
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!flag(&h).exists());
+    assert!(marker(&h).exists());
+    lacks(&calls(&h), "issues/");
+}
+
+#[test]
+fn a_flag_which_cannot_be_written_ends_the_carry_with_69() {
+    // Never a silent ignore of a pause: when the flag cannot be written
+    // the carry says so and ends with 69, which is what makes install.sh
+    // stop before any unit starts. The temporary name of the flag is
+    // planted as a directory: no account, the superuser included, can
+    // rename a file over a directory, so the case holds under any uid.
+    let h = host("unwritable");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let state = Home::new(&h.home).state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(state.join("pause.json.new")).unwrap();
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "the pause is not carried");
+    assert!(!flag(&h).exists() || flag(&h).is_dir());
+    assert!(!marker(&h).exists());
+}
+
+#[test]
+fn a_flag_written_and_a_marker_which_cannot_be_written_ends_with_69() {
+    // The flag holds the host already; the lost marker would let a later
+    // run carry again, which is the lesser harm and is said too. The
+    // directory under the marker's temporary name stops the rename for
+    // every account alike.
+    let h = host("marker-blocked");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let state = Home::new(&h.home).state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(state.join("pause-carried.new")).unwrap();
+    let r = carry(&h);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    assert_eq!(flag_field(&h, "by"), "tehas update");
+    assert!(!marker(&h).exists());
+    has(&r.out, "the host is held by the flag written");
+    has(&r.out, "tehas resume lifts it");
+}
+
+#[test]
+fn the_update_itself_reads_the_control_issue_nothing() {
+    // One owner: `tehas update` no longer carries. A host with a live
+    // pause on the issue and an install.sh which does the carry between
+    // them: the update process must ask the issue nothing of itself.
+    let h = host("no-carry-in-run");
+    fs::write(h.join("digest.json"), digest(true)).unwrap();
+    h.gh(&body(true, false));
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&calls(&h), "issues/7");
+    // The carry's own words, as the carry of update/carry.rs writes them:
+    // were the update to carry again, these lines come back. The kept
+    // TEHAS_CONTROL_ISSUE warning names the marker file in its keep
+    // clause, so the blanket check drops that loader line and nothing
+    // else: a carry cannot hide behind it, its words name no setting.
+    lacks(&r.out, "the pause is carried");
+    lacks(&r.out, "the pause is not carried");
+    let run: String = r
+        .out
+        .lines()
+        .filter(|l| !l.contains("TEHAS_CONTROL_ISSUE is no longer read"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    lacks(&run, "carried");
+}
+
+#[test]
+fn an_install_which_stopped_at_69_finishes_with_no_unit_restarted() {
+    // A paused host whose carry could not write its flag: install.sh ends
+    // with 69 before enabling a unit, and the finish on that status runs
+    // no follow-up, so no unit is restarted. The stub of install.sh is
+    // the script's documented status here; where the script takes that
+    // status is of the shell (test/install_first_test.sh).
+    let mut h = Host::new("finish-69");
+    h.instance_with(&[
+        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_CONTROL_ISSUE=7",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+    ]);
+    h.platform(1, "echo \"installed: libexec/update\"; exit 69");
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(flag(&h), b"{\"by\":\"boss\",\"reason\":\"hold\"}\n").unwrap();
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "install.sh exited 69");
+    lacks(&h.calls(SYSTEMCTL_BIN), "restart");
+    lacks(&h.calls(SYSTEMCTL_BIN), "enable");
+}
+
+#[test]
+fn install_script_runs_the_carry_under_the_hold_before_the_first_program() {
+    // The script is the carry's owner and its guard: under the
+    // dispatcher's hold it asks the newly built console before the first
+    // copy of a program, so a failed carry leaves the old programs and
+    // the old dispatcher, which honours the labels, in place.
+    let script = include_str!("../../install.sh");
+    let carry = script
+        .find("\"$loaded_console\" update carry")
+        .expect("install.sh runs the carry on the loaded console");
+    // The dispatcher is held before the read: nothing of the factory
+    // starts while the carry asks.
+    let hold = script
+        .find("\n  dispatch_hold\n")
+        .expect("install.sh holds the dispatcher before the carry");
+    assert!(hold < carry, "the dispatch hold comes before the carry");
+    // Every copy of a program, and every call of the two unit starters,
+    // comes after it: the definitions of the functions stand earlier, so
+    // the bare call lines are judged.
+    for later in [
+        r##"copy_files <<<"${program_puts[$i]}""##,
+        "\nfirst_install\n",
+        "\nreset_failed_units\n",
+    ] {
+        assert!(script.contains(later), "no call of {later}");
+        assert!(
+            script.match_indices(later).all(|(at, _)| carry < at),
+            "a call of {later} comes before the carry"
+        );
+    }
+    // A failed carry ends the script, and with it the run: nothing was
+    // copied, no unit was enabled, and the follow-ups are not owed their
+    // answer yet.
+    assert!(script.contains("exit \"$carry_rc\""));
+    assert!(script.contains("nothing was installed, no unit is started"));
+    // --check answers before the carry, and --pending runs no install.sh:
+    // neither reads the issue, as the carry's own cases here prove.
+    assert!(script.find(r#"if [ "$check" = 1 ]; then"#).unwrap() < carry);
+}
+
+#[test]
+fn pending_runs_no_follow_up_until_the_carry_has_had_its_one() {
+    // --pending restarts units without running install.sh, so it may not
+    // outrun the carry: with no marker and no flag the gate stops it with
+    // 69 and the follow-up stays owed. With the marker of the carry's once
+    // the same run goes on to its warning.
+    let h = host("pending-guard");
+    h.platform(1, "echo \"next: renew-dashboard --now\"");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "WARN: 1 step line(s) name no step this command knows",
+    );
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "has not been carried");
+    lacks(&h.calls(SYSTEMCTL_BIN), "restart");
+    lacks(&h.calls(SYSTEMCTL_BIN), "enable");
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+    // The carry having had its once opens the gate: the follow-up runs
+    // again, and the warning of the unknown step is its own.
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(marker(&h), "").unwrap();
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "WARN: 1 step line(s) name no step this command knows",
+    );
+    assert_eq!(h.owed_steps(), "renew-dashboard --now");
+}

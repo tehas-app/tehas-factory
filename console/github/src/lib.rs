@@ -8,7 +8,9 @@
 //! `Actor::Anonymous`'s reads of a public project: the API host alone, and
 //! for a release file's download exactly the [`DOWNLOAD_HOSTS`].
 //! [`tehas_core::forge::GhRunner`] and [`tehas_core::forge::Bounded`] stay
-//! in core while other crates call them.
+//! in core while other crates call them. [`host_gh`] names the host's own
+//! gh once: a program's wiring builds its runners and reads from it and
+//! spells the word nowhere else.
 //!
 //! No library crate depends on this one: a program's wiring does, the one
 //! place `architecture.toml`'s `adapter-wiring` check allows.
@@ -17,6 +19,7 @@
 
 mod access;
 mod attachments;
+pub mod corpus;
 mod curl;
 mod forge;
 pub mod gh;
@@ -37,6 +40,7 @@ pub use curl::{
     Authorised as AuthorisedCurl, Curl, DOWNLOAD_LIMIT, ENV as CURL_ENV, HOSTS as DOWNLOAD_HOSTS,
 };
 pub use forge::{read_events, Approval, ForgeError, GitHub, LabelEvent};
+pub use gh::host_gh;
 pub use port::{
     project_of, GitHubSite, MakeRunner, PeopleClient, Person, Trade, WORKFLOW_RUNS_FORBIDDEN,
 };

@@ -19,6 +19,7 @@ mod numbers;
 pub(super) mod releases;
 mod remote;
 mod reviews;
+pub(super) use change::relation;
 pub use checks::WORKFLOW_RUNS_FORBIDDEN;
 pub(super) use remote::parts;
 pub use remote::project_of;
@@ -76,7 +77,9 @@ impl CodeHost for GitHub {
     /// number instead, the rest applied to what that answers: see
     /// `numbers.rs`. A mark no label can be is
     /// `Refused(Invalid)` before any request. Read to the end, or to
-    /// one past the bound, or `PAGES_MAX` pages: past those, `Unread(Cut)`.
+    /// one past the bound, or to its page bound: the open pull requests
+    /// reach [`tehas_ports::OPEN_PULLS_PAGES_MAX`] pages, the rest
+    /// `PAGES_MAX`: past those, `Unread(Cut)`.
     /// In the order of their numbers. With bodies, each page's question asks
     /// the body too, no request more, 100 a page still: a body is read as
     /// `change` reads it.
@@ -84,25 +87,33 @@ impl CodeHost for GitHub {
         let labels = filter
             .carrying
             .iter()
-            .map(|m| super::label_of(m).map(|l| Value::String(l).to_string()))
+            .map(super::label_of)
             .collect::<Got<Vec<String>>>()?;
         if !filter.numbers.is_empty() {
             return self.changes_by_number(filter, bound);
         }
         let me = matches!(filter.author, Some(Author::Me));
         let since = filter.merged_since.max(filter.updated_since);
-        let query = format!(
-            "query={}",
-            changes_query(filter.states, me, &labels, since.is_some(), filter.bodies)
-        );
+        let query = format!("query={}", changes_query(me, filter.bodies));
         let (owner, name) = self.repo.split_once('/').unwrap_or((&self.repo, ""));
         let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-        let head = filter.head.as_ref().map(|h| format!("head={}", h.as_str()));
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("states", super::board::pull_states(filter.states));
+        vars.list("labels", &labels);
+        let (field, direction) = match since.is_some() {
+            true => ("UPDATED_AT", "DESC"),
+            false => ("CREATED_AT", "ASC"),
+        };
+        vars.text("order", field).text("direction", direction);
+        if let Some(h) = &filter.head {
+            vars.text("head", h.as_str());
+        }
         let ask = |gh: &mut Self, after: Option<&String>| -> Got<Page> {
             let from = after.map(|c| format!("after={c}"));
             let mut args = vec!["api", "graphql", "-f", &owner, "-f", &name];
-            for var in [&head, &from].into_iter().flatten() {
-                args.extend(["-f", var.as_str()]);
+            args.extend(vars.words());
+            if let Some(from) = &from {
+                args.extend(["-f", from.as_str()]);
             }
             args.extend(["-f", &query]);
             match gh.call("the pull requests", &args) {
@@ -153,7 +164,9 @@ impl CodeHost for GitHub {
                 Some(c) if !cursors.insert(c.clone()) => {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                Some(_) if pages == PAGES_MAX => return Err(Outcome::Unread(Unread::Cut)),
+                Some(_) if pages == pages_max(filter.states) => {
+                    return Err(Outcome::Unread(Unread::Cut))
+                }
                 Some(c) => after = Some(c),
             }
         }
@@ -357,36 +370,36 @@ fn read_facts(out: &str, repo: &str) -> Option<Facts> {
     Some(facts)
 }
 
-/// The GraphQL question of one page of pull requests in `states`, carrying
-/// one of `labels` (each a GraphQL string) when given, with the account
-/// asking when `me`. Newest updated first when `recent`, else oldest created first.
-/// Each pull request's body too when `bodies`.
-fn changes_query(
-    states: ChangeStates,
-    me: bool,
-    labels: &[String],
-    recent: bool,
-    bodies: bool,
-) -> String {
-    let states = match states {
-        ChangeStates::Open => "OPEN",
-        ChangeStates::Merged => "MERGED",
-        ChangeStates::Closed => "CLOSED",
-        ChangeStates::All => "OPEN, CLOSED, MERGED",
-    };
+/// The GraphQL question of one page of pull requests in `$states`, from
+/// the branch `$head` when given, carrying one of `$labels` when given,
+/// ordered by `$order` in `$direction`: newest updated first, or oldest
+/// created first. With the account asking when `me`, and each pull
+/// request's body too when `bodies`.
+fn changes_query(me: bool, bodies: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
-    let labels = match labels.is_empty() {
-        true => String::new(),
-        false => format!(", labels: [{}]", labels.join(", ")),
-    };
-    let order = match recent {
-        true => "UPDATED_AT, direction: DESC",
-        false => "CREATED_AT, direction: ASC",
+    let name = match (me, bodies) {
+        (false, false) => "PullsList",
+        (false, true) => "PullsListBodies",
+        (true, false) => "PullsListViewer",
+        (true, true) => "PullsListViewerBodies",
     };
     let fields = pull_fields(bodies);
     format!(
-        "query($owner: String!, $name: String!, $head: String, $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head{labels}, states: [{states}], orderBy: {{field: {order}}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}"
+        "query {name}($owner: String!, $name: String!, $head: String, $after: String, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {{field: $order, direction: $direction}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}"
     )
+}
+
+/// The documents this module and its parts send.
+pub(super) fn corpus() -> Vec<String> {
+    let mut all: Vec<String> = [(false, false), (false, true), (true, false), (true, true)]
+        .map(|(me, bodies)| changes_query(me, bodies))
+        .to_vec();
+    all.extend(numbers::corpus());
+    all.extend(change::corpus());
+    all.extend(activity::corpus());
+    all.extend(checks::corpus());
+    all.extend(releases::corpus());
+    all
 }
 
 /// What `PullNode::read` reads of a pull request, its body too when `bodies`:
@@ -410,9 +423,19 @@ fn pull_ask(bodies: bool) -> PullAsk {
     }
 }
 
-/// The most pages of pull requests one `changes` reads: a thousand pull
-/// requests. A list longer than that is `Unread(Cut)`, as a bound is.
+/// The most pages of pull requests one `changes` reads when the read is not
+/// of open pull requests.
 const PAGES_MAX: u32 = 10;
+
+/// The most pages one `changes` reads: the open pull requests reach the
+/// five thousand the manual names, on the bound the poll's and the cycle
+/// finish's open reads share; every other read stays at ten.
+fn pages_max(states: ChangeStates) -> u32 {
+    match states {
+        ChangeStates::Open => tehas_ports::OPEN_PULLS_PAGES_MAX,
+        _ => PAGES_MAX,
+    }
+}
 
 /// One page of pull requests, read.
 struct Page {
@@ -483,14 +506,19 @@ fn takes(f: &ChangeFilter, me: Option<&AccountId>, l: &Lead) -> bool {
 /// A page with
 /// errors, or a page that says more follows and holds none, is
 /// `Unread(Inconsistent)`. A bot's login is written as GraphQL writes it,
-/// `name`, so one account has one login whichever read named it.
+/// `name`, so one account has one login whichever read named it. The logins
+/// are vouched by the accounts the site gave the handle, or by the process's
+/// settings when it gave none.
 fn read_page(gh: &mut GitHub, out: &str, me: bool, f: &ChangeFilter) -> Got<Page> {
     let malformed = Outcome::Unread(Unread::Malformed);
     if let Some(refused) = crate::graphql::refusal(out, (gh.now)()) {
         return Err(refused);
     }
     let mut v: Value = serde_json::from_str(out.trim()).map_err(|_| malformed.clone())?;
-    tehas_core::accounts::vouch(&mut v);
+    match &gh.accounts {
+        Some(a) => a.vouch(&mut v),
+        None => tehas_core::accounts::vouch(&mut v),
+    }
     let repo = v.pointer("/data/repository").ok_or(malformed.clone())?;
     let list = repo.get("pullRequests").ok_or(malformed.clone())?;
     let total = list

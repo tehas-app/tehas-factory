@@ -9,7 +9,7 @@ use super::prepare;
 use super::ready::ready;
 use std::path::Path;
 use tehas_core::jq::{obj, J};
-use tehas_core::plugin::manifest::CHATS;
+use tehas_core::plugin::manifest::{skill_id, CHATS};
 use tehas_core::plugin::state::Word;
 use tehas_core::plugin::Cap;
 
@@ -63,11 +63,8 @@ pub fn list(
         match skills_of(x, home, get, &name, chat) {
             Ok(entries) => {
                 let bytes: usize = entries.iter().map(|e| e.text.len()).sum();
-                if total + bytes > TOTAL_MAX {
-                    out.left_out.push((
-                        name,
-                        format!("its skills would pass {TOTAL_MAX} bytes of skills in all"),
-                    ));
+                if let Err(why) = fits_total(total, bytes) {
+                    out.left_out.push((name, why));
                 } else {
                     total += bytes;
                     out.entries.extend(entries);
@@ -77,6 +74,16 @@ pub fn list(
         }
     }
     out
+}
+
+/// Whether `bytes` of skill text still fit once `total` of them are taken.
+fn fits_total(total: usize, bytes: usize) -> Result<(), String> {
+    if total + bytes > TOTAL_MAX {
+        return Err(format!(
+            "its skills would pass {TOTAL_MAX} bytes of skills in all"
+        ));
+    }
+    Ok(())
 }
 
 /// One ready plugin's granted skills for `chat`, or why none are listed.
@@ -90,22 +97,25 @@ fn skills_of(
     let r = ready(x, home, get, name)?;
     let (pin, grants, m) = (&r.pin, &r.grants, &r.manifest);
     let mut entries = Vec::new();
-    for s in &m.skills {
-        let granted = grants.caps.contains(&Cap::Skill(s.id.clone()));
-        let for_chat = chat.is_none_or(|c| s.chats.iter().any(|h| h == c));
-        if !granted || !for_chat {
+    for path in &m.skills {
+        let Some(id) = skill_id(path) else { continue };
+        if !grants.caps.contains(&Cap::Skill(id.to_string())) {
             continue;
         }
-        let text = prepare::skill_text(x, home, &pin.name, &pin.commit, &s.path)?;
+        let f = prepare::skill_file(x, home, &pin.name, &pin.commit, path)?;
+        // A skill with no chats shows in none, even when no chat is asked.
+        if f.chats.is_empty() || chat.is_some_and(|c| !f.chats.iter().any(|h| h == c)) {
+            continue;
+        }
         entries.push(Entry {
             plugin: pin.name.clone(),
             label: m.label.clone(),
             commit: pin.commit.clone(),
-            id: s.id.clone(),
-            about: s.about.clone(),
-            chats: s.chats.clone(),
-            sha256: prepare::sha256(text.as_bytes()),
-            text,
+            id: id.to_string(),
+            about: f.about,
+            chats: f.chats,
+            sha256: prepare::sha256(f.text.as_bytes()),
+            text: f.text,
         });
     }
     Ok(entries)
@@ -172,21 +182,27 @@ mod tests {
     use super::super::exec::fake::Fake;
     use super::super::prepare::tests::{good, C, URL};
     use super::*;
-    use tehas_core::plugin::skill;
     use tehas_core::plugin::state::State;
     use tehas_core::testdir::TestDir;
 
-    const GRILL: &str = "### Interview\n\nOne question at a time.\n";
-    const SPEC: &str = "### Specify\n\nProblem, solution, criteria.\n";
+    const GRILL: &str =
+        "---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Interview\n\nOne question at a time.\n";
+    const SPEC: &str =
+        "---\ndescription: Write the spec\nchats: [obeya, wizard, assistant, plugin]\n---\n### Spec\n\nWrite it down.\n";
 
+    /// A 2.2 manifest: the skills are paths, and their about and chats live
+    /// in the file's own frontmatter (#3371).
     fn manifest() -> String {
-        r#"{"plugin": 1, "name": "floorplan", "label": "Spec interview", "asks": ["skill:grill", "skill:spec"],
-            "skills": [
-              {"id": "grill", "about": "Interview the person", "path": "skills/grill.md", "chats": ["obeya", "wizard"]},
-              {"id": "spec", "about": "Write the specification", "path": "skills/spec.md", "chats": ["assistant"]}
-            ]}"#
-        .to_string()
+        r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Spec interview",
+            "asks": ["skill:grill", "skill:spec"],
+            "skills": ["skills/grill/SKILL.md", "skills/spec/SKILL.md"]}"#
+            .to_string()
     }
+
+    const FILES: [(&str, &str); 2] = [
+        ("skills/grill/SKILL.md", GRILL),
+        ("skills/spec/SKILL.md", SPEC),
+    ];
 
     /// A home with the plugin ready at the pin, as tehas update leaves it.
     fn ready(name: &str, m: &str, files: &[(&str, &str)]) -> (TestDir, Fake) {
@@ -208,49 +224,86 @@ mod tests {
         }
     }
 
-    fn ids(l: &Listing) -> Vec<&str> {
-        l.entries.iter().map(|e| e.id.as_str()).collect()
+    /// A 2.2 plugin's granted skills are listed with the about and the chats
+    /// of each file's frontmatter, and the text after it.
+    #[test]
+    fn a_2_x_plugin_lists_its_skills_from_their_frontmatter() {
+        let (home, mut x) = ready("skills-2x", &manifest(), &FILES);
+        let get = settings("skill:grill skill:spec");
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.left_out, []);
+        let grill = "### Interview\n\nOne question at a time.\n";
+        assert_eq!(
+            l.entries[0],
+            Entry {
+                plugin: "floorplan".into(),
+                label: "Spec interview".into(),
+                commit: C.into(),
+                id: "grill".into(),
+                about: "Interview the person".into(),
+                chats: vec!["obeya".into(), "wizard".into()],
+                text: grill.into(),
+                sha256: prepare::sha256(grill.as_bytes()),
+            }
+        );
+        assert_eq!(l.entries[1].id, "spec");
+        assert_eq!(l.entries[1].about, "Write the spec");
+        assert_eq!(l.entries[1].chats, CHATS);
+        assert_eq!(l.entries.len(), 2);
     }
 
+    /// For one chat, a skill is listed when its chats hold it; a skill not
+    /// granted is never listed.
     #[test]
-    fn the_granted_skills_are_read_again_from_the_pin_for_each_chat() {
-        let m = manifest();
-        let files = [("skills/grill.md", GRILL), ("skills/spec.md", SPEC)];
-        let (home, mut x) = ready("skills-list", &m, &files);
+    fn a_skill_is_listed_for_its_chats_and_when_granted() {
+        let (home, mut x) = ready("skills-chat", &manifest(), &FILES);
         let get = settings("skill:grill skill:spec");
-        let all = list(&mut x, &home, &get, None);
-        assert_eq!(ids(&all), ["grill", "spec"]);
-        assert_eq!(all.left_out, []);
-        let e = &all.entries[0];
+        let ids = |l: &Listing| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         assert_eq!(
-            (
-                e.plugin.as_str(),
-                e.label.as_str(),
-                e.commit.as_str(),
-                e.text.as_str()
-            ),
-            ("floorplan", "Spec interview", C, GRILL)
+            ids(&list(&mut x, &home, &get, Some("wizard"))),
+            ["grill", "spec"]
         );
-        assert_eq!(e.sha256, prepare::sha256(GRILL.as_bytes()));
-        assert!(x.ran_any(&format!("cat-file blob {C}:skills/grill.md")));
-        assert_eq!(ids(&list(&mut x, &home, &get, Some("wizard"))), ["grill"]);
         assert_eq!(ids(&list(&mut x, &home, &get, Some("assistant"))), ["spec"]);
-        let only = settings("skill:grill");
-        assert_eq!(ids(&list(&mut x, &home, &only, None)), ["grill"]);
+        let (home, mut x) = ready("skills-grant", &manifest(), &FILES);
+        let get = settings("skill:grill");
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(ids(&l), ["grill"]);
+    }
+
+    /// #3371's fallback: a granted skill whose frontmatter has no chats is
+    /// listed for no chat, nor with no chat given; the plugin is not left out.
+    #[test]
+    fn a_skill_with_no_chats_shows_in_no_chat() {
+        let bare = "---\ndescription: Write the spec\n---\n### Spec\n";
+        let files = [
+            ("skills/grill/SKILL.md", GRILL),
+            ("skills/spec/SKILL.md", bare),
+        ];
+        let get = settings("skill:grill skill:spec");
+        let ids = |l: &Listing| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        for chat in [None, Some("obeya"), Some("assistant"), Some("plugin")] {
+            let (home, mut x) = ready("skills-nochats", &manifest(), &files);
+            let l = list(&mut x, &home, &get, chat);
+            assert_eq!(l.left_out, [], "{chat:?}");
+            let want: &[&str] = if matches!(chat, None | Some("obeya")) {
+                &["grill"]
+            } else {
+                &[]
+            };
+            assert_eq!(ids(&l), want, "{chat:?}");
+        }
     }
 
     #[test]
     fn a_plugin_is_left_out_when_what_update_read_is_not_there_now() {
         let m = manifest();
-        let files = [("skills/grill.md", GRILL), ("skills/spec.md", SPEC)];
         let get = settings("skill:grill skill:spec");
 
-        let (home, mut x) = ready("skills-moved", &m, &files);
+        let (home, mut x) = ready("skills-moved", &m, &FILES);
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some("0".repeat(64));
         prepare::write_state(&home, "floorplan", &s).unwrap();
         let l = list(&mut x, &home, &get, None);
-        assert_eq!(ids(&l), Vec::<&str>::new());
         assert_eq!(
             l.left_out,
             [(
@@ -259,65 +312,62 @@ mod tests {
             )]
         );
 
-        let bad = [("skills/grill.md", "a\u{1b}[2Jb"), ("skills/spec.md", SPEC)];
-        let (home, mut x) = ready("skills-bad", &m, &bad);
-        let l = list(&mut x, &home, &get, None);
-        assert_eq!(l.entries, []);
-        assert!(l.left_out[0].1.contains("skills/grill.md"), "{l:?}");
-
-        let (home, mut x) = ready("skills-unready", &m, &files);
+        // A skill file that breaks a rule is refused by tehas update, not
+        // here: ops/src/plugin/prepare.rs holds that test.
+        let (home, mut x) = ready("skills-unready", &m, &FILES);
         prepare::write_state(&home, "floorplan", &State::new(Word::Building, C)).unwrap();
         assert_eq!(list(&mut x, &home, &get, None), Listing::default());
     }
 
-    /// A manifest of `n` skills `a`, `b`, ... at `<id>.md`, and its grants.
-    fn many(n: u8) -> (String, String) {
-        let ids: Vec<String> = (0..n).map(|i| ((b'a' + i) as char).to_string()).collect();
-        let skills: Vec<String> = ids
-            .iter()
-            .map(|i| {
-                format!(r#"{{"id": "{i}", "about": "A", "path": "{i}.md", "chats": ["obeya"]}}"#)
-            })
-            .collect();
-        let asks: Vec<String> = ids.iter().map(|i| format!(r#""skill:{i}""#)).collect();
-        let m = format!(
-            r#"{{"plugin": 1, "name": "floorplan", "label": "Many", "asks": [{}], "skills": [{}]}}"#,
-            asks.join(", "),
-            skills.join(", ")
-        );
-        let grants = ids
-            .iter()
-            .map(|i| format!("skill:{i}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        (m, grants)
+    /// A skill written with `#` headings is listed with them moved down so
+    /// they start at `###`, and its sha256 is of the text a chat gets.
+    #[test]
+    fn a_skill_is_listed_with_its_headings_demoted() {
+        let top = "---\ndescription: Interview the person\nchats: [obeya]\n---\n# Interview\n\n## Steps\n";
+        let files = [
+            ("skills/grill/SKILL.md", top),
+            ("skills/spec/SKILL.md", SPEC),
+        ];
+        let (home, mut x) = ready("skills-demote", &manifest(), &files);
+        let get = settings("skill:grill");
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.left_out, []);
+        let want = "### Interview\n\n#### Steps\n";
+        assert_eq!(l.entries[0].text, want);
+        assert_eq!(l.entries[0].sha256, prepare::sha256(want.as_bytes()));
     }
 
+    /// One skill at its file cap still fits the total on its own.
+    #[test]
+    fn a_skill_at_its_cap_fits_the_total() {
+        assert_eq!(fits_total(0, tehas_core::plugin::skill::BYTES_MAX), Ok(()));
+    }
+
+    /// The total bound: one byte under is in, one over is out whole.
     #[test]
     fn skills_past_the_total_leave_their_plugin_out_whole() {
-        let full = "x".repeat(skill::BYTES_MAX);
-        let names: Vec<String> = (0..5u8)
-            .map(|i| format!("{}.md", (b'a' + i) as char))
-            .collect();
-        let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), full.as_str())).collect();
-
-        let (m, g) = many(4);
-        let (home, mut x) = ready("skills-total", &m, &files[..4]);
-        assert_eq!(list(&mut x, &home, &settings(&g), None).entries.len(), 4);
-
-        let (m, g) = many(5);
-        let (home, mut x) = ready("skills-over", &m, &files);
-        let l = list(&mut x, &home, &settings(&g), None);
-        assert_eq!(l.entries, []);
-        assert!(l.left_out[0].1.contains("8192"), "{l:?}");
+        assert_eq!(fits_total(0, 4096), Ok(()));
+        assert_eq!(fits_total(TOTAL_MAX - 1, 1), Ok(()));
+        assert!(fits_total(TOTAL_MAX, 1).unwrap_err().contains("8192"));
+        assert!(fits_total(TOTAL_MAX - 1, 2).unwrap_err().contains("8192"));
     }
 
     #[test]
     fn the_json_has_the_fields_of_the_api_sample() {
-        let m = manifest();
-        let files = [("skills/grill.md", GRILL), ("skills/spec.md", SPEC)];
-        let (home, mut x) = ready("skills-json", &m, &files);
-        let l = list(&mut x, &home, &settings("skill:grill"), Some("wizard"));
+        let l = Listing {
+            chat: Some("wizard".into()),
+            entries: vec![Entry {
+                plugin: "floorplan".into(),
+                label: "Spec interview".into(),
+                commit: C.into(),
+                id: "grill".into(),
+                about: "Interview the person".into(),
+                chats: vec!["obeya".into(), "wizard".into()],
+                text: GRILL.into(),
+                sha256: prepare::sha256(GRILL.as_bytes()),
+            }],
+            left_out: vec![],
+        };
         let got: serde_json::Value = serde_json::from_str(&l.json().dump()).unwrap();
         let sample: serde_json::Value =
             serde_json::from_str(include_str!("../../../../api/plugin-skills.sample.json"))

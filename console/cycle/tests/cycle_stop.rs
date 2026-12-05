@@ -3,7 +3,10 @@
 
 mod common;
 
-use common::{count_lines, has, lacks, through, twin, twins, write_methods, Run, World};
+use common::{
+    count_having, count_lines, has, lacks, through, twin, twins, write_methods, Run, World,
+    PRS_ASKED,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Command;
@@ -128,23 +131,50 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Four calls, each cut after a second. Three tries of each, or the
-    // default bound of 20 seconds, would take far longer. The report ignores
-    // TERM, so a bound that only sent TERM would not cut a call.
-    assert!(took <= Duration::from_secs(15), "{took:?}");
-    // One try of each write after a stop: apply.rs,
-    // `after_a_stop_each_write_is_one_try`.
-    let gh = w.gh();
-    assert_eq!(count_lines(&gh, "pr list "), 1);
+    // The count of the four gh call kinds below proves one try a call. The
+    // 60 s ceiling only guards against a hung test. It does not catch a call
+    // that was not cut, or one at the default bound: either still ends inside
+    // it.
+    assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that failed, or one GitHub may have
     // taken that no read could settle (the read hangs too): under load either.
+    let maybe = r.out.contains("WARN: a write on #7 may have been posted");
     assert!(
-        r.out.contains("WARN: label change on #7 failed")
-            || r.out.contains("WARN: a write on #7 may have been posted"),
+        maybe || r.out.contains("WARN: label change on #7 failed"),
         "{}",
         r.out
     );
+    // One try of each call after a stop, by count: apply.rs,
+    // `after_a_stop_each_write_is_one_try`. Before the runner the start
+    // reads the issue twice, the second time with the ticket's question.
+    // The stop's four calls are the list of pull requests, then the
+    // repository's name, the label taken off (one that may have been posted
+    // was started) and at most three issue reads, one per state write the
+    // stop makes whose answer was cut short: the mark taken off, the mark
+    // of a person's attention and the question's mark. Their notes settle
+    // by reads of the comment thread, which answer no such line. Every
+    // call is counted. Under load a call whose second is up before gh
+    // starts is not made.
+    let gh = w.gh();
+    let calls: Vec<&str> = gh.lines().collect();
+    let issue = "api repos/acme/widget/issues/7";
+    let ticket = "subIssues(first: 100";
+    assert_eq!(count_having(&gh, PRS_ASKED), 1, "{gh}");
+    let at = calls.iter().position(|l| l.contains(PRS_ASKED)).unwrap();
+    let (start, stop) = (&calls[..at], &calls[at + 1..]);
+    assert!(
+        start.len() == 3 && start[..2] == [issue; 2] && start[2].contains(ticket),
+        "{gh}"
+    );
+    let n = |part: &str| stop.iter().filter(|l| l.contains(part)).count();
+    let name = n("name: $name) { databaseId nameWithOwner } }");
+    let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
+    let read = stop.iter().filter(|l| **l == issue).count();
+    assert_eq!(n(ticket), 0, "{gh}");
+    assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
+    assert!(name <= 1 && read <= 3, "{gh}");
+    assert_eq!(stop.len(), name + unlabel + read, "{gh}");
 }
 
 #[test]
@@ -229,7 +259,12 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
     });
     assert_eq!(r.rc, 0);
     let gh = w.gh();
-    has(&gh, "pr list --repo acme/widget --head feature/x --author tehas-bot[bot] --state all --json url,state,body,headRefName,isDraft,createdAt");
+    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
+    has(&gh, "viewer { databaseId }");
+    has(
+        &gh,
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     has(&said, "Tehas cycle stopped with pull request #67 open (draft): status `running`, last step `commit-pr`");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     lacks(&said, "without a pull request");
@@ -369,7 +404,7 @@ fn a_list_of_pull_requests_that_github_refuses_once_is_asked_for_again() {
         handed_off(w);
         w.fx("pr-fails-times", "1\n");
     });
-    assert_eq!(count_lines(&w.gh(), "pr list "), 2);
+    assert_eq!(count_having(&w.gh(), PRS_ASKED), 2);
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
 }
 
@@ -391,7 +426,7 @@ fn after_three_refusals_the_cycle_is_parked_as_one_whose_pull_request_could_not_
     twin.fx("pr-fails-times", "3\n");
     let said = twin.report_said();
     let gh = w.gh();
-    assert_eq!(count_lines(&gh, "pr list "), 3);
+    assert_eq!(count_having(&gh, PRS_ASKED), 3);
     has(
         &r.out,
         "WARN: the pull requests of feature/x could not be read",

@@ -50,6 +50,19 @@ pub fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
+/// The label of a port word, such as `Act::Plan`, as `host/labels.tsv`
+/// names it: the table owns the word, so the tests write no label of their
+/// own (R1).
+pub fn label_of(word: &str) -> String {
+    include_str!("../../../host/labels.tsv")
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 4 && f[3] == word).then(|| f[0].to_string())
+        })
+        .unwrap_or_else(|| panic!("the table names {word}"))
+}
+
 /// A call as main() makes it: a usage error is 64 with its line.
 pub fn call_at(home: &Path, now: i64, args: &[&str]) -> Result<Value, (u8, String)> {
     call_word_at(home, now, args, args[0])
@@ -163,30 +176,55 @@ pub fn approve(home: &Path, issue: i64, by: &str, how: &str) -> i64 {
     let at = next_at();
     let n = issue.to_string();
     let at_s = at.to_string();
-    let mut args = vec![
-        "approval-record",
-        &n,
-        "--at",
-        &at_s,
-        "--by",
-        by,
-        "--how",
-        how,
-        "--body-sha",
-        SHA,
-    ];
-    if how == "approved" || crate::approval::is_millwright(how) {
-        args.extend(["--label", "tehas:ready"]);
+    // One row of this issue, as the verb takes it: the label for a granting
+    // how, and the event pair the claim gives a person's row.
+    let row = |at: &str, how: &str| -> Vec<String> {
+        let mut a = vec![
+            "approval-record".to_string(),
+            n.clone(),
+            "--at".to_string(),
+            at.to_string(),
+            "--by".to_string(),
+            by.to_string(),
+            "--how".to_string(),
+            how.to_string(),
+            "--body-sha".to_string(),
+            SHA.to_string(),
+        ];
+        if how == "approved" || crate::approval::is_millwright(how) {
+            a.extend(["--label", "tehas:ready"].map(str::to_string));
+        }
+        // A person's row carries the proof the claim gives it, so a start of
+        // it is not the proof-less row of before the fix.
+        if how == "approved" {
+            a.extend(["--event-id", "LE_1", "--label-id", "LA_1"].map(str::to_string));
+        }
+        if how == "refresh" {
+            a.extend(
+                [
+                    "--refresh-pr",
+                    "40",
+                    "--refresh-head",
+                    "0123456789abcdef0123456789abcdef01234567",
+                ]
+                .map(str::to_string),
+            );
+        }
+        a
+    };
+    let mut a = row(&at_s, how);
+    if how == "outage-retry" {
+        // The retry row rests on a proven root, as the claim reads the
+        // parked cycle's own start off the store.
+        let root = (at - 60).to_string();
+        let root_row = row(&root, "approved");
+        let root_row: Vec<&str> = root_row.iter().map(String::as_str).collect();
+        ok(home, &root_row);
+        a.push("--rests-issue-at".to_string());
+        a.push(root);
     }
-    if how == "refresh" {
-        args.extend([
-            "--refresh-pr",
-            "40",
-            "--refresh-head",
-            "0123456789abcdef0123456789abcdef01234567",
-        ]);
-    }
-    ok(home, &args);
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    ok(home, &a);
     at
 }
 
@@ -728,27 +766,22 @@ fn a_constraint_failure_is_exit_1_conflict_not_78() {
 
 #[test]
 fn files_are_read_before_the_write_lock() {
-    // The second half waits a held lock out on purpose, so its sleeps are
-    // fractions of the bound this process has rather than fixed milliseconds:
-    // the verb must still be waiting when the file changes, at either bound.
+    // The verb must judge the file before it asks for the write lock: the
+    // bytes it answered with are the bytes it read, not the bytes there
+    // when it gets the lock. Sleeps of a quarter of the write bound timed
+    // this until a descheduled thread made a false red in #3476; the store
+    // now says when it sits on the lock (the notice of
+    // `crate::tests::TEST_BUSY_PREFIX`, one line per first look), and the
+    // change and the release follow that word. The verb runs as a host
+    // runs it; the parent lets go the moment it has read the line.
+    use std::io::{BufRead, BufReader, Read};
     let home = home("files-first");
     let (_lock, attempt) = start(&home, 7);
     let result = write_file(&home, "result.json", b"not json");
     let holder = writer_lock(&home);
-    // While the verb waits for the lock the file becomes a good result. The
-    // verb judged it before it asked for the lock, so the old bytes count.
-    let quarter = db::write_bound() / 4;
-    let path = result.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(quarter);
-        fs::write(&path, br#"{"schemaVersion":3}"#).unwrap();
-        std::thread::sleep(quarter);
-        drop(holder);
-    });
     let a = attempt.to_string();
-    let v = ok(
-        &home,
-        &[
+    let mut child = std::process::Command::new(crate::tests::store_binary())
+        .args([
             "cycle-end",
             "7",
             "--attempt",
@@ -757,9 +790,57 @@ fn files_are_read_before_the_write_lock() {
             "closed",
             "--result",
             result.to_str().unwrap(),
-        ],
-    );
-    t.join().unwrap();
+        ])
+        .env_clear()
+        .env("TEHAS_HOME", home.path())
+        .env(db::TEST_BUSY_REPORT, "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The store's own word that it sits on the lock. It asks for the lock
+    // after it has read the file, so once this line is read the old bytes
+    // are judged, whatever the scheduler does between.
+    let mut waiting = false;
+    {
+        let err = child.stderr.take().unwrap();
+        let mut reader = BufReader::new(err);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 {
+            if line.starts_with(crate::tests::TEST_BUSY_PREFIX) {
+                waiting = true;
+                break;
+            }
+            line.clear();
+        }
+    }
+    if !waiting {
+        let status = child.wait().unwrap();
+        let mut out = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            stdout.read_to_string(&mut out).unwrap();
+        }
+        panic!("cycle-end answered {status:?} without saying it waited for the write lock: {out}");
+    }
+    // While the verb waits for the lock the file becomes a good result. The
+    // verb judged it before it asked for the lock, so the old bytes count;
+    // a verb that judged it after the lock would answer with these.
+    fs::write(&result, br#"{"schemaVersion":3}"#).unwrap();
+    drop(holder);
+    let status = child.wait().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "cycle-end: {status:?} {out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["api"], 1);
+    assert_eq!(v["verb"], "cycle-end");
+    assert_eq!(v["ok"], true);
     assert_eq!(v["result"], "unreadable");
     assert_eq!(count(&home, "cycle_results"), 0);
     // A brief that cannot be used is refused without waiting for the lock.

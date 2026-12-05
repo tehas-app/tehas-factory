@@ -19,14 +19,9 @@ const USAGE: &str = "usage: tehas blockers [--json]";
 
 /// Whether the arguments ask for `--json`, or 64 with the usage.
 pub fn words(given: &[String]) -> Result<bool, u8> {
-    match given {
-        [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
-        _ => {
-            eprintln!("{USAGE}");
-            Err(64)
-        }
-    }
+    crate::commands::json_only(given).inspect_err(|_| {
+        eprintln!("{USAGE}");
+    })
 }
 
 /// What holds `n` at the end of a chain.
@@ -46,7 +41,7 @@ fn end_of(record: &Record, n: u64) -> Value {
             .cloned()
             .unwrap_or_else(|| Reason::new(code::OTHER, "the poll did not read what holds it")),
     };
-    json!({"issue": n, "start": false, "reason": reason.to_value()})
+    json!({"issue": n, "start": false, "reason": reason})
 }
 
 /// The object `--json` prints of a record, `api` and `state` first.
@@ -258,7 +253,7 @@ mod tests {
     #[test]
     fn it_takes_json_alone() {
         assert_eq!(words(&[]), Ok(false));
-        assert_eq!(words(&["--json".to_string()]), Ok(true));
+        assert_eq!(words(&[crate::commands::JSON_FLAG.to_string()]), Ok(true));
         assert_eq!(words(&["x".to_string()]), Err(64));
     }
 }

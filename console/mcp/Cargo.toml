@@ -4,8 +4,7 @@
 name = "tehas-mcp"
 version = "0.1.0"
 edition = "2021"
-# The oldest compiler that knows what the source uses (Option::is_none_or).
-rust-version = "1.82"
+rust-version.workspace = true
 publish = false
 # The one test target below is listed by hand and nothing else under tests/ is
 # discovered: each of the nine suite files is a module of tests/main.rs, and
@@ -39,3 +38,7 @@ sha2 = "0.10"
 tehas-core = { path = "../core", features = ["mask"] }
 tehas-github = { path = "../github" }
 tehas-ports = { path = "../ports" }
+
+[dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }

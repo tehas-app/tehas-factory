@@ -81,6 +81,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_INDEX_START_CMD", "a test's start of the index"),
     ("TEHAS_INDEX_LOCK_WAIT", "a test's bound on the index lock"),
     ("TEHAS_DEV_LOCK_WAIT", "a test's bound on the dev lock"),
+    (
+        "TEHAS_DEV_TOKEN_WAIT",
+        "a test's bound on the wait for a caller's token",
+    ),
     ("TEHAS_CYCLE_START_CMD", "a test's start of a cycle"),
     ("TEHAS_CYCLE_STOP_CMD", "a test's stop of a cycle"),
     (
@@ -143,6 +147,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     (
         "TEHAS_GITHUB_APP_KEY",
         "handed by tehas setup for a key it has not installed yet",
+    ),
+    (
+        "TEHAS_MANAGER_NAME",
+        "written by a program that manages the factory, its own name, shown by tehas health",
     ),
     (
         "TEHAS_MANAGER_VERSION",

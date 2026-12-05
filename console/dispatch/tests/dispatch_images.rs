@@ -122,8 +122,11 @@ fn commented(w: &World) {
 fn reviewed(w: &World, ticked: &str, login: &str) {
     w.fx_json(
         "pulls.json",
-        &json!([{"number": 30, "headRefName": "feature/issue-7-search", "body": "",
-            "author": {"login": "tehas-bot[bot]", "databaseId": BOT}}]),
+        &serde_json::from_str::<Value>(&words::render(
+            include_str!("fixtures/templates/bot-pull-30.json"),
+            &[("@BOT@", &BOT.to_string())],
+        ))
+        .unwrap(),
     );
     w.fx_json(
         "icomments-30.json",
@@ -373,7 +376,10 @@ fn a_start_by_the_clean_start_box_carries_the_comment_an_allowed_account_wrote_a
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}\nGH:\n{}", r.out, w.gh());
     assert_eq!(started(&w), "7", "{}", r.out);
-    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     assert_eq!(w.at_mark(r#"has("comment_links")"#), "false");
     // The pull request's comment and the reply that ticked the box.
     assert_eq!(w.at_mark(".retry_context | length"), "2");
@@ -421,7 +427,10 @@ fn a_start_by_the_issue_alone_box_names_no_comment_link_and_no_retry_context() {
     assert_eq!(started(&w), "7");
     assert_eq!(w.at_mark(".how"), "reply");
     lacks(&w.gh(), "pr list");
-    lacks(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    lacks(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     assert_eq!(
         w.at_mark(r#"[has("comment_links"), has("retry_context")]"#),
         "[false,false]"
@@ -486,7 +495,10 @@ fn a_park_of_the_old_two_boxes_still_gives_the_clean_start_its_pull_requests_com
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(started(&w), "7", "{}", r.out);
-    has(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     assert_eq!(w.at_mark(r#"has("comment_links")"#), "false");
     // The pull request's comment and the reply that ticked the box.
     assert_eq!(w.at_mark(".retry_context | length"), "2");
@@ -502,7 +514,10 @@ fn under_the_issue_alone_box_a_start_reads_neither_the_issues_comments_nor_the_p
     assert_eq!(w.poll().rc, 0);
     assert_eq!(started(&w), "7");
     lacks(&w.gh(), "pr list");
-    lacks(&w.gh(), "states: [OPEN, CLOSED, MERGED]");
+    lacks(
+        &w.gh(),
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     assert_eq!(
         w.at_mark(r#"[has("comment_links"), has("retry_context")]"#),
         "[false,false]"

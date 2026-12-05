@@ -1099,7 +1099,7 @@
    }
   },
   {
-   "case": "the pause label stops planning",
+   "case": "the pause flag stops planning",
    "snapshot": {
     "ready": [],
     "endpoint": {
@@ -1134,12 +1134,10 @@
       }
      }
     },
-    "control": {
-     "labels": [
-      {
-       "name": "tehas:pause"
-      }
-     ]
+    "pause_flag": {
+     "by": "boss",
+     "at": "2026-10-15T10:00:00Z",
+     "reason": "weekend"
     }
    },
    "expect": {
@@ -1634,7 +1632,7 @@
    "expect": {
     "exit": 1,
     "log": [
-     "ERROR: gh issue view failed"
+     "ERROR: the issue #7 could not be read before its planning turn"
     ],
     "nothing": true
    }
@@ -2127,6 +2125,60 @@
     "actions": [
      {
       "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a plan label with no event id opens no session",
+   "snapshot": {
+    "ready": [],
+    "endpoint": {
+     "end": "main"
+    },
+    "plans": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:plan"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:plan"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "id": null
+       }
+      ],
+      "view": {
+       "title": "Faster search",
+       "body": "Make it fast."
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:plan grants nothing: its label event carries no id"
+    ],
+    "log_lacks": [
+     "start planning #7"
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
      }
     ]
    }

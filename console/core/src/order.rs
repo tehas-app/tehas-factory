@@ -1,6 +1,6 @@
 //! The start order `tehas order` sets: the issues to start first, kept in the
 //! state store (table `start_order`, store verbs `order-show`, `order-set` and
-//! `order-clear`). The store answers a reading as the object `value` gives;
+//! `order-clear`). The store answers a reading as the object `json` gives;
 //! the console, the dispatcher and the health page read it back with
 //! `Reading::of`, so all of them give the same answer for the same row.
 //!
@@ -15,8 +15,9 @@
 //! ready issues as it would alone.
 
 use crate::limit::oneline;
+use crate::loose::{self, Loose};
 use crate::time::{from_iso_jq, iso};
-use serde_json::{json, Value};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The most issues an order holds.
 pub const MAX_ISSUES: usize = 200;
@@ -60,7 +61,8 @@ impl Reading {
     }
 
     /// The order in force: only an `ok` reading has one.
-    pub fn in_force(&self) -> Option<&Order> {
+    #[cfg(test)]
+    fn in_force(&self) -> Option<&Order> {
         match self {
             Reading::Ok(o) => Some(o),
             _ => None,
@@ -71,58 +73,12 @@ impl Reading {
     /// the order with no field that has no value: what the store answers and
     /// `tehas status --json` publishes.
     pub fn json(&self) -> String {
-        let mut parts = vec![format!("\"state\":\"{}\"", self.state())];
-        if let Reading::Ok(o) | Reading::Expired(o) = self {
-            parts.push(format!("\"issues\":{}", json!(o.issues)));
-            parts.push(format!("\"only\":{}", o.only));
-            if let Some(u) = o.until {
-                parts.push(format!("\"until\":{}", json!(iso(u))));
-            }
-            if let Some(r) = &o.reason {
-                parts.push(format!("\"reason\":{}", json!(r)));
-            }
-        }
-        format!("{{{}}}", parts.join(","))
-    }
-
-    pub fn value(&self) -> Value {
-        serde_json::from_str(&self.json()).unwrap_or_else(|_| json!({"state": "unreadable"}))
+        serde_json::to_string(self).unwrap_or_else(|_| "{\"state\":\"unreadable\"}".into())
     }
 
     /// The reading of an object `json` made. Anything else is unreadable.
-    pub fn of(v: &Value) -> Reading {
-        let state = v.get("state").and_then(Value::as_str);
-        if state == Some("none") {
-            return Reading::None;
-        }
-        let order = || -> Option<Order> {
-            let issues: Option<Vec<u64>> = v
-                .get("issues")?
-                .as_array()?
-                .iter()
-                .map(Value::as_u64)
-                .collect();
-            let until = match v.get("until") {
-                None => None,
-                Some(u) => Some(from_iso_jq(u.as_str()?)?),
-            };
-            let reason = match v.get("reason") {
-                None => None,
-                Some(r) => Some(r.as_str()?.to_string()),
-            };
-            let o = Order {
-                issues: issues?,
-                only: v.get("only")?.as_bool()?,
-                until,
-                reason,
-            };
-            o.check().ok().map(|()| o)
-        };
-        match (state, order()) {
-            (Some("ok"), Some(o)) => Reading::Ok(o),
-            (Some("expired"), Some(o)) => Reading::Expired(o),
-            _ => Reading::Unreadable,
-        }
+    pub fn of<'de, D: Deserializer<'de>>(doc: D) -> Reading {
+        loose::object(doc).map_or(Reading::Unreadable, Doc::reading)
     }
 
     /// The words `tehas order` and `tehas status` print.
@@ -159,6 +115,89 @@ impl Reading {
             }
         };
         format!("order     {words}")
+    }
+}
+
+/// A reading as the store answers it, each field in the one shape it takes:
+/// a field of null or of another type is no value. `until` and `reason` may
+/// be left out, but one that is there and null is no order.
+#[derive(Deserialize)]
+struct Doc {
+    #[serde(default)]
+    state: Loose<String>,
+    #[serde(default)]
+    issues: Loose<Vec<u64>>,
+    #[serde(default)]
+    only: Loose<bool>,
+    #[serde(default, deserialize_with = "loose::present")]
+    until: Option<Loose<String>>,
+    #[serde(default, deserialize_with = "loose::present")]
+    reason: Option<Loose<String>>,
+}
+
+impl Doc {
+    /// The reading: `none` whatever else is there, `ok` or `expired` with an
+    /// order that may be kept, and anything else unreadable.
+    fn reading(self) -> Reading {
+        let state = self.state.0.clone();
+        if state.as_deref() == Some("none") {
+            return Reading::None;
+        }
+        match (state.as_deref(), self.order()) {
+            (Some("ok"), Some(o)) => Reading::Ok(o),
+            (Some("expired"), Some(o)) => Reading::Expired(o),
+            _ => Reading::Unreadable,
+        }
+    }
+
+    fn order(self) -> Option<Order> {
+        let until = match self.until {
+            None => None,
+            Some(Loose(u)) => Some(from_iso_jq(&u?)?),
+        };
+        let reason = match self.reason {
+            None => None,
+            Some(Loose(r)) => Some(r?),
+        };
+        let o = Order {
+            issues: self.issues.0?,
+            only: self.only.0?,
+            until,
+            reason,
+        };
+        o.check().ok().map(|()| o)
+    }
+}
+
+/// A reading as [`Reading::json`] prints it: `state`, then the order's
+/// fields in this order, none that has no value.
+#[derive(Serialize)]
+struct Shown<'a> {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<&'a [u64]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+impl Serialize for Reading {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let order = match self {
+            Reading::Ok(o) | Reading::Expired(o) => Some(o),
+            Reading::None | Reading::Unreadable => None,
+        };
+        Shown {
+            state: self.state(),
+            issues: order.map(|o| o.issues.as_slice()),
+            only: order.map(|o| o.only),
+            until: order.and_then(|o| o.until).map(iso),
+            reason: order.and_then(|o| o.reason.as_deref()),
+        }
+        .serialize(s)
     }
 }
 
@@ -210,6 +249,7 @@ pub fn list(v: &str) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const NOW: i64 = 1_793_404_800; // 2026-10-31T00:00:00Z
 
@@ -233,7 +273,7 @@ mod tests {
             r.json(),
             "{\"state\":\"ok\",\"issues\":[12,8],\"only\":true,\"until\":\"2026-11-01T00:00:00Z\",\"reason\":\"held for review\"}"
         );
-        assert_eq!(Reading::of(&r.value()), Reading::Ok(o));
+        assert_eq!(Reading::of(json!(r)), Reading::Ok(o));
     }
 
     #[test]
@@ -249,7 +289,7 @@ mod tests {
             r.said(),
             "order     expired at 2026-10-30T23:59:59Z: ready issues start lowest number first"
         );
-        assert_eq!(Reading::of(&r.value()), r);
+        assert_eq!(Reading::of(json!(r)), r);
     }
 
     #[test]
@@ -275,7 +315,7 @@ mod tests {
         ] {
             assert_eq!(Reading::of(&bad), Reading::Unreadable, "{bad}");
         }
-        assert_eq!(Reading::of(&json!({"state": "none"})), Reading::None);
+        assert_eq!(Reading::of(json!({"state": "none"})), Reading::None);
     }
 
     #[test]
@@ -283,6 +323,71 @@ mod tests {
         let r = Reading::Ok(order(&[5], true));
         assert_eq!(r.json(), "{\"state\":\"ok\",\"issues\":[5],\"only\":true}");
         assert_eq!(Reading::None.json(), "{\"state\":\"none\"}");
+    }
+
+    /// The reading as the dispatcher's snapshot holds it, as text.
+    fn snapshot(r: &Reading) -> String {
+        json!(r).to_string()
+    }
+
+    #[test]
+    fn the_snapshot_keeps_its_bytes() {
+        let o = Order {
+            until: Some(NOW + 86_400),
+            reason: Some("held \"for\" review\u{e9}".into()),
+            ..order(&[12, 8], true)
+        };
+        assert_eq!(snapshot(&Reading::Ok(o.clone())), "{\"issues\":[12,8],\"only\":true,\"reason\":\"held \\\"for\\\" reviewé\",\"state\":\"ok\",\"until\":\"2026-11-01T00:00:00Z\"}");
+        assert_eq!(snapshot(&Reading::Expired(o)), "{\"issues\":[12,8],\"only\":true,\"reason\":\"held \\\"for\\\" reviewé\",\"state\":\"expired\",\"until\":\"2026-11-01T00:00:00Z\"}");
+        assert_eq!(
+            snapshot(&Reading::Ok(order(&[], false))),
+            "{\"issues\":[],\"only\":false,\"state\":\"ok\"}"
+        );
+        assert_eq!(snapshot(&Reading::None), "{\"state\":\"none\"}");
+        assert_eq!(snapshot(&Reading::Unreadable), "{\"state\":\"unreadable\"}");
+    }
+
+    #[test]
+    fn a_reading_of_an_odd_shape_is_read_as_before() {
+        let ok = |v: serde_json::Value| Reading::of(&v);
+        assert_eq!(ok(json!(["none"])), Reading::Unreadable);
+        assert_eq!(ok(json!("none")), Reading::Unreadable);
+        assert_eq!(
+            ok(json!({"state": "none", "issues": "x", "only": 1})),
+            Reading::None
+        );
+        assert_eq!(ok(json!({"state": 7})), Reading::Unreadable);
+        for bad in [
+            json!({"state": "ok", "issues": [1], "only": false, "until": null}),
+            json!({"state": "ok", "issues": [1], "only": false, "reason": null}),
+            json!({"state": "ok", "issues": [1.0], "only": false}),
+            json!({"state": "ok", "issues": [-1], "only": false}),
+            json!({"state": "ok", "issues": 1, "only": false}),
+            json!({"state": "ok", "issues": [1], "only": "false"}),
+            json!({"state": null, "issues": [1], "only": false}),
+            json!({"state": "ok", "issues": null, "only": false}),
+            json!({"state": "ok", "issues": [1], "only": null}),
+            json!({"state": "ok", "issues": [1], "only": false, "until": 5}),
+            json!({"state": "ok", "issues": [[1]], "only": false}),
+            json!({"state": "expired"}),
+            json!(["ok", [1], false]),
+        ] {
+            assert_eq!(ok(bad.clone()), Reading::Unreadable, "{bad}");
+        }
+        assert_eq!(
+            ok(json!({"state": "ok", "issues": [4], "only": false, "more": {}})),
+            Reading::Ok(order(&[4], false))
+        );
+        assert_eq!(
+            ok(
+                json!({"state": "expired", "issues": [4], "only": true, "until": "2026-10-30T00:00:00Z", "reason": "r"})
+            ),
+            Reading::Expired(Order {
+                until: Some(NOW - 86_400),
+                reason: Some("r".into()),
+                ..order(&[4], true)
+            })
+        );
     }
 
     #[test]

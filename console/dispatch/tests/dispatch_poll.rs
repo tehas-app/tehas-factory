@@ -330,8 +330,8 @@ fn a_read_the_poll_cannot_make_ends_the_poll_with_ghs_own_words() {
     let w = world();
     // The read of the queue (src/read/run.rs) owes a 5xx one retry, so both
     // answers are armed and the poll ends on the second.
-    w.gh_fail(1, 1, "HTTP 502: Bad Gateway");
-    w.gh_fail(2, 1, "HTTP 502: Bad Gateway");
+    w.gh_fail(1, 1, common::BAD_GATEWAY);
+    w.gh_fail(2, 1, common::BAD_GATEWAY);
     // The host's shim neither retries nor waits a 5xx (test/gh_shim_test.sh),
     // and is told which gh to ask.
     w.env("TEHAS_GH_BIN", &w.t().join("bin/gh").to_string_lossy());
@@ -610,7 +610,7 @@ fn a_poll_that_starts_nothing_runs_no_analytics_and_a_poll_that_starts_one_sampl
     // poll that started something still samples the queue (#1769).
     let w = world();
     analytics_stub(&w);
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.fx("ready.json", "[]");
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
@@ -623,6 +623,6 @@ fn a_poll_that_starts_nothing_runs_no_analytics_and_a_poll_that_starts_one_sampl
     // The events of the start, then the one sample of the queue.
     assert_eq!(
         w.calls("analytics"),
-        "event 7 ready\nevent 7 started\nsample\n"
+        "event 7 ready --at 1577836800\nevent 7 started\nsample\n"
     );
 }

@@ -7,7 +7,7 @@
 name = "tehas-cycle"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [lib]
@@ -35,3 +35,7 @@ tehas-core = { path = "../core", features = ["mask"] }
 tehas-github = { path = "../github" }
 # The events a cycle raises and their dispatcher (src/events.rs).
 tehas-ports = { path = "../ports" }
+
+[dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }

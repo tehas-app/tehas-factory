@@ -11,6 +11,7 @@ use crate::end_failed::Failure;
 use crate::facts::Facts;
 use crate::host::{self, Start};
 use crate::last_attempt;
+use crate::loose::Field;
 use crate::report::{report, Action, Ask, Park, Report};
 use serde_json::Value;
 use std::fs;
@@ -18,7 +19,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
-use tehas_core::call::{run_full, store_try, GH_BOUND, GRACE};
+use tehas_core::call::{store_try, GH_BOUND, GRACE};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -32,9 +33,6 @@ use tehas_ports::{
 
 /// The comment a park posts when its question's label could not be added.
 pub const BOXES: &str = "A reply to the choices above does nothing: the label `tehas:question` could not be added (run `tehas labels` on the host). To retry, apply `tehas:ready`.";
-
-/// The read of a develop timeout's issue and the write of its note.
-const NOTE_BOUND: Duration = Duration::from_secs(30);
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -82,41 +80,18 @@ fn stop_wait() -> u64 {
     }
 }
 
-/// GitHub asked with gh, with the report's tries.
-struct Tried {
-    repo: String,
+/// The report's questions of the issue and its branch, asked through the
+/// ports with the report's tries.
+struct Tried<'a> {
     issue: u64,
     gh: Gh,
-    /// Whose pull requests the cycle's are: the app's login, as the
-    /// dispatcher names it.
-    author: String,
-}
-
-impl Tried {
-    fn call(&self, args: &[String], bound: Duration, grace: Duration) -> Option<Value> {
-        let r = run_full("gh", args, None, bound, grace, &[]);
-        r.ok().then(|| serde_json::from_str(&r.out).ok()).flatten()
-    }
-
-    fn tried(&self, args: &[String], fit: fn(&Value) -> bool) -> Option<Value> {
-        for t in 1..=self.gh.tries {
-            let got = self.call(args, self.gh.bound, self.gh.grace).filter(fit);
-            if got.is_some() {
-                return got;
-            }
-            if t < self.gh.tries {
-                std::thread::sleep(self.gh.retry_wait);
-            }
-        }
-        None
-    }
-
-    fn issue_args(&self) -> Vec<String> {
-        vec![
-            "api".into(),
-            format!("repos/{}/issues/{}", self.repo, self.issue),
-        ]
-    }
+    /// The handle the branch's changes are read through: None when the
+    /// wiring made none, and the list is then unread.
+    code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
+    /// The handles the issue's marks and its text are read through: None
+    /// when the wiring made none, and the issue is then unread.
+    tickets: Option<&'a mut dyn tehas_ports::Tickets>,
+    blueprints: Option<&'a mut dyn tehas_ports::Blueprints>,
 }
 
 /// What the post of a park question came to.
@@ -157,54 +132,70 @@ fn carries_handoff(body: &str, issue: u64) -> bool {
         .is_some_and(|l| is_handoff_marker(l, issue))
 }
 
-/// The author a cycle's pull requests are listed by: the bot's login, or the
-/// token's own account while the login is not known.
-fn author_of(bot: &str) -> String {
-    if bot.trim().is_empty() {
-        "@me".to_string()
-    } else {
-        bot.trim().to_string()
-    }
-}
-
-fn pr_list(repo: &str, branch: &str, author: &str) -> Vec<String> {
-    [
-        "pr",
-        "list",
-        "--repo",
-        repo,
-        "--head",
-        branch,
-        "--author",
-        author,
-        "--state",
-        "all",
-        "--json",
-        "url,state,body,headRefName,isDraft,createdAt",
-        "--limit",
-        "20",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
-
-impl Ask for Tried {
+impl Ask for Tried<'_> {
+    /// The handle's own changes from `branch`, in every state, read whole:
+    /// a list the site cuts, or one no try answered, is no list. A failed
+    /// read is tried again as the report's calls are; a cut one is not.
     fn prs(&mut self, branch: &str) -> Option<Vec<Value>> {
-        let args = pr_list(&self.repo, branch, &self.author);
-        Some(self.tried(&args, Value::is_array)?.as_array()?.clone())
+        use tehas_ports::{Author, ChangeFilter, ChangeState, ChangeStates, Unread};
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            author: Some(Author::Me),
+            head: Some(tehas_ports::Branch::new(branch).ok()?),
+            bodies: true,
+            ..Default::default()
+        };
+        let h = self.code_host.as_deref_mut()?;
+        for t in 1..=self.gh.tries {
+            match h.changes(&filter, tehas_ports::ALL_MAX) {
+                Ok(w) => {
+                    let list = w.into_items().into_iter().map(|d| {
+                        let state = match d.state {
+                            ChangeState::Open => "OPEN",
+                            ChangeState::Merged { .. } => "MERGED",
+                            ChangeState::Closed { .. } => "CLOSED",
+                        };
+                        let created = tehas_core::time::iso(d.created.secs());
+                        let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
+                        serde_json::json!({"url": d.link.as_str(), "state": state, "body": body,
+                            "headRefName": head, "isDraft": d.draft, "createdAt": created})
+                    });
+                    return Some(list.collect());
+                }
+                Err(Outcome::Unread(Unread::Cut)) => return None,
+                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
+    /// The issue's marks, with the report's tries: a read that fails each
+    /// time is no answer.
     fn attention(&mut self) -> Option<bool> {
-        let v = self.tried(&self.issue_args(), Value::is_object)?;
-        Some(v.get("labels").and_then(Value::as_array).is_some_and(|l| {
-            l.iter()
-                .any(|x| x.get("name").and_then(Value::as_str) == Some("needs-human-attention"))
-        }))
+        let key = TicketKey::Number(std::num::NonZeroU64::new(self.issue)?);
+        let h = self.tickets.as_deref_mut()?;
+        for t in 1..=self.gh.tries {
+            match h.ticket(&key, Depth::Cut { notes: 0 }, None) {
+                Ok(ticket) => {
+                    let marks = &ticket.digest.marks;
+                    return Some(marks.contains(&Mark::State(State::NeedsPerson)));
+                }
+                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
+                Err(_) => {}
+            }
+        }
+        None
     }
 
-    fn issue(&mut self) -> Option<Value> {
-        self.call(&self.issue_args(), NOTE_BOUND, GRACE)
+    /// The issue's body as the site holds it, one read.
+    fn issue(&mut self) -> Option<last_attempt::IssueBody> {
+        let no = tehas_ports::BlueprintNo::new(self.issue)?;
+        let b = self.blueprints.as_deref_mut()?;
+        let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
+        Some(last_attempt::IssueBody {
+            body: read.raw.map_or(Field::Null, Field::Str),
+        })
     }
 }
 
@@ -758,40 +749,6 @@ fn change_no(pr: &str) -> Option<ChangeNo> {
     ChangeNo::new(n.parse().ok()?)
 }
 
-/// The driver word of an approval row: the store writes a row with its inputs
-/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
-/// `approval_json`), and `approval-view` writes one with the word on its own.
-fn driver_of(a: &Value) -> Option<&str> {
-    a.get("driver")
-        .and_then(Value::as_str)
-        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
-}
-
-/// Whether the cycle's approval bound the lean driver: the store keeps the
-/// driver with the approval's inputs, and writes it only for lean, so a record
-/// with none anywhere is classic. The copy of the driver's record is kept for a
-/// lean run alone.
-///
-/// The facts hold the raw answer of `approval-current`, which names the two
-/// rows of the issue's latest start: `approval`, an unused one, and `current`,
-/// the one a run took. Either may be the row that bound the driver, so both are
-/// read. The `view` shape is that of `approval-view`, `{at, how, driver}`, which
-/// a reader of the published approval holds instead. An answer that is none of
-/// these - null, or one that holds the store's error - is classic: the cycle
-/// keeps no record rather than guessing at one.
-fn approved_lean(facts: &Value) -> bool {
-    let approval = facts.get("approval");
-    [
-        approval,
-        approval.and_then(|a| a.get("approval")),
-        approval.and_then(|a| a.get("current")),
-        approval.and_then(|a| a.get("view")),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|a| driver_of(a) == Some("lean"))
-}
-
 /// The driver's record of a lean run, copied out of its workspace beside the
 /// cycle's other notes, before anything of the workspace is removed. The copy is
 /// made by the one rule the protocol's files have: the file is a plain file of
@@ -1117,13 +1074,13 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     let issue = s.issue;
     let workdir = host::workdir(s);
     let now = s.now.unwrap_or_else(tehas_core::time::now);
-    let facts_json = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
+    let facts = host::facts_with(home, s, &|k: &str| std::env::var(k).unwrap_or_default());
     // The driver's record goes with the run before the workspace is cleared of
     // what only its container wrote: the record is the only account of the
     // driver's own steps, and nothing else reads it later.
-    keep_lean_state(home, &workdir, issue, approved_lean(&facts_json));
+    keep_lean_state(home, &workdir, issue, facts.approved_lean());
     clear_workspace(&workdir);
-    let facts = match Facts::from_json(&facts_json) {
+    let facts = match facts.checked() {
         Ok(f) => f,
         Err(e) => {
             log(&format!("ERROR: the end of #{issue} cannot be read: {e}"));
@@ -1135,11 +1092,24 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         }
     };
     let gh = Gh::of(s.signalled);
+    // The handles are made before the report reads: it reads the branch's
+    // changes through the code host's. With none, the list is unread, and
+    // nothing is written below.
+    let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
+    let (code_host, tickets, blueprints) = match ports.as_mut() {
+        Ok(p) => (
+            Some(p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
+            Some(p.tickets.as_mut() as &mut dyn tehas_ports::Tickets),
+            Some(p.blueprints.as_mut() as &mut dyn tehas_ports::Blueprints),
+        ),
+        Err(_) => (None, None, None),
+    };
     let mut ask = Tried {
-        repo: facts.repo.clone(),
         issue,
         gh,
-        author: author_of(&std::env::var("TEHAS_BOT_LOGIN").unwrap_or_default()),
+        code_host,
+        tickets,
+        blueprints,
     };
     let mut r = report(&facts, &mut ask);
     clear_notes(home, issue);
@@ -1157,7 +1127,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         grace: gh.grace,
         workdir: workdir.clone(),
     };
-    let ports = match handles(home, &facts.repo, gh.bound, gh.grace) {
+    let ports = match ports {
         Ok(p) => p,
         Err(e) => {
             log(&format!(
@@ -1196,7 +1166,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::{approved_lean, author_of, carries_handoff, pr_list, pull_number};
+    use super::{carries_handoff, pull_number};
     use serde_json::json;
 
     #[test]
@@ -1228,68 +1198,119 @@ mod tests {
         assert!(!carries_handoff("", 7));
     }
 
+    /// The branch's changes come whole through the code host, the bot's
+    /// own alone; a list the site cuts is no list, and the report parks the
+    /// cycle as one whose pull requests could not be read.
     #[test]
-    fn the_cycles_pull_requests_are_listed_by_the_bots_login() {
-        let args = pr_list(
-            "acme/widget",
-            "feature/issue-7-a",
-            &author_of("tehas-bot[bot]"),
-        );
-        let at = args.iter().position(|a| a == "--author").unwrap();
-        assert_eq!(args[at + 1], "tehas-bot[bot]");
-        assert_eq!(author_of(""), "@me");
-        // createdAt is what keeps an earlier attempt's pull request out of
-        // this cycle's report (#1747), so the call has to ask for it.
-        let json = args.iter().position(|a| a == "--json").unwrap();
+    fn a_branch_list_that_is_cut_parks_as_unread() {
+        use super::{report, Gh, Tried};
+        use crate::facts::Facts;
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = World::new()
+            .change(9, "feature/x", |c| c.body("Fixes #7"))
+            .change(10, "feature/y", |c| c.body("Fixes #7"))
+            .change(11, "feature/z", |c| c.author("alice"));
+        let gh = Gh {
+            tries: 3,
+            retry_wait: Duration::ZERO,
+            bound: Duration::from_secs(5),
+            grace: Duration::ZERO,
+        };
+        let by = Actor::Ours(Scope::Full);
+        let tried = |h| Tried {
+            issue: 7,
+            gh,
+            code_host: Some(h),
+            tickets: None,
+            blueprints: None,
+        };
+        let mut h = FakeSite::new(&w)
+            .code_host(&by, Caller::new("test"))
+            .unwrap();
+        let prs = tried(h.as_mut()).prs("feature/x").expect("a whole list");
+        assert_eq!(prs.len(), 1, "{prs:?}");
+        assert_eq!(prs[0]["state"], "OPEN");
+        assert_eq!(prs[0]["body"], "Fixes #7");
+        let mut h = FakeSite::new(&w)
+            .code_host(&by, Caller::new("test"))
+            .unwrap();
         assert_eq!(
-            args[json + 1],
-            "url,state,body,headRefName,isDraft,createdAt"
+            tried(h.as_mut()).prs("feature/z"),
+            Some(vec![]),
+            "another's"
         );
+        let cut = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Changes), Fault::Cut);
+        let mut h = cut.code_host(&by, Caller::new("test")).unwrap();
+        let mut ask = tried(h.as_mut());
+        assert_eq!(ask.prs("feature/x"), None);
+        assert_eq!(cut.requests(), 1, "a cut list is not asked again");
+        let result = json!({"schemaVersion": crate::runner::RESULT_SCHEMA, "issues": [
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": "awaiting-human-merge"}]});
+        let facts = json!({
+            "issue": 7, "repo": "acme/widget", "signalled": false, "home": "/home/tehas",
+            "rc": 10, "started": 1000, "now": 2620, "start": { "attempt": 1 },
+            "files": {"result.json": result.to_string(), "runner_exit": "10\n"},
+            "record": { "cycle": { "attempt": 1 } },
+        });
+        let f = Facts::from_json(&facts).expect("the facts read");
+        let r = report(&f, &mut ask);
+        assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
     }
 
+    /// The report reads the issue through the ports: its marks for the
+    /// attention label, with the report's tries, and its text as the site
+    /// holds it for a develop timeout's note, once.
     #[test]
-    fn the_approval_of_the_start_says_whether_the_run_went_lean() {
-        // The raw answer of `approval-current`: the row of the latest start
-        // under `current`, its inputs under `input`, the driver only for lean.
-        let current = |driver: Option<&str>| {
-            let input = match driver {
-                Some(d) => json!({"driver": d}),
-                None => json!({}),
+    fn the_issue_is_read_through_the_ports_for_its_marks_and_its_text() {
+        use super::{Gh, Tried};
+        use crate::last_attempt::IssueBody;
+        use crate::loose::Field;
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, State};
+        let gh = Gh {
+            tries: 3,
+            retry_wait: Duration::ZERO,
+            bound: Duration::from_secs(5),
+            grace: Duration::ZERO,
+        };
+        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<IssueBody>) {
+            let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+            let mut t = site.tickets(&by, c).unwrap();
+            let mut b = site.blueprints(&by, c).unwrap();
+            let mut tried = Tried {
+                issue: 7,
+                gh,
+                code_host: None,
+                tickets: Some(t.as_mut()),
+                blueprints: Some(b.as_mut()),
             };
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "current": {"at": "900", "how": "approved", "input": input}
-            }})
-        };
-        assert!(approved_lean(&current(Some("lean"))));
-        assert!(!approved_lean(&current(Some("classic"))));
-        assert!(!approved_lean(&current(None)));
-        // An approval taken by a run: the same row under `approval`, which is
-        // what the facts hold when the start's row is still unused.
-        let unused = |driver: &str| {
-            json!({"approval": {
-                "api": 1, "verb": "approval-current", "ok": true,
-                "approval": {"at": "900", "how": "approved", "input": {"driver": driver}}
-            }})
-        };
-        assert!(approved_lean(&unused("lean")));
-        assert!(!approved_lean(&unused("classic")));
-        // The approval-view's shape, which holds the word on its own.
-        assert!(approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved", "driver": "lean"}}})
-        ));
-        assert!(!approved_lean(
-            &json!({"approval": {"view": {"at": "9", "how": "approved"}}})
-        ));
-        // No answer at all, or one of the store's errors, is classic: no record
-        // is kept on a guess.
-        assert!(!approved_lean(&json!({})));
-        assert!(!approved_lean(&json!({"approval": null})));
-        assert!(!approved_lean(&json!({"approval": {"error": "store"}})));
-        // A word of another type, or of another shape, is no driver.
-        assert!(!approved_lean(
-            &json!({"approval": {"input": {"driver": true}}})
-        ));
+            (tried.attention(), tried.issue())
+        }
+        let held = World::new().ticket(7, |t| {
+            t.text("Fix it.").mark(Mark::State(State::NeedsPerson))
+        });
+        let site = FakeSite::new(&held);
+        let (marks, body) = of(&site, gh);
+        assert_eq!(marks, Some(true));
+        assert_eq!(
+            body.map(|i| i.body),
+            Some(Field::Str("Fix it.".to_string()))
+        );
+        let plain = World::new().ticket(7, |t| t.text("Fix it."));
+        assert_eq!(of(&FakeSite::new(&plain), gh).0, Some(false));
+        let down =
+            Faulty::new(FakeSite::new(&plain)).on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout);
+        assert_eq!(of(&down, gh).0, None);
+        assert_eq!(
+            down.requests(),
+            4,
+            "three tries of the marks and one of the text"
+        );
     }
 }
 
@@ -1735,10 +1756,11 @@ esac
 
     /// Case `n` of fixture suite `suite`, its report written on `site`.
     fn case(h: &Host, site: &impl Site, suite: &str, n: usize, tries: u32) -> Written {
-        case_with(h, site, suite, n, tries, true)
+        case_with(h, site, suite, n, tries, true, false)
     }
 
-    /// [`case`], its comments numbered or not.
+    /// [`case`], its comments numbered or not, and its end put on record
+    /// after the writes when `record_end`, as the binary's report does.
     fn case_with(
         h: &Host,
         site: &impl Site,
@@ -1746,6 +1768,7 @@ esac
         n: usize,
         tries: u32,
         numbered: bool,
+        record_end: bool,
     ) -> Written {
         let path = format!("{}/tests/fixtures/{suite}.json", env!("CARGO_MANIFEST_DIR"));
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
@@ -1764,13 +1787,17 @@ esac
             grace: Duration::ZERO,
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
         };
-        write(
+        let w = write(
             h.dir.path(),
             &how,
             &mut r,
             &facts,
             h.handles_numbered(site, numbered),
-        )
+        );
+        if record_end {
+            end(h.dir.path(), &r, &facts);
+        }
+        w
     }
 
     /// The calls that start with one of `of`, cut at the first ` --` or ` <<<`.
@@ -1793,12 +1820,17 @@ esac
     }
 
     #[test]
-    fn a_park_goes_marks_record_question_asked_mark() {
+    fn a_park_goes_marks_record_question_asked_mark_and_the_end() {
         let h = Host::new("park");
         let w = world();
-        park(&h, &FakeSite::new(&w), 3);
+        // Case 5 with its end put on record after the writes, as the
+        // binary's report does: the park's order ends with its record.
+        case_with(&h, &FakeSite::new(&w), "park", 5, 3, true, true);
         assert_eq!(
-            order(&h, &["write", "store park", "store question"]),
+            order(
+                &h,
+                &["write", "store park", "store question", "store cycle-end"]
+            ),
             [
                 "write unmark State(Running)",
                 "write mark State(NeedsPerson)",
@@ -1806,6 +1838,7 @@ esac
                 "write note question",
                 "store question-asked 7",
                 "write mark State(Question)",
+                "store cycle-end 7",
             ]
         );
         assert_eq!(
@@ -1842,9 +1875,21 @@ esac
             fs::write(h.dir.join("store-fail"), verb).unwrap();
             let w = world();
             let mut writer = h.writer(&FakeSite::new(&w));
-            assert!(writer.relabel(&[running()], &[attention()]));
-            writer.comment("Tehas cycle stopped.");
+            let (_, said) = after::holding(|| {
+                assert!(writer.relabel(&[running()], &[attention()]));
+                writer.comment("Tehas cycle stopped.");
+            });
             assert!(writer.unjournaled, "{verb}");
+            // Said once for the whole report, the word the store and the
+            // manual name: every later write goes with no row in silence.
+            assert_eq!(
+                said.matches(
+                    "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+                )
+                .count(),
+                1,
+                "{verb}: {said}"
+            );
             assert_eq!(
                 h.count(&format!("store {verb}")),
                 1,
@@ -1890,7 +1935,7 @@ esac
         let h = Host::new("park-unnumbered");
         let w = world();
         // The fake's own ids, "comment-3", are no number.
-        case_with(&h, &FakeSite::new(&w), "park", 5, 3, false);
+        case_with(&h, &FakeSite::new(&w), "park", 5, 3, false, false);
         assert_eq!(h.count("store question-asked"), 0);
         assert_eq!(h.count("write mark State(Question)"), 0);
         assert_eq!(h.count("write note"), 1, "{:#?}", h.calls());
@@ -2037,6 +2082,17 @@ esac
         );
         let boxes = format!("write note Text({BOXES:?})");
         assert!(h.calls().contains(&boxes), "{:#?}", h.calls());
+        // The taking off names the comment it withdraws, though the order
+        // cuts the line at its first flag.
+        let lines = h.calls();
+        let answered = lines
+            .iter()
+            .find(|c| c.starts_with("store question-answered"))
+            .unwrap();
+        assert!(
+            answered.contains("--withdraw") && answered.contains("--id 4001"),
+            "{answered}"
+        );
     }
 
     #[test]
@@ -2068,6 +2124,21 @@ esac
             Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
         park(&h, &site, 1);
         assert_eq!(h.count("write unmark"), 1);
+    }
+
+    #[test]
+    fn after_a_stop_a_write_with_no_row_is_still_one_try_and_asks_no_settle() {
+        // Stop and no row together: the journal's silence must not widen
+        // the one try a stop leaves, and a row never made asks no settle.
+        let h = Host::new("stop-no-row");
+        fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
+        let w = world();
+        let site =
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
+        park(&h, &site, 1);
+        assert_eq!(h.count("write unmark"), 1, "{:#?}", h.calls());
+        assert_eq!(h.count("store journal-record"), 1);
+        assert_eq!(h.count("store journal-settle"), 0);
     }
 
     #[test]

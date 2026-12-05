@@ -254,7 +254,7 @@ fails, it:
 1. checks that the endpoint offers the model, makes the app with
    `--new-app`, checks that the app is installed on the repository and may
    write its contents, issues and pull requests, names any other repository
-   of the instance it does not reach, and makes the control issue;
+   of the instance it does not reach;
 2. writes `~/.config/tehas/instance.env` with the required settings and
    `TEHAS_GITHUB_APP_ID`, `models.json`, the app's key in
    `~/.config/tehas/github-app.pem` and the model key in
@@ -430,7 +430,7 @@ turn one on.
 | Setting                                | What to put there                                                                                   |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `TEHAS_REPO`                           | `owner/name` of the product repository                                                              |
-| `TEHAS_CONTROL_ISSUE`                  | Number of an issue you create for the pause label. Keep it open                                     |
+| `TEHAS_CONTROL_ISSUE`                  | Kept accepted and ignored from 2.0: keep the line until an update has finished without error (state/pause-carried exists), for the update's carry of a live pause reads it once, then remove it. It named the pause issue. Pause is the host flag alone; the old control issue is now an ordinary issue. Goes in 3.0 |
 | `TEHAS_ALLOWED_LABELERS`               | Logins whose labels count, space separated: `tehas:ready`, `tehas:plan`. Never the bot |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
@@ -473,7 +473,6 @@ comments:
 
 ```
 TEHAS_REPO=tehas-app/tehas-factory
-TEHAS_CONTROL_ISSUE=1
 TEHAS_ALLOWED_LABELERS="janit"
 
 PI_ENSEMBLE_SUBAGENT_MODEL=qwen3.8-flash-next

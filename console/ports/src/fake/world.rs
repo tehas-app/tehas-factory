@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
-    Mark, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret, SignInCode,
-    Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    Mark, MarkId, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret,
+    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
 };
 
 /// The login of the factory's own account in a `World`.
@@ -314,6 +314,14 @@ impl World {
     /// The same world, archived: every write answers `Refused(ReadOnly)`.
     pub fn archived(self) -> Self {
         self.lock().archived = true;
+        self
+    }
+
+    /// The same world whose same-item tickets answer their notes as the
+    /// item's comments, as the site that wires both faces of one issue
+    /// does: the tail window then gives the newest of them.
+    pub fn same_item_notes(self) -> Self {
+        self.lock().same_item_notes = true;
         self
     }
 
@@ -712,6 +720,25 @@ impl World {
         self.lock().rename_mark(from, to);
     }
 
+    /// Say what id the board's read carries for a mark, as a site's
+    /// label id: the digest of a ticket carrying the mark names it in
+    /// `marks_held` (#4020). It seeds the board's answer alone: the
+    /// repository's marks read goes on making ids at first sight, so the
+    /// two can differ where a test plays a label recreated between the
+    /// reads.
+    pub fn board_id(&self, mark: &Mark, id: &str) {
+        self.lock().seed_board_id(mark, MarkId::new(id));
+    }
+
+    /// Say that the board's read answers a mark's label with no id: the
+    /// board's own read refuses an item carrying it, as the site's board
+    /// read refuses an answer whose label node carries no id; the digest
+    /// reads take the label and hold no id for it (#4050). Other marks
+    /// go on carrying the default id named from their label.
+    pub fn unseed_board_id(&self, mark: &Mark) {
+        self.lock().unseed_board_id(mark);
+    }
+
     /// Put a label on a ticket by the site's own name, one no mark need
     /// give, such as `won't fix`, as a person does on the site. It stands
     /// after the marks the ticket carries now, and before any put on
@@ -736,6 +763,7 @@ impl World {
             let realm = s.ticket_realm();
             let editor = s.account(by, realm);
             s.items[at].text = text.to_string();
+            s.items[at].text_changed();
             s.items[at].editor = Some(editor);
             s.items[at].edited = Some(now);
             s.touch(at, now);

@@ -799,6 +799,49 @@ fn an_issue_that_already_has_an_open_pull_request_is_refused() {
 }
 
 #[test]
+fn the_finish_reads_the_open_pull_requests_whole_past_a_thousand() {
+    // The change that closes the issue stands at 1001: a finish that read
+    // only ten pages of the open pull requests would miss it and open a
+    // draft beside it. The bound is the poll's, the manual's five thousand.
+    let w = World::new("closer-past-a-thousand");
+    w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+    for n in 1..=1000 {
+        w.change(n, &format!("idle-{n}x"), |c| c.body(""));
+    }
+    w.change(1001, "someone-else", |c| {
+        c.body("Closes #7 and nothing else.")
+    });
+    let mut ports = w.ports();
+    let all = ports
+        .code_host
+        .changes(
+            &ChangeFilter {
+                states: ChangeStates::Open,
+                bodies: true,
+                ..Default::default()
+            },
+            Bound::new(100 * tehas_ports::OPEN_PULLS_PAGES_MAX).unwrap(),
+        )
+        .unwrap();
+    let link = all
+        .items()
+        .iter()
+        .find(|c| c.head.as_str() == "someone-else")
+        .map(|c| c.link.as_str().to_string())
+        .unwrap_or_default();
+    assert!(!link.is_empty(), "the closer is read whole");
+    let mut h = w.host();
+    let got = finish(&w.plan(), &mut h, &mut w.ports());
+    assert_eq!(
+        got.why,
+        format!("the issue already has an open pull request, {link}")
+    );
+    assert!(!w.remote_has("finish/issue-7"));
+    assert!(w.drafts().is_empty(), "a draft was opened");
+    assert!(w.left().is_empty());
+}
+
+#[test]
 fn a_pull_request_that_names_nothing_is_not_the_issue_s() {
     let w = World::new("other-pr");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
@@ -902,7 +945,7 @@ fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
     let got = finish(&w.plan(), &mut h, &mut ports);
     assert_eq!(
         got.why,
-        "the open pull requests could not be read: more than 10 pages of them"
+        "the open pull requests could not be read: more than 50 pages of them"
     );
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");
@@ -1263,6 +1306,67 @@ fn the_words_of_a_run_name_its_workspace_its_scratch_and_its_branch() {
     assert_eq!(p.scratch_parent(), PathBuf::from("/home/t/tehas/work"));
     assert_eq!(p.branch(), "finish/issue-7");
     assert_eq!(p.workspace_name(), "widget");
+}
+
+/// A finish counts accounts by the ids recorded under its own `--home`, not
+/// the environment's, and a plan that allows no account is refused before
+/// any handle, the millwright set or not.
+#[test]
+fn a_finish_counts_accounts_by_the_ids_of_its_own_home() {
+    use super::plan::accounts_of;
+    use tehas_core::home::{Home, State};
+    let home = root("own-home");
+    let ids = Home::new(home.to_path_buf()).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, "code-host alice 1001\n").unwrap();
+    let p = Plan {
+        issue: 7,
+        repo: "acme/widget".to_string(),
+        home: home.to_path_buf(),
+        work_dir: home.join("work/widget"),
+        default: "main".to_string(),
+        reason: "the gate's time bound".to_string(),
+        remote: None,
+        bot: String::new(),
+        allowed: vec!["alice".to_string()],
+    };
+    let a = accounts_of(&p, "").unwrap();
+    let alice = |l: &str| l == "alice";
+    assert!(a.own_change(&change_by("alice", "1001"), alice));
+    assert!(!a.own_change(&change_by("alice", "1002"), alice));
+    for millwright in ["", "mill"] {
+        let none = Plan {
+            allowed: vec![],
+            ..p.clone()
+        };
+        let Err(why) = accounts_of(&none, millwright) else {
+            panic!("a plan of no allowed account must be refused");
+        };
+        assert_eq!(why, "TEHAS_ALLOWED_LABELERS names no account");
+    }
+}
+
+/// An open change of this project by a person `login` carrying `id`.
+fn change_by(login: &str, id: &str) -> tehas_ports::ChangeDigest {
+    use tehas_ports::{
+        Account, AccountId, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CommitId,
+        Login, Realm, WebLink,
+    };
+    let mut c = ChangeDigest::new(
+        ChangeNo::new(9).unwrap(),
+        ChangeState::Open,
+        Branch::new("feature/issue-7-a").unwrap(),
+        CommitId::new("a".repeat(40)).unwrap(),
+        Branch::new("main").unwrap(),
+        CommitId::new("b".repeat(40)).unwrap(),
+        At::new(1),
+        At::new(1),
+        WebLink::new("https://site.example/c/9").unwrap(),
+    );
+    let mut a = Account::new(Realm::CodeHost, Login::new(login), AccountKind::Person);
+    a.id = Some(AccountId::new(id));
+    c.author = Some(a);
+    c
 }
 
 #[test]

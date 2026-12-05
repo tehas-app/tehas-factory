@@ -200,10 +200,18 @@ impl GitHub {
         ids: &[String],
         pull: bool,
     ) -> Got<(Option<Node>, Vec<Edit>)> {
-        let question = change_question(ids, pull);
+        let question = change_question(!ids.is_empty(), pull);
         let number = pull.then_some(no.get());
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("ids", ids);
         let out = self
-            .ask("the pull request's question", &question, number, None)
+            .ask(
+                "the pull request's question",
+                &question,
+                &vars,
+                number,
+                None,
+            )
             .map_err(|e| priced(self.outcome(&e)))?;
         let answer: Answer = answer(&out, (self.now)())?;
         let repo = answer.repository.ok_or(MALFORMED)?;
@@ -639,28 +647,39 @@ fn edited(comments: &mut [Comment], touched: &[Touched], edits: Vec<Edit>) -> Go
     Ok(())
 }
 
-/// The GraphQL question of [`GitHub::ask_change`]. It always names the
-/// repository, since the adapter's one way to ask gives its owner and name.
-fn change_question(ids: &[String], pull: bool) -> String {
+/// The GraphQL question of [`GitHub::ask_change`], with `pull` and with
+/// the comments of `$ids` when `ids`. It always names the repository, since
+/// the adapter's one way to ask gives its owner and name.
+fn change_question(ids: bool, pull: bool) -> String {
     const WHO: &str = "{ __typename login ...on User { databaseId } ...on Bot { databaseId } }";
-    let (vars, pull) = match pull {
+    let (number, pull_asks) = match pull {
         true => (
             ", $number: Int!",
             format!(" pullRequest(number: $number) {{ number headRefOid updatedAt isCrossRepository mergeable mergeStateStatus lastEditedAt editor {WHO} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }}"),
         ),
         false => ("", String::new()),
     };
-    let nodes = match ids.is_empty() {
-        true => String::new(),
-        false => {
-            let quoted: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
-            format!(
-                " nodes(ids: [{}]) {{ __typename ...on IssueComment {{ id lastEditedAt editor {WHO} }} }}",
-                quoted.join(", ")
-            )
-        }
+    let (ids_var, nodes) = match ids {
+        false => ("", String::new()),
+        true => (
+            ", $ids: [ID!]!",
+            format!(" nodes(ids: $ids) {{ __typename ...on IssueComment {{ id lastEditedAt editor {WHO} }} }}"),
+        ),
     };
-    format!("query($owner: String!, $name: String!{vars}) {{ repository(owner: $owner, name: $name) {{ databaseId{pull} }}{nodes} }}")
+    let name = match (pull, ids) {
+        (true, false) => "ChangeEdits",
+        (true, true) => "ChangeEditsComments",
+        (false, true) => "ChangeComments",
+        (false, false) => "ChangeRepository",
+    };
+    format!("query {name}($owner: String!, $name: String!{number}{ids_var}) {{ repository(owner: $owner, name: $name) {{ databaseId{pull_asks} }}{nodes} }}")
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    [(true, false), (true, true), (false, true), (false, false)]
+        .map(|(pull, ids)| change_question(ids, pull))
+        .to_vec()
 }
 
 /// The question's answer.
@@ -888,7 +907,7 @@ pub(super) fn on_pull(url: Option<&str>, repo: Named, no: ChangeNo) -> Got<()> {
 /// owner, a member of the owning organisation, a collaborator, or one of
 /// GitHub's words for none of these. A word this adapter does not know is
 /// `Unknown`, which counts as none of these too.
-pub(super) fn relation(word: &str) -> Relation {
+pub(in crate::port) fn relation(word: &str) -> Relation {
     match word {
         "OWNER" => Relation::Owner,
         "MEMBER" => Relation::Member,

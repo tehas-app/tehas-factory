@@ -142,7 +142,6 @@ fn exchange(
     (method.clone(), r)
 }
 
-/// The head up to its blank line, and whatever of the body came with it.
 /// One read that ends by the deadline: the bytes read, or None at the end of
 /// the stream, an error or the deadline.
 fn read_by(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> Option<usize> {
@@ -156,11 +155,15 @@ fn read_by(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> Option<
     }
 }
 
+/// The head up to its blank line, and whatever of the body came with it.
 fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<(Vec<u8>, Vec<u8>), u16> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     loop {
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            if end > MAX_HEAD {
+                return Err(431);
+            }
             let body = buf.split_off(end + 4);
             buf.truncate(end);
             return Ok((buf, body));

@@ -830,10 +830,8 @@ mod tests {
 
     #[test]
     fn no_building_feature_adds_a_label() {
-        let table = include_str!("../../../host/labels.tsv");
-        let mut labels: Vec<&str> = table
-            .lines()
-            .filter_map(|l| l.split('\t').next())
+        let mut labels: Vec<&str> = crate::text::tables::labels()
+            .map(|[name, ..]| name)
             .filter(|n| !n.is_empty())
             .collect();
         labels.extend(crate::label_pins::GRANTING);

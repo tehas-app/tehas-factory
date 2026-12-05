@@ -8,7 +8,8 @@ jq -n --argjson pulls "$pulls" '
   # The viewer of a me read is the instance bot: its id is the sum of the
   # characters of its login, the id the worlds record for it. A case that
   # wants its pull request taken as the one of the bot names that id as
-  # the author of it.
+  # the author of it. A case may name when a pull request was created and
+  # last updated; the list of a since read must give them newest first.
   {data: {viewer: {databaseId: 903}, repository: {databaseId: 111, nameWithOwner: "acme/widget",
     pullRequests: {totalCount: ($pulls | length),
     pageInfo: {hasNextPage: false, endCursor: null},
@@ -24,7 +25,8 @@ jq -n --argjson pulls "$pulls" '
       headRefOid: "0123456789abcdef0123456789abcdef01234567",
       baseRefName: "main", baseRefOid: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
       mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
-      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+      createdAt: ($p.createdAt // "2026-01-01T00:00:00Z"),
+      updatedAt: ($p.updatedAt // $p.createdAt // "2026-01-01T00:00:00Z"),
       lastEditedAt: null,
       # A closed pull request was closed at a time and a merged one merged
       # at one: GitHub always says when, so the answer says it too unless

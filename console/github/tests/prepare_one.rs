@@ -319,7 +319,9 @@ fn prepare_renames_a_label_in_another_case_and_leaves_one_that_is_right() {
         .collect();
     assert!(!made.contains(&"tehas:ready"), "{made:?}");
     assert!(!made.contains(&"tehas:running"), "{made:?}");
-    assert!(made.contains(&"tehas:pause"), "{made:?}");
+    // The 2.0 port freeze keeps the word, not the label: prepare makes no
+    // `tehas:pause` any more.
+    assert!(!made.contains(&"tehas:pause"), "{made:?}");
     let rename = all.iter().find(|a| a[2] == "PATCH").unwrap();
     assert_eq!(rename[3], "repos/acme/widget/labels/Tehas%3ARunning");
     let sent: serde_json::Value = serde_json::from_str(&input.lock().unwrap()[0]).unwrap();

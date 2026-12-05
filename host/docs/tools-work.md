@@ -117,11 +117,19 @@ approval of the issue's latest start counts, and with none the run is by hand.
 `tehas work` reads the issue once, whatever the instance gives the cycle, and
 holds its body to the approval's `body_sha256`.
 That one read is also the one its images are fetched from, so a
-start asks GitHub for the issue once.
+start asks GitHub for the issue itself once. It reads the issue through the tickets
+and blueprints ports, as the rest of the host does. When the issue has changed
+since it was opened, which a label, a comment or an edit does, so in practice
+every issue, the read asks GitHub a second question, for who last edited its
+text. Run by hand with no approval record and no attach program, the start
+reads the issue only for links to images, with the same second question. A
+pull request's number fails that read, and the start stops with `the issue
+could not be read for its images`.
 The read may take `TEHAS_TEXT_WAIT` seconds (60), and every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
-said as a timeout and one GitHub refused is said as that, with gh's own words
-in `work-<issue>-<stamp>.jsonl.err`.
+said as a timeout and one GitHub refused is said as that. How the read failed is
+kept as one line in `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of
+the issue:` and the outcome's words.
 A body that is not the approved one, a record that cannot be read,
 an answer that is a pull request or a closed issue, and an issue that cannot be
 read each stop the start with 4, and the issue is
@@ -129,7 +137,13 @@ told which and that `tehas:ready` records a fresh approval. What the issue is
 told names nothing of this host: the path of a record that could not be read is
 said on the command's error stream only. A state store that is not installed
 stops every start with exit 78 before GitHub is asked: `tehas work: ERROR: the
-state store is not installed (run install.sh)`.
+state store is not installed (run install.sh)`. So does a `state/account-ids`
+that is there but cannot be read, for a start with an approval: one line,
+`tehas work: state/account-ids cannot be read: <what>. <repair>, not starting
+a cycle`, says what is wrong and how to repair it. `tehas work` posts no
+comment of its own for it, since the fix is on the host. Its refusal note
+carries it to the factory's line and the cycle's park as `state/account-ids
+cannot be read`, as for the other stops of the check.
 
 Under `tehasbot cycle`, as the container starts, the image's id, the pi-rukas
 commit of its label `tehas.rukas` and the settings the cycle is given go on the
@@ -417,7 +431,14 @@ no link, at most 16 files and 4 MB together, and listed in
 `plugin-files/manifest.json` with each file's size and sha256. A line no such
 record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
-`plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. No plugin files records yet:
+`plugin-files-changed` (exit 4) and the note
+`state/cycles/<issue>.plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files.
+`tehasbot cycle` reads the note and parks the issue on the reason
+`plugin-files-changed`, not on the reason of any other exit 4. A
+`state/account-ids` that is there but cannot be read stops the start before
+GitHub is asked, as above, so no cycle starts without the files a person
+filed. A file that is not there records no id, and its lines give nothing.
+No plugin files records yet:
 plugins are still being built.
 
 When the record has a `retry_context`, `tehas work` writes it to

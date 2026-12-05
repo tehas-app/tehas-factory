@@ -1,0 +1,1 @@
+| 2026-11-30 | T15 (#2821): `test/api_test.sh` moves to `console/tests/api.rs`, over the real store with a gh stub that answers nothing; merged on ea1f621b4, test-lines 30926 to 30535, tests-stub-gh 197 to 196 | v2/t15-api-test |

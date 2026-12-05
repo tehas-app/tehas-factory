@@ -1,0 +1,791 @@
+//! The probe: a component that implements the adapter's world by asking
+//! the same world of its host, written from the WIT itself. Each function
+//! of `site` it exports calls the one of the same name it imports, with the
+//! same arguments, and answers what came back, so every value crosses the
+//! component boundary twice. The test's host answers the imports from the
+//! ports' fakes; the shim reads the exports as the ports' traits. A law
+//! that holds on the fake holds through the component only if nothing is
+//! lost on the way.
+
+mod code_host;
+mod tickets;
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
+use tehas_adapter_api::{cross, Adapter};
+use tehas_ports::{
+    AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site, Took, Unread, Whole,
+};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
+use wasmtime::{
+    Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
+};
+use wit_parser::abi::{AbiVariant, WasmType};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind};
+
+fn dir(path: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+fn wasm(t: WasmType) -> &'static str {
+    match t {
+        WasmType::I32 | WasmType::Pointer | WasmType::Length => "i32",
+        WasmType::I64 | WasmType::PointerOrI64 => "i64",
+        WasmType::F32 => "f32",
+        WasmType::F64 => "f64",
+    }
+}
+
+/// Whether a function's answer is an `own` handle, alone (false) or as a
+/// `result`'s value (true, with the `result`'s error type).
+fn owned(resolve: &Resolve, ty: &Type) -> Option<(bool, Type)> {
+    let Type::Id(id) = ty else { return None };
+    match &resolve.types[*id].kind {
+        TypeDefKind::Handle(Handle::Own(_)) => Some((false, *ty)),
+        TypeDefKind::Result(r) => match &r.ok {
+            Some(Type::Id(ok)) => match &resolve.types[*ok].kind {
+                TypeDefKind::Handle(Handle::Own(_)) => Some((true, r.err.unwrap_or(Type::Bool))),
+                _ => None,
+            },
+            _ => None,
+        },
+        TypeDefKind::Type(inner) => owned(resolve, inner),
+        _ => None,
+    }
+}
+
+/// The kind of a type, through its aliases.
+fn kind<'a>(resolve: &'a Resolve, ty: &Type) -> &'a TypeDefKind {
+    let Type::Id(id) = ty else {
+        panic!("a named type")
+    };
+    match &resolve.types[*id].kind {
+        TypeDefKind::Type(inner) => kind(resolve, inner),
+        other => other,
+    }
+}
+
+/// The bytes of the one buffer every tag of the aliased probe's `tags`
+/// answer points at, where its strings are UTF-8 or latin1.
+pub const ALIASED: u32 = 1 << 20;
+
+/// The UTF-16 units of that buffer, where its strings are UTF-16: so many
+/// units of three UTF-8 bytes are just past 1 MiB, so the host's string
+/// of them, grown by doubling, holds 2 MiB, three times the 699052 bytes
+/// the adapter's memory holds.
+pub const UNITS: u32 = 349_526;
+
+/// The bit of a latin1+utf16 string's length that says it is UTF-16.
+const UTF16_TAG: u32 = 1 << 31;
+
+/// How the probe's strings are encoded in its memory (the canonical
+/// option `string-encoding`), and what its aliased buffer holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Strings {
+    /// UTF-8: `ALIASED` bytes of `a`, one byte each in UTF-8.
+    Utf8,
+    /// UTF-16: `UNITS` units of U+4E4E, three bytes each in UTF-8.
+    Utf16,
+    /// latin1+utf16, a latin1 string: `ALIASED` bytes of U+00FF, two bytes
+    /// each in UTF-8.
+    Latin1,
+    /// latin1+utf16, a UTF-16 string: as `Utf16`, its length tagged.
+    Latin1Utf16,
+}
+
+impl Strings {
+    fn encoding(self) -> wit_component::StringEncoding {
+        match self {
+            Strings::Utf8 => wit_component::StringEncoding::UTF8,
+            Strings::Utf16 => wit_component::StringEncoding::UTF16,
+            Strings::Latin1 | Strings::Latin1Utf16 => wit_component::StringEncoding::CompactUTF16,
+        }
+    }
+
+    /// The buffer's bytes, the byte it is filled with, and the length a
+    /// string of all of it, or of its first 40 characters, is given.
+    pub fn buffer(self) -> (u32, u8, u32, u32) {
+        match self {
+            Strings::Utf8 => (ALIASED, b'a', ALIASED, 40),
+            Strings::Utf16 => (2 * UNITS, 0x4E, UNITS, 40),
+            Strings::Latin1 => (ALIASED, 0xFF, ALIASED, 40),
+            Strings::Latin1Utf16 => (2 * UNITS, 0x4E, UNITS | UTF16_TAG, 40 | UTF16_TAG),
+        }
+    }
+}
+
+/// Which probe: the one that forwards each call, or one that answers or
+/// asks with aliased strings.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    /// Each export forwards to its import.
+    Forward,
+    /// `aliased_tags` in place of the forwarding `tags`, its strings
+    /// encoded so.
+    Aliased(Strings),
+    /// `aliased_numbers` in place of the forwarding `what-are`.
+    AliasedImport,
+}
+
+/// The strings the aliased import probe gives `what-are`, each the same
+/// buffer of `ALIASED` bytes.
+pub const NUMBERS: u32 = 128;
+
+/// The aliased import probe's `[method]tickets.what-are`: whatever it was
+/// asked, it asks its host's `what-are` of `NUMBERS` strings, every one
+/// the same buffer of `ALIASED` bytes of `1`, and answers what came back.
+fn aliased_numbers(
+    sizes: &SizeAlign,
+    f: &wit_parser::Function,
+    import: usize,
+    params: &[&str],
+) -> String {
+    assert_eq!(params.len(), 3, "what-are takes a handle and a list");
+    let size = sizes
+        .size(f.result.as_ref().expect("an answer"))
+        .size_wasm32();
+    format!(
+        "(param {}) (result i32) (local $r i32) (local $buf i32) (local $list i32) (local $i i32)\n\
+         \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+         \x20 (local.set $buf (call $alloc (i32.const {ALIASED})))\n\
+         \x20 (memory.fill (local.get $buf) (i32.const 49) (i32.const {ALIASED}))\n\
+         \x20 (local.set $list (call $alloc (i32.const {list})))\n\
+         \x20 (block $done (loop $each\n\
+         \x20   (br_if $done (i32.ge_u (local.get $i) (i32.const {NUMBERS})))\n\
+         \x20   (i32.store (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const 8))) (local.get $buf))\n\
+         \x20   (i32.store offset=4 (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const 8))) (i32.const {ALIASED}))\n\
+         \x20   (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+         \x20   (br $each)))\n\
+         \x20 (call $f{import} (local.get 0) (local.get $list) (i32.const {NUMBERS}) (local.get $r))\n\
+         \x20 (local.get $r)",
+        params.join(" "),
+        list = NUMBERS * 8,
+    )
+}
+
+/// The aliased probe's `[method]code-host.tags`: an answer of as many tags
+/// as the bound asks, every one of whose names is the same buffer, encoded
+/// as `strings` says, and whose commit is its first 40 characters. The
+/// adapter's memory holds the buffer once; the host that copied each item
+/// whole would copy it once a tag.
+fn aliased_tags(
+    resolve: &Resolve,
+    sizes: &SizeAlign,
+    f: &wit_parser::Function,
+    strings: Strings,
+) -> String {
+    let answer = f.result.as_ref().expect("an answer");
+    let TypeDefKind::Result(r) = kind(resolve, answer) else {
+        panic!("tags answers a result")
+    };
+    let ok = r.ok.as_ref().expect("a list");
+    let TypeDefKind::List(tag) = kind(resolve, ok) else {
+        panic!("tags answers a list")
+    };
+    let TypeDefKind::Record(record) = kind(resolve, tag) else {
+        panic!("a tag is a record")
+    };
+    let offsets = sizes.field_offsets(record.fields.iter().map(|f| &f.ty));
+    let at = |name: &str| {
+        let i = record
+            .fields
+            .iter()
+            .position(|f| f.name == name)
+            .unwrap_or_else(|| panic!("a tag has a {name}"));
+        offsets[i].0.size_wasm32()
+    };
+    let (name, commit) = (at("name"), at("commit"));
+    let size = sizes.size(answer).size_wasm32();
+    let item = sizes.size(tag).size_wasm32();
+    let payload = sizes
+        .payload_offset(wit_parser::Int::U8, [Some(ok), r.err.as_ref()])
+        .size_wasm32();
+    let (bytes, fill, whole, first) = strings.buffer();
+    // Lengths past i32::MAX, a tagged one, written as the i32 of their bits.
+    let (whole, first) = (whole as i32, first as i32);
+    format!(
+        "(param i32 i32) (result i32) (local $r i32) (local $buf i32) (local $list i32) (local $i i32) (local $at i32)\n\
+         \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+         \x20 (local.set $buf (call $alloc (i32.const {bytes})))\n\
+         \x20 (memory.fill (local.get $buf) (i32.const {fill}) (i32.const {bytes}))\n\
+         \x20 (local.set $list (call $alloc (i32.mul (local.get 1) (i32.const {item}))))\n\
+         \x20 (block $done (loop $each\n\
+         \x20   (br_if $done (i32.ge_u (local.get $i) (local.get 1)))\n\
+         \x20   (local.set $at (i32.add (local.get $list) (i32.mul (local.get $i) (i32.const {item}))))\n\
+         \x20   (i32.store offset={name} (local.get $at) (local.get $buf))\n\
+         \x20   (i32.store offset={name_len} (local.get $at) (i32.const {whole}))\n\
+         \x20   (i32.store offset={commit} (local.get $at) (local.get $buf))\n\
+         \x20   (i32.store offset={commit_len} (local.get $at) (i32.const {first}))\n\
+         \x20   (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+         \x20   (br $each)))\n\
+         \x20 (i32.store8 (local.get $r) (i32.const 0))\n\
+         \x20 (i32.store offset={payload} (local.get $r) (local.get $list))\n\
+         \x20 (i32.store offset={payload_len} (local.get $r) (local.get 1))\n\
+         \x20 (local.get $r)",
+        name_len = name + 4,
+        commit_len = commit + 4,
+        payload_len = payload + 4,
+    )
+}
+
+/// The probe's core module of `kind`, as WAT, from the site interface of
+/// `resolve`.
+fn module(resolve: &Resolve, kind: Kind) -> String {
+    let site = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("site"))
+        .map(|(id, _)| id)
+        .expect("the world has a site");
+    let mut sizes = SizeAlign::default();
+    sizes.fill(resolve).expect("the sizes of the world");
+    let iface = &resolve.interfaces[site];
+    let site_name = resolve.id_of(site).expect("the site's name");
+    let site_name = site_name.as_str();
+    let mut imports = String::new();
+    let mut funcs = String::new();
+    for (n, (_, resource)) in iface.types.iter().enumerate() {
+        let name = resolve.types[*resource].name.clone().expect("a named type");
+        if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
+            continue;
+        }
+        writeln!(
+            imports,
+            "(import \"{site_name}\" \"[resource-drop]{name}\" (func $drop{n} (param i32)))\n\
+             (import \"[export]{site_name}\" \"[resource-new]{name}\" (func $new{n} (param i32) (result i32)))"
+        )
+        .unwrap();
+        writeln!(
+            funcs,
+            "(func (export \"{site_name}#[dtor]{name}\") (param i32) (call $drop{n} (local.get 0)))"
+        )
+        .unwrap();
+    }
+    let new_of = |resource: &str| {
+        iface
+            .types
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name.as_str() == resource)
+            .map(|(n, _)| n)
+            .expect("the resource of the answer")
+    };
+    for (n, (_, f)) in iface.functions.iter().enumerate() {
+        let import = resolve.wasm_signature(AbiVariant::GuestImport, f);
+        let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
+        let params: Vec<&str> = export.params.iter().map(|t| wasm(*t)).collect();
+        let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
+        writeln!(
+            imports,
+            "(import \"{site_name}\" \"{}\" (func $f{n} (param {})))",
+            f.name,
+            import_params.join(" "),
+        )
+        .unwrap();
+        let args: String = (0..params.len())
+            .map(|i| format!("(local.get {i})"))
+            .collect();
+        let answer = f.result.as_ref();
+        let resource = match &f.kind {
+            FunctionKind::Static(r) | FunctionKind::Method(r) => resolve.types[*r].name.clone(),
+            _ => None,
+        };
+        assert!(import.retptr, "{} answers through memory", f.name);
+        let aliased = match kind {
+            Kind::Aliased(strings) if f.name == "[method]code-host.tags" => {
+                Some(aliased_tags(resolve, &sizes, f, strings))
+            }
+            Kind::AliasedImport if f.name == "[method]tickets.what-are" => {
+                Some(aliased_numbers(&sizes, f, n, &params))
+            }
+            _ => None,
+        };
+        if let Some(body) = aliased {
+            writeln!(funcs, "(func (export \"{site_name}#{}\") {body})", f.name).unwrap();
+            continue;
+        }
+        let ty = answer.expect("an answer");
+        let size = sizes.size(ty).size_wasm32();
+        let mut fix = String::new();
+        if let Some((in_result, err)) = owned(resolve, ty) {
+            let new = new_of(resource.as_deref().expect("a resource's own function"));
+            if in_result {
+                let offset = sizes
+                    .payload_offset(wit_parser::Int::U8, [Some(&Type::U32), Some(&err)])
+                    .size_wasm32();
+                write!(
+                    fix,
+                    "(if (i32.eqz (i32.load8_u (local.get $r))) (then \
+                     (i32.store offset={offset} (local.get $r) \
+                     (call $new{new} (i32.load offset={offset} (local.get $r))))))"
+                )
+                .unwrap();
+            } else {
+                write!(
+                    fix,
+                    "(i32.store (local.get $r) (call $new{new} (i32.load (local.get $r))))"
+                )
+                .unwrap();
+            }
+        }
+        writeln!(
+            funcs,
+            "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
+             \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+             \x20 (call $f{n} {args} (local.get $r))\n\
+             \x20 {fix}\n\
+             \x20 (local.get $r))",
+            f.name,
+            params.join(" "),
+        )
+        .unwrap();
+    }
+    format!(
+        "(module\n{imports}\
+         (memory (export \"memory\") 1)\n\
+         (global $top (mut i32) (i32.const 1024))\n\
+         (func $realloc (export \"cabi_realloc\") (param i32 i32 i32 i32) (result i32) (local $p i32)\n\
+         \x20 (local.set $p (i32.and (i32.add (global.get $top) (i32.sub (local.get 2) (i32.const 1)))\n\
+         \x20   (i32.sub (i32.const 0) (local.get 2))))\n\
+         \x20 (global.set $top (i32.add (local.get $p) (local.get 3)))\n\
+         \x20 (block $room\n\
+         \x20   (br_if $room (i32.le_u (global.get $top) (i32.mul (memory.size) (i32.const 65536))))\n\
+         \x20   (drop (memory.grow (i32.add (i32.const 1)\n\
+         \x20     (i32.div_u (i32.sub (global.get $top) (i32.mul (memory.size) (i32.const 65536)))\n\
+         \x20       (i32.const 65536))))))\n\
+         \x20 (local.get $p))\n\
+         (func $alloc (param i32) (result i32)\n\
+         \x20 (call $realloc (i32.const 0) (i32.const 0) (i32.const 8) (local.get 0)))\n\
+         {funcs})\n"
+    )
+}
+
+type Built = &'static (Engine, Component, String);
+
+/// The probe of `kind`, built once: its engine, its component, and the
+/// name of the interface it imports and exports.
+fn probe(kind: Kind) -> Built {
+    static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
+    let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
+    let made: &mut Built = built
+        .get_or_insert_with(HashMap::new)
+        .entry(kind)
+        .or_insert_with(|| Box::leak(Box::new(build(kind))));
+    made
+}
+
+/// The probe of `kind`, built.
+fn build(kind: Kind) -> (Engine, Component, String) {
+    let mut resolve = Resolve::new();
+    resolve
+        .push_dir(dir("../../api/adapter"))
+        .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
+    let (package, _) = resolve
+        .push_dir(dir("tests/probe/wit"))
+        .expect("the probe's world");
+    let world = resolve
+        .select_world(&[package], Some("probe"))
+        .expect("the probe world");
+    let site = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("site"))
+        .map(|(id, _)| id)
+        .expect("the world has a site");
+    let site = resolve.id_of(site).expect("the site's name");
+    let wat = module(&resolve, kind);
+    let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
+    wit_component::embed_component_metadata(
+        &mut core,
+        &resolve,
+        world,
+        match kind {
+            Kind::Aliased(strings) => strings.encoding(),
+            Kind::Forward | Kind::AliasedImport => wit_component::StringEncoding::UTF8,
+        },
+        false,
+    )
+    .expect("the world embeds");
+    let bytes = wit_component::ComponentEncoder::default()
+        .module(&core)
+        .expect("the module reads")
+        .validate(true)
+        .encode()
+        .unwrap_or_else(|e| panic!("the probe does not encode: {e:?}\n{wat}"));
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    let engine = Engine::new(&config).expect("an engine");
+    let component = Component::new(&engine, bytes).expect("the probe compiles");
+    (engine, component, site)
+}
+
+/// What the test's host answers in place of the fake.
+#[derive(Clone, Default)]
+pub enum Lie {
+    /// The fake's own answers.
+    #[default]
+    None,
+    /// `sign-in-link` answers this text.
+    WebLink(String),
+    /// `me` answers this outcome.
+    Me(Outcome),
+    /// Every call of a handle traps.
+    Trap,
+    /// Making a handle traps.
+    TrapOpen,
+    /// `count` answers this text.
+    Count(String),
+    /// `several` answers the fake's answers without the first key asked,
+    /// and with a key that was not asked.
+    Several,
+    /// `new-ticket-link` answers this text.
+    NewTicketLink(String),
+    /// `file` answers these bytes.
+    File(Vec<u8>),
+    /// `resolve-tag` answers this text.
+    ResolveTag(String),
+    /// `cite` answers this text, and `link` this text as its link.
+    Cite(String),
+    /// Every list read with a bound or a first n, and a ticket's history,
+    /// answers each item the fake gives twice.
+    Twice,
+    /// Every list read with a window, and a ticket's history, answers that
+    /// more wait past it.
+    More,
+    /// `change` answers this many files, reviews and comments: the fake's
+    /// first file and comment again and again, and reviews that approve,
+    /// the fake giving a change none.
+    Lists([usize; 3]),
+    /// A delta answers a page of this many changes and comments, the
+    /// fake's first of each again and again.
+    Page([usize; 2]),
+    /// `ticket` answers the ticket's whole history, whatever was asked.
+    WholeHistory,
+}
+
+/// The probe's host: the site it asks, and the handles it made.
+pub struct Host {
+    site: Arc<dyn Site>,
+    lie: Lie,
+    table: ResourceTable,
+    /// The handles made and not yet dropped.
+    held: Arc<AtomicUsize>,
+    /// What the store lets the probe's instance have.
+    limits: StoreLimits,
+}
+
+impl AsMut<dyn ResourceLimiter> for Host {
+    fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
+        &mut self.limits
+    }
+}
+
+/// The host's identity handle, as the probe holds it.
+struct Held;
+
+/// The host's tickets handle, as the probe holds it.
+pub(crate) struct HeldTickets;
+
+/// The host's code host handle, as the probe holds it.
+pub(crate) struct HeldCodeHost;
+
+type Handles = Box<dyn Identity + Send>;
+
+impl Host {
+    /// The handle `rep` names, of type `H`, unless the host lies by
+    /// trapping.
+    pub(crate) fn handle<H: 'static>(&mut self, rep: u32) -> wasmtime::Result<&mut H> {
+        if matches!(self.lie, Lie::Trap) {
+            return Err(wasmtime::format_err!("the probe's host traps"));
+        }
+        Ok(self.table.get_mut(&Resource::<H>::new_borrow(rep))?)
+    }
+
+    /// What the host answers in place of the fake.
+    pub(crate) fn lie(&self) -> &Lie {
+        &self.lie
+    }
+
+    /// Makes a handle of the site, as a resource of `R` holding an `H`.
+    pub(crate) fn open<R: 'static, H: Send + 'static>(
+        &mut self,
+        by: w::Actor,
+        caller: String,
+        make: impl FnOnce(&dyn Site, &Actor, Caller) -> Got<H>,
+    ) -> wasmtime::Result<Result<Resource<R>, w::Outcome>> {
+        let caller = Caller::new(Box::leak(caller.into_boxed_str()));
+        if matches!(self.lie, Lie::TrapOpen) {
+            return Err(wasmtime::format_err!("the probe's host traps"));
+        }
+        Ok(
+            match make(self.site.as_ref(), &cross::from::actor(by), caller) {
+                Ok(h) => {
+                    self.held.fetch_add(1, Ordering::SeqCst);
+                    Ok(Resource::<R>::new_own(self.table.push(h)?.rep()))
+                }
+                Err(o) => Err(cross::to::outcome(&o)),
+            },
+        )
+    }
+
+    /// Drops the handle `rep` names, of type `H`.
+    pub(crate) fn drop_handle<H: 'static>(&mut self, rep: u32) -> wasmtime::Result<()> {
+        self.table.delete(Resource::<H>::new_own(rep))?;
+        self.held.fetch_sub(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A port's answer as the world writes it.
+pub(crate) fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w::Outcome>,) {
+    (answer.map(to).map_err(|o| cross::to::outcome(&o)),)
+}
+
+/// Each item twice, where the host lies so.
+fn twice<T: Clone>(lie: &Lie, items: Vec<T>) -> Vec<T> {
+    if !matches!(lie, Lie::Twice) {
+        return items;
+    }
+    items.into_iter().flat_map(|i| [i.clone(), i]).collect()
+}
+
+/// A whole list's answer, each item twice where the host lies so.
+pub(crate) fn twice_whole<T: Clone>(lie: &Lie, answer: Got<Whole<T>>) -> Got<Whole<T>> {
+    answer.map(|w| Whole::new(twice(lie, w.into_items())))
+}
+
+/// The items taken, each twice where the host lies so, or with `more`
+/// where it lies that more wait.
+pub(crate) fn twice_took<T: Clone>(lie: &Lie, answer: Got<Took<T>>) -> Got<Took<T>> {
+    answer.map(|mut t| {
+        t.items = twice(lie, t.items);
+        t.more |= matches!(lie, Lie::More);
+        t
+    })
+}
+
+/// A list read and its `more`, a whole list's always false.
+pub type Read<T> = Got<(Vec<T>, bool)>;
+
+/// A whole list's answer as a `Read`.
+pub fn of_whole<T>(answer: Got<Whole<T>>) -> Read<T> {
+    answer.map(|w| (w.into_items(), false))
+}
+
+/// A `Took` answer as a `Read`.
+pub fn of_took<T>(answer: Got<Took<T>>) -> Read<T> {
+    answer.map(|t| (t.items, t.more))
+}
+
+/// What a list read asked of n answers, read straight from the fake and
+/// through a host that answers each item twice (`Lie::Twice`): asked for
+/// as many as the fake holds, twice that is `Unread(Cut)`; asked for twice
+/// as many, it is the fake's answer with each item twice.
+pub fn held_to_what_was_asked<T: Clone + PartialEq + std::fmt::Debug>(
+    what: &str,
+    mut direct: impl FnMut(u32) -> Read<T>,
+    mut through: impl FnMut(u32) -> Read<T>,
+) {
+    let (items, _) = direct(50).unwrap_or_else(|o| panic!("{what}: {o:?}"));
+    let held = u32::try_from(items.len()).expect("a small world");
+    assert!(held > 0, "{what}: the world gives it nothing");
+    assert_eq!(
+        through(held),
+        Err(Outcome::Unread(Unread::Cut)),
+        "{what}: {held} asked"
+    );
+    let (items, more) = direct(2 * held).unwrap_or_else(|o| panic!("{what}: {o:?}"));
+    let items = twice(&Lie::Twice, items);
+    assert_eq!(
+        through(2 * held),
+        Ok((items, more)),
+        "{what}: {} asked",
+        2 * held
+    );
+}
+
+/// A value the probe was given, read as the port's, or a trap.
+pub(crate) fn arg<T>(read: Got<T>) -> wasmtime::Result<T> {
+    read.map_err(|o| wasmtime::format_err!("the probe was given what does not read: {o:?}"))
+}
+
+pub(crate) type Ctx<'a> = StoreContextMut<'a, Host>;
+
+/// The world's imports, answered from the host's site: each function by the
+/// name the WIT gives it, its types the world's own, which wasmtime checks
+/// against the probe's imports when it links them.
+fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
+    let mut i = linker.instance(site)?;
+    i.resource(
+        "identity",
+        ResourceType::host::<Held>(),
+        |mut s: Ctx<'_>, rep| s.data_mut().drop_handle::<Handles>(rep),
+    )?;
+    i.func_wrap("realms", |s: Ctx<'_>, (): ()| {
+        let realms: Vec<w::Realm> = s
+            .data()
+            .site
+            .realms()
+            .iter()
+            .map(|r| cross::to::realm(*r))
+            .collect();
+        Ok((realms,))
+    })?;
+    i.func_wrap(
+        "[static]identity.open",
+        |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
+            let opened = s
+                .data_mut()
+                .open::<Held, Handles>(by, caller, |site, by, caller| site.identity(by, caller))?;
+            Ok((opened,))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.take-reports",
+        |mut s: Ctx<'_>, (h,): (Resource<Held>,)| {
+            let reports = s.data_mut().handle::<Handles>(h.rep())?.take_reports();
+            let reports: Vec<w::Report> = reports.iter().map(cross::to::report).collect();
+            Ok((reports,))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.me",
+        |mut s: Ctx<'_>, (h,): (Resource<Held>,)| {
+            let host = s.data_mut();
+            let lie = host.lie.clone();
+            let handle = host.handle::<Handles>(h.rep())?;
+            if let Lie::Me(o) = lie {
+                return Ok(got::<w::Account, _>(Err(o), |a| a));
+            }
+            Ok(got(handle.me(), |a| cross::to::account(&a)))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.standing",
+        |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .standing(&AccountId::new(who));
+            Ok(got(answer, cross::to::standing))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.account",
+        |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .account(&AccountId::new(who));
+            Ok(got(answer, |a| cross::to::account(&a)))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.account-by-login",
+        |mut s: Ctx<'_>, (h, login): (Resource<Held>, String)| {
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .account_by_login(&Login::new(login));
+            Ok(got(answer, |a| cross::to::account(&a)))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.is-organisation",
+        |mut s: Ctx<'_>, (h, name): (Resource<Held>, String)| {
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .is_organisation(&Login::new(name));
+            Ok(got(answer, |b| b))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.assignable",
+        |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
+            let answer = s
+                .data_mut()
+                .handle::<Handles>(h.rep())?
+                .assignable(&AccountId::new(who));
+            Ok(got(answer, |b| b))
+        },
+    )?;
+    i.func_wrap(
+        "[method]identity.sign-in-link",
+        |mut s: Ctx<'_>, (h, state): (Resource<Held>, String)| {
+            let host = s.data_mut();
+            let lie = host.lie.clone();
+            let handle = host.handle::<Handles>(h.rep())?;
+            if let Lie::WebLink(text) = lie {
+                return Ok((Ok::<_, w::Outcome>(text),));
+            }
+            let answer = handle.sign_in_link(&SignInState::new(state));
+            Ok(got(answer, |l| l.as_str().to_string()))
+        },
+    )?;
+    tickets::link(&mut i)?;
+    code_host::link(&mut i)?;
+    Ok(())
+}
+
+/// An adapter of one pass, through the probe, over `site`.
+pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
+    counted(site, lie, Arc::default())
+}
+
+/// `adapter`, counting in `held` the handles its host holds.
+pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
+    made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
+}
+
+/// An adapter of one pass through the aliased probe (`aliased_tags`), its
+/// strings encoded so.
+pub fn aliased(site: impl Site + 'static, strings: Strings) -> Adapter<Host> {
+    made(
+        site,
+        Lie::None,
+        Arc::default(),
+        MEMORY,
+        Kind::Aliased(strings),
+    )
+    .expect("the probe answers the world")
+}
+
+/// An adapter of one pass through the aliased import probe
+/// (`aliased_numbers`).
+pub fn aliased_import(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, Kind::AliasedImport)
+        .expect("the probe answers the world")
+}
+
+/// The most bytes of memory the probe's store lets its instance have.
+pub const MEMORY: usize = 4 << 20;
+
+/// An adapter of one pass through the probe of `kind` over `site`, its
+/// store's memory held to `memory` bytes.
+pub fn made(
+    site: impl Site + 'static,
+    lie: Lie,
+    held: Arc<AtomicUsize>,
+    memory: usize,
+    kind: Kind,
+) -> wasmtime::Result<Adapter<Host>> {
+    let (engine, component, name) = probe(kind);
+    let mut linker = Linker::new(engine);
+    link(&mut linker, name).expect("the world links");
+    let store = Store::new(
+        engine,
+        Host {
+            site: Arc::new(site),
+            lie,
+            table: ResourceTable::new(),
+            held,
+            limits: StoreLimitsBuilder::new().memory_size(memory).build(),
+        },
+    );
+    Adapter::new(store, component, &linker)
+}

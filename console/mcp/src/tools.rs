@@ -8,19 +8,26 @@ use crate::args::{Arg, Args};
 use crate::decisions;
 use crate::disk;
 use crate::events;
+use crate::git;
 use crate::logs::{self, LogGuard};
 use crate::outcomes;
 use crate::outcomes_schema;
 use crate::park;
 use crate::sessions;
+use crate::snapshot::Scalar;
+use crate::spec::Spec;
+use crate::tickets;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
-use tehas_core::mask::mask;
+use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
+use tehas_core::text::bidi;
 
 /// The most of a console a call returns, and the default.
 pub const CONSOLE_MAX: u64 = 65536;
@@ -46,16 +53,19 @@ pub struct Dirs {
     /// The sessions snapshot and the outcomes counts, never published.
     pub sessions: PathBuf,
     pub logs: PathBuf,
-    /// The code host's links of a repository, as the wiring makes them.
+    /// The code host of a repository, as the wiring makes it, whose links
+    /// an answer gives.
     pub links: Links,
 }
 
-/// What links the items of the repository `owner/name` for a person to open:
-/// the code host's `Cites`, made by the program's wiring. None links nothing.
-pub type Links = fn(&str) -> Option<Box<dyn tehas_ports::Cites + Send>>;
+/// The site of the repository `owner/name`, made by the program's wiring:
+/// the ports' `Site`, which the server asks only for the code host's read
+/// handle (`sessions::Linker`), whose links a person opens. None links
+/// nothing.
+pub type Links = fn(&str) -> Option<std::sync::Arc<dyn tehas_ports::Site>>;
 
 /// Links nothing: a server, or a test, with no code host.
-pub fn no_links(_: &str) -> Option<Box<dyn tehas_ports::Cites + Send>> {
+pub fn no_links(_: &str) -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
     None
 }
 
@@ -319,6 +329,7 @@ fn status_schema() -> Value {
             obj(
                 vec![
                     ("version", given("The version of the program that manages this factory, such as v0.9.0.")),
+                    ("name", given("What that program calls itself, as it wrote it, such as industry. Left out when it wrote no name.")),
                 ],
                 "The program that manages this factory. Left out for a factory that runs on its own.",
             ),
@@ -774,30 +785,41 @@ const TITLE_MAX: usize = 200;
 /// An issue title as an answer gives it. Whoever files an issue writes its
 /// title, so it is served on one line, without control or direction
 /// characters, and cut to `TITLE_MAX` characters.
-pub(crate) fn title(v: Option<Value>) -> Option<Value> {
+pub(crate) fn title(v: Option<&str>) -> Option<String> {
     let t: String = v?
-        .as_str()?
         .chars()
-        .filter(|c| {
-            !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        .filter(|c| !bidi(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(TITLE_MAX)
         .collect();
-    Some(Value::String(t))
+    Some(t)
 }
 
-/// Rows of the dashboard's issue lists, each title as `title` gives it.
-fn titled(rows: Option<Value>) -> Option<Value> {
-    let mut rows = rows?;
-    for row in rows.as_array_mut().into_iter().flatten() {
-        if let Some(o) = row.as_object_mut() {
-            if let Some(t) = title(o.remove("title")) {
-                o.insert("title".into(), t);
-            }
-        }
+/// A row of the dashboard's issue lists: the keys the spec of
+/// `factory_issues` admits, each the scalar the file wrote. A key the file
+/// left out, or wrote as no scalar, is no key of the row.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_at: Option<Scalar>,
+}
+
+/// Rows of the dashboard's issue lists, each title as `title` gives it: a
+/// title that is no word is left out.
+fn titled(mut rows: Vec<IssueRow>) -> Vec<IssueRow> {
+    for row in &mut rows {
+        row.title = title(row.title.as_ref().and_then(Scalar::text)).map(Scalar::Text);
     }
-    Some(rows)
+    rows
 }
 
 /// The names `known` admits and `call_held` dispatches. `build_entries` and
@@ -830,7 +852,8 @@ pub fn known(name: &str) -> bool {
 
 /// The served tool names, in the order the table holds them. The surface
 /// guard reads the tool lines of api/surface-2.0.txt from here, so the
-/// table has one owner.
+/// table has one owner, and adds the five names of `tickets::NAMES` and
+/// `git::NAMES`, which `rpc::listed` serves beside the table.
 pub fn called() -> &'static [&'static str] {
     &CALLED
 }
@@ -842,17 +865,25 @@ pub fn called() -> &'static [&'static str] {
 /// untyped document leaves this crate.
 #[derive(Debug)]
 pub struct ToolSurface {
-    pub name: &'static str,
+    pub name: String,
     pub args: Vec<String>,
     pub answers: Vec<String>,
 }
 
 /// The surface of every served tool, in the order the table holds them. The
 /// input and output schemas of `build_entries` are the one owner of what an
-/// argument and an answer are; this only reads them out.
+/// argument and an answer are; this only reads them out. The five ticket and
+/// git tools are listed by `rpc::listed` beside the table, so their entries
+/// are read from their own modules the same way, the checkout's with its
+/// catalog complete: they carry no output schema, the departure written down
+/// in docs/architecture.md, "Departures and floors".
 pub fn surface() -> Vec<ToolSurface> {
+    let ticket_entries = tickets::entries(Scope::Full);
+    let git_entries = git::entries_in(Scope::Full, true);
     entries()
         .iter()
+        .chain(ticket_entries.iter())
+        .chain(git_entries.iter())
         .filter_map(|t| {
             let name = t["name"].as_str()?;
             let args = t["inputSchema"]["properties"]
@@ -884,7 +915,7 @@ pub fn surface() -> Vec<ToolSurface> {
                 }
             }
             Some(ToolSurface {
-                name,
+                name: name.to_string(),
                 args,
                 answers,
             })
@@ -1010,26 +1041,26 @@ pub fn call(dirs: &Dirs, name: &str, args: &Args) -> Result<Output, ToolError> {
 pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ToolError> {
     let name = call.name();
     let live = dirs.live.as_path();
-    let mut out = match call {
+    let mut out: Map<String, Value> = match call {
         Call::Log(asked) => {
             return logs::call(dirs, asked).map(|(out, place)| (out, Some(place)));
         }
         Call::Search(asked) => {
             return logs::search_call(dirs, asked).map(|(out, place)| (out, Some(place)));
         }
-        Call::Status => status(live)?,
-        Call::Issues(asked) => issues(live, asked)?,
-        Call::Endings => endings(live)?,
-        Call::Console(asked) => console(live, asked)?,
-        Call::Issue(asked) => sessions::issue(dirs, asked)?,
-        Call::Sessions(asked) => sessions::list(dirs, asked)?,
-        Call::Session(asked) => sessions::one(dirs, asked)?,
-        Call::Failures(asked) => sessions::failures(dirs, asked)?,
-        Call::Events(asked) => events::call(&dirs.logs, asked)?,
-        Call::Outcomes(asked) => outcomes::call(dirs, asked)?,
-        Call::Park(asked) => park::call(dirs, asked)?,
-        Call::Decisions(asked) => decisions::call(dirs, asked)?,
-        Call::Disk => disk::call(dirs)?,
+        Call::Status => status(live)?.into(),
+        Call::Issues(asked) => issues(live, asked)?.into(),
+        Call::Endings => endings(live)?.into(),
+        Call::Console(asked) => console(live, asked)?.into(),
+        Call::Issue(asked) => sessions::issue(dirs, asked)?.into(),
+        Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
+        Call::Session(asked) => sessions::one(dirs, asked)?.into(),
+        Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
+        Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
+        Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
+        Call::Park(asked) => park::call(dirs, asked)?.into(),
+        Call::Decisions(asked) => decisions::call(dirs, asked)?.into(),
+        Call::Disk => disk::call(dirs)?.try_into()?,
     };
     out.insert("api".into(), json!(1));
     let out = Value::Object(out);
@@ -1075,7 +1106,7 @@ pub(crate) fn read(live: &Path, file: &str) -> Result<Value, ToolError> {
 /// rather than picked and so are absent here: `api`, which `call_held` adds,
 /// `stale`, which `status` computes, and `console`, whose text comes from the
 /// console file of the cycle.
-pub fn spec_of(name: &str) -> Option<Value> {
+pub fn spec_of(name: &str) -> Option<Spec> {
     // The answer of factory_disk is copied with the allowlist beside its own
     // reading, in the module that makes the answer: the file is the host's own
     // and the door it comes through is that one spec. It is read before the
@@ -1083,61 +1114,101 @@ pub fn spec_of(name: &str) -> Option<Value> {
     if name == "factory_disk" {
         return Some(disk::spec());
     }
-    let issues = json!([{
-        "number": true, "title": true, "url": true, "updatedAt": true, "closedAt": true
-    }]);
-    let cycles = json!([{
-        "issue": true, "running": true, "status": true, "step": true,
-        "startedAt": true, "time": true
-    }]);
-    let ended = |time: &str| {
-        json!([{
-            "issue": true, "status": true, "step": true, "startedAt": true, time: true
-        }])
-    };
+    let issue = Spec::keys(&["number", "title", "url", "updatedAt", "closedAt"]);
+    let cycles = Spec::each(Spec::keys(&[
+        "issue",
+        "running",
+        "status",
+        "step",
+        "startedAt",
+        "time",
+    ]));
+    let ended =
+        |time: &str| Spec::each(Spec::keys(&["issue", "status", "step", "startedAt", time]));
     Some(match name {
-        "factory_status" => json!({
-            "status": true, "output": true, "time": true, "generatedAt": true,
-            "repo": true, "paused": true, "planning": true, "stale": true,
-            "limit": {"state": true},
-            "queue": {"inLine": true, "building": true, "review": true,
-                      "stopped": true, "time": true},
-            "cycles": cycles,
-            "demand": {"waiting": true, "oldest": true, "time": true},
-            "platform": {"commit": true, "release": true, "newest": true, "behind": true,
-                         "upstream": true, "fetchedAt": true},
-            "rukas": {"follow": true, "target": true, "targetVersion": true, "image": true,
-                      "imageVersion": true, "clone": true, "behind": true,
-                      "layer": true, "instanceLayer": true, "layerMoved": true},
-            "hostMessages": {"list": [{"id": true, "level": true, "text": true, "link": true,
-                                       "at": true}],
-                             "unreadable": true},
-            "manager": {"version": true},
-            // The two keys of `hold`, copied from the poll's own report by
-            // `held`, which names the file's fields through `tehas_core::hold`.
-            // A report whose word is not one of the thirteen is no hold, so
-            // the empty word of a free poll is never served and needs no arm
-            // of its own in the answer.
-            "hold": {"why": true, "text": true},
-            "held": [{"issue": true, "why": true, "text": true, "clear": true}],
-        }),
+        "factory_status" => Spec::keys(&[
+            "status",
+            "output",
+            "time",
+            "generatedAt",
+            "repo",
+            "paused",
+            "planning",
+            "stale",
+        ])
+        .with("limit", Spec::keys(&["state"]))
+        .with(
+            "queue",
+            Spec::keys(&["inLine", "building", "review", "stopped", "time"]),
+        )
+        .with("cycles", cycles)
+        .with("demand", Spec::keys(&["waiting", "oldest", "time"]))
+        .with(
+            "platform",
+            Spec::keys(&[
+                "commit",
+                "release",
+                "newest",
+                "behind",
+                "upstream",
+                "fetchedAt",
+            ]),
+        )
+        .with(
+            "rukas",
+            Spec::keys(&[
+                "follow",
+                "target",
+                "targetVersion",
+                "image",
+                "imageVersion",
+                "clone",
+                "behind",
+                "layer",
+                "instanceLayer",
+                "layerMoved",
+            ]),
+        )
+        .with(
+            "hostMessages",
+            Spec::keys(&["unreadable"]).with(
+                "list",
+                Spec::each(Spec::keys(&["id", "level", "text", "link", "at"])),
+            ),
+        )
+        .with("manager", Spec::keys(&["version", "name"]))
+        // The two keys of `hold`, copied from the poll's own report by
+        // `held`, which names the file's fields through `tehas_core::hold`.
+        // A report whose word is not one of the thirteen is no hold, so
+        // the empty word of a free poll is never served and needs no arm
+        // of its own in the answer.
+        .with("hold", Spec::keys(&["why", "text"]))
+        .with(
+            "held",
+            Spec::each(Spec::keys(&["issue", "why", "text", "clear"])),
+        ),
         "factory_issues" => {
-            let mut s = Map::new();
-            s.insert("generatedAt".into(), json!(true));
+            let mut s = Spec::keys(&["generatedAt"]);
             for stage in sessions::ISSUE_STAGES {
-                s.insert(stage.into(), issues.clone());
+                s = s.with(stage, Spec::each(issue.clone()));
             }
-            s.insert("planning".into(), json!({"count": true, "issues": [true]}));
-            Value::Object(s)
+            s.with(
+                "planning",
+                Spec::keys(&["count"]).with("issues", Spec::each(Spec::Keep)),
+            )
         }
-        "factory_endings" => json!({
-            "endings": ended("updatedAt"),
-            "failed": ended("time"),
-        }),
-        "factory_console" => json!({
-            "issue": true, "step": true, "status": true, "statusText": true,
-            "startedAt": true, "updatedAt": true, "console": true,
-        }),
+        "factory_endings" => Spec::keys(&[])
+            .with("endings", ended("updatedAt"))
+            .with("failed", ended("time")),
+        "factory_console" => Spec::keys(&[
+            "issue",
+            "step",
+            "status",
+            "statusText",
+            "startedAt",
+            "updatedAt",
+            "console",
+        ]),
         // The answer is joined from three live files and the snapshot, so its
         // allowlist lives beside the join. The schema test still compares this
         // spec with the outputSchema, which is the point of naming it here.
@@ -1154,97 +1225,123 @@ pub fn spec_of(name: &str) -> Option<Value> {
     })
 }
 
-fn spec_of_keys(keys: &[&str]) -> Value {
-    Value::Object(keys.iter().map(|k| (k.to_string(), json!(true))).collect())
+/// A row of a cycle list the dashboard publishes: the running cycles as the
+/// poll copies them, its failed cycles and the endings. Its keys are the ones
+/// the spec of the list admits, each the scalar the file wrote; a key the
+/// file left out, or wrote as no scalar, is no key of the row.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CycleRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Scalar>,
 }
 
-/// The parts of `src` that `spec` names: `true` a scalar, an object its named
-/// keys, `[spec]` each element of an array. None for null or a missing value.
-pub(crate) fn pick(src: &Value, spec: &Value) -> Option<Value> {
-    match (spec, src) {
-        (_, Value::Null) => None,
-        (Value::Bool(true), Value::Object(_) | Value::Array(_)) => None,
-        (Value::Bool(true), v) if v.is_object() || v.is_array() || v.is_null() => None,
-        (Value::Bool(true), v) => Some(v.clone()),
-        // A map of counts holds the file's own words, so its spec names no keys
-        // of its own: it keeps the whole map only when every value in it is a
-        // non-negative whole number, which is what a count is, and leaves the
-        // key out rather than serve a value its schema does not promise. A
-        // malformed file is therefore answered as a group that recorded
-        // nothing of the kind, never as one that holds a word or a fraction.
-        (Value::Object(s), Value::Object(m)) if s.is_empty() => m
-            .iter()
-            .map(|(k, v)| {
-                let whole = v.as_u64().is_some();
-                whole.then(|| (k.clone(), v.clone()))
-            })
-            .collect::<Option<Map<String, Value>>>()
-            .map(Value::Object),
-        (Value::Object(s), Value::Object(m)) => {
-            let mut out = Map::new();
-            for (k, sub) in s {
-                if let Some(v) = m.get(k).and_then(|v| pick(v, sub)) {
-                    out.insert(k.clone(), v);
-                }
-            }
-            Some(Value::Object(out))
-        }
-        (Value::Array(s), Value::Array(a)) => {
-            let sub = s.first()?;
-            Some(Value::Array(
-                a.iter().filter_map(|v| pick(v, sub)).collect(),
-            ))
-        }
-        _ => None,
+/// A cycle's `status` as a word of the vocabulary its schema lists: a word
+/// the files hold that is no word of it is served as `unknown`, and a status
+/// that is no word is served as the file wrote it.
+fn cycle_status(status: Scalar) -> Scalar {
+    match status {
+        Scalar::Text(w) => Scalar::Text(outcome::status(&w).to_string()),
+        other => other,
     }
 }
 
-fn put(out: &mut Map<String, Value>, key: &str, v: Option<Value>) {
-    if let Some(v) = v {
-        out.insert(key.to_string(), v);
+/// The rows of a cycle list as the spec of its tool copied them, each status
+/// as `cycle_status` serves it. The copy holds only objects of scalars, which
+/// is every row this reads; a list that is no such copy is no list.
+fn cycle_rows(rows: Option<Vec<CycleRow>>) -> Option<Vec<CycleRow>> {
+    let mut rows = rows?;
+    for row in &mut rows {
+        row.status = row.status.take().map(cycle_status);
+    }
+    Some(rows)
+}
+
+/// The answer of `factory_status`. The fields are the keys the tool's
+/// allowlist names; each copied value is the published file's own bytes, kept
+/// whole by `Spec::pick`, which is what names the answer's shape here rather
+/// than a type per live file.
+#[derive(Serialize)]
+struct StatusAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<Value>,
+    #[serde(rename = "generatedAt", skip_serializing_if = "Option::is_none")]
+    generated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycles: Option<Vec<CycleRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    demand: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rukas: Option<Value>,
+    #[serde(rename = "hostMessages", skip_serializing_if = "Option::is_none")]
+    host_messages: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<Value>,
+}
+
+impl From<StatusAnswer> for Map<String, Value> {
+    fn from(answer: StatusAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
     }
 }
 
-pub(crate) fn merge(out: &mut Map<String, Value>, v: Option<Value>) {
-    if let Some(Value::Object(m)) = v {
-        out.extend(m);
-    }
+/// One key of a published file, kept whole by its allowlist, or nothing when
+/// the file holds no such key.
+fn copy(spec: &Spec, key: &str, src: &Value) -> Option<Value> {
+    spec.get(key).and_then(|s| s.pick(src))
 }
 
-/// The `status` of a cycle, or of each cycle of a list, as a word of the
-/// vocabulary its schema lists: a word the files hold that is no word of it is
-/// served as `unknown`.
-pub(crate) fn cycle_status(v: &mut Value) {
-    match v {
-        Value::Array(a) => a.iter_mut().for_each(cycle_status),
-        Value::Object(m) => cycle_status_in(m),
-        _ => {}
-    }
+/// One scalar key of a file, as `Spec::Keep` keeps it.
+fn scalar_of(key: &str, src: &Value) -> Option<Value> {
+    Spec::keys(&[key])
+        .pick(src)
+        .and_then(|v| v.as_object().cloned())
+        .and_then(|mut m| m.remove(key))
 }
 
-pub(crate) fn cycle_status_in(m: &mut Map<String, Value>) {
-    if let Some(Value::String(w)) = m.get_mut("status") {
-        *w = outcome::status(w).to_string();
-    }
-}
-
-fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
+fn status(live: &Path) -> Result<StatusAnswer, ToolError> {
     let health = read(live, "health.json")?;
     let st = read(live, "status.json")?;
     let checks = &health["checks"];
     let spec = spec_of("factory_status").expect("a known tool");
-    let mut out = Map::new();
-    merge(
-        &mut out,
-        pick(&health, &spec_of_keys(&["status", "output", "time"])),
-    );
-    merge(
-        &mut out,
-        pick(
-            &st,
-            &spec_of_keys(&["generatedAt", "repo", "paused", "planning"]),
-        ),
-    );
     // The three times are of three writes: the health file, the queue
     // snapshot it counted `queue` from, and the snapshot served beside it. A
     // poll that could not read the queue still writes the health file, so a
@@ -1258,47 +1355,31 @@ fn status(live: &Path) -> Result<Map<String, Value>, ToolError> {
     .into_iter()
     .filter_map(|t| t.as_str().and_then(tehas_core::time::from_iso))
     .min();
-    if let Some(t) = oldest {
-        out.insert("stale".into(), json!(now() - t > STALE_SECS));
-    }
-    put(&mut out, "limit", pick(&checks["limit"], &spec["limit"]));
-    put(&mut out, "queue", pick(&checks["queue"], &spec["queue"]));
-    put(
-        &mut out,
-        "cycles",
-        pick(&checks["cycles"], &spec["cycles"]).map(|mut c| {
-            cycle_status(&mut c);
-            c
-        }),
-    );
-    put(&mut out, "demand", pick(&checks["demand"], &spec["demand"]));
-    put(
-        &mut out,
-        "platform",
-        pick(&checks["platform"], &spec["platform"]),
-    );
-    put(&mut out, "rukas", pick(&checks["rukas"], &spec["rukas"]));
-    put(
-        &mut out,
-        "hostMessages",
-        pick(&checks["hostMessages"], &spec["hostMessages"]),
-    );
-    put(
-        &mut out,
-        "manager",
-        pick(&checks["manager"], &spec["manager"]),
-    );
+    let pick = |key: &str| copy(&spec, key, &checks[key]);
     // "why is nothing starting" is the most useful thing to say to someone
     // waiting, and dispatch.json is published already: the hold is copied from
     // it, and left out when the poll said nothing held.
     let report = report(live, &health);
-    put(
-        &mut out,
-        "hold",
-        report.as_ref().and_then(held).map(Held::into_value),
-    );
-    put(&mut out, "held", report.as_ref().and_then(held_issues));
-    Ok(out)
+    Ok(StatusAnswer {
+        status: scalar_of("status", &health),
+        output: scalar_of("output", &health),
+        time: scalar_of("time", &health),
+        generated_at: scalar_of("generatedAt", &st),
+        repo: scalar_of("repo", &st),
+        paused: scalar_of("paused", &st),
+        planning: scalar_of("planning", &st),
+        stale: oldest.map(|t| now() - t > STALE_SECS),
+        limit: pick("limit"),
+        queue: pick("queue"),
+        cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
+        demand: pick("demand"),
+        platform: pick("platform"),
+        rukas: pick("rukas"),
+        host_messages: pick("hostMessages"),
+        manager: pick("manager"),
+        hold: report.as_ref().and_then(held).map(Held::into_value),
+        held: report.as_ref().and_then(held_issues),
+    })
 }
 
 /// The poll's report, None when there is none to read or it is of a poll
@@ -1409,25 +1490,46 @@ impl IssuesArgs {
     }
 }
 
-fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolError> {
+/// The planning part of `factory_issues`: the count the poll kept and the
+/// numbers of its plans.
+#[derive(Serialize)]
+struct PlanningAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<Value>,
+    issues: Vec<Value>,
+}
+
+/// The answer of `factory_issues`: the time of the file and one entry per
+/// stage the caller asked for. Each list is the file's own rows, its titles
+/// served by `title`: the shape of a row is the dashboard's, not this tool's.
+#[derive(Serialize)]
+struct IssuesAnswer {
+    #[serde(rename = "generatedAt", skip_serializing_if = "Option::is_none")]
+    generated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<PlanningAnswer>,
+    #[serde(flatten)]
+    stages: BTreeMap<String, Vec<IssueRow>>,
+}
+
+impl From<IssuesAnswer> for Map<String, Value> {
+    fn from(answer: IssuesAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn issues(live: &Path, asked: &IssuesArgs) -> Result<IssuesAnswer, ToolError> {
     let want = asked.stage.as_deref();
     let st = read(live, "status.json")?;
     let spec = spec_of("factory_issues").expect("a known tool");
-    let mut out = Map::new();
-    put(
-        &mut out,
-        "generatedAt",
-        pick(&st["generatedAt"], &json!(true)),
-    );
-    let stages = spec
-        .as_object()
-        .expect("an object spec")
-        .iter()
-        .filter(|(k, _)| STAGES.contains(&k.as_str()))
-        .map(|(k, v)| (k.as_str(), v.clone()))
-        .collect::<Vec<_>>();
-    for (stage, item) in &stages {
-        let stage = *stage;
+    let mut stages = BTreeMap::new();
+    let mut planning = None;
+    let listed = spec.entries().filter(|(k, _)| STAGES.contains(k));
+    for (stage, item) in listed {
         if want.is_some_and(|w| w != stage) {
             continue;
         }
@@ -1437,34 +1539,57 @@ fn issues(live: &Path, asked: &IssuesArgs) -> Result<Map<String, Value>, ToolErr
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|p| pick(&p["issue"], &json!(true)))
+                .filter_map(|p| Spec::Keep.pick(&p["issue"]))
                 .collect();
-            let mut p = Map::new();
-            put(&mut p, "count", pick(&st["planning"], &json!(true)));
-            p.insert("issues".into(), Value::Array(numbers));
-            out.insert("planning".into(), Value::Object(p));
-        } else {
-            put(&mut out, stage, titled(pick(&st[stage], item)));
+            planning = Some(PlanningAnswer {
+                count: Spec::Keep.pick(&st["planning"]),
+                issues: numbers,
+            });
+        } else if let Some(rows) = item
+            .pick(&st[stage])
+            .and_then(|rows| serde_json::from_value(rows).ok())
+        {
+            stages.insert(stage.to_string(), titled(rows));
         }
     }
-    Ok(out)
+    Ok(IssuesAnswer {
+        generated_at: Spec::Keep.pick(&st["generatedAt"]),
+        planning,
+        stages,
+    })
 }
 
-fn endings(live: &Path) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_endings`: the two lists, each the file's own rows.
+#[derive(Serialize)]
+struct EndingsAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endings: Option<Vec<CycleRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<Vec<CycleRow>>,
+}
+
+impl From<EndingsAnswer> for Map<String, Value> {
+    fn from(answer: EndingsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn endings(live: &Path) -> Result<EndingsAnswer, ToolError> {
     let ends = read(live, "endings.json")?;
     let health = read(live, "health.json")?;
     let spec = spec_of("factory_endings").expect("a known tool");
-    let mut out = Map::new();
-    put(&mut out, "endings", pick(&ends, &spec["endings"]));
-    put(
-        &mut out,
-        "failed",
-        pick(&health["checks"]["failed"], &spec["failed"]),
-    );
-    for list in out.values_mut() {
-        cycle_status(list);
-    }
-    Ok(out)
+    let pick = |key: &str, src: &Value| {
+        let rows = spec.get(key).and_then(|s| s.pick(src));
+        cycle_rows(rows.and_then(|r| serde_json::from_value(r).ok()))
+    };
+    Ok(EndingsAnswer {
+        endings: pick("endings", &ends),
+        failed: pick("failed", &health["checks"]["failed"]),
+    })
 }
 
 /// What `factory_console` takes: the issue of a running cycle and the most
@@ -1489,7 +1614,37 @@ impl ConsoleArgs {
     }
 }
 
-fn console(live: &Path, asked: &ConsoleArgs) -> Result<Map<String, Value>, ToolError> {
+/// The answer of `factory_console`: the running cycle's own fields, as the
+/// allowlist copies them, and the tail of its console.
+#[derive(Serialize)]
+struct ConsoleAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Scalar>,
+    #[serde(rename = "statusText", skip_serializing_if = "Option::is_none")]
+    status_text: Option<Value>,
+    #[serde(rename = "startedAt", skip_serializing_if = "Option::is_none")]
+    started_at: Option<Value>,
+    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
+    updated_at: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    console: Option<String>,
+}
+
+impl From<ConsoleAnswer> for Map<String, Value> {
+    fn from(answer: ConsoleAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ToolError> {
     let ConsoleArgs { issue, bytes } = *asked;
     let running = read(live, "running.json")?;
     let cycle = running["cycles"]
@@ -1498,31 +1653,24 @@ fn console(live: &Path, asked: &ConsoleArgs) -> Result<Map<String, Value>, ToolE
         .flatten()
         .find(|c| c["issue"].as_u64() == Some(issue))
         .ok_or_else(|| ToolError::BadArgs(format!("no running cycle for issue {issue}")))?;
-    let mut out = Map::new();
-    merge(
-        &mut out,
-        // "console" is not in the spec: it comes from the file below.
-        pick(
-            cycle,
-            &spec_of_keys(&[
-                "issue",
-                "step",
-                "status",
-                "statusText",
-                "startedAt",
-                "updatedAt",
-            ]),
-        ),
-    );
-    cycle_status_in(&mut out);
+    // "console" is not in the spec: it comes from the file below.
+    let mut answer = ConsoleAnswer {
+        issue: scalar_of("issue", cycle),
+        step: scalar_of("step", cycle),
+        status: scalar_of("status", cycle)
+            .and_then(|s| serde_json::from_value(s).ok())
+            .map(cycle_status),
+        status_text: scalar_of("statusText", cycle),
+        started_at: scalar_of("startedAt", cycle),
+        updated_at: scalar_of("updatedAt", cycle),
+        console: None,
+    };
     // The only file name this opens, and only when running.json gives it.
     let name = format!("console-{issue}.txt");
     if cycle["console"].as_str() == Some(name.as_str()) {
-        if let Some(text) = masked_tail(&live.join(&name), bytes) {
-            out.insert("console".into(), json!(text));
-        }
+        answer.console = masked_tail(&live.join(&name), bytes);
     }
-    Ok(out)
+    Ok(answer)
 }
 
 // How far before the tail the console is read, so that a secret the tail cuts
@@ -1533,44 +1681,20 @@ const CONSOLE_LEAD: u64 = 4096;
 /// as CONSOLE_LEAD, are masked whole first and then cut, as a log is: a value
 /// cut from the name that marks it would be missed by the mask.
 fn masked_tail(path: &Path, n: u64) -> Option<String> {
-    let (text, whole) = read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let (bytes, whole) = tehas_core::tail::read_tail(path, n.saturating_add(CONSOLE_LEAD))?;
+    let text = String::from_utf8_lossy(&bytes);
     // A first line the read cut is left out when another line follows it.
-    let text = match text.split_once('\n') {
+    let text: &str = match text.split_once('\n') {
         Some((_, rest)) if !whole => rest,
-        _ => text.as_str(),
+        _ => &text,
     };
-    let masked: String = text
-        .split_inclusive('\n')
-        .map(|line| match line.strip_suffix('\n') {
-            Some(body) => format!("{}\n", mask(body)),
-            None => mask(line),
-        })
-        .collect();
+    let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let masked: String = mask_lines(&lines).0.join("\n");
     let start = masked
         .len()
         .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
     let start = (start..=masked.len()).find(|i| masked.is_char_boundary(*i))?;
     Some(masked[start..].to_string())
-}
-
-/// The last `n` bytes of a file, cut forward to the start of a character, and
-/// whether they are the whole file. Only those bytes are read: a console only
-/// grows.
-fn read_tail(path: &Path, n: u64) -> Option<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
-    let mut text = Vec::with_capacity(n.min(len) as usize);
-    f.take(n).read_to_end(&mut text).ok()?;
-    let start = text
-        .iter()
-        .position(|b| b & 0b1100_0000 != 0b1000_0000)
-        .unwrap_or(text.len());
-    Some((
-        String::from_utf8_lossy(&text[start..]).into_owned(),
-        len <= n,
-    ))
 }
 
 pub(crate) use tehas_core::time::now;

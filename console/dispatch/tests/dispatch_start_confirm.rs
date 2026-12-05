@@ -8,16 +8,9 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 use std::fs;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use tehas_core::home::Home;
 use tehas_ports::{Mark, State};
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 
 fn approval_current(w: &World) -> Value {
     let v = w.row(&["approval-current", "7"]);
@@ -269,10 +262,13 @@ fn a_start_records_ready_once_the_approval_is_written_and_started_once_the_cycle
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "7 ");
-    assert_eq!(analytics(&w), "event 7 ready\nevent 7 started\nsample");
+    assert_eq!(
+        analytics(&w),
+        "event 7 ready --at 1577836800\nevent 7 started\nsample"
+    );
     assert_eq!(
         w.calls("analytics.moment").trim_end(),
-        "event 7 ready: approved status=1\nevent 7 started: approved started status=1\nsample: approved started tidied status=3"
+        "event 7 ready --at 1577836800: approved status=1\nevent 7 started: approved started status=1\nsample: approved started tidied status=3"
     );
     lacks(&r.out, "analytics");
 }
@@ -295,16 +291,21 @@ fn ready_is_recorded_at_the_time_tehas_ready_was_accepted_as_the_approval_record
 }
 
 #[test]
-fn an_approval_github_gave_no_time_for_is_on_record_at_the_polls_and_ready_has_none() {
+fn an_approval_github_gave_no_time_for_is_refused_and_starts_nothing() {
     let w = World::new("sc-an-now");
     analytics_stub(&w, "");
-    let before = now();
-    w.poll();
-    let at = w.row(&["approval-current", "7"])["current"]["at"]
-        .as_i64()
-        .unwrap();
-    assert!(at >= before);
-    assert_eq!(analytics(&w).lines().next(), Some("event 7 ready"));
+    w.fx(
+        "events-7.json",
+        r#"[{"event":"labeled","label":{"name":"tehas:ready"},"actor":{"login":"alice"},"created_at":null}]"#,
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        "skip #7: tehas:ready grants nothing: an event of the label has no time",
+    );
+    assert_eq!(analytics(&w), "");
 }
 
 #[test]
@@ -314,7 +315,7 @@ fn a_cycle_that_does_not_start_is_ready_and_not_started() {
     w.touch("start-fails");
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
-    assert_eq!(analytics(&w), "event 7 ready\nsample");
+    assert_eq!(analytics(&w), "event 7 ready --at 1577836800\nsample");
 }
 
 #[test]
@@ -335,7 +336,7 @@ fn a_poll_that_starts_nothing_a_held_poll_and_a_paused_poll_take_no_sample_a_pol
     assert_eq!(analytics(&w), "");
     w.reset();
     analytics_stub(&w, "");
-    w.fx("control.json", r#"{"labels":[{"name":"tehas:pause"}]}"#);
+    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"weekend"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");

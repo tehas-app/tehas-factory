@@ -903,16 +903,17 @@ rm -rf "$roots"
 # below the threshold and 8.00 reaches it. The stubbed count is also below
 # what cpus() reads, so every case here sizes its pool from TEHAS_TEST_JOBS
 # and never from the host.
-overlap() {
+overlap() { # "together": each file ends once two have started, or fails at 20 s
   fresh
+  local hold='sleep 0.3'
+  [ "${1-}" != together ] || hold="until [ \"\$(grep -c ^start '$T/order')\" -ge 2 ]; do [ \$SECONDS -lt 20 ] || exit 1; sleep 0.1; done"
   for n in a b c; do
-    printf '#!/usr/bin/env bash\necho "start %s" >>"%s"\nsleep 0.3\necho "end %s" >>"%s"\necho "%s: 1 cases, 0 failed"\n' \
-      "$n" "$T/order" "$n" "$T/order" "$n" >"$repo/test/${n}_test.sh"
+    printf '#!/usr/bin/env bash\necho "start %s" >>"%s"\n%s\necho "end %s" >>"%s"\necho "%s: 1 cases, 0 failed"\n' \
+      "$n" "$T/order" "$hold" "$n" "$T/order" "$n" >"$repo/test/${n}_test.sh"
   done
   rm -f "$T/order"
-  T_ENV=(TEHAS_TEST_JOBS=3 TMPDIR="$recs" TEHAS_TEST_LOADAVG="$T/loadavg")
+  local -a T_ENV=(TEHAS_TEST_JOBS=3 TMPDIR="$recs" TEHAS_TEST_LOADAVG="$T/loadavg")
   run
-  T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs")
 }
 # The runner takes the host's CPUs from nproc, so a stub makes the threshold
 # the same on every machine: eight here, where the host may have sixteen.
@@ -925,9 +926,8 @@ pool() { # memory.max's contents, or nothing for a file that does not exist
   printf '#!/usr/bin/env bash\necho "a_test.sh: 1 cases, 0 failed"\n' >"$repo/test/a_test.sh"
   rm -f "$T/memory.max"
   [ -z "$1" ] || echo "$1" >"$T/memory.max"
-  T_ENV=(TMPDIR="$recs" TEHAS_TEST_MEMORY_MAX="$T/memory.max" TEHAS_TEST_LOADAVG="$T/loadavg")
+  local -a T_ENV=(TMPDIR="$recs" TEHAS_TEST_MEMORY_MAX="$T/memory.max" TEHAS_TEST_LOADAVG="$T/loadavg")
   run
-  T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs")
 }
 echo "0.00 0.00 0.00 1/100 1" >"$T/loadavg"
 
@@ -958,13 +958,13 @@ t_contains "$t_out" " 1 at a time"
 
 t_case "an idle host runs the files side by side"
 echo "0.00 0.00 0.00 1/100 1" >"$T/loadavg"
-overlap
+overlap together
 t_eq "$t_rc" 0
 t_eq "$(head -n 2 "$T/order" | cut -d' ' -f1 | tr '\n' ' ')" "start start "
 
 t_case "a load just below the host's CPUs still starts them together"
 echo "7.90 7.90 7.90 1/100 1" >"$T/loadavg"
-overlap
+overlap together
 t_eq "$t_rc" 0
 t_eq "$(head -n 2 "$T/order" | cut -d' ' -f1 | tr '\n' ' ')" "start start "
 
@@ -982,7 +982,7 @@ t_eq "$(cut -d' ' -f1 "$T/order" | tr '\n' ' ')" "start end start end start end 
 
 t_case "a load that cannot be read holds nothing back"
 rm -f "$T/loadavg"
-overlap
+overlap together
 t_eq "$t_rc" 0
 t_eq "$(head -n 2 "$T/order" | cut -d' ' -f1 | tr '\n' ' ')" "start start "
 

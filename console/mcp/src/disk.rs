@@ -6,6 +6,7 @@
 //! nothing's job to keep it fresh, and an old answer is served with `stale`.
 
 use crate::snapshot::Scalar;
+use crate::spec::Spec;
 use crate::tools::{self, Dirs, ToolError};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -71,11 +72,11 @@ pub fn tool() -> Value {
 /// names, so no field of the host's own reaches the answer. A file that is
 /// not there is the tool error the read says, which is the shape of a host
 /// where nobody has asked yet.
-pub fn call(dirs: &Dirs) -> Result<Map<String, Value>, ToolError> {
+pub(crate) fn call(dirs: &Dirs) -> Result<DiskOut, ToolError> {
     call_at(dirs, tools::now())
 }
 
-fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
+fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
     let answer = tools::read(&dirs.live, FILE)?;
     let refuse = |why: &str| ToolError::File {
         file: FILE.to_string(),
@@ -104,7 +105,7 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
         _ => "scratch",
     };
     let scalar = |v: &Value| serde_json::from_value::<Scalar>(v.clone()).ok();
-    let out = DiskOut {
+    Ok(DiskOut {
         time: scalar(&answer["time"]),
         filesystems: answer["filesystems"].as_array().map(|a| {
             a.iter()
@@ -206,15 +207,29 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<Map<String, Value>, ToolError> {
             .as_str()
             .and_then(tehas_core::time::from_iso)
             .is_none_or(|t| now - t > STALE_SECS),
-    };
-    match serde_json::to_value(out) {
-        Ok(Value::Object(m)) => Ok(m),
-        _ => Err(refuse("could not be served")),
+    })
+}
+
+/// The answer becomes the tool's map where the tool builds its output and
+/// nowhere earlier. A tool refuses rather than panics: the types hold nothing
+/// that cannot serialise today, so this step cannot fail as they stand, and
+/// were a field ever to make it fail the call answers a refusal.
+impl TryFrom<DiskOut> for Map<String, Value> {
+    type Error = ToolError;
+
+    fn try_from(answer: DiskOut) -> Result<Self, Self::Error> {
+        match serde_json::to_value(answer) {
+            Ok(Value::Object(m)) => Ok(m),
+            _ => Err(ToolError::File {
+                file: FILE.to_string(),
+                why: "could not be served".to_string(),
+            }),
+        }
     }
 }
 
 /// One file system of the answer, named by the roles of its watched paths.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct FsOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     paths: Option<Vec<String>>,
@@ -230,7 +245,7 @@ struct FsOut {
 
 /// One place of the answer, its path under the instance's home or its name
 /// alone when it is outside it.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct PlaceOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<Scalar>,
@@ -241,7 +256,7 @@ struct PlaceOut {
 }
 
 /// What `docker system df` said, masked line by line.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct DockerOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<Scalar>,
@@ -250,7 +265,7 @@ struct DockerOut {
 }
 
 /// What fills the disks, when the run was asked with --full.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct FullOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     places: Option<Vec<PlaceOut>>,
@@ -262,8 +277,8 @@ struct FullOut {
 
 /// The answer: the published file, held to what the allowlist names, so no
 /// field of the host's own reaches it.
-#[derive(Serialize)]
-struct DiskOut {
+#[derive(Debug, Serialize)]
+pub(crate) struct DiskOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     time: Option<Scalar>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,17 +297,24 @@ struct DiskOut {
 /// asks.
 ///
 /// `stale` is computed by `call`, which writes over any the file has.
-pub(crate) fn spec() -> Value {
-    json!({
-        "time": true,
-        "stale": true,
-        "filesystems": [{"paths": [true], "mount": true, "freeBytes": true, "totalBytes": true, "why": true}],
-        "full": {
-            "places": [{"path": true, "bytes": true, "cut": true}],
-            "docker": {"state": true, "lines": [true]},
-            "stoppedContainers": true,
-        },
-    })
+pub(crate) fn spec() -> Spec {
+    Spec::keys(&["time", "stale"])
+        .with(
+            "filesystems",
+            Spec::each(
+                Spec::keys(&["mount", "freeBytes", "totalBytes", "why"])
+                    .with("paths", Spec::each(Spec::Keep)),
+            ),
+        )
+        .with(
+            "full",
+            Spec::keys(&["stoppedContainers"])
+                .with("places", Spec::each(Spec::keys(&["path", "bytes", "cut"])))
+                .with(
+                    "docker",
+                    Spec::keys(&["state"]).with("lines", Spec::each(Spec::Keep)),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -335,8 +357,7 @@ mod tests {
     fn the_answer_carries_the_published_figures_and_nothing_else() {
         let token = format!("ghp_{}", "a".repeat(30));
         let dir = published(&ANSWER.replace("TOKEN", &token));
-        let out = call(&dirs(&dir)).unwrap();
-        let out = Value::Object(out);
+        let out = serde_json::to_value(call(&dirs(&dir)).unwrap()).unwrap();
         assert_eq!(out["time"], "2026-10-31T23:09:32Z");
         assert_eq!(out["filesystems"][0]["paths"], json!(["home"]));
         assert_eq!(out["filesystems"][1]["paths"], json!(["tmp"]));
@@ -398,7 +419,7 @@ mod tests {
                                 {"path":"/home/boss/.pi/agent/sessions","bytes":4},
                                 {"path":"/home/boss/tehas","bytes":3}]}}"#,
         );
-        let out = Value::Object(call(&dirs(&dir)).unwrap());
+        let out = serde_json::to_value(call(&dirs(&dir)).unwrap()).unwrap();
         assert_eq!(out["filesystems"][0]["paths"], json!(["home", "docker"]));
         assert_eq!(out["filesystems"][1]["paths"], json!(["tmp", "scratch"]));
         let places: Vec<&str> = out["full"]["places"]
@@ -426,7 +447,7 @@ mod tests {
                              {"paths":["/var/lib/docker"],"mount":"overlay","freeBytes":1,"totalBytes":2}],
               "full":{"places":[]}}"#,
         );
-        let out = Value::Object(call(&dirs(&dir)).unwrap());
+        let out = serde_json::to_value(call(&dirs(&dir)).unwrap()).unwrap();
         assert_eq!(out["filesystems"][1]["why"], "scratch: df gave no figure");
         assert_eq!(
             out["filesystems"][2]["why"],
@@ -505,17 +526,17 @@ mod tests {
     fn an_old_reading_or_one_without_a_time_is_stale() {
         let at = tehas_core::time::from_iso("2026-10-31T23:09:32Z").unwrap();
         let dir = published(ANSWER);
-        let stale = |now| call_at(&dirs(&dir), now).unwrap()["stale"].clone();
-        assert_eq!(stale(at + 60), false);
-        assert_eq!(stale(at + STALE_SECS), false);
-        assert_eq!(stale(at + STALE_SECS + 1), true);
+        let stale = |now| call_at(&dirs(&dir), now).unwrap().stale;
+        assert!(!stale(at + 60));
+        assert!(!stale(at + STALE_SECS));
+        assert!(stale(at + STALE_SECS + 1));
         for text in [
             r#"{"api":1,"stale":false,"filesystems":[{"paths":["/h"]}]}"#,
             r#"{"api":1,"time":"yesterday","stale":false,"filesystems":[{"paths":["/h"]}]}"#,
         ] {
             let dir = published(text);
             let out = call_at(&dirs(&dir), at).unwrap();
-            assert_eq!(out["stale"], true, "{text}");
+            assert!(out.stale, "{text}");
         }
     }
 
@@ -529,25 +550,24 @@ mod tests {
         let schema = schema_tool["outputSchema"]["properties"]
             .as_object()
             .unwrap();
-        let allowed = spec();
-        let allow = allowed.as_object().unwrap();
+        let allow = spec();
         for named in ["time", "filesystems", "full"] {
-            assert!(!schema.contains_key("dockerRoot") && !allow.contains_key("dockerRoot"));
+            assert!(!schema.contains_key("dockerRoot") && allow.get("dockerRoot").is_none());
             assert!(schema.contains_key(named), "{named} has no schema");
-            assert!(allow.contains_key(named), "{named} is not allowed through");
+            assert!(allow.get(named).is_some(), "{named} is not allowed through");
         }
         // The same fields, named once in each of the two literals this file
         // writes: the allowlist a call is copied with, and the schema a client
         // is told. They are written twice on purpose, so the pair is checked
         // here field by field rather than by reaching into one with the other.
-        let full = allow["full"].as_object().unwrap();
+        let full = allow.get("full").unwrap();
         // The same fields, named once in each of the two literals this file
         // writes: the allowlist a call is copied with, and the schema a client
         // is told. They are written twice on purpose, so the pair is checked
         // here field by field rather than by reaching into one with the other.
         let full_schema = ["places", "docker", "stoppedContainers"];
         for named in full_schema {
-            assert!(full.contains_key(named), "{named} is not allowed through");
+            assert!(full.get(named).is_some(), "{named} is not allowed through");
             assert!(
                 tool()["outputSchema"]["properties"]["full"]["properties"][named].is_object(),
                 "{named} has no schema: {}",
@@ -555,6 +575,6 @@ mod tests {
             );
         }
         // The containers' own names are allowed nowhere.
-        assert!(!full.contains_key("containers"));
+        assert!(full.get("containers").is_none());
     }
 }

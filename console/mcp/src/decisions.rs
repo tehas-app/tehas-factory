@@ -78,7 +78,7 @@ pub const DECISIONS: [DecisionKind; 6] = [
         logged: "skip",
         kind: "skip",
         style: ReasonStyle::Bare,
-        sample: "2026-10-29T16:23:14Z skip #316: its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+        sample: "2026-10-29T16:23:14Z skip #316: its title or text changed since the host approved it at 2026-10-29T16:00:00Z; run `tehas start 316` again to approve it",
         number: 316,
     },
     DecisionKind {
@@ -86,7 +86,7 @@ pub const DECISIONS: [DecisionKind; 6] = [
         logged: "wait",
         kind: "wait",
         style: ReasonStyle::Colon,
-        sample: "2026-10-29T16:23:14Z wait #5: tehas:blocked holds it: #4 is open",
+        sample: "2026-10-29T16:23:14Z wait #5: a blocked-by link holds it: 1 blocker is open",
         number: 5,
     },
     DecisionKind {
@@ -239,7 +239,7 @@ pub fn tool() -> Value {
     let text = |desc: &str| json!({"type": "string", "description": desc});
     json!({
         "name": "factory_decisions",
-        "description": "The dispatcher's last decisions, newest last: each start, skip, wait, hold, drop and finish with its time, issue and reason as the dispatcher logs it. A drop is a refresh request the dispatcher dropped. A finish is an ask of tehas:finish the poll took: the draft pull request it opened or why it refused, and who asked. Read from the last 1 MiB of the dispatch log, masked; a reason is cut to 400 characters.",
+        "description": "The dispatcher's last decisions, newest last: each start, skip, wait, hold, drop and finish with its time, issue and reason as the dispatcher logs it. A drop is a refresh request the dispatcher dropped. A finish is an ask to finish a stopped cycle that the poll took: the draft pull request it opened or why it refused, and who asked. Read from the last 1 MiB of the dispatch log, masked; a reason is cut to 400 characters.",
         "inputSchema": {"type": "object", "properties": {
             "limit": {"type": "integer", "minimum": 1, "maximum": LIMIT_MAX, "description": "How many decisions, from 1 to 200. 50 without it."},
         }, "additionalProperties": false},
@@ -248,7 +248,7 @@ pub fn tool() -> Value {
             "decisions": {"type": "array", "description": "The last decisions, oldest first.", "items": {
                 "type": "object", "description": "One decision.", "properties": {
                     "time": text("When it was made, UTC."),
-                    "decision": {"type": "string", "enum": words(), "description": "start, skip, wait, hold (an issue the dispatcher keeps parked without starting it, such as one whose last cycle parked on the same text, or one whose attachment the model cannot read) drop (of a refresh request) or finish (an ask of tehas:finish taken: opened or refused, and who asked)."},
+                    "decision": {"type": "string", "enum": words(), "description": "start, skip, wait, hold (an issue the dispatcher keeps parked without starting it, such as one whose last cycle parked on the same text, or one whose attachment the model cannot read) drop (of a refresh request) or finish (an ask to finish a stopped cycle, taken: opened or refused, and who asked)."},
                     "issue": {"type": "integer", "description": "The issue number."},
                     "reason": text("Why, as the dispatcher logs it, masked and cut to 400 characters. For a start, who started it and how; for a hold, why the parked issue does not start."),
                 }}},
@@ -299,7 +299,36 @@ impl DecisionsArgs {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<Map<String, Value>, ToolError> {
+/// One decision of the answer: the time and word of the line, the issue it
+/// names among its first words, and the reason. The reason is masked before
+/// the cut, so a cut never leaves part of a secret.
+#[derive(serde::Serialize)]
+struct DecisionAnswer {
+    time: String,
+    decision: String,
+    issue: u64,
+    reason: String,
+}
+
+/// The answer of `factory_decisions`: the last lines of the dispatcher's log
+/// it can read, and whether that is the whole file.
+#[derive(serde::Serialize)]
+pub(crate) struct DecisionsAnswer {
+    decisions: Vec<DecisionAnswer>,
+    whole: bool,
+}
+
+impl From<DecisionsAnswer> for Map<String, Value> {
+    fn from(answer: DecisionsAnswer) -> Self {
+        serde_json::to_value(answer)
+            .expect("an answer serialises")
+            .as_object()
+            .expect("an answer is an object")
+            .clone()
+    }
+}
+
+pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer, ToolError> {
     let limit = asked.limit;
     let (text, whole) = tail(&dirs.logs.join(FILE))?;
     let mut last: VecDeque<Decision> = VecDeque::new();
@@ -309,18 +338,16 @@ pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<Map<String, Val
         }
         last.push_back(d);
     }
-    let decisions: Vec<Value> = last
+    let decisions = last
         .iter()
-        .map(|d| {
-            // Masked before the cut, so a cut never leaves part of a secret.
-            let reason: String = mask(d.reason).chars().take(REASON_MAX).collect();
-            json!({"time": d.time, "decision": d.word, "issue": d.issue, "reason": reason})
+        .map(|d| DecisionAnswer {
+            time: d.time.to_string(),
+            decision: d.word.to_string(),
+            issue: d.issue,
+            reason: mask(d.reason).chars().take(REASON_MAX).collect(),
         })
         .collect();
-    let mut out = Map::new();
-    out.insert("decisions".into(), Value::Array(decisions));
-    out.insert("whole".into(), json!(whole));
-    Ok(out)
+    Ok(DecisionsAnswer { decisions, whole })
 }
 
 /// The last `TAIL_BYTES` of a plain file, never one through a link, from its
@@ -413,13 +440,13 @@ mod tests {
         let t = "2026-10-29T16:23:14Z";
         assert_eq!(
             parse(&format!(
-                "{t} skip #316: its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off"
+                "{t} skip #316: its title or text changed since the host approved it at 2026-10-29T16:00:00Z; run `tehas start 316` again to approve it"
             )),
             d(
                 t,
                 "skip",
                 316,
-                "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off"
+                "its title or text changed since the host approved it at 2026-10-29T16:00:00Z; run `tehas start 316` again to approve it"
             )
         );
         assert_eq!(
@@ -427,8 +454,15 @@ mod tests {
             d(t, "start", 12, "labelled by alice")
         );
         assert_eq!(
-            parse(&format!("{t} wait #5: tehas:blocked holds it: #4 is open")),
-            d(t, "wait", 5, "tehas:blocked holds it: #4 is open")
+            parse(&format!(
+                "{t} wait #5: a blocked-by link holds it: 1 blocker is open"
+            )),
+            d(
+                t,
+                "wait",
+                5,
+                "a blocked-by link holds it: 1 blocker is open"
+            )
         );
         // Every reason a host's dispatcher logs for a hold, from one list.
         for line in HOST_HOLD_LINES {

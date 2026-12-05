@@ -19,5 +19,6 @@ pub mod plugins;
 pub mod rpc;
 pub mod sessions;
 pub mod snapshot;
+pub mod spec;
 pub mod tickets;
 pub mod tools;

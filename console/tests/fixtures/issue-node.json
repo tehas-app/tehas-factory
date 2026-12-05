@@ -1,0 +1,1 @@
+{"__typename":"Issue","number":@N@,"title":"t","body":"","state":"@STATE@","stateReason":null,"url":"https://github.com/acme/widget/issues/@N@","createdAt":"2025-12-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","author":null,"issueType":null,"milestone":null,"labels":{"totalCount":@COUNT@,"nodes":[@LABELS@]},"parent":null}

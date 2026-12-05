@@ -2,7 +2,7 @@
 name = "tehas-host-feed"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version.workspace = true
 publish = false
 
 [lib]
@@ -11,3 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 tehas-core = { path = "../core", features = ["mask"] }
+
+[dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "../core", features = ["testing"] }

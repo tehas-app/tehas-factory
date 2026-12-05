@@ -25,9 +25,11 @@ tehasbot preview              # keep the previews; what tehas-preview.timer runs
 tehasbot preview --sweep      # the second check; what tehas-preview-sweep.timer runs
 tehasbot refresh --pr N       # tehas refresh --pr N, by its old name
 tehasbot clean                # remove what the host can make again; what tehas-clean.timer runs
-tehasbot github-token         # the GitHub App's token; what the gh shim runs
+tehasbot github-token         # the GitHub App's token for the product repository only; what the gh shim runs
 tehasbot github-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot github-token --session [--check]  # the same body, for a planning turn or a manual session
+tehasbot github-token --access [--check]  # the plugin gate's token: the product repository's metadata, read only
+tehasbot github-token --release [--check]  # the update's token: the contents of TEHAS_RELEASE_REPO, read only
 tehasbot github-writes        # tehas github writes, by its old name
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
@@ -128,9 +130,19 @@ so what it works on is what the caller named. It asks no authorisation: who aske
 is what [the poll's finish step](/operating#finishing-a-stopped-cycle) checks
 before it calls this.
 
+When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
+setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
+account` on standard error. It says so before it asks GitHub anything, and
+`TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
+from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
+check and its list of open pull requests both use these ids. When that file
+cannot be read it also exits 78, with the file's line on standard error,
+before it asks GitHub anything. A readable file under `TEHAS_HOME` does not
+stand in for it.
+
 It refuses with one line on standard error and exit 1, and changes nothing,
-when: `TEHAS_ALLOWED_LABELERS` names no account, `state/account-ids` records
-no id for the bot's account or cannot be read (then it cannot tell the
+when: `state/account-ids` under `--home` records
+no id for the bot's account (then it cannot tell the
 factory's own pull requests), the workspace or the branch
 is missing or is no git repository, the
 working tree holds work that was never committed (nobody has checked it), the
@@ -180,7 +192,11 @@ without picking one, who approved the start and
 when from the approval its start used, and where the run log is, naming no
 status, step, duration or token usage as that cycle's. The approval of such a
 start is taken off the record with the report: the millwright, a refresh and a later
-start never rest on an approval that started nothing.
+start never rest on an approval that started nothing. One cause has its own
+park reason: when a plugin's filed files are not the ones its record pins,
+`tehas work` leaves the note `state/cycles/<issue>.plugin-files-changed`, and
+the park's reason is `plugin-files-changed` rather than the one of any other
+exit 4.
 A retry moves a stopped workspace to
 `<name>-<issue>.before-retry`, which goes when that retry ends. A retry that
 ends before its container runs puts it back at `<name>-<issue>` first.
@@ -227,9 +243,11 @@ approval the dispatcher recorded and uses it; without one it runs nothing.
 Typed by hand, with neither, the start is on record as one by hand: it uses no
 approval, and its history says `hand` and names no account. When the store
 will not start the record, the cycle exits before any label, comment or
-container: 75 when the store stayed busy through three tries, 77 when it
-refused the start (no approval waiting, or the issue's lock not held as the
-store sees it), 78 when the store is not installed or cannot be used. The
+container: 75 when the store stayed busy through three tries, 77 when no
+approval is waiting, when the approval on record is a comment and comment
+approval is off (in both, the store is then not asked to start), or when the
+store refused the start (the issue's lock not held as the store sees it), 78
+when the store is not installed or cannot be used. The
 dispatcher's wait then finds no new attempt, finds the lock free and gives the
 start up. `tehas work` is run with `TEHAS_CYCLE_ATTEMPT`, the attempt.
 
@@ -345,7 +363,12 @@ cycle is reported as far as it could be. A search for the pull request that
 GitHub refuses three times is not taken for a cycle
 that left none: the issue is parked with a comment that says the pull request
 could not be looked up and names the branch, and the branch stays on the
-cycle's record in the state store until the issue's next cycle starts.
+cycle's record in the state store until the issue's next cycle starts. The
+search reads the bot's pull requests of the branch whole; a list too long to
+read whole is not tried again and parks the issue the same way. An open pull
+request of the branch is the cycle's, even beside a merged or closed one. A
+merged or closed one speaks for the cycle only when no open one is there, and
+only the newest of them.
 
 A parked cycle's cap, from the result, goes into its history line and its
 park on the state store (the park's reason is `provider-outage` for an outage,
