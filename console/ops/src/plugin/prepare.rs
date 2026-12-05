@@ -674,7 +674,7 @@ pub(super) mod tests {
         assert_eq!(s.manifest_sha256, Some(sha256(m.as_bytes())));
         assert_eq!(read_state(&home, "floorplan"), Some(s));
         assert!(x.ran_any("fetch --quiet"));
-        assert!(!x.ran_any("docker"), "{:?}", x.ran);
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
     }
 
     /// The build code is no longer reachable through a 2.2 manifest, so it
@@ -916,7 +916,7 @@ pub(super) mod tests {
             s.refusal.as_deref(),
             Some("the grants are for another commit; product is asked and not granted; view is asked and not granted")
         );
-        assert!(!x.ran_any("docker"));
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
     }
 
     /// A skills-only plugin reads its skill files and is ready with no
@@ -931,7 +931,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
         assert_eq!(s.image, None);
-        assert!(!x.ran_any("docker"));
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
         let (home, mut x) = good(
             "plugin-skills-bad",
             &[

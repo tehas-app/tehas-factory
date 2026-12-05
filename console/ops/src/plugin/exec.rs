@@ -350,6 +350,40 @@ pub mod fake {
         pub fn ran_any(&self, holds: &str) -> bool {
             self.ran.iter().any(|l| l.contains(holds))
         }
+
+        /// Whether a command was run as the word that starts a command,
+        /// not merely held somewhere in a line: a path of no interest
+        /// cannot make this true. `timeout <n>` in front, and the sides
+        /// of a `from | to`, are words of no interest either.
+        pub fn ran_cmd(&self, cmd: &str) -> bool {
+            self.ran.iter().any(|l| {
+                l.split(" | ").any(|side| {
+                    let mut words = side.split_whitespace();
+                    if words.next() == Some("timeout") {
+                        words.next();
+                    }
+                    words.next() == Some(cmd)
+                })
+            })
+        }
+
+        /// Whether a line was passed the git ref as a whole word: the
+        /// ref itself, its `+` form, the `<ref>/head` of a pull request
+        /// in either form, and each as the source of a fetch refspec.
+        pub fn ran_ref(&self, reference: &str) -> bool {
+            let forms = [
+                reference.to_string(),
+                format!("+{reference}"),
+                format!("{reference}/head"),
+                format!("+{reference}/head"),
+            ];
+            self.ran.iter().any(|l| {
+                l.split_whitespace().any(|word| {
+                    let source = word.split(':').next().unwrap_or(word);
+                    forms.iter().any(|f| source == f)
+                })
+            })
+        }
     }
 
     impl Exec for Fake {
