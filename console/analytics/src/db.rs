@@ -23,14 +23,15 @@ const DAY: i64 = 86_400;
 
 /// How long the open waits for the database's turn, and how long it waits
 /// when a write lock is held past the busy timeout; both try again every
-/// OPEN_RETRY. The wait bounds one holder's turn: it restarts whenever the
-/// waiter sees a writer change the file between retries ([`progress`]), so
-/// openers behind a holder that keeps writing all get their turn, and a
-/// holder that makes no progress for OPEN_WAIT is an error that leaves the
-/// file as it is. A queue of read-only opens moves no file and stays bounded
-/// as a whole. The journal switch needs no wait of its own: openers hold the
-/// turn across the whole of an open, so they queue for it and never contend
-/// with one another's switch.
+/// OPEN_RETRY. The wait bounds one holder's step, not its open and not the
+/// queue behind it: a turn waiter restarts it whenever it sees the holder
+/// at work, by a writer changing the file between retries ([`progress`]) or
+/// by the holder stamping a fresh word into its lock file ([`stamp_turn`])
+/// at each step of its open. A holder that neither moves the file nor
+/// stamps for OPEN_WAIT has hung, and the wait makes that an error that
+/// leaves the file as it is. The journal switch needs no wait of its own:
+/// openers hold the turn across the whole of an open, so they queue for it
+/// and never contend with one another's switch.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 // Past the busy timeout, or a second try never starts.
 const OPEN_RETRY: Duration = Duration::from_millis(50);
@@ -66,7 +67,10 @@ pub fn path(home: &Path) -> PathBuf {
 /// included, so openers of the same file queue for it instead of racing it.
 /// The turn is never taken on the database itself: a connection holds
 /// SQLite's fcntl locks on that file, and closing any handle to a file
-/// gives back this process's locks on it.
+/// gives back this process's locks on it. A holder says it is at work by
+/// stamping the lock file ([`stamp_turn`]) at its taking and at each step
+/// of the open: a queue behind it survives a holder that works slowly in
+/// steps, and only a holder silent for a whole wait times a waiter out.
 pub fn open(home: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
     open_inner(home, now, OPEN_WAIT, BUSY_TIMEOUT)
 }
@@ -87,10 +91,11 @@ pub(crate) fn open_inner(
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     }
     let _turn = take_turn(&lock_file, &file, wait)?;
+    let mut stamp = || stamp_turn(&lock_file);
     let opened = wait_with_progress(
-        &file,
+        || progress(&file),
         wait,
-        || match try_open(&file, now, busy) {
+        || match try_open(&file, now, busy, &mut stamp) {
             Err(Unusable::Busy(e)) => Wait::Busy(Some(e)),
             opened => Wait::Done(opened),
         },
@@ -121,7 +126,7 @@ pub(crate) fn open_inner(
             let _ = fs::remove_file(&from);
         }
     }
-    let conn = try_open(&file, now, busy).map_err(|e| match e {
+    let conn = try_open(&file, now, busy, &mut stamp).map_err(|e| match e {
         Unusable::Failed(e) | Unusable::Busy(e) | Unusable::Broken(e) | Unusable::Foreign(_, e) => {
             e
         }
@@ -193,24 +198,26 @@ enum Wait<T, E> {
     Busy(Option<String>),
 }
 
-/// Waits for `attempt` to answer, up to `wait` in all, which restarts
-/// whenever the file moves: the read-compare-reset-sleep the open's two
-/// waits share, for the turn and for the busy retry. A holder that moves
-/// nothing for the whole `wait` is an error, made by `on_timeout` from the
+/// Waits for `attempt` to answer, its deadline restarting whenever
+/// `progress` reads differently: the read-compare-reset-sleep the open's
+/// two waits share, for the turn (the file and the holder's word,
+/// [`progress`] and [`read_turn`]) and for the busy retry (the file, whose
+/// writer is no turn holder and stamps nothing). A holder seen to do
+/// neither for the whole `wait` is an error, made by `on_timeout` from the
 /// last busy message.
-fn wait_with_progress<T, E>(
-    file: &Path,
+fn wait_with_progress<T, E, P: PartialEq>(
+    progress: impl Fn() -> P,
     wait: Duration,
     mut attempt: impl FnMut() -> Wait<T, E>,
     on_timeout: impl FnOnce(Option<String>) -> E,
 ) -> Result<T, E> {
     let mut until = Instant::now() + wait;
-    let mut seen = progress(file);
+    let mut seen = progress();
     loop {
         match attempt() {
             Wait::Done(answered) => return answered,
             Wait::Busy(last) => {
-                let made = progress(file);
+                let made = progress();
                 if made != seen {
                     seen = made;
                     until = Instant::now() + wait;
@@ -238,12 +245,18 @@ fn wait_text(wait: Duration) -> String {
 }
 
 /// The turn of the database: the flock of its lock file, waited for up to
-/// `wait`, which restarts whenever the holder is seen to progress. A holder
-/// still holding it with no progress then is the error the open's contract
-/// says a held lock answers with.
-fn take_turn(lock_file: &Path, file: &Path, wait: Duration) -> Result<lock::Held, String> {
-    wait_with_progress(
-        file,
+/// `wait`, which restarts whenever the holder is seen to progress, by the
+/// file moving or by its word in the lock file changing ([`stamp_turn`]).
+/// A holder seen doing neither for a whole `wait` is the error the open's
+/// contract says a held lock answers with. The new holder stamps its word
+/// before it starts work.
+pub(crate) fn take_turn(
+    lock_file: &Path,
+    file: &Path,
+    wait: Duration,
+) -> Result<lock::Held, String> {
+    let held = wait_with_progress(
+        || (progress(file), read_turn(lock_file)),
         wait,
         || match lock::try_lock(lock_file) {
             Ok(Some(held)) => Wait::Done(Ok(held)),
@@ -257,14 +270,42 @@ fn take_turn(lock_file: &Path, file: &Path, wait: Duration) -> Result<lock::Held
                 lock_file.display()
             )
         },
-    )
+    )?;
+    stamp_turn(lock_file);
+    Ok(held)
+}
+
+/// Count of this process's takings of the turn, the moving part of the
+/// word it stamps each time.
+static TURN_WORD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The holder's word that it is at work: its pid and a count no earlier
+/// turn of this process wrote, stamped into the lock file at the taking of
+/// the turn ([`take_turn`]) and again at each step of an open that may run
+/// long ([`try_open`]). A turn waiter counts a new word as progress beside
+/// the file moving, so the wait bounds one holder's silent step, not its
+/// whole open and not the queue behind it. Best effort: a holder that
+/// cannot write its word keeps working, and its waiters then fall back on
+/// the file, as they always could.
+pub(crate) fn stamp_turn(lock_file: &Path) {
+    let seq = TURN_WORD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let word = format!("{} {}", std::process::id(), seq);
+    let _ = fs::write(lock_file, word);
+}
+
+/// The word last stamped in the lock file, or None while it holds none.
+/// Read without the turn: a short or torn read is a different answer from
+/// the one before it, which a waiter reads as a holder at work.
+fn read_turn(lock_file: &Path) -> Option<Vec<u8>> {
+    fs::read(lock_file).ok()
 }
 
 /// What a holder of the database is doing, as far as a waiter sees it
 /// without a connection: the size and mtime of the file and of its -wal and
 /// -shm. A commit moves at least one of them; a holder that hangs moves
 /// none. Two readings that differ say the holder works, and the waiter's
-/// deadline restarts on that.
+/// deadline restarts on that. The other half of what a turn waiter reads is
+/// the holder's word in the lock file ([`stamp_turn`], [`read_turn`]).
 pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
     let one = |path: &Path| match fs::metadata(path) {
         Ok(meta) => (
@@ -283,7 +324,16 @@ pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
     ]
 }
 
-fn try_open(file: &Path, now: i64, busy: Duration) -> Result<Connection, Unusable> {
+/// One open of the file under the turn. `stamp` says the holder is at
+/// work: it is called at each step of the open that may run long, so a
+/// queue behind this holder survives its whole open while each of its
+/// silent steps stays within the turn's wait.
+fn try_open(
+    file: &Path,
+    now: i64,
+    busy: Duration,
+    stamp: &mut dyn FnMut(),
+) -> Result<Connection, Unusable> {
     // Made 0600 before SQLite sees it; its -wal and -shm take the same mode.
     // The handle goes here, before the connection opens: the close of any
     // handle to a file gives back this process's fcntl locks on it, and the
@@ -301,6 +351,7 @@ fn try_open(file: &Path, now: i64, busy: Duration) -> Result<Connection, Unusabl
     )
     .map_err(classify)?;
     conn.busy_timeout(busy).map_err(classify)?;
+    stamp();
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
         .map_err(classify)?;
@@ -313,9 +364,12 @@ fn try_open(file: &Path, now: i64, busy: Duration) -> Result<Connection, Unusabl
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(classify)?;
     settle(&mut conn, version, now)?;
+    stamp();
     rewrite_hows(&mut conn)?;
+    stamp();
     // Only now: a file that is moved aside is moved as it was found.
     set_wal(&mut conn)?;
+    stamp();
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(classify)?;
     Ok(conn)
