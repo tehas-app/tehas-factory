@@ -37,7 +37,12 @@ fn host(name: &str) -> World {
 }
 
 /// The token directories a pack leaves out.
-const TOKENS: [TokenDir; 3] = [TokenDir::App, TokenDir::Cycle, TokenDir::Session];
+const TOKENS: [TokenDir; 4] = [
+    TokenDir::App,
+    TokenDir::Cycle,
+    TokenDir::Session,
+    TokenDir::Logins,
+];
 
 /// `state/` of a home.
 fn st(home: impl AsRef<Path>) -> PathBuf {
