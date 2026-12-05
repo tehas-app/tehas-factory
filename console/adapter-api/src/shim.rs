@@ -50,28 +50,30 @@ const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 /// What an answer past its bound, or past `ANSWER`, is.
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
-/// The most bytes the host holds of one answer as it reads it. Half of a
-/// run's memory cap (operator, part 1.4).
+/// The most bytes the host holds of one answer as it reads it, save for
+/// a moment's slack: growing the last string may hold its old and its new
+/// buffer together (`ANSWER`). Half of a run's memory cap (operator, part
+/// 1.4), so even that moment stays under the cap.
 const HOST: usize = 64 << 20;
 
 /// The budget of one answer, a third of `HOST`. wasmtime counts each
 /// string's bytes, and each list's items at their size in the host, as it
 /// lifts an answer, and stops the lift before the copy that would pass it
-/// (`Store::set_hostcall_fuel`, a budget of each call). Every string and
-/// list counts, though it points at bytes another did, so an answer whose
-/// items share one buffer of the adapter's memory is held to this however
-/// many times it names the buffer, and so are its items: each counts at
-/// least a byte.
+/// (`Store::set_hostcall_fuel`, a budget of each call): each item is held
+/// to the bound strictly. Every string and list counts, though it points
+/// at bytes another did, so an answer whose items share one buffer of the
+/// adapter's memory is held to this however many times it names the
+/// buffer, and so are its items: each counts at least a byte.
 ///
 /// A string counts its bytes in the adapter's own encoding, and the host
 /// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
 /// at most three, and the string grows by doubling as it is decoded, so
-/// the host holds about three times the count, `HOST`. The hold is a near
-/// bound, not a strict one: growing the last string may move its block, so
-/// the old and new buffers are held together for a moment, up to about
-/// 1.25 times `HOST`, still under a run's memory cap. Read whole, an
-/// answer is then moved into the ports' types: its strings are moved, and
-/// its lists' items, counted once here, are held twice for a moment.
+/// the host holds about three times the count, `HOST`. The one moment the
+/// hold passes `HOST` is that growth: the old block of the last string may
+/// be held beside its new one, measured at up to 1.22 times `HOST`, still
+/// under a run's memory cap. Read whole, an answer is then moved into the
+/// ports' types: its strings are moved, and its lists' items, counted once
+/// here, are held twice for a moment.
 const ANSWER: usize = HOST / 3;
 
 /// The most items an answer read with `window` holds.
