@@ -4,16 +4,22 @@
 //! caller's bound or `Unread(Cut)`.
 //!
 //! The requests, in order: the pull request's REST read; the pages of its
-//! issue comments, 100 a page, as many as its count of them says, with one
-//! GraphQL question for a page after the first that holds a comment whose
-//! `updated_at` moved; the pages of its files, as many as its count says
-//! (past GitHub's 3000, `Unread(Cut)` with no page read); the pages of its
-//! reviews, to the first short page; the pages of its review comments, as
-//! many as its count says; and last one GraphQL question for what REST
-//! does not give: what it closes, whether its head is a fork, whether it
-//! can merge, the last edit of its body and of each comment of the first
-//! page whose `updated_at` moved, and its head and `updatedAt` again. With
-//! no comment, no file and no review comment that is three requests.
+//! issue comments, 100 a page, until one is not full, with one GraphQL
+//! question for a page after the first that holds a comment whose
+//! `updated_at` moved; the pages of its files, the same way (the pull
+//! request's own count of them past the bound or past GitHub's 3000 is
+//! `Unread(Cut)` with no page read, and so is more found on reading); the
+//! pages of its reviews, to the first short page; the pages of its review
+//! comments, the same way (its count past `NOTE_PAGES_MAX` pages is
+//! `Unread(Cut)` with no page read, and so is a longer list found on
+//! reading); and last one GraphQL question for what REST does not give:
+//! what it closes, whether its head is a fork, whether it can merge, the
+//! last edit of its body and of each comment of the first page whose
+//! `updated_at` moved, and its head and `updatedAt` again. The pages are
+//! followed to their end rather than counted by the pull request's
+//! counters, which can drift from its lists; the first page of each of
+//! those three lists is read even at a count of none. With no comment, no
+//! file and no review comment that is six requests.
 //!
 //! One moment: the last question's head and `updatedAt` must be the first
 //! read's. GitHub moves a pull request's `updatedAt` on a comment, a
@@ -78,8 +84,8 @@ impl GitHub {
             return Err(Outcome::Unread(Unread::Cut));
         }
         let mut spread = false;
-        let (mut comments, first) = self.change_comments(no, item, &stamp, &mut spread)?;
-        let files = self.change_files(no, &stamp, &mut spread)?;
+        let (mut comments, first) = self.change_comments(no, item, bound, &mut spread)?;
+        let files = self.change_files(no, bound, &mut spread)?;
         let mut reviews = self.reviews(no, item, bound, &mut spread)?;
         self.notes(no, item, &stamp, &mut reviews, &mut spread)?;
         if spread && self.pull(no)?.1 != stamp {
@@ -130,22 +136,25 @@ impl GitHub {
     /// Every issue comment of the pull request, oldest first, and those of
     /// the first page whose `updated_at` moved: their edits are asked in the
     /// read's last question. A later page with a moved comment asks its own
-    /// question at once. Each page holds exactly
-    /// what the count says, each comment once, on this pull request, its id
-    /// rising and its time never falling from the one before; else
+    /// question at once. Pages are read until one holds fewer than a full
+    /// page: the pull request's own count of comments can drift from its
+    /// list, so the list wins over the counter, and page 1 is read even at
+    /// a count of none. More than `bound` read is `Unread(Cut)`. Each
+    /// comment once, on this pull request, its id rising and its time never
+    /// falling from the one before, and no page over a full one; else
     /// `Unread(Inconsistent)`.
     fn change_comments(
         &mut self,
         no: ChangeNo,
         item: BlueprintNo,
-        stamp: &Stamp,
+        bound: usize,
         spread: &mut bool,
     ) -> Got<(Vec<Comment>, Vec<Touched>)> {
-        let count = stamp.comments;
-        let mut all: Vec<Comment> = Vec::with_capacity(count);
+        let mut all: Vec<Comment> = Vec::new();
         let mut first = Vec::new();
         let mut before: Option<(u64, At)> = None;
-        for page in 1..=count.div_ceil(PER_PAGE) {
+        let mut page = 1;
+        loop {
             *spread |= page > 1;
             let path = format!(
                 "repos/{}/issues/{}/comments?per_page={PER_PAGE}&page={page}",
@@ -155,14 +164,14 @@ impl GitHub {
             let out = self
                 .call("the pull request's comments", &["api", &path])
                 .map_err(|e| self.outcome(&e))?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
             let (mut comments, touched) = {
                 let bot = self.bot.clone();
                 self.as_here(|repo| read_comments(&out, repo, no, item, bot.as_ref()))?
             };
-            if comments.len() != held {
+            if comments.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = comments.len() == PER_PAGE;
             if page == 1 {
                 first = touched;
             } else if !touched.is_empty() {
@@ -181,6 +190,13 @@ impl GitHub {
                 before = Some((id, c.created));
                 all.push(c);
             }
+            if all.len() > bound {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok((all, first))
     }
@@ -237,25 +253,29 @@ impl GitHub {
         Ok((node, edits))
     }
 
-    /// Every file of the pull request, as many as its count says, each
-    /// once; else `Unread(Inconsistent)`.
+    /// Every file of the pull request, pages read until one holds fewer
+    /// than a full page: the pull request's own count of files can drift
+    /// from its list, so the list wins over the counter, and page 1 is
+    /// read even at a count of none. More than `bound`, or more than
+    /// GitHub lists, is `Unread(Cut)`. Each file once, and no page over a
+    /// full one; else `Unread(Inconsistent)`.
     fn change_files(
         &mut self,
         no: ChangeNo,
-        stamp: &Stamp,
+        bound: usize,
         spread: &mut bool,
     ) -> Got<Vec<ChangedFile>> {
-        let count = stamp.files;
-        let mut files = Vec::with_capacity(count);
+        let mut files = Vec::new();
         let mut seen = BTreeSet::new();
-        for page in 1..=count.div_ceil(PER_PAGE) {
+        let mut page = 1;
+        loop {
             *spread |= page > 1;
             let out = self.page(no, "files", page, "the pull request's files")?;
             let read: Vec<FileFields> = parse(&out)?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
-            if read.len() != held {
+            if read.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = read.len() == PER_PAGE;
             for f in read {
                 let name = f.filename.ok_or(MALFORMED)?;
                 if !seen.insert(name.clone()) {
@@ -266,6 +286,13 @@ impl GitHub {
                 file.deleted = small(f.deletions)?;
                 files.push(file);
             }
+            if files.len() > bound || files.len() > FILES_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok(files)
     }
@@ -327,11 +354,15 @@ impl GitHub {
         Ok(reviews)
     }
 
-    /// The review comments of the pull request, as many as its count says,
-    /// each a note of the review it belongs to, in the order of their ids.
-    /// One of a review not given (pending) is left out with it. Each page
-    /// holds what the count says, each comment once, on this pull request,
-    /// its id rising; else `Unread(Inconsistent)`.
+    /// The review comments of the pull request, pages read until one holds
+    /// fewer than a full page: the pull request's own count of them can
+    /// drift from its list, so the list wins over the counter, and page 1
+    /// is read even at a count of none. Its count past `NOTE_PAGES_MAX`
+    /// pages is `Unread(Cut)` with no page read, and so is a longer list
+    /// found on reading. Each note belongs to the review it names, in the
+    /// order of their ids. One of a review not given (pending) is left out
+    /// with it. Each comment once, on this pull request, its id rising,
+    /// and no page over a full one; else `Unread(Inconsistent)`.
     fn notes(
         &mut self,
         no: ChangeNo,
@@ -340,20 +371,22 @@ impl GitHub {
         reviews: &mut [(u64, Review)],
         spread: &mut bool,
     ) -> Got<()> {
-        let count = stamp.notes;
-        let last_page = count.div_ceil(PER_PAGE);
-        if last_page > NOTE_PAGES_MAX {
+        if stamp.notes.div_ceil(PER_PAGE) > NOTE_PAGES_MAX {
             return Err(Outcome::Unread(Unread::Cut));
         }
         let mut last = 0;
-        for page in 1..=last_page {
+        let mut page = 1;
+        loop {
+            if page > NOTE_PAGES_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
             *spread |= page > 1;
             let out = self.page(no, "comments", page, "the pull request's review comments")?;
             let read: Vec<NoteFields> = parse(&out)?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
-            if read.len() != held {
+            if read.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = read.len() == PER_PAGE;
             for n in read {
                 let id = n.id.ok_or(MALFORMED)?;
                 if id <= last {
@@ -377,6 +410,10 @@ impl GitHub {
                 note.body = markers::read(n.body.as_deref().unwrap_or_default(), Some(item)).text;
                 review.notes.push(note);
             }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok(())
     }
