@@ -5,7 +5,7 @@
 
 use super::run::{Calls, GhFail};
 use super::{board, comments, credit, github, host, models, store};
-use crate::apply::{said_file, SAID_MAX};
+use crate::apply::{approval_said_file, said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
 use crate::text;
@@ -673,6 +673,14 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     for n in &candidates {
         if let Some(record) = host::plan_start(home, *n) {
             entry(&mut issues, *n)["plan_start"] = record;
+        }
+        // The comment-approval reply is said once for the issue and the
+        // refusal: the record of the last tell decides whether it is said
+        // again. With the setting off no reply is ever said, and none of
+        // this is read.
+        if c.comment_approval {
+            entry(&mut issues, *n)["approval_said"] =
+                json!(host::head(&approval_said_file(home, *n), SAID_MAX));
         }
     }
     want(

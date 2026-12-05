@@ -241,6 +241,12 @@ pub fn said_file(home: &Path, n: u64) -> PathBuf {
     Home::new(home).refresh_said(n)
 }
 
+/// state/approval/<n>.said: the key of the comment-approval reply that
+/// stands told on the issue.
+pub fn approval_said_file(home: &Path, n: u64) -> PathBuf {
+    Home::new(home).approval_said(n)
+}
+
 fn text<'a>(a: &'a Value, k: &str) -> &'a str {
     a.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -354,6 +360,10 @@ impl Writer {
         } else if let (Some(n), Some(key)) = (n, a.get("refresh_said").and_then(Value::as_str)) {
             if !key.is_empty() && self.say(n, text(a, "say"), log) {
                 self.record_said(n, key, log);
+            }
+        } else if let (Some(n), Some(key)) = (n, a.get("approval_said").and_then(Value::as_str)) {
+            if !key.is_empty() && self.say(n, text(a, "say"), log) {
+                self.record_approval_said(n, key, log);
             }
         } else if let (Some(n), Some(_)) = (n, a.get("park_told")) {
             if self.say(n, text(a, "say"), log) {
@@ -1301,11 +1311,25 @@ impl Writer {
     /// The record that this hold of a refresh was said, made only after a
     /// comment that worked: a hold nobody was told about has not told.
     fn record_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
-        let path = said_file(&self.home, n);
+        self.write_said(&said_file(&self.home, n), key, log);
+    }
+
+    /// The record that this refusal's approval reply was told, made only
+    /// after a comment that worked. The directory is the reply's own:
+    /// created on the first tell, as the refresh writer does its own.
+    fn record_approval_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
+        let path = approval_said_file(&self.home, n);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.write_said(&path, key, log);
+    }
+
+    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {
         // The reader compares the head of the file, so a key longer than that
         // would never be recognised and the hold would be said again forever.
         let key = &key[..key.len().min(SAID_MAX)];
-        if std::fs::write(&path, key).is_err() {
+        if std::fs::write(path, key).is_err() {
             log.push(format!("WARN: could not write {}", path.display()));
         }
     }
