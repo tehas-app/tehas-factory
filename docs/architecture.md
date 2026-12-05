@@ -5,7 +5,7 @@ where else it is known; the ports; the crate graph; and what the 1.x
 contract froze. It is the map the refactor to coding standard v2 works
 from, and it is kept current as the steps land. The rules are in
 `docs/architecture-rubric.md`, the questions for a pull request in
-`docs/architecture-review.md`, and the checks in `architecture.toml`.
+`docs/architecture-review.md`, and the checks in `.tehas/architecture.toml`.
 
 Counts are at the fork, v1.4.0 (a0aa16a5), from `python3 -I
 scripts/architecture.py --force`. They are grep counts and approximate.
@@ -293,7 +293,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 8, `console/mcp/src/tickets.rs` 4, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 5 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. All twenty appear in `api/surface-2.0.txt`: the table's fifteen and the five served separately in `console/mcp/src/rpc.rs`, whose entries the surface guard reads from `tickets::entries` and `git::entries_in`. The five carry no output schema, so their lines stop after the arguments: a written departure, until they get one. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
-| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
+| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `.tehas/architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
@@ -381,7 +381,7 @@ port answers the code host, not the local object store); Docker is tehas's
 own sandbox, its container arguments made once in
 `console/core/src/sandbox.rs` and pinned by rule 4; systemd is the host's
 service manager, whose units `install.sh` installs. The three rows of
-`architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
+`.tehas/architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
 direct call of git, docker or systemctl anywhere in the counted files is
 a rise. The patterns were widened before landing, the PM's ruling of
 2026-11-30: a ratchet that misses calls is a false floor. The git row
@@ -392,7 +392,7 @@ owner, an `allowed` entry naming what each owner owns, is 2.1 work
 (#3643); until then every match counts, tests and fakes included.
 
 The count per row is what the check itself counts now, and its `max` in
-`architecture.toml`. Its why there holds the per-area figures of the
+`.tehas/architecture.toml`. Its why there holds the per-area figures of the
 landing head, and the survey of 2026-11-30 every match's file:line.
 docker-argv was 414 on the landing head. It fell to 407 with #3639,
 whose dev tests name the program only through the harness's
@@ -485,7 +485,7 @@ moves. End: T7's remaining lane, planned for 2.1 (#3773).
 Measured on 491a63264, after #3201, #3215 and #3221 landed, and again
 on ca27f5a18, with the alpha.1 floors below, by `scripts/architecture.py`'s own count
 (`count()` with the checks' pattern, files and `allowed` from
-`architecture.toml`), per crate, with the floor above taken out file by
+`.tehas/architecture.toml`), per crate, with the floor above taken out file by
 file. "The console" is `console/src` and `console/tests`.
 
 | Area | untyped-signatures | untyped-fields |
@@ -522,7 +522,7 @@ above: core's `access.rs` 2, dispatch's `decide.rs` 2, ops' `shipped.rs`
 ### rc.1 floors (frozen, may only fall)
 
 The trio PM's rulings at alpha.1: alpha.1 closes on written floors.
-The plan's Done asks for every count in `architecture.toml` at 0 or at a
+The plan's Done asks for every count in `.tehas/architecture.toml` at 0 or at a
 floor written here. Each check whose count is above 0 and not yet
 written down in full has its alpha.1 floor below, per area, with its
 cause. End, for every row: the step that owns the check, planned for
@@ -541,7 +541,7 @@ riders it waited for had landed (the T4 adapter pull requests #3208,
 #3216, #3234, #3233, #3261, T4.10b and #3254; the T5 stack #3237 to
 #3239; T4.7's PR 7 (#3265); #3268, which took `core-inward` to 0), by
 `scripts/architecture.py`'s own count (`count()` with the checks'
-pattern, files and `allowed` from `architecture.toml`), per file, then
+pattern, files and `allowed` from `.tehas/architecture.toml`), per file, then
 per area, with the floors above taken out file by file. A floor of an
 earlier step that is already written in full is not repeated: the
 untyped floors (T7, above) and adapter-link-rule 1 (the table above).
@@ -632,7 +632,7 @@ The causes, per area:
   (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
   the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
   counted inside github-rest as written floors, not `allowed` in
-  `architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
+  `.tehas/architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
   fixtures) in the sort and project entries, tehas's own state words
   shared with the cycle-runtime writers, which beta.3 changes; the joint rename is #3657 (milestone 2.0) and the
@@ -839,7 +839,7 @@ Empty since #2890. A T15 pull request that raises a count narrows the check in t
 
 ### Fork values
 
-Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
+Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `.tehas/architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `.tehas/architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
 
 | Check | Fork value |
 | --- | --- |
@@ -864,7 +864,7 @@ Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this bran
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1), a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, digest-labels, event-names and adapter-wiring (0). Below it: github-rest (476, 381 below), gh-argv (120, 288 below), label-words (1040, 838 below), home-layout (35, 1321 below), untyped-signatures (904, 517 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (230, 29 below), docker-argv (271, 68 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-02, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1), a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, digest-labels, event-names and adapter-wiring (0). Below it: github-rest (476, 381 below), gh-argv (120, 288 below), label-words (1040, 838 below), home-layout (35, 1321 below), untyped-signatures (904, 517 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (230, 29 below), docker-argv (271, 68 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-02, the same as its `max` in `.tehas/architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 
