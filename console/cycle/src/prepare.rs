@@ -1973,6 +1973,16 @@ mod tests {
             said("caps-lacking\nthe flag --restart\nthe feature leanHandoffHost\n"),
             "The sandbox image does not support what this cycle is given: `the flag --restart`, `the feature leanHandoffHost`."
         );
+        // The lean floor reaches the park.
+        for l in [
+            "pi-rukas 0.15.13, older than 0.16.0",
+            "a pi-rukas version that cannot be read, not known to be 0.16.0 or later",
+        ] {
+            assert!(
+                said(&format!("caps-lacking\n{l}\n")).contains(&format!("`{l}`")),
+                "{l}"
+            );
+        }
         // A line the check did not write is left out, and a note with none
         // of its lines, or another first line, is no note.
         assert_eq!(
