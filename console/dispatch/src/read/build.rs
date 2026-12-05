@@ -5,7 +5,7 @@
 
 use super::run::{Calls, GhFail};
 use super::{board, comments, credit, github, host, models, store};
-use crate::apply::{approval_said_file, said_file, SAID_MAX};
+use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
 use crate::text;
@@ -680,7 +680,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         // this is read.
         if c.comment_approval {
             entry(&mut issues, *n)["approval_said"] =
-                json!(host::head(&approval_said_file(home, *n), SAID_MAX));
+                json!(host::head(&Home::new(home).approval_said(*n), SAID_MAX));
         }
     }
     want(

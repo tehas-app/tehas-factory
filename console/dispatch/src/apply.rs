@@ -241,12 +241,6 @@ pub fn said_file(home: &Path, n: u64) -> PathBuf {
     Home::new(home).refresh_said(n)
 }
 
-/// state/approval/<n>.said: the key of the comment-approval reply that
-/// stands told on the issue.
-pub fn approval_said_file(home: &Path, n: u64) -> PathBuf {
-    Home::new(home).approval_said(n)
-}
-
 fn text<'a>(a: &'a Value, k: &str) -> &'a str {
     a.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -1318,7 +1312,7 @@ impl Writer {
     /// after a comment that worked. The directory is the reply's own:
     /// created on the first tell, as the refresh writer does its own.
     fn record_approval_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
-        let path = approval_said_file(&self.home, n);
+        let path = Home::new(&self.home).approval_said(n);
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
