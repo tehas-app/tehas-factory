@@ -17,6 +17,7 @@
 //!   xtask adapter-wit --root <dir>
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask query-corpus [--check] --out <file>
+//!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -38,7 +39,9 @@
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. query-corpus writes the corpus of the GraphQL documents
 //! the GitHub adapter sends, or with --check holds the file against it:
-//! src/query_corpus.rs.
+//! src/query_corpus.rs. engine-check is the check
+//! .github/workflows/engine.yml runs on the plugin engine it built:
+//! src/engine.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -49,6 +52,7 @@ use std::process::ExitCode;
 mod adapter_wit;
 mod changelog;
 mod deploy;
+mod engine;
 mod gen;
 mod kani;
 mod lean;
@@ -85,6 +89,7 @@ fn main() -> ExitCode {
         Some("adapter-wit") => adapter_wit(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("query-corpus") => query_corpus(&args[1..]),
+        Some("engine-check") => engine_check(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -102,6 +107,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask adapter-wit --root <dir>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask query-corpus [--check] --out <file>");
+            eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
             ExitCode::from(64)
         }
     }
@@ -171,6 +177,21 @@ fn config_check(args: &[String]) -> ExitCode {
         tehas_core::outln!("{line}");
     }
     ExitCode::from(if pass { 0 } else { 78 })
+}
+
+/// `engine-check`: src/engine.rs. Prints the name the engine is published
+/// under; 1 with each refusal on stderr; 64 usage.
+fn engine_check(args: &[String]) -> ExitCode {
+    match engine::check(args) {
+        Ok(name) => {
+            tehas_core::outln!("{name}");
+            ExitCode::SUCCESS
+        }
+        Err((code, why)) => {
+            eprintln!("{why}");
+            ExitCode::from(code)
+        }
+    }
 }
 
 /// `plugin-types --root <dir>`: api/tehas.d.ts from api/wit, under `<dir>`.
