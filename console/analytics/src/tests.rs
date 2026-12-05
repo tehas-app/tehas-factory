@@ -1730,10 +1730,10 @@ fn a_turn_holder_that_makes_no_progress_times_out_and_changes_nothing() {
     );
 }
 
-/// The progress signal is the file, so a holder that moves nothing makes no
-/// progress, and neither does the lock changing hands: every opener of a
-/// queue behind one times out with no progress on its own wait, and none
-/// of them gets near the database.
+/// The turn's progress signals are the file and the holder's word in the
+/// lock file, so a raw holder that moves nothing and stamps nothing makes
+/// no progress: every opener of a queue behind one times out with no
+/// progress on its own wait, and none of them gets near the database.
 #[test]
 fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
     let home = scratch("turn-silent");
@@ -1778,6 +1778,126 @@ fn a_queue_of_openers_behind_a_silent_holder_is_bounded_and_changes_nothing() {
         fs::read(db::path(&home)).unwrap(),
         before,
         "openers that never took the turn wrote to the file"
+    );
+}
+
+/// The other half of the turn's progress signal is the holder's word in
+/// the lock file: a holder that takes the turn with [`db::take_turn`] and
+/// stamps it again at each step of a slow open ([`db::stamp_turn`]) keeps
+/// every opener of the queue behind it within one wait of its last sign of
+/// work, though the whole turn runs to several waits and moves no file.
+/// This is the open on a slow machine, where the eighth opener waits for
+/// seven full opens one after another and the whole queue is longer than
+/// one wait of them (#3838).
+#[test]
+fn openers_behind_a_holder_that_stamps_its_steps_all_get_the_database() {
+    let home = scratch_in_memory("turn-stamping");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let file = db::path(&home);
+    let before = fs::read(&file).unwrap();
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    let wait = std::time::Duration::from_millis(500);
+    // The holder works in twelve silent steps of 100 ms, its turn over
+    // twice the wait: openers bounded by the turn as a whole would time
+    // out, and a holder hung mid step would still be caught, as no step
+    // comes near the wait. The margins are wide on purpose, as the other
+    // wait tests' are.
+    let (go_s, go_r) = std::sync::mpsc::channel::<()>();
+    let holder_file = file.clone();
+    let holder_lock = lock_file.clone();
+    let holder = std::thread::spawn(move || {
+        let turn = db::take_turn(
+            &holder_lock,
+            &holder_file,
+            std::time::Duration::from_secs(10),
+        )
+        .expect("the turn was free");
+        // The openers start only once the turn is held and stamped.
+        go_s.send(()).unwrap();
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            db::stamp_turn(&holder_lock);
+        }
+        drop(turn);
+    });
+    go_r.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the holder never took the turn");
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let openers: Vec<_> = (0..3)
+        .map(|i| {
+            let home_path = home.path().to_path_buf();
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                db::open_inner(&home_path, now, wait, OPEN_BUSY)
+                    .map(|(conn, moved)| {
+                        assert!(moved.is_none(), "opener {i} moved a good database aside");
+                        drop(conn);
+                    })
+                    .map_err(|e| format!("opener {i}: {e}"))
+            })
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    holder.join().unwrap();
+    let ends: Vec<Result<(), String>> = openers.into_iter().map(|o| o.join().unwrap()).collect();
+    let all = started.elapsed();
+    let errs: Vec<&str> = ends
+        .iter()
+        .filter_map(|e| e.as_ref().err().map(String::as_str))
+        .collect();
+    assert!(
+        errs.is_empty(),
+        "after a holder's turn of {all:?}: {}",
+        errs.join("; ")
+    );
+    // The queue ran past one full wait, so the openers can only have
+    // survived on the holder's stamps.
+    assert!(
+        all >= 2 * wait,
+        "the holder gave up its turn after {all:?}, too soon to prove the queue"
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        before,
+        "the openers wrote to a file they only opened"
+    );
+}
+
+/// The word is stamped at the taking of the turn and at each step, not
+/// once for the whole turn: a holder that stamps at its taking and then
+/// hangs moves no file and stamps no more, so an opener behind it times
+/// out on its own wait, bounded as ever, and the file stays as it was.
+#[test]
+fn a_holder_that_stamps_once_and_hangs_is_still_bounded() {
+    let home = scratch("turn-stamped-hang");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let file = db::path(&home);
+    let before = fs::read(&file).unwrap();
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    let held = db::take_turn(&lock_file, &file, std::time::Duration::from_secs(10)).unwrap();
+    let start = std::time::Instant::now();
+    let err =
+        db::open_inner(&home, now, std::time::Duration::from_millis(300), OPEN_BUSY).unwrap_err();
+    let waited = start.elapsed();
+    drop(held);
+    assert!(err.contains("no progress"), "{err}");
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "timed out after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(10),
+        "kept waiting after its deadline: {waited:?}"
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        before,
+        "an opener that never took the turn wrote to the file"
     );
 }
 
@@ -5280,6 +5400,9 @@ fn a_schema_4_file_another_program_migrated_meanwhile_is_not_migrated_again() {
 
 #[test]
 fn programs_that_open_a_schema_4_file_at_once_all_get_it_migrated() {
+    // Ten rounds of eight openers, a round that fails naming every opener
+    // of it: the step each was at, how long it took, and the error, so a
+    // rare failure on a loaded runner says where the wait was (#3838).
     for round in 0..10 {
         let home = scratch(&format!("schema-4-concurrent-{round}"));
         let file = db::path(&home);
@@ -5288,18 +5411,40 @@ fn programs_that_open_a_schema_4_file_at_once_all_get_it_migrated() {
             .map(|i| {
                 let home_path = home.path().to_path_buf();
                 std::thread::spawn(move || {
-                    let (conn, moved) = db::open(&home_path, 1_792_000_000).unwrap();
+                    let start = std::time::Instant::now();
+                    let ms = || start.elapsed().as_millis();
+                    let (conn, moved) = db::open(&home_path, 1_792_000_000).map_err(|e| {
+                        format!("opener {i}: open failed at {} ms: {e}", ms())
+                    })?;
+                    let opened = ms();
                     slow_disk_wait(&conn);
-                    db::event(&conn, i, "ready", 1_792_000_000).unwrap();
-                    moved
+                    db::event(&conn, i, "ready", 1_792_000_000).map_err(|e| {
+                        format!(
+                            "opener {i}: opened at {opened} ms, its first write failed at {} ms: {e}",
+                            ms()
+                        )
+                    })?;
+                    if moved.is_some() {
+                        return Err(format!("opener {i}: a schema 4 file was moved aside"));
+                    }
+                    Ok(format!(
+                        "opener {i}: opened at {opened} ms, wrote at {} ms",
+                        ms()
+                    ))
                 })
             })
             .collect();
-        for o in openers {
-            assert!(
-                o.join().unwrap().is_none(),
-                "a schema 4 file was moved aside"
-            );
+        let ends: Vec<Result<String, String>> =
+            openers.into_iter().map(|o| o.join().unwrap()).collect();
+        if ends.iter().any(Result::is_err) {
+            let lines: Vec<&str> = ends
+                .iter()
+                .map(|e| match e {
+                    Ok(line) => line.as_str(),
+                    Err(line) => line.as_str(),
+                })
+                .collect();
+            panic!("round {round}:\n{}", lines.join("\n"));
         }
         let conn = Connection::open(&file).unwrap();
         assert_eq!(one::<i64>(&conn, "PRAGMA user_version"), 8);
