@@ -754,7 +754,7 @@ fn a_hook_with_a_bad_verdict_did_not_finish() {
     assert_eq!(kept["result"], "failed");
     assert_eq!(kept["verdict"], Value::Null);
     // No product: the mirror is not asked for the pull request.
-    assert!(!h.x.ran_any("refs/pull/42"));
+    assert!(!h.x.ran_ref("refs/pull/42"), "{:?}", h.x.ran);
 }
 
 #[test]
