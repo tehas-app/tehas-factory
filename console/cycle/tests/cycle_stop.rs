@@ -118,7 +118,13 @@ fn a_stop_that_arrives_while_the_report_is_made_does_not_cut_the_report_short() 
 fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_and_no_status_refresh(
 ) {
     let mut w = World::new("st-hangs");
-    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "1");
+    // Five seconds, not one. The bound of a call after the stop runs from
+    // its spawn and the group is killed with no grace, so a call has to
+    // start bash, match its case and write its line before the bound is
+    // spent. #3828 measured about 3 s of overhead per call on a loaded
+    // runner, and a one second bound killed calls before they were logged,
+    // which made the counts below red on a head with no fault.
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "5");
     w.ended("running", "develop", "feature/x", "");
     // GitHub stops answering once the cycle runs.
     w.work(&format!(
@@ -131,10 +137,11 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // The count of the four gh call kinds below proves one try a call. The
-    // 60 s ceiling only guards against a hung test. It does not catch a call
-    // that was not cut, or one at the default bound: either still ends inside
-    // it.
+    // The exact counts below prove one try a call. The five calls this case
+    // cuts take about 25 s at the 5 s bound. The 60 s ceiling still catches
+    // a bound that was never applied (five calls at the 20 s default is
+    // 100 s) and a call that was not cut at all (five hangs of 30 s is
+    // 150 s).
     assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that GitHub may have taken and no
@@ -148,9 +155,11 @@ wait "$s""#
     // One try of each call after a stop, by count: apply.rs,
     // `after_a_stop_each_write_is_one_try`. Before the runner the start
     // reads the issue twice, the second time with the ticket's question.
-    // The stub writes the line of a call before it hangs, so the log holds
-    // every call the report made and the counts below are exact, not
-    // bounds: the list of pull requests, then the repository's name once
+    // The stub writes the line of a call before it hangs, and the wait
+    // above leaves every call time to start and log before its bound kills
+    // it even under the load #3828 measured, so the log holds every call
+    // the report made and the counts below are exact, not bounds. The list
+    // of pull requests, then the repository's name once
     // before the writes, the label taken off once (the write that may have
     // been posted was started), and one issue read for each of the three
     // state writes the stop makes whose answer was cut short: the mark
