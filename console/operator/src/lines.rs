@@ -1,0 +1,116 @@
+//! The operator's real `log` port: the run's log lines. `log.log` answers
+//! nothing (part 1.4 gives it no error), so what a run logs is kept as
+//! the run's own data and read back by the service. Plugin output is
+//! untrusted data (H4): a line is cut to the cap of one output field, and
+//! a run logs at most the total of its output fields, both of part 1.4.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tehas_plugin_api::port::Log;
+
+/// The cap on one output field, such as a `log()` line: 16 KiB (part 1.4,
+/// H4).
+pub const LINE_MAX: usize = 16 << 10;
+
+/// The cap on all the output fields of one run: 1 MiB (part 1.4, H4).
+pub const TOTAL_MAX: usize = 1 << 20;
+
+/// The lines a run logged, whole to its caps. A clone is the same lines,
+/// so the call that writes and the service that reads need no lock held
+/// across either.
+#[derive(Clone, Debug, Default)]
+pub struct Lines(Arc<Mutex<Kept>>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    lines: Vec<String>,
+    bytes: usize,
+}
+
+impl Lines {
+    /// No lines yet.
+    pub fn new() -> Lines {
+        Lines::default()
+    }
+
+    /// The lines the run logged, in order.
+    pub fn taken(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lines
+            .clone()
+    }
+}
+
+impl Log for Lines {
+    fn log(&mut self, line: String) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.bytes >= TOTAL_MAX {
+            return;
+        }
+        let mut line = line;
+        if line.len() > LINE_MAX {
+            let mut cut = LINE_MAX;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+        }
+        kept.bytes += line.len();
+        kept.lines.push(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_stay_whole_and_in_order() {
+        let mut lines = Lines::new();
+        lines.log("hello".into());
+        lines.log(String::new());
+        lines.log("a\tb\u{7}".into());
+        assert_eq!(lines.taken(), ["hello", "", "a\tb\u{7}"]);
+    }
+
+    #[test]
+    fn a_line_is_cut_to_the_cap_of_one_field() {
+        let mut lines = Lines::new();
+        let long = "x".repeat(LINE_MAX + 100);
+        lines.log(long.clone());
+        let kept = lines.taken();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].len(), LINE_MAX);
+        assert!(long.starts_with(&kept[0]));
+        let exact = "y".repeat(LINE_MAX);
+        lines.log(exact.clone());
+        assert_eq!(lines.taken()[1], exact, "a line at the cap stays whole");
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        let mut lines = Lines::new();
+        let mut long = "é".repeat(LINE_MAX);
+        long.push('—');
+        lines.log(long);
+        let kept = lines.taken();
+        assert!(kept[0].len() <= LINE_MAX);
+        assert!(kept[0].is_char_boundary(kept[0].len()));
+    }
+
+    #[test]
+    fn a_run_logs_at_most_the_total_of_its_output_fields() {
+        let mut lines = Lines::new();
+        let big = "z".repeat(LINE_MAX);
+        for _ in 0..(TOTAL_MAX / LINE_MAX + 10) {
+            lines.log(big.clone());
+        }
+        let kept = lines.taken();
+        assert_eq!(kept.len(), TOTAL_MAX / LINE_MAX);
+        let mut second = Lines::new();
+        second.log("late".into());
+        assert_eq!(second.taken(), ["late"], "a fresh run logs");
+    }
+}
