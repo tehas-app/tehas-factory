@@ -495,8 +495,15 @@ fn a_refresh_the_timer_asked_for_says_so_in_its_row() {
         h.calls[0]
     );
     assert!(!runs::request(&w.home, "demo").exists());
-    // No product: no clone; no view: /out is not read.
-    assert!(!h.x.ran_any("clone"));
+    // No product: no clone; no view: /out is not read. Word-level, not a
+    // substring: a home under a $TMPDIR whose name holds "clone" would put
+    // that word in every recorded path, and the line to refuse is git's
+    // own `clone` subcommand, which stands as a word of its own.
+    let cloned =
+        h.x.ran
+            .iter()
+            .any(|l| l.starts_with("git ") && l.split_whitespace().any(|w| w == "clone"));
+    assert!(!cloned, "the lines the run gave: {:?}", h.x.ran);
     assert!(!view(&w).exists());
 }
 
