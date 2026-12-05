@@ -186,6 +186,9 @@ impl Operator {
             wasmtime::bail!("a cap of 0 runs runs nothing");
         }
         let mut config = Config::new();
+        // Wasm backtraces stay on: the adapter shim tells an import-argument
+        // fault from an answer past its budget by the frames a fault carries
+        // (`the_engine_keeps_wasm_backtraces_on`).
         config
             .wasm_component_model(true)
             .consume_fuel(true)
@@ -387,5 +390,34 @@ mod tests {
             "trapped on its fuel limit"
         );
         assert_eq!(Ended::Full.to_string(), "every run slot is taken");
+    }
+
+    /// The engine keeps wasm backtraces on. The adapter shim tells an
+    /// import-argument fault from an answer past its budget by the frames
+    /// wasmtime attaches to a fault that rises while the wasm runs
+    /// (`Fault::of`): an engine built with no backtrace frames would report
+    /// an import overrun as a cut, not a trap. The engine is built here, so
+    /// the law is pinned here: a fault of the wasm's own carries frames.
+    #[test]
+    fn the_engine_keeps_wasm_backtraces_on() {
+        let operator = Operator::new(1).expect("an operator");
+        let wat = r#"(component
+            (core module $M (func (export "f") unreachable))
+            (core instance $m (instantiate $M))
+            (func (export "f") (canon lift (core func $m "f"))))"#;
+        let component = Component::new(operator.engine(), wat).expect("it compiles");
+        let imports = Imports::new(&operator);
+        let limits = Limits::for_timeout(Duration::from_secs(30));
+        let ended = operator.run(&component, &imports, limits, (), |exports| {
+            exports.call::<(), ()>("f", ())
+        });
+        let Ended::Failed(e) = ended.expect_err("unreachable traps") else {
+            panic!("the run did not fail on its code's own fault");
+        };
+        assert!(
+            e.downcast_ref::<wasmtime::WasmBacktrace>().is_some(),
+            "the engine was built with no backtrace frames: the shim would \
+             report an import overrun as a cut, not a trap"
+        );
     }
 }
