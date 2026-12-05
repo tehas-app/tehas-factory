@@ -9,7 +9,7 @@
 //! beyond the site; each that is not on the list must be refused, by
 //! name, before any of the component's code runs.
 
-#[path = "../probe/mod.rs"]
+#[path = "probe/mod.rs"]
 mod probe;
 
 use std::sync::Arc;
@@ -19,7 +19,12 @@ use tehas_adapter_api::imports;
 use tehas_ports::fake::{FakeSite, World};
 
 /// The component of `kind` and the engine that built it.
-fn built(kind: Kind) -> (&'static wasmtime::Engine, &'static wasmtime::component::Component) {
+fn built(
+    kind: Kind,
+) -> (
+    &'static wasmtime::Engine,
+    &'static wasmtime::component::Component,
+) {
     let (engine, component, _) = probe::probe(kind);
     (engine, component)
 }
@@ -38,10 +43,10 @@ fn the_random_the_clocks_and_poll_are_allowed() {
 }
 
 /// The probe of `world` asks `outside`: the check refuses it and names it.
-fn refused(world: &str, outside: &str) {
+fn refused(world: &'static str, outside: &str) {
     let (engine, component) = built(Kind::Foreign(world));
     let e = imports::check(component, engine)
-        .expect_err!("{world} asks {outside}, which the check refuses");
+        .expect_err(&format!("{world} asks {outside}, which the check refuses"));
     let text = e.to_string();
     assert!(text.contains(outside), "{text} does not name {outside}");
 }
@@ -70,7 +75,8 @@ fn the_adapter_refuses_the_component_at_its_door() {
         probe::MEMORY,
         Kind::Foreign("with-filesystem"),
     )
-    .expect_err("an adapter of a component that reads files is not made");
+    .err()
+    .expect("an adapter of a component that reads files is not made");
     let text = e.to_string();
     assert!(
         text.contains("wasi:filesystem/types"),

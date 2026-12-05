@@ -2,7 +2,9 @@
 //! adapter's world holds: the probe (`tests/probe`) answers the world from
 //! the ports' fakes, and the shim reads it back as the ports' traits.
 //! `copy` holds what the host copies of an answer to its budget, counted
-//! by `Counted`, this binary's allocator.
+//! by `Counted`, this binary's allocator. `stub` runs the laws against a
+//! component that answers nothing: they must break for it, so a passing
+//! law above says something about the adapter.
 
 #[path = "../probe/mod.rs"]
 mod probe;

@@ -55,6 +55,9 @@ fn world() -> World {
     w
 }
 
+/// A read that gave no answer is the port's failure, and the instance is
+/// entered no more after one (shim: a trap ends the pass). So each read
+/// that must trap gets a stub of its own.
 #[test]
 fn the_stub_opens_its_handles_and_answers_nothing() {
     let w = world();
@@ -68,15 +71,29 @@ fn the_stub_opens_its_handles_and_answers_nothing() {
         TRAPPED,
         "a read answers the port's failure"
     );
+    let a = probe::stub(FakeSite::new(&w));
+    let mut h = a
+        .tickets(&full(), C)
+        .expect("the stub opens a tickets handle");
     assert_eq!(
         h.count(&Filter::default()).unwrap_err(),
         TRAPPED,
-        "a count answers it too, and the handle goes on answering"
+        "a count answers it too"
     );
+    let a = probe::stub(FakeSite::new(&w));
     let mut i = a
         .identity(&full(), C)
         .expect("the stub opens an identity handle");
     assert_eq!(i.me().unwrap_err(), TRAPPED, "even of itself");
+    let a = probe::stub(FakeSite::new(&w));
+    let mut ch = a
+        .code_host(&full(), C)
+        .expect("the stub opens a code host handle");
+    assert_eq!(
+        ch.facts().map(|_| ()).unwrap_err(),
+        TRAPPED,
+        "and of the code host"
+    );
 }
 
 #[test]
@@ -90,22 +107,30 @@ fn the_laws_break_for_the_stub() {
         n32(2),
         b(50),
     ));
+    let a = probe::stub(FakeSite::new(&w));
+    let mut tickets = a.tickets(&full(), C).unwrap();
     broken(laws::tickets::count_is_the_lists_length(
         tickets.as_mut(),
         &[Filter::default()],
         b(50),
     ));
+    let a = probe::stub(FakeSite::new(&w));
+    let mut tickets = a.tickets(&full(), C).unwrap();
     broken(laws::tickets::kinds_hold_no_unknown(tickets.as_mut()));
+    let a = probe::stub(FakeSite::new(&w));
     let mut identity = a.identity(&full(), C).unwrap();
     broken(laws::identity::an_accounts_spellings_fold_to_one_login(
         identity.as_mut(),
         &[Login::new("tehas-bot"), Login::new("Tehas-Bot")],
     ));
+    let a = probe::stub(FakeSite::new(&w));
     let mut code_host = a.code_host(&full(), C).unwrap();
-    broken(laws::code_host::branch_checks_are_the_branch_then_its_checks(
-        code_host.as_mut(),
-        &Branch::new("main").unwrap(),
-        &Branch::new("gone/branch").unwrap(),
-        "test",
-    ));
+    broken(
+        laws::code_host::branch_checks_are_the_branch_then_its_checks(
+            code_host.as_mut(),
+            &Branch::new("main").unwrap(),
+            &Branch::new("gone/branch").unwrap(),
+            "test",
+        ),
+    );
 }

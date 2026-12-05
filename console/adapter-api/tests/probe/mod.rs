@@ -249,7 +249,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     // the dtors below, so the encoder keeps it in the component.
     let mut extra: Vec<(String, String)> = Vec::new();
     if let Kind::Foreign(name) = kind {
-        let world = *resolve
+        let (world, _) = resolve
             .worlds
             .iter()
             .find(|(_, w)| w.name == *name)
@@ -457,7 +457,7 @@ pub(crate) fn probe(kind: Kind) -> Built {
     let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
     let made: &mut Built = built
         .get_or_insert_with(HashMap::new)
-        .entry(kind)
+        .entry(kind.clone())
         .or_insert_with(|| Box::leak(Box::new(build(kind))));
     made
 }
@@ -474,10 +474,24 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .0;
     let name = match &kind {
         Kind::Foreign(name) => {
-            package = resolve
-                .push_dir(dir("tests/imports/wit"))
-                .expect("the foreign worlds")
-                .0;
+            // One package per file, so `push_dir`'s one-package rule does
+            // not apply: the wasi shapes, the snoop, and the worlds last.
+            for file in [
+                "wasi-random.wit",
+                "wasi-clocks.wit",
+                "wasi-io.wit",
+                "wasi-filesystem.wit",
+                "wasi-sockets.wit",
+                "wasi-cli.wit",
+                "tehas-snoop.wit",
+                "foreign.wit",
+            ] {
+                let path = dir("tests/imports/wit").join(file);
+                let text = std::fs::read_to_string(&path).expect("the wit reads");
+                package = resolve
+                    .push_source(&path.to_string_lossy(), &text)
+                    .unwrap_or_else(|e| panic!("{file} does not parse: {e:?}"));
+            }
             *name
         }
         _ => "probe",
