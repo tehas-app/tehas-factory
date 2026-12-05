@@ -1866,6 +1866,94 @@ fn openers_behind_a_holder_that_stamps_its_steps_all_get_the_database() {
     );
 }
 
+/// The same queue with openers that arrive at different times, which is
+/// the shape #3838 takes on a busy host. Seven openers start 75 ms apart,
+/// each waits two seconds, and the holder stamps once a second for eight
+/// seconds. An attempt at the turn opens the lock file, and must leave the
+/// holder's word standing while it does: were it to empty the file, seven
+/// staggered attempts would empty the word faster than the holder restamps
+/// it, every read would answer the same empty file, and each opener would
+/// time out with no progress beside a holder at work. The openers run out
+/// of step, so the word one reads sits at any point of the holder's
+/// second, not in step with the others.
+#[test]
+fn openers_that_arrive_out_of_step_survive_a_holder_that_stamps() {
+    let home = scratch_in_memory("turn-stamping-staggered");
+    let now = 1_792_000_000;
+    let (made, _) = db::open(&home, now).unwrap();
+    drop(made);
+    let file = db::path(&home);
+    let before = fs::read(&file).unwrap();
+    let lock_file = h(&home).state(State::AnalyticsLock);
+    let wait = std::time::Duration::from_secs(2);
+    // The holder stamps once a second for eight seconds, four of these
+    // waits: no stamp comes near one wait, so a waiter that restarts on
+    // the word survives the whole turn and one that does not times out.
+    // The queue's bound below sits two seconds inside the turn, as the
+    // other wait tests' bounds sit inside theirs, so that only a holder
+    // that gave up early can fall under it, never the host's scheduler.
+    let (go_s, go_r) = std::sync::mpsc::channel::<()>();
+    let holder_file = file.clone();
+    let holder_lock = lock_file.clone();
+    let holder = std::thread::spawn(move || {
+        let turn = db::take_turn(
+            &holder_lock,
+            &holder_file,
+            std::time::Duration::from_secs(10),
+        )
+        .expect("the turn was free");
+        // The openers start only once the turn is held and stamped.
+        go_s.send(()).unwrap();
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            db::stamp_turn(&holder_lock);
+        }
+        drop(turn);
+    });
+    go_r.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the holder never took the turn");
+    // The queue's clock starts with the first of its openers: the waits
+    // and the stagger all count inside it.
+    let started = std::time::Instant::now();
+    let openers: Vec<_> = (0..7u64)
+        .map(|i| {
+            let home_path = home.path().to_path_buf();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(75 * i));
+                db::open_inner(&home_path, now, wait, OPEN_BUSY)
+                    .map(|(conn, moved)| {
+                        assert!(moved.is_none(), "opener {i} moved a good database aside");
+                        drop(conn);
+                    })
+                    .map_err(|e| format!("opener {i}: {e}"))
+            })
+        })
+        .collect();
+    holder.join().unwrap();
+    let ends: Vec<Result<(), String>> = openers.into_iter().map(|o| o.join().unwrap()).collect();
+    let all = started.elapsed();
+    let errs: Vec<&str> = ends
+        .iter()
+        .filter_map(|e| e.as_ref().err().map(String::as_str))
+        .collect();
+    assert!(
+        errs.is_empty(),
+        "after a holder's turn of {all:?}: {}",
+        errs.join("; ")
+    );
+    // The queue ran past three full waits, so the openers can only have
+    // survived on the holder's stamps.
+    assert!(
+        all >= 3 * wait,
+        "the holder gave up its turn after {all:?}, too soon to prove the queue"
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        before,
+        "the openers wrote to a file they only opened"
+    );
+}
+
 /// The word is stamped at the taking of the turn and at each step, not
 /// once for the whole turn: a holder that stamps at its taking and then
 /// hangs moves no file and stamps no more, so an opener behind it times
