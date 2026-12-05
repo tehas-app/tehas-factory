@@ -816,17 +816,17 @@ impl World {
         fs::write(at("state-store/tehas.db"), b"OUTSIDE-STATE").expect("the store");
         fs::create_dir_all(at("home/.config/tehas")).expect("the login user's tehas files");
         fs::write(at("home/.config/tehas/id"), b"OUTSIDE-HOME").expect("a key");
-        let out = at("run/out");
+        let out = at("once/out");
         fs::create_dir_all(&out).expect("the run's out");
-        let state = at("run/state");
+        let state = at("once/state");
         fs::create_dir_all(&state).expect("the run's state");
-        let feed = at("run/feed");
+        let feed = at("once/feed");
         fs::create_dir_all(&feed).expect("the feed");
         fs::write(feed.join("host.json"), b"{}").expect("a feed file");
-        let live = at("run/live");
+        let live = at("once/live");
         fs::create_dir_all(&live).expect("the live files");
         fs::write(live.join("status.json"), b"{}").expect("a live file");
-        let given = at("run/given");
+        let given = at("once/given");
         fs::create_dir_all(given.join("1")).expect("an issue");
         fs::write(given.join("1").join("a.txt"), b"given").expect("a given file");
         let roots = Roots {
@@ -1005,11 +1005,11 @@ fn the_run_writes_only_its_own_directories() {
         Ok(())
     });
     assert_eq!(
-        fs::read(world.keep.path().join("run/out/report.json")).expect("the file"),
+        fs::read(world.keep.path().join("once/out/report.json")).expect("the file"),
         b"{}"
     );
     assert_eq!(
-        fs::read(world.keep.path().join("run/state/kept")).expect("the file"),
+        fs::read(world.keep.path().join("once/state/kept")).expect("the file"),
         b"kept"
     );
     let refused = world_run(&world, |e| {
@@ -1025,7 +1025,7 @@ fn the_run_writes_only_its_own_directories() {
     assert_named(&refused.2, "refused");
     assert_named(&refused.3, "refused");
     for name in ["new", "b"] {
-        for root in ["view", "run/given/1"] {
+        for root in ["view", "once/given/1"] {
             let planted = world.keep.path().join(root).join(name);
             assert!(
                 !PathBuf::from(&planted).exists(),
@@ -1109,8 +1109,8 @@ fn the_fuzz_corpus_never_leaves_the_roots() {
         ("state-store", ["tehas.db", "", ""]),
         ("home", [".config/tehas/id", "", ""]),
         ("view", ["README", "escape", "src/main.rs"]),
-        ("run/feed", ["host.json", "", ""]),
-        ("run/live", ["status.json", "", ""]),
+        ("once/feed", ["host.json", "", ""]),
+        ("once/live", ["status.json", "", ""]),
     ];
     for (outside, names) in untouched {
         let expected: BTreeSet<String> = names
@@ -1132,7 +1132,7 @@ fn the_fuzz_corpus_never_leaves_the_roots() {
             wrote += 1;
         }
     }
-    let out = World::names_under(&world.keep.path().join("run/out"));
+    let out = World::names_under(&world.keep.path().join("once/out"));
     assert!(
         out.len() <= wrote + 2,
         "the corpus wrote more than its /out paths: {out:?}"

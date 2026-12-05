@@ -330,7 +330,7 @@ mod tests {
         fs::write(view.join("src").join("main.rs"), b"fn main() {}").expect("a nested file");
         std::os::unix::fs::symlink("../clone/.git/config", view.join("escape"))
             .expect("a planted link");
-        let out = root.path().join("run/out");
+        let out = root.path().join("once/out");
         fs::create_dir_all(&out).expect("the run's out");
         let roots = Roots {
             product: Some(view),
@@ -436,7 +436,7 @@ mod tests {
             .write(&path("/out/report.json"), b"{}".to_vec())
             .expect("a write");
         assert_eq!(
-            fs::read(keep.path().join("run/out/report.json")).expect("the written file"),
+            fs::read(keep.path().join("once/out/report.json")).expect("the written file"),
             b"{}"
         );
         files
@@ -470,7 +470,7 @@ mod tests {
     fn the_feed_and_the_live_answer_their_json_names_and_the_given_their_issues() {
         let keep = tempfile::tempdir().expect("a place");
         let feed = keep.path().join("feed");
-        let live = keep.path().join("live");
+        let live = keep.path().join("live-files");
         let given = keep.path().join("given");
         fs::create_dir_all(feed.join("inner")).expect("a stray directory in the feed");
         fs::write(feed.join("host.json"), b"{}").expect("a feed file");
