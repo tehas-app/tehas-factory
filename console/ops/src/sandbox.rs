@@ -647,6 +647,10 @@ mod tests {
     const CHILD_LOAD: &str = "ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot";
     /// The bundle `aot` loads; pi-rukas's `install.sh` builds it but goes on without it.
     const BUNDLE_CHECK: &str = "test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js";
+    /// Pi discovers the registered extension whatever `--extension` says, so the
+    /// registration must name the bundles too, not only the argv (pi-rukas #2826).
+    const REGISTRATION: &str =
+        "ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot \"$HOME/.pi/agent/extensions/pi-rukas\"";
     const INSTALL: &str = "./install.sh";
     const SWALLOWED: &str = "|| true";
     const DOCKER_PACKAGE: &str = "docker.io";
@@ -663,7 +667,11 @@ mod tests {
         let checked = recipe
             .find(BUNDLE_CHECK)
             .expect("the build checks the bundle");
+        let registered = recipe
+            .find(REGISTRATION)
+            .expect("the base registers pi-rukas as the bundles");
         let set = recipe.find(CHILD_LOAD).expect("the base sets the switch");
+        assert!(installed < checked && checked < registered);
         assert!(installed < checked && checked < set);
     }
 

@@ -1868,13 +1868,21 @@ user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
 
-Every pi a cycle starts as a child loads pi-rukas. From its TypeScript, each
-child compiles it first; pi-rukas's install.sh also builds it into bundles,
-and `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` makes children load those. The base
-sets that, and fails its build when install.sh left no bundle, as pi-rukas
-would then compile from source with only a warning. An instance can set the
-same name in its settings to `warm` or `source` instead. The switch needs a
-pi-rukas with it (trail-openers/pi-rukas#2826); an older one ignores it.
+Every pi a cycle starts as a child loads pi-rukas twice over: from the
+`--extension` paths it is given, and from pi's own discovery, which scans its
+agent dir where pi-rukas's install.sh registered the TypeScript folder. From
+TypeScript each child compiles it first, 15 s with the fresh `TMPDIR` a child
+gets. pi-rukas's install.sh also builds it into bundles, and
+`PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` points the given paths at them. The
+base sets that and points the registration at the bundles too, so a
+discovered pi-rukas loads JavaScript as well; it fails its build when
+install.sh left no bundle, as pi-rukas would then compile from source with
+only a warning. An instance can set the same name in its settings to `warm`
+or `source` instead. The switch needs a pi-rukas with it
+(trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
+on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
+child from the TypeScript, 0.80 to 0.83 s from the bundle, and 0.80 to 0.82 s
+for pi's own discovered load.
 
 On pi-rukas 686ed28 the base was 2.39G against upstream's 6.7G, and the sandbox
 image 5.57G against 11.5G; on v0.14.54, built for uid 1000, the base was 1.66G

@@ -26,7 +26,9 @@
 #   - no docker.io: a cycle is never given a Docker socket, so neither the
 #     engine nor the client has anything to talk to.
 #   - pi-rukas's children load its bundles, not its TypeScript (see
-#     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below).
+#     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below), and so does pi when it
+#     discovers pi-rukas through the registration, which the base points
+#     at the bundles as well.
 # Kept: gh, git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
 # tini, the build tools, the pi-rukas checkout with its extension's
 # packages, install.sh and the entrypoint, and the everyday tools the
@@ -214,6 +216,13 @@ RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
 # per child, so a missing bundle fails the build here instead.
 RUN test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js \
  || { echo "base: pi-rukas's install.sh left no aot bundles" >&2; exit 1; }
+# Pi discovers extensions by scanning its agent dir, and that load happens
+# whatever --extension says; with a fresh TMPDIR per child it recompiles the
+# whole extension, 15 s again. install.sh registers the TypeScript folder;
+# point the registration at the bundles too, so a discovered pi-rukas loads
+# JavaScript as well. Explicit source paths still compile: that is development.
+RUN ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot "$HOME/.pi/agent/extensions/pi-rukas" \
+ && test "$(readlink -f "$HOME/.pi/agent/extensions/pi-rukas")" = ${PI_ENSEMBLE_DIR}/extension/aot
 RUN test ! -e "$HOME/.pi/agent/npm/node_modules/pi-mcp-adapter" \
  && test ! -e "$HOME/.pi/agent/extensions/pi-mcp-adapter"
 
