@@ -10,6 +10,7 @@ mod probe;
 mod code_host;
 mod copy;
 mod identity;
+mod stub;
 mod tickets;
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -25,7 +25,7 @@ use wasmtime::{
     Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldItem};
 
 fn dir(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -118,9 +118,10 @@ impl Strings {
     }
 }
 
-/// Which probe: the one that forwards each call, or one that answers or
-/// asks with aliased strings.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Which probe: the one that forwards each call, one that answers or asks
+/// with aliased strings, the stub that answers nothing, or the forwarder
+/// built against one of the foreign-import worlds.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     /// Each export forwards to its import.
     Forward,
@@ -129,6 +130,14 @@ pub enum Kind {
     Aliased(Strings),
     /// `aliased_numbers` in place of the forwarding `what-are`.
     AliasedImport,
+    /// The stub (tests/laws/stub.rs): `realms` answers the empty list,
+    /// the handle makers forward, and every other method traps.
+    Stub,
+    /// The forwarder of one of the worlds of `tests/imports/wit`, which
+    /// imports the site plus the interface that world names (its name).
+    /// Each extra import is asked in the resource dtors, so it stays in
+    /// the component rather than being dropped as unused.
+    Foreign(&'static str),
 }
 
 /// The strings the aliased import probe gives `what-are`, each the same
@@ -234,7 +243,46 @@ fn aliased_tags(
 
 /// The probe's core module of `kind`, as WAT, from the site interface of
 /// `resolve`.
-fn module(resolve: &Resolve, kind: Kind) -> String {
+fn module(resolve: &Resolve, kind: &Kind) -> String {
+    // A foreign world's extra imports (Kind::Foreign): instance and
+    // function name, each a `func(n: u32) -> u32`. Every one is asked in
+    // the dtors below, so the encoder keeps it in the component.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    if let Kind::Foreign(name) = kind {
+        let world = *resolve
+            .worlds
+            .iter()
+            .find(|(_, w)| w.name == *name)
+            .expect("the foreign world");
+        for item in resolve.worlds[world].imports.values() {
+            let WorldItem::Interface { id, .. } = item else {
+                continue;
+            };
+            let iface = &resolve.interfaces[*id];
+            let pkg = &resolve.packages[iface.package.expect("an interface's package")].name;
+            if pkg.namespace == "tehas" && pkg.name == "adapter" {
+                continue;
+            }
+            let instance = resolve.id_of(*id).expect("a named interface");
+            for f in iface.functions.values() {
+                let sig = resolve.wasm_signature(AbiVariant::GuestImport, f);
+                assert_eq!(
+                    (sig.params.as_slice(), sig.results.as_slice()),
+                    (&[WasmType::I32][..], &[WasmType::I32][..]),
+                    "the extra import {instance}#{} asks by numbers",
+                    f.name
+                );
+                assert!(!sig.retptr, "the extra import answers by number");
+                extra.push((instance.clone(), f.name.clone()));
+            }
+        }
+        assert!(!extra.is_empty(), "{name} imports nothing beyond the world");
+    }
+    let asks: String = extra
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("(drop (call $x{i} (i32.const 0))) "))
+        .collect();
     let site = resolve
         .interfaces
         .iter()
@@ -261,7 +309,14 @@ fn module(resolve: &Resolve, kind: Kind) -> String {
         .unwrap();
         writeln!(
             funcs,
-            "(func (export \"{site_name}#[dtor]{name}\") (param i32) (call $drop{n} (local.get 0)))"
+            "(func (export \"{site_name}#[dtor]{name}\") (param i32) {asks}(call $drop{n} (local.get 0)))"
+        )
+        .unwrap();
+    }
+    for (i, (instance, function)) in extra.iter().enumerate() {
+        writeln!(
+            imports,
+            "(import \"{instance}\" \"{function}\" (func $x{i} (param i32) (result i32)))"
         )
         .unwrap();
     }
@@ -295,9 +350,38 @@ fn module(resolve: &Resolve, kind: Kind) -> String {
             _ => None,
         };
         assert!(import.retptr, "{} answers through memory", f.name);
+        if matches!(kind, Kind::Stub) {
+            if f.name == "realms" {
+                // The empty list, as the answer's memory: the ok tag and a
+                // null pointer and length, all zero.
+                let size = sizes.size(answer.expect("an answer")).size_wasm32();
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
+                     \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                     \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                     \x20 (local.get $r))",
+                    f.name,
+                    params.join(" "),
+                )
+                .unwrap();
+            } else if !f.name.starts_with("[static]") {
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {}) (result i32) unreachable)",
+                    f.name,
+                    params.join(" "),
+                )
+                .unwrap();
+            }
+            // The handle makers forward, as the stub must open its handles.
+            if !f.name.starts_with("[static]") {
+                continue;
+            }
+        }
         let aliased = match kind {
             Kind::Aliased(strings) if f.name == "[method]code-host.tags" => {
-                Some(aliased_tags(resolve, &sizes, f, strings))
+                Some(aliased_tags(resolve, &sizes, f, *strings))
             }
             Kind::AliasedImport if f.name == "[method]tickets.what-are" => {
                 Some(aliased_numbers(&sizes, f, n, &params))
@@ -368,7 +452,7 @@ type Built = &'static (Engine, Component, String);
 
 /// The probe of `kind`, built once: its engine, its component, and the
 /// name of the interface it imports and exports.
-fn probe(kind: Kind) -> Built {
+pub(crate) fn probe(kind: Kind) -> Built {
     static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
     let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
     let made: &mut Built = built
@@ -384,11 +468,22 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     resolve
         .push_dir(dir("../../api/adapter"))
         .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-    let (package, _) = resolve
+    let mut package = resolve
         .push_dir(dir("tests/probe/wit"))
-        .expect("the probe's world");
+        .expect("the probe's world")
+        .0;
+    let name = match &kind {
+        Kind::Foreign(name) => {
+            package = resolve
+                .push_dir(dir("tests/imports/wit"))
+                .expect("the foreign worlds")
+                .0;
+            *name
+        }
+        _ => "probe",
+    };
     let world = resolve
-        .select_world(&[package], Some("probe"))
+        .select_world(&[package], Some(name))
         .expect("the probe world");
     let site = resolve
         .interfaces
@@ -397,7 +492,7 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .map(|(id, _)| id)
         .expect("the world has a site");
     let site = resolve.id_of(site).expect("the site's name");
-    let wat = module(&resolve, kind);
+    let wat = module(&resolve, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
@@ -405,7 +500,9 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         world,
         match kind {
             Kind::Aliased(strings) => strings.encoding(),
-            Kind::Forward | Kind::AliasedImport => wit_component::StringEncoding::UTF8,
+            Kind::Forward | Kind::AliasedImport | Kind::Stub | Kind::Foreign(_) => {
+                wit_component::StringEncoding::UTF8
+            }
         },
         false,
     )
@@ -760,6 +857,13 @@ pub fn aliased(site: impl Site + 'static, strings: Strings) -> Adapter<Host> {
 pub fn aliased_import(site: impl Site + 'static) -> Adapter<Host> {
     made(site, Lie::None, Arc::default(), MEMORY, Kind::AliasedImport)
         .expect("the probe answers the world")
+}
+
+/// An adapter of one pass through the stub (`tests/laws/stub.rs`): it
+/// answers nothing of its own, so every law that passes over the fake must
+/// fail for it.
+pub fn stub(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, Kind::Stub).expect("the stub opens its handles")
 }
 
 /// The most bytes of memory the probe's store lets its instance have.

@@ -1,0 +1,111 @@
+//! The ports' laws against a stub component: the stub (`Kind::Stub`)
+//! answers nothing of its own, every method of a handle traps, and the
+//! laws fail for it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+//! 10.2). This is the proof that the law runner tests something: the
+//! same laws that pass over the probe answering from the fakes break on
+//! a component that gives no answer, so a passing law is a fact about
+//! the adapter, not a silence of the runner.
+
+use std::num::NonZeroU32;
+
+use crate::probe;
+use tehas_adapter_api::shim::TRAPPED;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::laws;
+use tehas_ports::*;
+
+const C: Caller = Caller::new("test.stub");
+
+fn full() -> Actor {
+    Actor::Ours(Scope::Full)
+}
+
+fn b(n: u32) -> Bound {
+    Bound::new(n).unwrap()
+}
+
+fn n32(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+/// A law that must be broken, with the fake's own fixtures before it:
+/// what passes on the fake must break on the stub.
+fn broken(law: laws::Law) {
+    match law {
+        Ok(()) => panic!("the stub passed a law it answers nothing of"),
+        Err(e) => {
+            assert!(!e.law.is_empty(), "a broken law names itself");
+            assert!(
+                e.what.contains("the site failed"),
+                "{}: saw {}, expected the port's failure",
+                e.law,
+                e.what
+            );
+        }
+    }
+}
+
+/// A world with the items the laws read, as the other law tests build.
+fn world() -> World {
+    let w = World::same_item()
+        .ticket(1, |t| t.title("first").mark(Mark::Epic))
+        .ticket(2, |t| t.title("second").closed(CloseReason::Done))
+        .ticket(3, |t| t.title("third"));
+    w.advance(10);
+    w
+}
+
+#[test]
+fn the_stub_opens_its_handles_and_answers_nothing() {
+    let w = world();
+    let a = probe::stub(FakeSite::new(&w));
+    assert!(a.realms().is_empty(), "the stub claims no realm");
+    let mut h = a
+        .tickets(&full(), C)
+        .expect("the stub opens a tickets handle");
+    assert_eq!(
+        h.list(&Filter::default(), b(10)).unwrap_err(),
+        TRAPPED,
+        "a read answers the port's failure"
+    );
+    assert_eq!(
+        h.count(&Filter::default()).unwrap_err(),
+        TRAPPED,
+        "a count answers it too, and the handle goes on answering"
+    );
+    let mut i = a
+        .identity(&full(), C)
+        .expect("the stub opens an identity handle");
+    assert_eq!(i.me().unwrap_err(), TRAPPED, "even of itself");
+}
+
+#[test]
+fn the_laws_break_for_the_stub() {
+    let w = world();
+    let a = probe::stub(FakeSite::new(&w));
+    let mut tickets = a.tickets(&full(), C).unwrap();
+    broken(laws::tickets::recent_is_newest_updated_first(
+        tickets.as_mut(),
+        &Filter::default(),
+        n32(2),
+        b(50),
+    ));
+    broken(laws::tickets::count_is_the_lists_length(
+        tickets.as_mut(),
+        &[Filter::default()],
+        b(50),
+    ));
+    broken(laws::tickets::kinds_hold_no_unknown(tickets.as_mut()));
+    let mut identity = a.identity(&full(), C).unwrap();
+    broken(laws::identity::an_accounts_spellings_fold_to_one_login(
+        identity.as_mut(),
+        &[Login::new("tehas-bot"), Login::new("Tehas-Bot")],
+    ));
+    let mut code_host = a.code_host(&full(), C).unwrap();
+    broken(laws::code_host::branch_checks_are_the_branch_then_its_checks(
+        code_host.as_mut(),
+        &Branch::new("main").unwrap(),
+        &Branch::new("gone/branch").unwrap(),
+        "test",
+    ));
+}
