@@ -658,7 +658,10 @@ fn shaped(v: &Value, key: &str, ok: impl Fn(&str) -> bool) -> bool {
 /// row with no root.
 pub(crate) fn root<'a>(row: &'a Value, rests_on: &'a Value) -> Option<&'a Value> {
     let how = row.get("how").and_then(Value::as_str);
-    let derived = matches!(how, Some("millwright" | "refresh" | "outage-retry" | "lean-fallback"));
+    let derived = matches!(
+        how,
+        Some("millwright" | "refresh" | "outage-retry" | "lean-fallback")
+    );
     let root = if derived { rests_on } else { row };
     shaped(root, "how", |s| {
         matches!(s, "approved" | "host" | "answer" | "reply")

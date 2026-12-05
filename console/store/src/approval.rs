@@ -261,10 +261,15 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         }
     }
     // A retry row is no base of its own: it names the root row it rests on,
-    // and the store copies the root's proof to it. Nothing else takes the flag.
+    // and the store copies the root's proof to it. The classic start a lean
+    // run lean declined (#3551) rests on the approval of the start before
+    // it the same way. Nothing else takes the flag.
     let rests_issue_at = a.strict("--rests-issue-at", "a Unix time", verbs::unix)?;
-    if rests_issue_at.is_some() && how != "outage-retry" {
-        return Err(a.usage("--rests-issue-at", "is given only with --how outage-retry"));
+    if rests_issue_at.is_some() && how != "outage-retry" && how != LEAN_FALLBACK {
+        return Err(a.usage(
+            "--rests-issue-at",
+            "is given only with --how outage-retry or --how lean-fallback",
+        ));
     }
     if rests_issue_at.is_none() && how == "outage-retry" {
         return Err(a.usage("--rests-issue-at", "is required with --how outage-retry"));

@@ -10,11 +10,11 @@ use super::{
     has, or_unknown, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick, Room, Spend,
     Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN,
 };
-use crate::snapshot::Raw;
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked};
 #[cfg(test)]
 use crate::snapshot::refresh_count;
+use crate::snapshot::Raw;
 use crate::snapshot::{CycleRow, Given, OwedPark, PullNode, PullRead, View, ViewRead};
 use crate::text;
 #[cfg(test)]
@@ -676,7 +676,9 @@ impl Poll<'_> {
                     }
                 }
             }
-            Some(View::Failed) => return Err(self.fail(format!("ERROR: the labels of #{n} could not be read"), 1)),
+            Some(View::Failed) => {
+                return Err(self.fail(format!("ERROR: the labels of #{n} could not be read"), 1))
+            }
             Some(View::Read(v)) => v,
         };
         if has(&view.labels, READY) {

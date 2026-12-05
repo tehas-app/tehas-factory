@@ -1241,7 +1241,14 @@ fn the_default_s_choice_of_lean_is_kept_and_no_other_word_is() {
         1760000000,
         "alice",
         "approved",
-        &["--input-file", &by_default, "--event-id", "LE_1", "--label-id", "LA_1"],
+        &[
+            "--input-file",
+            &by_default,
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
+        ],
     );
     assert_eq!(
         current(&home, 9)["approval"]["input"]["driver_by"],
@@ -2085,8 +2092,10 @@ fn a_retry_row_rests_on_a_row_that_stands_and_holds_proof() {
     );
 }
 
-/// Only a retry row may name a root: on another row the flag would write a
-/// fact no one can read back.
+/// Only a row that rests on another may name a root: on another row the
+/// flag would write a fact no one can read back. A retry row and the classic
+/// start a lean run lean declined (#3551) both rest on the approval of the
+/// start before them.
 #[test]
 fn only_a_retry_row_may_name_the_row_it_rests_on() {
     let home = home("rests-place");
@@ -2110,7 +2119,9 @@ fn only_a_retry_row_may_name_the_row_it_rests_on() {
         ],
     );
     assert!(
-        line.contains("--rests-issue-at is given only with --how outage-retry"),
+        line.contains(
+            "--rests-issue-at is given only with --how outage-retry or --how lean-fallback"
+        ),
         "{line}"
     );
 }
@@ -2143,6 +2154,47 @@ fn current_rests_on_skips_an_outage_retry_row() {
     assert_eq!(v["current"]["proof"], "event");
     assert_eq!(v["rests_on"]["how"], "approved");
     assert_eq!(v["rests_on"]["proof"], "event");
+}
+
+/// The classic start a lean run lean declined (#3551) names the approval of
+/// the start before it the way a retry row does: the store keeps the root's
+/// proof, event id and label id on it, and the row starts with the proof.
+#[test]
+fn a_fallback_row_copies_the_proof_of_the_root_it_rests_on() {
+    let home = home("fallback-root");
+    record_extra(
+        &home,
+        73,
+        1000,
+        "alice",
+        "approved",
+        &["--event-id", "LE_1", "--label-id", "LA_1"],
+    );
+    record_extra(
+        &home,
+        73,
+        1060,
+        "alice",
+        "lean-fallback",
+        &["--rests-issue-at", "1000"],
+    );
+    let row: (Option<String>, Option<String>, Option<String>, Option<i64>) = conn(&home)
+        .query_row(
+            "SELECT proof, event_id, label_id, rests_issue_at FROM approvals
+             WHERE issue = 73 AND at = 1060",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            Some("event".into()),
+            Some("LE_1".into()),
+            Some("LA_1".into()),
+            Some(1000),
+        )
+    );
 }
 
 /// The record's answer names the proof its row holds, and says nothing of
