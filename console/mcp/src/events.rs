@@ -36,7 +36,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::LazyLock;
 use tehas_core::mask::mask;
-use tehas_core::secret::{block_end, open_block};
+use tehas_core::secret::{line_footer, open_block_label};
 use tehas_core::time::from_iso;
 
 /// The logs, by the word an event names them with, and their file names.
@@ -266,21 +266,29 @@ struct Stream {
 
 /// One line of a log read against the block state: whether the line is a
 /// body line of a private key, which is no answer and no hash, with the
-/// state moved past the line either way. The shapes are the core's, beside
-/// the whole-string rule that hides a block seen whole. #4110.
-fn fold(s: &str, in_block: &mut bool) -> bool {
+/// state moved past the line either way. The state is the type words of the
+/// header that opened the block, so a footer of another type does not close
+/// it: the key runs on under the mask, as the core's rules answer. The
+/// shapes are the core's, beside the whole-string rule that hides a block
+/// seen whole. #4110. #4056.
+fn fold(s: &str, in_block: &mut Option<String>) -> bool {
     let s = s.strip_suffix('\r').unwrap_or(s);
-    match (*in_block, open_block(s), block_end(s)) {
-        (true, _, true) => {
-            *in_block = false;
-            false
+    match in_block {
+        Some(label) => {
+            if line_footer(s).is_some_and(|foot| foot == *label) {
+                *in_block = None;
+                false
+            } else {
+                true
+            }
         }
-        (true, _, false) => true,
-        (false, true, false) => {
-            *in_block = true;
-            false
-        }
-        _ => false,
+        None => match open_block_label(s) {
+            Some(label) => {
+                *in_block = Some(label);
+                false
+            }
+            None => false,
+        },
     }
 }
 
@@ -311,7 +319,7 @@ impl Stream {
         // Whether a private key's block stands open where the reading is:
         // carried through the lines read, and seeded from the bytes before
         // each segment starts. #4110.
-        let mut in_block = false;
+        let mut in_block: Option<String> = None;
         // The start of a line a rotated copy cut, and where it starts.
         let mut carry: Vec<u8> = Vec::new();
         let mut carry_at = None;
@@ -410,7 +418,7 @@ impl Stream {
         seg: usize,
         end: u64,
         skip: bool,
-        in_block: &mut bool,
+        in_block: &mut Option<String>,
     ) {
         let s = String::from_utf8_lossy(raw);
         let s = s.strip_suffix('\r').unwrap_or(&s);
