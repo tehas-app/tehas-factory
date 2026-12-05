@@ -1814,13 +1814,12 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     // left, so a failing open is a real failure and is not retried.
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // The writer's commit clock, in milliseconds from the epoch: its
-    // longest gap between commits, and the stamp of its last one. The
-    // retry of the open below is allowed only once one of them reaches
-    // the open's wait, so the retry covers a writer the host starved and
-    // never a deadline of the open that failed to restart on commits that
-    // did come.
-    let max_gap = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let last_commit = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // longest gap between commits, and the stamp of its last one, which
+    // starts at the test's own start so a writer that never got going
+    // reads stalled and never untried. The retry of the open below is
+    // allowed only once one of them reaches the open's wait, so the retry
+    // covers a writer the host starved and never a deadline of the open
+    // that failed to restart on commits that did come.
     // A clock the gaps are measured on. SystemTime, not Instant, so the
     // writer thread and the retry of the open read one shared scale.
     fn epoch_ms() -> u64 {
@@ -1829,6 +1828,8 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default()
     }
+    let max_gap = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let last_commit = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(epoch_ms()));
     let writer = std::thread::spawn({
         let file = file.clone();
         let done = done.clone();
