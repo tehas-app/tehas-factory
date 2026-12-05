@@ -7,23 +7,31 @@
 //!   not reach, and the cap on a run's calls left running past it.
 //! - `imports`: every host function of the world, each linked under its
 //!   deadline and run through it.
+//! - `files`: the run's real files, answered from the narrow view core
+//!   prepared and the run's own directories.
+//! - `lines`: the run's log lines, held to the caps of part 1.4.
+//! - `hostfns`: the `fs` and `log` host functions, each linked through
+//!   `imports` over the ports of `tehas_plugin_api`.
 //! - `slots`: the cap on runs at once.
 //! - `run`: the operator itself, one store and one instance for each run,
 //!   and the exports a run's body calls.
 //!
-//! The laws are in `tests/limits.rs`, on WAT components.
+//! The laws are in `tests/limits.rs` and `tests/fs_laws.rs` and
+//! `tests/log_laws.rs`, on WAT components.
 
 mod deadline;
 mod files;
+mod hostfns;
 mod imports;
-mod lines;
 mod limits;
+mod lines;
 mod run;
 mod slots;
 
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};
+pub use hostfns::{add_fs, add_log};
 pub use imports::{Imports, HOST_CALLS};
-pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
 pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
+pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
 pub use run::{Ended, Exports, Operator, RUNS};
