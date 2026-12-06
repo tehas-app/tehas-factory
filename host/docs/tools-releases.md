@@ -341,6 +341,64 @@ environment. `SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes
 nothing.
 
+### The plugin engine
+
+The engine plugins run in is StarlingMonkey through componentize-js, and its
+builds are not reproducible, so `.github/workflows/engine.yml` builds it once
+for each componentize-js release and publishes it under its sha256, which the
+operator pins. It runs on the push of a tag `engine-componentize-js-X.Y.Z`,
+where X.Y.Z is the `ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env`
+(`-N` after it for a rebuild of the same release), pushed by an admin of the
+repository on a commit of `main` or of a `vX.Y` branch. It reads that
+branch's rules from GitHub and refuses the tag unless they block deletion and
+force pushes and require a pull request: any account that can push can create
+a branch named `vX.Y`, so the name alone proves nothing. It reads the branch
+by its full name, `refs/remotes/origin/<branch>`, and refuses the tag when a
+tag or another ref has a name that reads as the same branch, as a tag named
+`origin/main` would. It builds the engine
+with the npm tree `tools/engine/`, removes standard input and output with
+WASI-Virt, and refuses an engine that imports anything but the plugin world,
+`wasi:random`, `wasi:clocks` and `wasi:io/poll`
+(`cargo xtask engine-check`). A job of its own makes the build provenance of
+`tehas-engine-<sha256>.wasm`, its `.sha256` and what it imports (`.wit`)
+through GitHub's artifact attestations. The last job runs in the `engine`
+environment, so it waits until a person approves the run, as a release of
+tehas does; it then verifies the provenance and publishes the three files as
+the tag's GitHub prerelease. It is never the latest release, and
+`tehas update` never lists it. A pull request that changes what the engine is
+built from builds and checks it, and publishes nothing. No secret is used:
+the `engine` environment holds none, and the signing key of tehas stays in
+the `release` environment, which no engine run enters.
+
+To check an engine's provenance, give the whole command, with the tag and the
+commit it names:
+
+```
+gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory \
+  --signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml \
+  --source-ref refs/tags/<tag> --source-digest <commit> \
+  --deny-self-hosted-runners
+```
+
+With `--repo` alone it accepts provenance that any workflow of the repository
+made on any ref. The sha256 on a release page is only as good as that page:
+the operator trusts the engine through the sha256 it pins, which a reviewed
+change sets, and the person who sets the pin checks the engine with this
+command first.
+
+The workflow runs as the tagged commit has it, so its checks of the tag hold
+only because the tags are restricted: a tag ruleset limits the creation,
+update and deletion of `refs/tags/engine-componentize-js-*`, only the admin
+role may bypass it, and the `engine` environment admits those tags by a tag
+policy. `scripts/check-repo-settings.py` fails when the ruleset or the
+environment is missing, and when a branch ruleset reaches `vX.Y` branches by a
+pattern rather than by their names, since a pattern would protect a branch
+that any account that can push creates. Its `--bypass` run, which the owner
+makes, fails
+when another actor may bypass the ruleset or the environment holds a secret.
+With immutable releases on, a setting of the repository the owner turns on,
+the files of a published engine cannot be replaced after it is published.
+
 ### Prereleases
 
 A prerelease is a release of a version before it is final: `vX.Y.Z-alpha.N`,
